@@ -404,8 +404,10 @@ export function createRelink(state){
     let portionAt = -Infinity;
     /** Whether it is too soon for another the program runs: only where frames pace the run. */
     const pausing = ()=>rt.holding() && rt.nowMs() - portionAt < settings.relinkPauseMs;
-    const relinkDue = ()=>(relinkQueue !== null ? !pausing()
-        : relinkGathered() && relinkMayBegin());
+    /** Whether a relink, or a gathering of what runs, is to begin or go on: what asks a pool for
+     * a translator. @param {any} store */
+    const relinkDue = store=>(relinkQueue !== null ? !pausing()
+        : relinkGathered() ? relinkMayBegin() : lightenDue(store));
     /** Whether a region waits to be formed again with its calls' callees, and need not wait
      * longer. */
     const reformDue = ()=>callsDue.size > 0
@@ -903,29 +905,19 @@ export function createRelink(state){
             && idle * bytes > settings.moduleBytes ? running : null;
     };
     /**
-     * The regions of gathered modules with many functions no region has any more, and those that
-     * run in modules most of which does not, gathered into others without the rest: each module
-     * is built again only for as much as was let go of in it. Not where the executors run one
-     * module together, and what one built anew would be held beside it.
+     * What a gathering would take now: the regions of gathered modules with many functions no
+     * region has any more, and those that run in modules most of which does not. Null where it is
+     * not worth it, or not the moment.
      *
-     * @param {any} store @returns {boolean} whether a chunk was taken this call
+     * @param {any} store
      */
-    const lightenStep = store=>{
-        if (!(settings.deadShare > 0 || settings.idleShare > 0)
-            || codeShared !== null && settings.codeByBytes
-            || rt.corkRetired - deadAt < settings.lightenEvery
-            || !translatorReady() && settings.worker !== false)
-        {
-            return false;
-        }
-        deadAt = rt.corkRetired;
+    const toLighten = store=>{
         const calm = store !== null && settings.idleShare > 0 && settled();
         const quiet = relinkQuiet();
         if (!calm && !quiet)
         {
-            return false;
+            return null;
         }
-        const began = performance.now();
         /** @type {RegionRecord[]} */
         const chunk = [];
         /** @type {RegionRecord[]} */
@@ -954,10 +946,43 @@ export function createRelink(state){
                 idle.push(...[...records].filter(record=>!running.includes(record)));
             }
         }
-        if (!worth && dead < DEAD_LEAST)
+        return worth || dead >= DEAD_LEAST ? { chunk, idle, dead, bytes } : null;
+    };
+    /** Whether a look found some, which wait for a translator: a pool takes one back from a
+     * program that makes no new code, and that is when they are gathered. */
+    let lightenWaits = false;
+    /** Whether there is something to gather, looked for once in `lightenEvery`. Not where the
+     * executors run one module together, and what one built anew would be held beside it.
+     * @param {any} store */
+    const lightenDue = store=>{
+        if (!lightenWaits && (settings.deadShare > 0 || settings.idleShare > 0)
+            && !(codeShared !== null && settings.codeByBytes)
+            && rt.corkRetired - deadAt >= settings.lightenEvery)
+        {
+            deadAt = rt.corkRetired;
+            lightenWaits = toLighten(store) !== null;
+        }
+        return lightenWaits;
+    };
+    /**
+     * Those regions gathered into others without the rest: each module is built again only for as
+     * much as was let go of in it.
+     *
+     * @param {any} store @returns {boolean} whether a chunk was taken this call
+     */
+    const lightenStep = store=>{
+        if (!lightenDue(store) || !translatorReady() && settings.worker !== false)
         {
             return false;
         }
+        const began = performance.now();
+        lightenWaits = false;
+        const gathering = toLighten(store);
+        if (gathering === null)
+        {
+            return false;
+        }
+        const { chunk, idle, dead, bytes } = gathering;
         const told = counts.lightened;
         told.steps++;
         told.regions += chunk.length;

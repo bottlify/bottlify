@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { createCorkRuntime } from './runtime.js';
 import { memoryTranslationStore } from './cache.js';
+import { relinkBatch } from './emit-built.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -363,10 +364,32 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
-for (const coldWaits of [false, true])
+// A pool takes its translator back from a program that makes no new code: `lent` has none until
+// it is asked for.
+/** A translator a pool lends, that answers each batch at once. */
+function answering(){
+    /** @type {(data: any) => void} */
+    let heard = ()=>{};
+    return {
+        /** @param {any} message */
+        post({ id, ready, relink, layout, features, options }){
+            setTimeout(()=>heard(ready === true ? { ready: true }
+                : { id, compiled: null, batch: relinkBatch(relink, layout, features, options) }),
+            0);
+        },
+        /** @param {(data: any) => void} listener */
+        onMessage(listener){ heard = listener; },
+        onLost(){},
+        terminate(){},
+    };
+}
+
+for (const { coldWaits, lent } of [{ coldWaits: false, lent: false },
+    { coldWaits: true, lent: false }, { coldWaits: false, lent: true }])
 {
-    test(`while the program reaches new code nothing is gathered${coldWaits ? ' nor let go as cold'
-        : ''}, and once it stays with what it has it is`, async t=>{
+    const how = (coldWaits ? ' nor let go as cold' : '')
+        + `, and once it stays with what it has it is${lent ? ', by a translator asked for' : ''}`;
+    test(`while the program reaches new code nothing is gathered${how}`, async t=>{
         if (!probeFeatures().tailCalls)
         {
             t.skip(NO_TAIL_CALLS);
@@ -376,10 +399,11 @@ for (const coldWaits of [false, true])
         const at = (/** @type {number} */ k)=>0x4000 + (k << 8);
         let clock = 0;
         const m = machine({ store: memoryTranslationStore(), worker: true, idleShare: 0.6,
-            coldWaits,
+            coldWaits, ...lent ? { translators: 0 } : {},
             relinkAfter: 0, relinkQuiet: 0, relinkPauseMs: 0, moduleBytes: 0, coldMs: 60,
             enteredMs: 500 },
         ()=>clock);
+        const adapter = answering();
         const steps = ()=>diagnostics(m).lightened.steps;
         const cold = ()=>diagnostics(m).evictedCold;
         /** A stretch of 20 ms of work, and what the program does in every one. */
@@ -394,7 +418,7 @@ for (const coldWaits of [false, true])
         {
             // mov ecx, n; L: dec ecx; jnz L; hlt
             m.write(LOOP, [0xb9, ...le32(1e7), 0xff, 0xc9, 0x75, 0xfc, 0xf4]);
-            await untilWorkerLoaded(m);
+            await (lent ? m.runtime.attachTranslator?.(adapter) : untilWorkerLoaded(m));
             m.runtime.noteHot(LOOP, 0, 64);
             await until(m, ()=>m.runtime.entryOf(LOOP) >= 0);
             for (let round = 0; round < ROUNDS; round++)
@@ -406,6 +430,18 @@ for (const coldWaits of [false, true])
                 await stretch();
                 assert.equal(steps(), 0, `round ${round}: new code comes still`);
                 assert.ok(!coldWaits || cold() === 0, `round ${round}: ${cold()} let go`);
+            }
+            if (lent)
+            {
+                m.runtime.detachTranslator?.(adapter);
+                const asked = m.runtime.translatedHere?.() ?? 0;
+                for (let turns = 0; turns < 60 && m.runtime.translatedHere?.() === asked; turns++)
+                {
+                    await stretch();
+                }
+                assert.ok((m.runtime.translatedHere?.() ?? 0) > asked, 'one is asked for');
+                assert.equal(steps(), 0, 'and waited for');
+                m.runtime.attachTranslator?.(answering());
             }
             for (let turns = 0; turns < 60 && (steps() === 0 || cold() === 0); turns++)
             {

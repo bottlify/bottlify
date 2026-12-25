@@ -380,7 +380,7 @@ export function createForming(state){
             {
                 return 0;
             }
-            if (againDue() || rt.reformDue() || rt.relinkDue())
+            if (againDue() || rt.reformDue() || rt.relinkDue(keeps))
             {
                 rt.wantTranslator();
             }
