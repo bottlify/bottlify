@@ -1745,9 +1745,10 @@ export function createGraphicsModule(){
              * GDI's own drawing, for the device contexts win32 keeps: the
              * engine a context is bound to, and the pixels a context draws
              * into -- a bitmap's own bytes in guest memory for a memory
-             * context, a view of the desktop for a context over a window.
+             * context, a view of the desktop for a context over a window. One for the
+             * layer's life: it is asked for at every text's width and every paint pass.
              */
-            const gdiDrawing = ()=>({
+            const gdi = {
                 /** @param {{ objects: any, metrics: (font: number) => any }} options */
                 create: options=>createGdiDrawing({ ...options, fonts }),
                 /**
@@ -1921,7 +1922,7 @@ export function createGraphicsModule(){
                 displayGamma: ()=>state.presenter?.gammaRamp?.() ?? null,
                 /** Whether a ramp set reaches the picture at all. */
                 appliesGamma: ()=>displayGamma.applies(),
-            });
+            };
 
             // The figures a live view follows, into the log's tables once a
             // frame (`figures.js`). A device in the graphics worker says its own
@@ -2007,7 +2008,7 @@ export function createGraphicsModule(){
                  */
                 drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
 
-                gdiDrawing: guarded('gdiDrawing', gdiDrawing),
+                gdiDrawing: guarded('gdiDrawing', ()=>gdi),
             };
         },
 
