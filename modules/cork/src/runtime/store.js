@@ -211,6 +211,32 @@ export function createStore(state){
             && Object.keys(code).every(name=>name in theirs);
     };
     /**
+     * Of each running region, its record where another executor relinked the same code, else
+     * null.
+     * @param {import('./state.js').RegionRecord[]} records @param {any} store
+     */
+    const linkedRecords = (records, store)=>Promise.all(records.map(record=>{
+        const one = storedOf(record);
+        return Promise.resolve(fetchCandidate(store, storeKey(one))).then(decoded)
+            .then(cached=>(cached?.linked === true && cached.moduleKey !== undefined
+                && cached.shape !== undefined && sameCode(cached.shape, one)
+                ? cached : null), ()=>null);
+    }));
+    /** The module another executor relinked each region into, for those one did: what
+     * `relinkedElsewhere` takes them from, a portion at a time.
+     * @param {import('./state.js').RegionRecord[]} records @param {any} store
+     * @returns {Promise<Map<import('./state.js').RegionRecord, string>>} */
+    const modulesElsewhere = async(records, store)=>{
+        const linked = await linkedRecords(records, store);
+        /** @type {Map<import('./state.js').RegionRecord, string>} */
+        const modules = new Map();
+        records.forEach((record, i)=>{
+            const key = linked[i]?.moduleKey;
+            key !== undefined && modules.set(record, key);
+        });
+        return modules;
+    };
+    /**
      * The running regions whose records name a module another executor relinked of the
      * same code, to move there as a store hit takes its module (`takeModule`), and the
      * rest: the executors then hold one copy of the bytes, one compiled module in V8.
@@ -221,13 +247,7 @@ export function createStore(state){
      *     left: import('./state.js').RegionRecord[] }>}
      */
     const relinkedElsewhere = async(records, store)=>{
-        const linked = await Promise.all(records.map(record=>{
-            const one = storedOf(record);
-            return Promise.resolve(fetchCandidate(store, storeKey(one))).then(decoded)
-                .then(cached=>(cached?.linked === true && cached.moduleKey !== undefined
-                    && cached.shape !== undefined && sameCode(cached.shape, one)
-                    ? cached : null), ()=>null);
-        }));
+        const linked = await linkedRecords(records, store);
         /** @type {Map<string, { record: import('./state.js').RegionRecord,
          *     cached: import('./cache.js').CachedRegion }[]>} */
         const byModule = new Map();
@@ -1525,6 +1545,7 @@ export function createStore(state){
         summaryStored,
         cutBatches,
         relinkedElsewhere,
+        modulesElsewhere,
         formAt,
         formNew,
         formTogether,

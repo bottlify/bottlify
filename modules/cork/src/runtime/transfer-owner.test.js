@@ -276,7 +276,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`moving one top leaves the same stored export callable at another, ${bits}-bit`,
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
-                { ...placed, relinkAfter: 2, store: memoryTranslationStore(),
+                { ...placed, relinkAfter: 3, store: memoryTranslationStore(),
                     // The second top asked for at its first arrival.
                     bundleId: 'test', missThreshold: 1 })[0];
             // The out block has no entry. The runtime keys this integer code by top.
