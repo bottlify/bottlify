@@ -28,10 +28,11 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
     let entry = next();
     let count = next() as usize;
     let mut blocks: T<Block> = arena.room(count);
-    let mut ins: Vek<Ins> = arena.list(code.len() + 1);
     let mut targets: Vek<u64> = arena.list(words.len() + count * SITE_BLOCKS as usize + 64);
     let mut tables: Vek<Table> = arena.list(64);
     let mut table_entries: Vek<u32> = arena.list(words.len());
+    // The last, given back past what the code has.
+    let mut ins: Vek<Ins> = arena.list(code.len() + 1);
     let mut from = 0;
     for k in 0..count {
         let (start, end) = (next(), next());
@@ -115,6 +116,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             return Err((Why::Forming, start));
         }
     }
+    arena.trim(&mut ins);
     Ok(Region { entry, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,
         hash: [0; 2], pages: Vek::none(), reads: Vek::none(), granted: Vek::none(),
         sources: Vek::none(), source_bytes: T::none() })

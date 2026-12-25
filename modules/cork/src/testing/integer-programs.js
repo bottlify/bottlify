@@ -88,6 +88,12 @@ export function integerProgram(seed, length, x87 = 0, rest = 0){
             ()=>[...prefix, 0x0f, [0xbc, 0xbd][below(2)], ...either(written())],
             ()=>[...prefix, 0x0f, bits, ...either(written())],
             ()=>[...prefix, 0x0f, 0xba, ...either(4 + below(4)), below(64)],
+            // A bit tested for the branch after it, a move between them, the flags dead or not.
+            ()=>[...prefix, 0x0f, ...next() < 0.5 ? [0xa3, ...either(written())]
+                : [0xba, ...either(4), below(32)],
+            ...next() < 0.3 ? [0x8b, ...memory(written())] : [],
+            0x72 | below(2), 2, 0x89, 0xc0 | written() << 3 | written(),
+            ...next() < 0.7 ? [0x85, 0xc0] : []],
             ()=>[0x0f, 0xc8 | written()],
             ()=>[...prefix, 0x86 | wide, ...either(written())],
             ()=>[0x90 | written()],

@@ -141,6 +141,11 @@ pub mod name {
 /// was there, so that between regions all are 0.
 static mut OPEN_AT: [u16; name::COUNT] = [0; name::COUNT];
 
+/// Every control closed, after a region that was left in the middle.
+pub fn close_all() {
+    unsafe { (*core::ptr::addr_of_mut!(OPEN_AT)).fill(0) }
+}
+
 // The state block's fields, from where it begins.
 const EIP: u32 = 32;
 const PREVIOUS_IP: u32 = 36;
@@ -458,6 +463,10 @@ pub struct Emitter<'a> {
     flags_after_of: i32,
     pub flags_after: u32,
     pub pending: Option<Record>,
+    /// The local a `bt` left its bit in for the block's branch alone, its flags not made, or -1;
+    /// and that local, once the function has it.
+    pub carry_bit: i32,
+    bit_local: i32,
     /// The blocks that may leave for their own start.
     leaving: Vek<i32>,
     hint: Option<Option<Record>>,
@@ -492,7 +501,7 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
     let formed = match form::form(arena, code, at, entry, form::Asked::plain(), false) {
-        Ok(region) => region,
+        Ok((region, _)) => region,
         Err(why) => return why,
     };
     // A module of its own has none of the functions x87 code calls.
@@ -600,7 +609,12 @@ fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied
         // Under the hash the copies go back into the region: its place is taken before theirs.
         copies = Some(config.first + config.hash as u32);
         function = config.first + !config.hash as u32;
+        // Both functions read the ways the edges keep: made before what the first gives back.
+        e.layout.edges.hints(e.arena);
+        let mark = e.arena.mark();
         e.emit_function(true, None, function);
+        // The region's own takes the room its working tables had.
+        e.module.functions[0].settle(e.arena, mark);
     }
     e.emit_function(false, copies, function);
     if e.why.0 != Why::Emitted { Err(e.why) } else { Ok((e, function, copies)) }
@@ -902,10 +916,12 @@ fn record_at_end(code: &[Ins]) -> Option<Record> {
 /// so one of these stays short of it.
 const CODE_MOST: usize = 1024;
 
-/// Room in a function for the ways out, the fix-ups and the marks a region may need.
-fn rows_for(region: &Region) -> usize {
+/// What a function's tables are sized by: its instructions and blocks, eight times over where
+/// that was not enough.
+fn units_of(region: &Region, roomy: bool) -> usize {
     let code: usize = region.blocks.items().iter().map(|block| block.count as usize).sum();
-    16 * code + 16 * region.blocks.len() + 4 * region.table_entries.n + 1024
+    let units = code + 2 * region.blocks.len() + 2 * region.table_entries.n + 64;
+    if roomy { 8 * units } else { units }
 }
 
 impl<'a> Emitter<'a> {
@@ -1014,6 +1030,8 @@ impl<'a> Emitter<'a> {
             flags_after_of: -1,
             flags_after: ARITH_FLAGS | DF,
             pending: None,
+            carry_bit: -1,
+            bit_local: -1,
             leaving,
             hint: None,
             result_owed: None,
@@ -1052,23 +1070,25 @@ impl<'a> Emitter<'a> {
     /// Readies a function's own state: the region's, or its loops' blocks' (`copies`).
     fn begin(&mut self, copies: bool) {
         let count = self.region.blocks.len();
-        let rows = rows_for(&self.region);
+        let units = units_of(&self.region, self.cfg.roomy);
+        let bytes = if self.x87.plan.is_some() { 192 } else { 64 };
         self.copy_function = copies;
-        self.b = Body::new(self.arena, 64 * rows, rows);
-        self.locals = self.arena.list(4096);
+        self.b = Body::new(self.arena, bytes * units, units);
+        self.locals = self.arena.list(256 + units / 2);
         LOCALS.iter().for_each(|&kind| { self.locals.push(kind); });
         if self.cfg.placed {
             // ebx's: its parameter carries the range.
             self.locals.push(I32);
         }
         self.begin_x87(copies);
+        self.bit_local = -1;
         self.lazy = [-1; lazy::COUNT];
         self.byte_locals = [-1; 4];
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
-        self.deferred = self.arena.list(rows);
-        self.exits = self.arena.list(rows);
-        self.fixed_frames = self.arena.list(1024);
+        self.deferred = self.arena.list(2 * units);
+        self.exits = self.arena.list(units);
+        self.fixed_frames = self.arena.list(units.min(1024));
         self.stack_delta = -1;
         self.uses_stack_delta = false;
         self.stack_proofs = self.arena.table(count, false);
@@ -1088,7 +1108,7 @@ impl<'a> Emitter<'a> {
         self.kills = self.arena.table(count, None);
         self.sites = self.arena.list(count + 1);
         self.last_site = self.arena.table(count, -1);
-        self.points = self.arena.list(rows);
+        self.points = self.arena.list(units);
         self.segment = None;
         self.segments_begun = false;
         self.stores_outside = false;
@@ -1338,7 +1358,11 @@ impl<'a> Emitter<'a> {
             self.b.get(local::LABEL).i32(2 * count as i32).op(op::GE_U);
             self.open_guard(name::ANY);
             (0..PARAMS).for_each(|param| { self.b.get(param); });
-            self.b.return_call(copies);
+            if self.cfg.tail_calls {
+                self.b.return_call(copies);
+            } else {
+                self.b.call(copies).leave();
+            }
             self.close();
         }
         self.defer(Fix::Bases);
@@ -2725,6 +2749,15 @@ impl<'a> Emitter<'a> {
             self.b.get(local::OP1).get(local::OP2).op(if cc & 1 == 0 { op::EQ } else { op::NE });
             return;
         }
+        if self.carry_bit >= 0 {
+            self.b.get(self.carry_bit as u32);
+            if cc & 1 == 1 {
+                self.b.op(op::EQZ);
+            }
+            self.carry_bit = -1;
+            self.x87.fused += 1;
+            return;
+        }
         if self.x87_condition(cc) {
             return;
         }
@@ -3204,6 +3237,7 @@ impl<'a> Emitter<'a> {
         self.last_emitted = index as i32;
         self.hint = None;
         self.pending = None;
+        self.carry_bit = -1;
         self.dead = false;
         self.block_retired = if self.copying { 0 } else { self.count_in[index] };
         self.block_carried = self.block_retired;
@@ -3314,6 +3348,7 @@ impl<'a> Emitter<'a> {
             self.pay_result_for(block.start);
             self.result_owed = None;
             self.pending = None;
+            self.carry_bit = -1;
             self.emit_instructions(block, index, MemPlan::Loop);
         }
         self.charge();
@@ -3369,6 +3404,7 @@ impl<'a> Emitter<'a> {
         self.block_depth = self.controls.n;
         self.block_retired = 0;
         self.pending = None;
+        self.carry_bit = -1;
         self.dead = false;
         self.unchecked_turns(block, index, turns, paired, name::SELF + at);
         self.close();
@@ -3894,6 +3930,39 @@ impl<'a> Emitter<'a> {
         (self.live_after[self.sources.start_of[block + 1] - 1] & !LIVE) as u32
     }
 
+    /// The local a `bt` leaves its bit in, where the block's branch alone reads its carry.
+    pub fn fuse_bit(&mut self) -> bool {
+        let block = self.region.blocks[self.block_index];
+        let code = self.region.code(&block);
+        let last = code.len() - 1;
+        let between = |one: &Ins| (one.reads() | one.changed()) & ARITH_FLAGS == 0;
+        let alone = block.exit.kind == Kind::Jcc && self.at < last && code[last].cc >> 1 == 1
+            && code[self.at + 1..last].iter().all(between)
+            && self.live_out(self.block_index) & ARITH_FLAGS == 0;
+        if alone {
+            if self.bit_local < 0 {
+                self.bit_local = self.new_local(I32) as i32;
+            }
+            self.carry_bit = self.bit_local;
+        }
+        alone
+    }
+
+    /// The flags of such a `bt` made, on a way out whose code reads them.
+    fn pay_bit(&mut self) {
+        if self.carry_bit < 0 {
+            return;
+        }
+        if self.pending.is_none() {
+            self.record_here();
+        }
+        for part in [local::KIND, local::RES, local::OP1, local::OP2, local::CIN, local::FLAGS] {
+            self.b.get(part);
+        }
+        self.b.call(self.cfg.materialise).i32(!(CF as i32)).op(op::AND)
+            .get(self.carry_bit as u32).op(op::OR).set(local::FLAGS).i32(0).set(local::KIND);
+    }
+
     pub fn flags_live_at(&self, eip: u64) -> u32 {
         let at = self.layout.edges.get(eip);
         let mine = eip >= SITE || self.way_at(eip) != eip
@@ -3919,6 +3988,7 @@ impl<'a> Emitter<'a> {
         if !emptied {
             self.pay_result();
             self.x87_pay_compare();
+            self.pay_bit();
         }
         let code = kind | vector << 8;
         let known = !self.stale_check && pushed == Pushed::Nothing;

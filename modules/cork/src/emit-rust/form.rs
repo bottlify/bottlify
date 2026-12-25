@@ -59,12 +59,18 @@ struct Start {
     link: u16,
     block: u16,
     promised: bool,
+    /// Run into by the code before it.
+    fell: bool,
+    /// What `goes_on` finds of it (`OWN`...).
+    noted: u8,
 }
 
 const BUCKETS: usize = 1024;
 
 /// What a region is formed under, as JavaScript tells it in words: the blocks and bytes it may
-/// have, how many stops and the stops, how many pages and those no code is formed on.
+/// have, where the marks of code that was jumped to lie, 0 for none kept, and their mask (a byte
+/// per four of code, wrapping), how many stops and the stops, how many pages and those no code is
+/// formed on.
 #[derive(Clone, Copy)]
 pub struct Asked {
     pub blocks: usize,
@@ -72,18 +78,32 @@ pub struct Asked {
     /// Code others hold, or that a region was to be formed without: not gone into.
     pub stops: T<u32>,
     pub shut: T<u32>,
+    ran: Option<T<u8>>,
 }
 
 impl Asked {
     pub fn plain() -> Self {
-        Asked { blocks: REGION_BLOCKS, bytes: REGION_BYTES, stops: T::none(), shut: T::none() }
+        Asked { blocks: REGION_BLOCKS, bytes: REGION_BYTES, stops: T::none(), shut: T::none(),
+            ran: None }
     }
 
     pub fn of(words: T<u32>) -> Self {
-        let stops = words[2] as usize;
-        Asked { blocks: words[0] as usize, bytes: words[1] as usize, stops: words.part(3, stops),
-            shut: words.part(4 + stops, words[3 + stops] as usize) }
+        let stops = words[4] as usize;
+        let marks = words[2] as usize as *mut u8;
+        Asked { blocks: words[0] as usize, bytes: words[1] as usize, stops: words.part(5, stops),
+            shut: words.part(6 + stops, words[5 + stops] as usize),
+            ran: (words[2] != 0).then(|| T::over(marks, words[3] as usize + 1)) }
     }
+}
+
+/// What a region formed was left without.
+#[derive(Clone, Copy)]
+pub struct Left {
+    /// The stops it has, those it was told and what it found never to have run, in order.
+    pub stops: Vek<u32>,
+    /// Formed with those stops from the start, it would have gone on elsewhere: it is to be formed
+    /// again, the caps having cut it where one is or some code taken after it was left.
+    pub moved: bool,
 }
 
 struct Former {
@@ -118,6 +138,18 @@ struct Former {
     /// Two blocks share bytes.
     overlapping: bool,
     candidate: u32,
+    /// The candidate comes past the block that leads to it, or is a switch's case.
+    falls: bool,
+    cased: bool,
+    /// Branches' targets that never ran, left out unless something runs into them or the entry's
+    /// loop leaves by them; and callees that never ran, left out however they are met.
+    waiting: Vek<u32>,
+    unmet: Vek<u32>,
+    /// The entry's loop was looked at; code that never ran is taken; some was taken after all.
+    judged: bool,
+    open: bool,
+    late: bool,
+    capped: bool,
 }
 
 impl Former {
@@ -159,6 +191,181 @@ impl Former {
         decode(&mut |address| self.read(address), eip)
     }
 
+    fn ran(&self, address: u32) -> bool {
+        self.asked.ran.is_none_or(|marks| marks[address as usize >> 2 & (marks.len() - 1)] > 0)
+    }
+
+    /// Whether a callee is left out for never having run, noted among them.
+    fn never_met(&mut self, target: u32) -> bool {
+        if self.asked.ran.is_none() {
+            return false;
+        }
+        if self.unmet.items().contains(&target) {
+            return true;
+        }
+        if self.open || target == self.entry || self.ran(target)
+            || self.starts[self.find(target)].fell {
+            return false;
+        }
+        let inside = self.containing(target);
+        if inside >= 0 && self.blocks[inside].start != target
+            && !self.waiting.items().contains(&target) {
+            // Within a block formed: it runs as that does, where an instruction starts there.
+            let Forming { first, count, .. } = self.blocks[inside];
+            if (first..first + count).any(|k| self.ins[k].eip == target) {
+                return false;
+            }
+        }
+        self.unmet.push(target);
+        true
+    }
+
+    /// Whether the entry's own code at `start` is left out for never having run.
+    fn waits(&mut self, start: u32) -> bool {
+        if self.asked.ran.is_none() {
+            return false;
+        }
+        if self.unmet.items().contains(&start) {
+            return true;
+        }
+        let waiting = self.waiting.items().contains(&start);
+        if self.falls && waiting {
+            self.goes_after_all(start);
+            self.late = true;
+        } else if !self.falls && (!self.open || self.cased) && !self.ran(start) {
+            if !waiting {
+                self.waiting.push(start);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn goes_after_all(&mut self, start: u32) {
+        if let Some(at) = self.waiting.items().iter().position(|&held| held == start) {
+            self.waiting.n -= 1;
+            self.waiting[at] = self.waiting[self.waiting.n];
+        }
+    }
+
+    /// The ways on from a block in its function, `at` counting them; none past the last.
+    fn way(&self, block: usize, at: u32) -> Option<u32> {
+        let exit = self.exits[self.blocks[block].exit];
+        match exit.kind {
+            Kind::Fallthrough | Kind::Jcc | Kind::Jump | Kind::Loop => {
+                (at < exit.count as u32).then(|| self.targets[exit.first + at] as u32)
+            }
+            Kind::Indirect if exit.table > 0 => {
+                (at < exit.count as u32).then(|| self.targets[exit.first + at] as u32)
+            }
+            Kind::Call | Kind::Trap => (at == 0).then_some(exit.next as u32),
+            Kind::Indirect if exit.calls => (at == 0).then_some(exit.next as u32),
+            _ => None,
+        }
+    }
+
+    /// Whether the region goes on where nothing jumped to: a loop is hot before it is first left,
+    /// so the ways out of the entry's loop that never ran are taken with it, once, where nothing
+    /// its function leaves by has run.
+    fn goes_on(&mut self) -> bool {
+        if self.asked.ran.is_none() || self.judged || self.waiting.n == 0 {
+            return false;
+        }
+        self.judged = true;
+        let entry = self.find(self.entry);
+        if self.starts[entry].block == 0 {
+            return false;
+        }
+        self.starts[entry].noted |= OWN;
+        // The ways out of the entry's function that are no blocks.
+        self.work.n = 0;
+        let mut grown = true;
+        while grown {
+            grown = false;
+            for block in 0..self.blocks.n {
+                let row = self.find(self.blocks[block].start);
+                if self.starts[row].noted & (OWN | SEEN) != OWN {
+                    continue;
+                }
+                self.starts[row].noted |= SEEN;
+                grown = true;
+                let mut k = 0;
+                while let Some(way) = self.way(block, k) {
+                    k += 1;
+                    let to = self.find(way);
+                    if self.starts[to].block != 0 {
+                        self.starts[to].noted |= OWN;
+                    } else if !self.work.items().contains(&way) {
+                        self.work.push(way);
+                    }
+                }
+            }
+        }
+        // Of it, what leads back to the entry.
+        grown = true;
+        while grown {
+            grown = false;
+            for block in 0..self.blocks.n {
+                let row = self.find(self.blocks[block].start);
+                if self.starts[row].noted & (OWN | BACK) != OWN {
+                    continue;
+                }
+                let mut k = 0;
+                while let Some(way) = self.way(block, k) {
+                    k += 1;
+                    if way == self.entry || self.starts[self.find(way)].noted & BACK != 0 {
+                        self.starts[row].noted |= BACK;
+                        grown = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if self.starts[entry].noted & BACK == 0
+            || self.work.items().iter().any(|&end| self.ran(end)) {
+            return false;
+        }
+        for block in 0..self.blocks.n {
+            let start = self.blocks[block].start;
+            if self.starts[self.find(start)].noted & (OWN | BACK) == OWN && self.ran(start) {
+                return false;
+            }
+        }
+        let mut leaving = false;
+        for block in 0..self.blocks.n {
+            let row = self.find(self.blocks[block].start);
+            if self.starts[row].noted & OWN == 0 || self.exits[self.blocks[block].exit].table > 0 {
+                continue;
+            }
+            let mut k = 0;
+            while let Some(way) = self.way(block, k) {
+                k += 1;
+                if self.waiting.items().contains(&way) {
+                    self.starts[row].noted |= LEAVES;
+                    leaving = true;
+                }
+            }
+        }
+        if !leaving {
+            return false;
+        }
+        self.open = true;
+        self.late = true;
+        self.depth = 0;
+        for block in 0..self.blocks.n {
+            if self.starts[self.find(self.blocks[block].start)].noted & LEAVES == 0 {
+                continue;
+            }
+            let mut k = 0;
+            while let Some(way) = self.way(block, k) {
+                k += 1;
+                self.goes_after_all(way);
+            }
+            self.follow(self.blocks[block].exit, false);
+        }
+        true
+    }
+
     fn zeros(&mut self, eip: u32) -> bool {
         self.read(eip) == 0 && self.read(eip + 1) == 0
     }
@@ -195,7 +402,8 @@ impl Former {
         }
         let bucket = Self::bucket(address);
         let link = self.buckets[bucket];
-        let at = self.starts.push(Start { address, link, block: 0, promised: false });
+        let at = self.starts.push(Start { address, link, block: 0, promised: false, fell: false,
+            noted: 0 });
         self.buckets[bucket] = at as u16;
         at
     }
@@ -282,6 +490,9 @@ impl Former {
                 } else {
                     self.pending[at].target += 1;
                 }
+                self.cased = table && !callees;
+                self.falls = !callees && !table && self.candidate == exit.next as u32
+                    && matches!(exit.kind, Kind::Fallthrough | Kind::Jcc | Kind::Loop | Kind::Trap);
                 if resume || exit.cold & 1 << place == 0 {
                     return true;
                 }
@@ -553,7 +764,9 @@ impl Former {
             if eip != start && (eip as u64 == limit
                 || self.overlapping && (self.starts[self.find(eip)].block != 0
                     || self.containing(eip) >= 0)
-                || self.depth == 0 && eip != self.entry && self.stopped(eip)) {
+                || self.depth == 0 && eip != self.entry 
+                    && (self.stopped(eip) || self.waiting.items().contains(&eip)
+                        || self.unmet.items().contains(&eip))) {
                 self.set_exit(exit, Kind::Fallthrough, eip, &[eip]);
                 self.follow(exit, false);
                 return false;
@@ -652,6 +865,25 @@ impl Former {
         }
     }
 
+    fn left(&self, arena: &mut Arena, bytes: usize, full: bool) -> Left {
+        let told = self.asked.stops;
+        let mut stops = arena.list(told.len() + self.waiting.n + self.unmet.n);
+        for list in [told.items(), self.waiting.items(), self.unmet.items()] {
+            for &stop in list {
+                let at = stops.items().partition_point(|&held| held < stop);
+                if at == stops.n || stops[at] != stop {
+                    stops.push(stop);
+                    stops.t.items_mut()[at..stops.n].rotate_right(1);
+                }
+            }
+        }
+        let past = self.capped
+            || self.starts.n - 1 > self.asked.blocks.min(BLOCK_LIMIT) || bytes >= self.asked.bytes;
+        let cut = |block: &Forming| self.exits[block.exit].kind == Kind::Cut
+            && stops.items().binary_search(&block.end).is_ok();
+        Left { stops, moved: self.late && past || full && self.blocks.items().iter().any(cut) }
+    }
+
     fn run(&mut self, entry: u32) -> (usize, bool) {
         let mut bytes = 0;
         let mut capped = false;
@@ -659,22 +891,26 @@ impl Former {
         loop {
             let start = self.candidate;
             self.form_at(start, &mut bytes, &mut capped);
-            if self.why.0 != Why::Emitted || self.blocks.n >= BLOCK_LIMIT || !self.next() {
+            if self.why.0 != Why::Emitted || self.blocks.n >= BLOCK_LIMIT
+                || !(self.next() || self.goes_on() && self.next()) {
                 break;
             }
         }
+        self.capped = capped;
         (bytes, capped || self.blocks.n >= BLOCK_LIMIT)
     }
 
     /// Forms the block at `start`, where the region has none and has room for it.
     fn form_at(&mut self, start: u32, bytes: &mut usize, capped: &mut bool) {
         let leaf = self.calling;
-        if leaf && (self.stopped(start) || !self.is_leaf(start, self.depth <= 1))
+        if leaf && (self.stopped(start) || self.never_met(start)
+            || !self.is_leaf(start, self.depth <= 1))
             || self.why.0 != Why::Emitted {
             return;
         }
         let row = self.find(start);
         if row != 0 && self.starts[row].block != 0 {
+            self.starts[row].fell |= self.falls;
             return;
         }
         if row == 0 && self.starts.n > BLOCK_LIMIT {
@@ -684,11 +920,16 @@ impl Former {
         let inside = self.containing(start);
         if inside >= 0 {
             if self.split(inside as usize, start) {
+                let row = self.find(start);
+                self.starts[row].fell = true;
                 return;
             }
-            // A jump into an instruction: the bytes are two blocks', each its own way.
-            self.overlapping = true;
         }
+        if self.depth == 0 && !leaf && start != self.entry && self.waits(start) {
+            return;
+        }
+        // A jump into an instruction: the bytes are two blocks', each its own way.
+        self.overlapping |= inside >= 0;
         let twice = 1 + (self.depth == 0) as usize;
         let blocks_most = self.asked.blocks * twice;
         if self.blocks.n >= blocks_most {
@@ -714,7 +955,10 @@ impl Former {
                 self.starts[row].promised = true;
             }
         }
+        let falls = self.falls;
         *capped |= self.form_block(start, bytes, self.asked.bytes * twice);
+        let row = self.find(start);
+        self.starts[row].fell |= falls;
     }
 }
 
@@ -732,6 +976,13 @@ const BELOW: u8 = 2;
 const NOT_BELOW: u8 = 3;
 const NOT_ABOVE: u8 = 6;
 const ABOVE: u8 = 7;
+
+/// What `goes_on` notes of a block: of the entry's own function, its ways looked at, on a way back
+/// to the entry, left by code that never ran.
+const OWN: u8 = 1;
+const SEEN: u8 = 2;
+const BACK: u8 = 4;
+const LEAVES: u8 = 8;
 
 /// An instruction's `faults` (`decode/table.js`): it goes to the host, or always faults.
 const TRAPS: u8 = 2;
@@ -773,7 +1024,7 @@ fn merge(spans: &mut Vek<[u32; 2]>) {
 
 /// The region from `entry`, or why it is not the slice's. `alone`: for another to emit.
 pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, alone: bool)
-    -> Result<Region, (Why, u32)>
+    -> Result<(Region, Left), (Why, u32)>
 {
     let mut f = Former {
         alone,
@@ -787,7 +1038,7 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         targets: arena.list(TARGETS),
         tables: arena.list(64),
         table_entries: arena.list(8 * SWITCH_ENTRIES as usize),
-        pending: arena.list(2 * BLOCK_LIMIT + 2),
+        pending: arena.list(3 * BLOCK_LIMIT + 2),
         heads: [-1; 3],
         tails: [-1; 3],
         sorted: arena.list(BLOCK_LIMIT + 1),
@@ -798,20 +1049,30 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         granted: arena.list(1024),
         last_page: u32::MAX,
         seen: arena.list(LEAF_BLOCKS + 2),
-        work: arena.list(4 * LEAF_BYTES),
+        work: arena.list(TARGETS),
         why: (Why::Emitted, 0),
         depth: 0,
         calling: false,
         overlapping: false,
+        falls: false,
+        cased: false,
+        waiting: arena.list(TARGETS),
+        unmet: arena.list(TARGETS),
+        judged: false,
+        open: false,
+        late: false,
+        capped: false,
         candidate: entry,
     };
     // Row 0 is no start, and exit 0 the one a leaf's instructions are looked at with.
-    f.starts.push(Start { address: 0, link: 0, block: 0, promised: false });
+    f.starts.push(Start { address: 0, link: 0, block: 0, promised: false, fell: false,
+            noted: 0 });
     f.new_exit();
     let (bytes, full) = f.run(entry);
     if f.why.0 != Why::Emitted {
         return Err(f.why);
     }
+    let left = f.left(arena, bytes, full);
     let mut blocks: T<Block> = arena.room(f.sorted.n);
     for k in 0..f.sorted.n {
         let Forming { start, end, first, count, exit } = f.blocks[f.sorted[k] as usize];
@@ -854,7 +1115,7 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
             from += 1;
         }
     }
-    Ok(Region {
+    Ok((Region {
         entry,
         blocks,
         ins: f.ins,
@@ -869,13 +1130,5 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         granted: f.granted,
         sources: f.spans,
         source_bytes,
-    })
-}
-
-/// Whether the caps cut a block where a stop now is: formed with the stop first, the region would
-/// have gone on elsewhere.
-pub fn moved(region: &Region, asked: &Asked) -> bool {
-    region.full && region.blocks.items().iter().any(|block| {
-        block.exit.kind == Kind::Cut && asked.stops.items().contains(&(block.end as u32))
-    })
+    }, left))
 }

@@ -89,6 +89,8 @@ pub enum Why {
 const ANSWER: usize = 39;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
+/// A region is being emitted: still so as the next begins where the last one was left halfway.
+static mut WITHIN: bool = false;
 
 /// What a module is emitted under, where JavaScript writes it.
 static mut CONFIG: [u32; config::WORDS] = [0; config::WORDS];
@@ -116,7 +118,12 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
     let config = config::Config::of(unsafe { &*addr_of!(CONFIG) });
     let told = T::over(at as *mut u32, words);
     let code = T::over(unsafe { at.add(4 * words) }, bytes);
+    if unsafe { WITHIN } {
+        region::close_all();
+    }
+    unsafe { WITHIN = true };
     let (why, detail) = region::translate_formed(arena, config, told, code, copies != 0, out);
+    unsafe { WITHIN = false };
     out[0] = why as u32;
     out[1] = detail;
     out[0]
@@ -124,7 +131,8 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 
 /// Forms the region at `entry` and emits nothing, under the conditions `words` tell (`Asked` of
 /// `form.rs`, put in by `input`); answers `Why`, the words that tell the region where the answer
-/// has a module, whether it is to be formed again (`moved`), and what is kept of it.
+/// has a module, whether it is to be formed again and the
+/// stops it has (`Left`), and what is kept of it.
 #[no_mangle]
 pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, asked: *mut u32,
     words: usize) -> u32
@@ -132,11 +140,13 @@ pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, 
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
     let asked = form::Asked::of(T::over(asked, words));
     let (why, detail) = match form::form(arena, T::over(from, length), at, entry, asked, true) {
-        Ok(region) => {
+        Ok((region, left)) => {
             let words = told::tell(arena, &region);
             out[2] = words.t.address();
             out[3] = words.n as u32;
-            out[4] = form::moved(&region, &asked) as u32;
+            out[4] = left.moved as u32;
+            out[5] = left.stops.t.address();
+            out[6] = left.stops.n as u32;
             region::keep(&region, out);
             (Why::Emitted, 0)
         }
