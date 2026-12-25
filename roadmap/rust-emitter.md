@@ -76,9 +76,6 @@ carried between blocks, and the most rules a line.
 
 ## What must be settled first
 
-- **The window plan's limit.** The JavaScript drops a region's plan when its own tables pass 256 KB,
-  so its output hangs on its memory. The Rust leaves regions over 1,024 instructions. The rule is
-  to be said in the region's instructions, in the JavaScript first.
 - **Constants written twice.** The opcode map and the helpers' fingerprints are generated from the
   JavaScript. The state block's offsets, the page flags and the frame bits are by hand in the
   trial, and are to be generated too.
