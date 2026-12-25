@@ -48,6 +48,7 @@ export const D3DERR_VERTEXBUFFERLOCKED = dderr(2062);
 export const D3DERR_ZBUFFER_NOTPRESENT = dderr(2070);
 export const D3DERR_STENCILBUFFER_NOTPRESENT = dderr(2071);
 export const D3DERR_INVALIDMATRIX = dderr(2084);
+export const D3DERR_TOOMANYVERTICES = dderr(2085);
 export const D3DERR_INVALIDSTATEBLOCK = dderr(2100);
 export const D3DERR_INBEGINSTATEBLOCK = dderr(2101);
 export const D3DERR_NOTINBEGINSTATEBLOCK = dderr(2102);
