@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { setFlagsFromString } from 'node:v8';
 import { Worker } from 'node:worker_threads';
 import { HOST, corpus } from '../../../../tools/lib/emit-corpus.mjs';
@@ -116,3 +117,23 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
             assert.ok(firstCalls.largest < LARGE);
         });
 }
+
+test('a module compiled ahead makes nothing past its instance and a trap a function', async()=>{
+    const [, bits, layoutOf, options] = LAYOUTS[0];
+    const layout = placedLayout(layoutOf());
+    const memory = new WebAssembly.Memory({ initial: 2048, maximum: 65536, shared: true });
+    const jobs = [...corpus(bits, 24, 60)].slice(0, 24).map(({ code, at, entry })=>({
+        region: formRegion(address=>code[address - at] ?? 0xf4, entry, { maxBlocks: 128 }),
+        entryTop: 0, checked: true, copies: true }));
+    const { module: made } = emitBatch(jobs, layout, HOST, { hash: true, callReturn: true,
+        memory: { shared: true, maxPages: 65536 }, ...options });
+    const module = new WebAssembly.Module(/** @type {any} */ (made));
+    const names = jobs.map((_, i)=>`r${i}`);
+    const some = await bytesPerCall(()=>compileFunctions(module, memory, layout, HOST,
+        names.slice(0, 4)), { calls: 300 });
+    const all = await bytesPerCall(()=>compileFunctions(module, memory, layout, HOST, names),
+        { calls: 300 });
+    const each = (all - some) / 20;
+    assert.ok(some < 17_000 && each < 700, `${some.toFixed(0)} bytes for four functions, ${
+        each.toFixed(0)} more each`);
+});
