@@ -686,13 +686,23 @@ if (isMain(import.meta.url))
         console.log(`${scenario}: bytes a step: ${sums.join('; ')}`);
         if (argv.includes('--list'))
         {
+            for (const [thread, { waits, numbersWaits }] of Object.entries(measured))
+            {
+                const each = runs.map(run=>shown(run[thread]?.numbers ?? 0));
+                console.log(`  ${thread}: waits a step ${shown(waits ?? 0)}, in the numbers' pass ${
+                    shown(numbersWaits ?? 0)}${each.length > 0
+                    ? `; numbers of each run [${each.join(' ')}]` : ''}`);
+            }
             for (const [thread, { sites }] of Object.entries(measured))
             {
                 for (const [site, { bytes, line, steady }] of
                     [...sites].sort((a, b)=>b[1].bytes - a[1].bytes))
                 {
+                    // Of a list being written, each run's: which grew and which only scatters.
+                    const each = runs.map(run=>shown(run[thread]?.sites.get(site)?.bytes ?? 0));
                     console.log(`${shown(bytes).padStart(9)}  ${thread} ${site}:${line}${
-                        steady ? '' : ' (not in every window)'}`);
+                        steady ? '' : ' (not in every window)'}${
+                        each.length > 0 ? `  [${each.join(' ')}]` : ''}`);
                 }
             }
         }
