@@ -29,8 +29,13 @@ const MOST_MS = 200;
 const longest = times=>times.reduce((most, at, k)=>(
     k === 0 ? 0 : Math.max(most, at - times[k - 1])), 0);
 
-for (const [by, where] of /** @type {const} */ ([['stores', 'at a store into pages lent'],
-    ['updates', 'in a call that writes over them']]))
+/** By what the program waits, how that is said, and its rounds to a frame: 0 for one frame that
+ * never ends, as a level's load may be. */
+const CASES = /** @type {const} */ ([['stores', 'at a store into pages lent', 8],
+    ['updates', 'in a call that writes over them', 8],
+    ['updates', 'in a call of a frame that never ends', 0]]);
+
+for (const [by, where, frame] of CASES)
 {
     for (const cores of [1, 2])
     {
@@ -40,7 +45,7 @@ for (const [by, where] of /** @type {const} */ ([['stores', 'at a store into pag
             const rounds = [];
             const began = performance.now();
             const { code, saidAt, divergences } = await runInGraphicsThread(
-                graphicsWaitProgram({ by }), undefined, 0, { cpu: { cores },
+                graphicsWaitProgram({ by, frame }), undefined, 0, { cpu: { cores },
                     card: { stall: STALL },
                     onRunMemory: (/** @type {any} */ run, /** @type {any} */ turn)=>{
                         const { link } = openEngineEnd(placePageLink(run).a, {}, undefined, run);

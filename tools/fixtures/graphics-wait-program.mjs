@@ -30,8 +30,14 @@ const VERTEX_BYTES = 20;
 /** Past the main thread's code. */
 const FEEDER = 0x800;
 
-/** @param {{ by: 'stores' | 'updates', rounds?: number }} shape @returns {Uint8Array} */
-export function graphicsWaitProgram({ by, rounds = 24 }){
+/**
+ * @param {{ by: 'stores' | 'updates', rounds?: number, frame?: number }} shape  `frame`: the
+ *     rounds to a Present, a power of two, or none for one frame that never ends. A frame has
+ *     to lend more than the stash holds: presented each round, the program waits in Present for
+ *     the worker, where the others go on already
+ * @returns {Uint8Array}
+ */
+export function graphicsWaitProgram({ by, rounds = 24, frame = 8 }){
     return buildExe({
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
@@ -74,6 +80,7 @@ export function graphicsWaitProgram({ by, rounds = 24 }){
             const lock = [...texture('LockRect', [push(0), push(at('rect')), push(0), push(0)])];
             const unlock = texture('UnlockRect', [push(0)]);
             const store = [0x8b, 0x3d, ...u32(at('rect') + 4), ...fill];
+            const present = device('Present', [push(0), push(0), push(0), push(0)]);
             const round = [
                 // By `stores` the pointer of a lock long over is written through: no call stands
                 // between the program and the pages the last round lent.
@@ -85,6 +92,8 @@ export function graphicsWaitProgram({ by, rounds = 24 }){
                 ...device('DrawPrimitiveUP', [push(4), push(1), push(at('vertices')),
                     push(VERTEX_BYTES)]),
                 ...device('EndScene'),
+                ...frame === 0 ? [] : [0xf7, 0x05, ...u32(at('rounds')), ...u32(frame - 1),
+                    0x0f, 0x85, ...u32(present.length), ...present], // the last of a frame's
                 0xff, 0x0d, ...u32(at('rounds')), //                      dec [rounds]
             ];
             const main = [
