@@ -22,7 +22,7 @@ import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
 import { createEntries } from './entries.js';
 import { createRegionFacts } from './region-facts.js';
-import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
+import { GUEST_PAGE, codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
 import { Tables, basesOf, closeFramesPastRam, placedLayout, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
@@ -218,28 +218,31 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         return start < 0 ? null
             : /** @type {Uint8Array} */ (cachedBytes).subarray(start, start + end - address);
     };
-    /** The guest's page `readHere` answers from, and where it begins in `cachedBytes`. */
-    const pageRead = new Float64Array(2);
-    const READ_PAGE = 0, READ_FROM = 1;
+    /** Where the guest's page `readHere` answers from begins, and where in `cachedBytes`. A byte's
+     * place is told by a subtraction: a quotient or a table of floats was a number made a byte
+     * until the engine optimised it. */
+    let pageRead = -GUEST_PAGE;
+    let readFrom = 0;
     /** @param {number} address */
     const readHere = address=>{
-        const page = Math.floor(address / 4096);
-        if (page !== pageRead[READ_PAGE])
+        let within = address - pageRead;
+        if (within < 0 || within >= GUEST_PAGE)
         {
-            const from = placeOfBytes(page * 4096, page * 4096 + 4096);
+            within = address % GUEST_PAGE;
+            const from = placeOfBytes(address - within, address - within + GUEST_PAGE);
             if (from < 0)
             {
                 return read(address);
             }
-            pageRead[READ_PAGE] = page;
-            pageRead[READ_FROM] = from;
+            pageRead = address - within;
+            readFrom = from;
         }
-        return /** @type {Uint8Array} */ (cachedBytes)[pageRead[READ_FROM] + address % 4096];
+        return /** @type {Uint8Array} */ (cachedBytes)[readFrom + within];
     };
     /** `read` for one look over many bytes, a page's place found once and nothing copied: not
      * kept past the look, as a page can move. */
     const readsHere = ()=>{
-        pageRead[READ_PAGE] = -1;
+        pageRead = -GUEST_PAGE;
         return readHere;
     };
     /** A copy of the guest's bytes `[start, end)`. @param {number} start @param {number} end */
