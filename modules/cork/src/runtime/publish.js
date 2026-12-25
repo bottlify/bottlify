@@ -411,10 +411,11 @@ export function createPublish(state, onPublished){
         // It stands: what is asked for again from here on is asked anew.
         cameOf(keyOf(eip, one.entryTop));
         const returned = goneRegions.cameBack(record, one.came);
-        rt.madeLog?.published({ entry: eip, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
+        const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
+        rt.madeLog?.published({ entry: eip, spans, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
             hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
             copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
-            guest: rt.facts.spans(record.facts).reduce((sum, [from, to])=>sum + to - from, 0),
+            guest: spans.reduce((sum, [from, to])=>sum + to - from, 0),
             stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);

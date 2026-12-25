@@ -540,6 +540,7 @@ export function createForming(state){
                 }
                 codeShared.markForming(key);
             }
+            record === null && rt.madeLog?.missed(eip);
             if (record === null && step.firsts && recordMissing(step, store, eip, entryTop))
             {
                 rt.missedInStore(store);
