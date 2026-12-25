@@ -562,7 +562,7 @@ export function createBackend(options){
         usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST | BufferUsage.STORAGE
             | BufferUsage.UNIFORM,
         blocksUsage: BufferUsage.COPY_SRC | BufferUsage.STORAGE,
-        onLetGo: blockEncoder.forget });
+        onLetGo: blockEncoder.forget, encodeBlocks: blockEncoder.encode });
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -625,6 +625,8 @@ export function createBackend(options){
     /** @type {Set<import('../../cache/scratch.js').Scratch> | undefined} */
     let depthReads;
 
+    /** Whether a frame is being encoded, whose uploads keep their place among its draws. */
+    const inFrame = ()=>openFrame !== null && !openFrame.ended;
     const uploadTexture = createTextureUploader({
         queue: {
             writeTexture(destination, data, layout, size){
@@ -635,20 +637,28 @@ export function createBackend(options){
         },
         onUpload: record=>{
             profiler.textureUpload(record);
-            uploads.handed(record.bytes, openFrame !== null && !openFrame.ended);
+            uploads.handed(record.bytes, inFrame());
         },
-        staging: uploads.staging,
+        staging: bytes=>uploads.staging(bytes, inFrame()),
         encodeBlocks: (staging, request, columns, rows, pitch, outPitch)=>{
             const blocks = uploads.blocks(rows * outPitch);
-            blockEncoder.encode(openFrame && !openFrame.ended ? openFrame.betweenPasses()
-                : uploads.commands(), staging, blocks, request, columns, rows, pitch, outPitch);
+            blockEncoder.head(staging, request, columns, rows, pitch, outPitch);
+            if (inFrame())
+            {
+                uploads.seal();
+                blockEncoder.encode(openFrame.betweenPasses(), staging.buffer, staging.offset,
+                    blocks, columns, rows);
+                return blocks;
+            }
+            uploads.pass(staging.buffer, staging.offset, blocks, columns, rows);
             return blocks;
         },
         // In a frame a copy keeps its place among the draws; between frames it goes ahead of
         // the next.
         encodeCopy: (source, destination, size, direct)=>{
-            if (openFrame && !openFrame.ended)
+            if (inFrame())
             {
+                uploads.seal();
                 openFrame.encodeCopy(source, destination, size);
                 return;
             }

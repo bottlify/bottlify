@@ -241,16 +241,15 @@ export function createBlockEncoder(device){
     };
     return {
         /**
-         * @param {any} encoder  a command encoder with no pass open
-         * @param {import('./textures.js').Place} staging  mapped still: the head's place in it,
-         *     the texels `ENCODE_HEAD` after
-         * @param {any} blocks  where they go, from its first byte
+         * What a pass is told of its texels, written before them.
+         *
+         * @param {import('./textures.js').Place} staging  mapped: the head's place in it, the
+         *     texels `ENCODE_HEAD` after
          * @param {{ width: number, height: number, encode: string }} image
-         * @param {number} columns @param {number} rows  how many of them
+         * @param {number} columns @param {number} rows  of blocks
          * @param {number} pitch @param {number} outPitch  bytes a row of texels, and of blocks
          */
-        encode(encoder, staging, blocks, image, columns, rows, pitch, outPitch){
-            const { words, buffer: source, offset } = staging;
+        head({ words, offset }, image, columns, rows, pitch, outPitch){
             const head = offset / 4;
             words[head + HEAD.TEXELS] = (offset + ENCODE_HEAD) / 4;
             words[head + HEAD.PITCH] = pitch / 4;
@@ -260,6 +259,14 @@ export function createBlockEncoder(device){
             words[head + HEAD.ROWS] = rows;
             words[head + HEAD.OUT_PITCH] = outPitch / 4;
             words[head + HEAD.ALPHA] = ALPHA_AS[image.encode];
+        },
+        /**
+         * @param {any} encoder  a command encoder with no pass open
+         * @param {any} source @param {number} offset  the head's place, written and unmapped
+         * @param {any} blocks  where they go, from its first byte
+         * @param {number} columns @param {number} rows  how many of them
+         */
+        encode(encoder, source, offset, blocks, columns, rows){
             if (pipeline === null)
             {
                 make();

@@ -218,9 +218,38 @@ test('the buffers texels become blocks in are one till the submit, and whoever i
     assert.equal(uploads.blocks(64 << 10), first);
     const larger = uploads.blocks(65 << 10);
     assert.notEqual(larger, first);
-    uploads.commands();
+    uploads.pass(gpu.device.createBuffer({ size: 4, usage: 0 }), 0, first, 1, 1);
     assert.equal(told, 0);
     uploads.flush();
     assert.deepEqual([told, first.destroyed, larger.destroyed], [1, true, true]);
+    uploads.dispose();
+});
+
+// Safari refused the whole submit, and a level's textures stayed black (Doom 3, 26.6.2).
+test('no copy, and no pass, is encoded while the buffer it reads is mapped', ()=>{
+    const gpu = createFakeDevice();
+    /** @type {any[]} */
+    const encoded = [];
+    const uploads = createUploads({ device: gpu.device, queue: gpu.queue,
+        encodeBlocks: (_encoder, buffer)=>encoded.push([buffer.id, buffer.mapped]) });
+    const texture = gpu.device.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: 2 });
+    const buffers = new Set();
+    for (let k = 0; k < 40; k++)
+    {
+        const place = uploads.staging(4096);
+        place.bytes[place.offset] = k + 1;
+        buffers.add(place.buffer);
+        k % 4 === 0 && uploads.pass(place.buffer, place.offset, uploads.blocks(16), 1, 1);
+        uploads.copy({ buffer: place.buffer, offset: place.offset, bytesPerRow: 256,
+            rowsPerImage: 16 }, { texture, mipLevel: 0, origin: { x: 0, y: 0, z: 0 } },
+        { width: 64, height: 16, depthOrArrayLayers: 1 }, false);
+    }
+    assert.equal(gpu.of('copyBufferToTexture').length, 0, 'none encoded before the submit');
+    uploads.flush();
+    assert.equal(gpu.of('copyBufferToTexture').length, 40);
+    assert.deepEqual([encoded.length, encoded.filter(([, mapped])=>mapped)], [10, []]);
+    assert.ok(buffers.size > 1 && buffers.size < 5, `${buffers.size} buffers for 40 copies`);
+    assert.deepEqual(gpu.errors, []);
+    assert.equal(uploads.waitingCopies(), 0);
     uploads.dispose();
 });

@@ -902,6 +902,19 @@ export function createFakeDevice(options = {}){
                 refuse(`${what}: the encoder's render pass is not ended`);
             }
         };
+        /**
+         * Stricter than WebGPU, which looks at a buffer as its commands are submitted: Safari
+         * refused whole submits whose copies were encoded out of a buffer mapped still.
+         *
+         * @param {any} buffer @param {string} what
+         */
+        const settled = (buffer, what)=>{
+            if (buffer?.mapped)
+            {
+                encoder.invalid = true;
+                refuse(`${what}: encoded over a buffer mapped still`);
+            }
+        };
         encoder.beginRenderPass = (/** @type {any} */ passDescriptor)=>{
             closed('beginRenderPass');
             const pass = beginRenderPass(passDescriptor, deferred, encoder);
@@ -916,15 +929,16 @@ export function createFakeDevice(options = {}){
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyBufferToTexture = (from, to, extent)=>{
             closed('copyBufferToTexture');
+            settled(from.buffer, 'copyBufferToTexture');
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
             const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
             deferred.push(()=>{
-                if (source.buffer.mapped)
+                if (source.buffer.destroyed)
                 {
-                    refuse('copyBufferToTexture: a buffer still mapped at its submit');
+                    refuse('copyBufferToTexture: a buffer destroyed before its submit');
                     return;
                 }
                 moveTexels(source, destination, size);
@@ -934,7 +948,8 @@ export function createFakeDevice(options = {}){
         if (quiet && empty)
         {
             // Nothing to move and nothing logged: a load's every level is one of these.
-            encoder.copyBufferToTexture = ()=>{};
+            encoder.copyBufferToTexture = (/** @type {any} */ from)=>
+                settled(from.buffer, 'copyBufferToTexture');
         }
         /** A compute pass: its pipeline, its group, and its grid, recorded. @param {any} label */
         encoder.beginComputePass = label=>{
@@ -954,6 +969,10 @@ export function createFakeDevice(options = {}){
             pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
                 /** @type {number[]} */ at = [])=>
             {
+                for (const { resource } of next?.descriptor?.entries ?? [])
+                {
+                    settled(resource?.buffer, 'a compute pass');
+                }
                 groups[index] = next;
                 offsets = index === 0 ? [...at] : offsets;
                 group = groups[0] ?? next;
@@ -982,6 +1001,8 @@ export function createFakeDevice(options = {}){
          */
         encoder.copyBufferToBuffer = (source, sourceOffset, destination, destinationOffset, size)=>{
             beforeDraws(destination, 'copyBufferToBuffer');
+            settled(source, 'copyBufferToBuffer');
+            settled(destination, 'copyBufferToBuffer');
             deferred.push(()=>{
                 if (source.destroyed || destination.destroyed)
                 {
