@@ -46,16 +46,45 @@ const onDrive = (drive, path)=>(path.includes('/') || path.startsWith('\\')
     ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
 
 /**
+ * Whether a path is written as `formatPath` writes the place it leads to: most are, and asking
+ * after a file then makes no path anew.
+ *
+ * @param {string} path @param {string} drive @param {readonly string[]} components
+ */
+function leadsBy(path, drive, components){
+    if (!path.startsWith(drive) || !path.startsWith(':\\', drive.length))
+    {
+        return false;
+    }
+    let at = drive.length + 2;
+    for (let i = 0; i < components.length; i++)
+    {
+        if (i > 0 && !path.startsWith('\\', at++))
+        {
+            return false;
+        }
+        if (!path.startsWith(components[i], at))
+        {
+            return false;
+        }
+        at += components[i].length;
+    }
+    return at === path.length;
+}
+
+/**
  * What a tree said of a name, this caller's own, with its places on the drive.
  *
  * @param {any} entry @param {string} drive @param {readonly string[]} components
  * @param {string} [name]  of an entry in the folder they lead to
+ * @param {string} [asked]  the path as it was asked for
  */
-function onVolume(entry, drive, components, name){
-    const path = `${drive}:\\${components.join('\\')}`;
+function onVolume(entry, drive, components, name, asked = ''){
+    const path = leadsBy(asked, drive, components) ? asked : formatPath(drive, components);
     entry.path = name === undefined ? path : components.length === 0 ? path + name
         : `${path}\\${name}`;
-    entry.identity = onDrive(drive, entry.identity);
+    // A file of one name is known by it.
+    entry.identity = entry.links > 1 ? onDrive(drive, entry.identity) : entry.path;
     return entry;
 }
 
@@ -1006,7 +1035,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive, components } = locate(path);
                     const entry = tree.stat(components);
-                    return entry && onVolume(entry, drive, components);
+                    return entry && onVolume(entry, drive, components, undefined, path);
                 },
 
                 /**

@@ -42,8 +42,8 @@ import { createCommFunctions } from './comm.js';
 import { createResourceUpdates } from './resource-update.js';
 import { overlappedLayout, overlappedPosition, overlappedResult } from '../common/overlapped.js';
 import { mountPointsOf, onVolume } from './drives.js';
-import { endsInSeparator, hasDrive, hasWildcard, isAbsolute, isDriveRoot, isPlainPath,
-    settledPath } from './path-text.js';
+import { byBackslashes, endsInSeparator, hasDrive, hasWildcard, isAbsolute, isDriveRoot,
+    isPlainPath, settledPath } from './path-text.js';
 import { MOUNT_MANAGER, mountManagerControl } from './mountmgr.js';
 import { isMailslotName } from './mailslots.js';
 import { isPipeName } from './pipes.js';
@@ -1480,7 +1480,7 @@ export function createFileFunctions(host){
         {
             return name;
         }
-        const written = driveRelative(name.replaceAll('/', '\\'));
+        const written = driveRelative(byBackslashes(name));
         return settledPath(isAbsolute(written) ? written : underCurrentDirectory(written));
     }
 

@@ -1019,7 +1019,7 @@
  "modules/core/src/process/module-table.js": 2,
  "modules/core/src/process/process-layout.js": 1,
  "modules/core/src/process/run-cache.js": 5,
- "modules/core/src/process/run-waits.js": 4,
+ "modules/core/src/process/run-waits.js": 3,
  "modules/core/src/process/session.js": 3,
  "modules/core/src/process/sidecar.js": 2,
  "modules/core/src/process/sound.js": 1,

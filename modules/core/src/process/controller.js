@@ -20,6 +20,7 @@ import { captureTrace, formatTrace } from '../trace.js';
 import {
     IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, dueEvery, idleWait,
 } from './run-waits.js';
+import { hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
@@ -239,7 +240,7 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            const pumpDue = dueEvery(SOUND_PUMP_MS, pacing.now ?? (()=>performance.now()));
+            const pumpDue = dueEvery(SOUND_PUMP_MS, pacing.now ?? hostNow);
             const noteLook = ()=>{
                 idlers.looked[0] = clock.virtualTime();
             };
@@ -252,7 +253,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false, ready: false };
+            const idle = { ...pending, others: false, ready: false, runnable: false };
             const guest = { instructions: 0 };
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
@@ -310,7 +311,10 @@ export function processController(deps){
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
                     // sound is pumped so that a cursor read there is current.
-                    creditClock();
+                    // The clock is read here, as a slice begins and as it ends, and no more:
+                    // each read is an object, and a turn asked nine times.
+                    readHost();
+                    creditClock(undefined, false);
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
@@ -449,7 +453,8 @@ export function processController(deps){
                     // What came by now - an answer in the yield, a message a caller found -
                     // rang before the wait: its thread is ready, and nothing would end the
                     // wait but the look. Not twice running for one that then ran nothing.
-                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
+                    idle.runnable = kernel.threadReady();
+                    idle.ready = spun > 0 && !idle.ready && idle.runnable;
                     const wait = idleWait(idle);
                     if (wait)
                     {
@@ -504,7 +509,8 @@ export function processController(deps){
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake));
+                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
+                            wait.timer));
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -644,7 +650,8 @@ export function processController(deps){
                     // its own work took, and on a machine this slow that really is
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
-                    creditClock();
+                    // Its mirrors in the guest's memory hear of it as the next turn begins.
+                    creditClock(undefined, !step.ran, false);
 
                     if (step.ran)
                     {

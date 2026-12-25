@@ -1094,7 +1094,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         stat(path){
             const entry = statAt(path);
-            return entry ? tell(entry, { exists: true }) : null;
+            // With the fields every entry has: one added to an object made without it is kept
+            // in a store of its own.
+            return entry ? tell(entry, { exists: true, isDirectory: false, size: 0,
+                modified: 0 }) : null;
         },
 
         /**
