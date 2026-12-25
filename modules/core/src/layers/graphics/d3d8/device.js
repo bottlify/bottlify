@@ -93,6 +93,7 @@ import {
 } from '../d3d9/shader.js';
 import { D3D8_COMMANDS, commandRefusals } from './commands.js';
 import { copyFloats } from '../../../system/floats.js';
+import { unsignedOf } from '../../../system/kept-numbers.js';
 
 /** A clip plane never set. */
 const NO_PLANE = new Float32Array(4);
@@ -2238,12 +2239,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             if (recording)
             {
-                recording.stageStates.set((stage << 8) | type, value >>> 0);
+                recording.stageStates.set((stage << 8) | type, unsignedOf(value));
                 return D3D_OK;
             }
-            if (states.get(type) !== value >>> 0)
+            if (states.get(type) !== unsignedOf(value))
             {
-                states.set(type, value >>> 0);
+                states.set(type, unsignedOf(value));
                 drawStateVersion++;
             }
             return D3D_OK;
@@ -2584,12 +2585,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             if (recording)
             {
-                recording.renderStates.set(state, value >>> 0);
+                recording.renderStates.set(state, unsignedOf(value));
                 return D3D_OK;
             }
-            if (renderStates.get(state) !== value >>> 0)
+            if (renderStates.get(state) !== unsignedOf(value))
             {
-                renderStates.set(state, value >>> 0);
+                renderStates.set(state, unsignedOf(value));
                 drawStateVersion++;
             }
             return D3D_OK;

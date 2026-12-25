@@ -115,6 +115,7 @@ import {
     D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
 } from './samplerstates.js';
 import { copyFloats } from '../../../system/floats.js';
+import { unsignedOf } from '../../../system/kept-numbers.js';
 
 /** A clip plane never set. */
 const NO_PLANE = new Float32Array(4);
@@ -3283,16 +3284,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             // A program sets the value already there constantly; doing nothing
             // keeps a renderer's preparation of the state it already has.
-            if (!recording && renderStates.get(state) === value >>> 0)
+            if (!recording && renderStates.get(state) === unsignedOf(value))
             {
                 return D3D_OK;
             }
             if (recording)
             {
-                recording.renderStates.set(state, value >>> 0);
+                recording.renderStates.set(state, unsignedOf(value));
                 return D3D_OK;
             }
-            renderStates.set(state, value >>> 0);
+            renderStates.set(state, unsignedOf(value));
             return stateChanged(false);
         },
 
@@ -3469,16 +3470,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            if (!recording && stageStatesFor(stage).get(type) === value >>> 0)
+            if (!recording && stageStatesFor(stage).get(type) === unsignedOf(value))
             {
                 return D3D_OK;
             }
             if (recording)
             {
-                recording.stageStates.set((stage << 8) | type, value >>> 0);
+                recording.stageStates.set((stage << 8) | type, unsignedOf(value));
                 return D3D_OK;
             }
-            stageStatesFor(stage).set(type, value >>> 0);
+            stageStatesFor(stage).set(type, unsignedOf(value));
             return stateChanged(false);
         },
 
@@ -3511,16 +3512,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             if (!recording
-                && stageStatesFor(sampler).get(SAMPLER_STATE_KEY[type]) === value >>> 0)
+                && stageStatesFor(sampler).get(SAMPLER_STATE_KEY[type]) === unsignedOf(value))
             {
                 return D3D_OK;
             }
             if (recording)
             {
-                recording.samplerStates.set((sampler << 8) | type, value >>> 0);
+                recording.samplerStates.set((sampler << 8) | type, unsignedOf(value));
                 return D3D_OK;
             }
-            stageStatesFor(sampler).set(SAMPLER_STATE_KEY[type], value >>> 0);
+            stageStatesFor(sampler).set(SAMPLER_STATE_KEY[type], unsignedOf(value));
             return stateChanged(false);
         },
 
