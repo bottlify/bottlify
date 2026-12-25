@@ -14,12 +14,15 @@
  *     node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240]
  *         [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON]
  *         [--names DIR] [--top 30] [--rows FILE]
+ *         [--run FILE]
  *
  * `compiled code` is the engine's own: a function of ours linked or compiled once more, told at the
  * code's length. It is garbage once the code is thrown away, and nothing in the function makes it.
  *
  * A heap is told as a free list runs out, some KB at a time, so a row is laid to who ran it out:
- * sums hold, a line of a few rows may not. `--rows` writes all of them as JSON.
+ * sums hold, a line of a few rows may not. `--rows` writes all of them as JSON,
+ * `--run` the run: its frames and memory each second, each heap's collections, and `ended`, the
+ * rows' clock at the last second.
  *
  * With names, `x => ({ x })` in a function makes JavaScriptCore create `arguments` at each call,
  * which minified code does not: what stands under such a function is the build's and not ours. So
@@ -170,6 +173,9 @@ if (isMain(import.meta.url))
     try
     {
         const names = option(argv, '--names');
+        const whole = option(argv, '--run');
+        /** When the process was stopped, on the rows' clock. */
+        let ended = 0;
         const sources = names ? sourceNames(resolve(names), resolve(names, '../../..')) : undefined;
         Object.assign(process.env, { LD_PRELOAD: buildMadeLedger(directory), MADE_LEDGER: directory,
             MADE_LEDGER_ONLY: 'WebKitWebProcess', JSC_useJITDump: '1',
@@ -182,9 +188,17 @@ if (isMain(import.meta.url))
                 readFileSync(join(bundleDir(named), 'manifest.json'), 'utf8'))) },
         args: option(argv, '--args', '') ?? '', memory: number(argv, '--memory', 512),
         executors: 1, cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
-        seconds, every: 5, gc: false, atEnd: pid=>readRows(pid, directory, symbols, sources) });
+        seconds, every: whole ? 1 : 5, gc: Boolean(whole), atEnd: pid=>{
+            ended = Number(process.hrtime.bigint());
+            return readRows(pid, directory, symbols, sources);
+        } });
         /** @type {ReturnType<typeof readRows>} */
         const rows = run.atEnd;
+        if (whole)
+        {
+            writeFileSync(whole, JSON.stringify({ rows: run.rows, seconds: run.seconds,
+                log: run.log, ended }));
+        }
         const file = option(argv, '--rows');
         if (file)
         {

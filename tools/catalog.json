@@ -256,7 +256,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "What garbage does our JavaScript make in WebKit, by thread and by the place in our code that makes it, over a stretch of a run?",
-   "command": "node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--names DIR] [--top 30] [--rows FILE]",
+   "command": "node tools/run/webkit-made.mjs <program.exe | bundle-id> --symbols DIR [--seconds 240] [--windows 60-95,180-235] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--names DIR] [--top 30] [--rows FILE] [--run FILE]",
    "tests": [
     "tools/run/webkit-made.test.js"
    ],
