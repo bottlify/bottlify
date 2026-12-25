@@ -125,7 +125,7 @@ flowchart TB
   the adapter has taken all of it.
 - **Sound nobody hears plays by the clock** (`createTrack`, `output/mixer.js`), whichever API made
   it: a track there is no slot for, and every track while the AudioWorklet takes no block for half
-  a second, as on a page before its first click. It takes room and gives it back at its own rate,
+  a second of the host's clock, as on a page before its first click. It takes room and gives it back at its own rate,
   so a program that writes as room comes neither stands nor races; it is told as a loss, once for
   each reason. A track takes a slot as soon as one is free, and once the AudioWorklet runs is heard
   from where it has come to. A closed slot is the AudioWorklet's to free, once it has begun its
