@@ -2,6 +2,9 @@
  "modules/core/src/app.js": [
   "(anonymous)",
   "(anonymous)",
+  "an empty default of (anonymous)",
+  "an empty default of shippedLibraryReader",
+  "an empty default of standing",
   "fetchBundleBlocks",
   "handedDown",
   "holdTime",
@@ -13,6 +16,7 @@
   "send"
  ],
  "modules/core/src/host/create.js": [
+  "an empty default of whenDetached",
   "whenDetached"
  ],
  "modules/core/src/host/engine-pacing.js": [
@@ -23,6 +27,9 @@
  ],
  "modules/core/src/host/js-samples.js": [
   "window"
+ ],
+ "modules/core/src/host/keeper.js": [
+  "an empty default of serveKeeper"
  ],
  "modules/core/src/host/pool/driver.js": [
   "decide"
@@ -39,10 +46,14 @@
  "modules/core/src/host/remote.js": [
   "(anonymous)",
   "(anonymous)",
+  "an empty default of ask",
+  "an empty default of request",
+  "an empty default of request",
   "get",
   "receive"
  ],
  "modules/core/src/host/serve.js": [
+  "an empty default of postAsItIs",
   "diagnostics",
   "plain"
  ],
@@ -66,7 +77,14 @@
   "stopVoice",
   "waveApiFor"
  ],
+ "modules/core/src/layers/audio/dmusic/test-fixtures.js": [
+  "an empty default of dmsgSegment",
+  "an empty default of waih",
+  "an empty default of wavFile"
+ ],
  "modules/core/src/layers/audio/dsound/buffer-rows.js": [
+  "a list to set variables from",
+  "an empty default of asked",
   "inGuest"
  ],
  "modules/core/src/layers/audio/dsound/seam.js": [
@@ -75,15 +93,22 @@
   "DuplicateSoundBuffer",
   "GetObjectInPath",
   "SetFX",
+  "an empty default of describe",
   "callEach"
  ],
  "modules/core/src/layers/bridge/com-seam.js": [
   "(anonymous)"
  ],
+ "modules/core/src/layers/bridge/internal/callback.js": [
+  "an empty default of call",
+  "an empty default of callNow"
+ ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
   "sharedTable"
  ],
  "modules/core/src/layers/bridge/module.js": [
+  "a list to set variables from",
+  "an empty default of callGuest",
   "diagnostics",
   "enter",
   "holdForFault"
@@ -92,6 +117,8 @@
   "trapFor"
  ],
  "modules/core/src/layers/cpu/internal/cork-host.js": [
+  "a list to set variables from",
+  "an empty default of sourceRange",
   "back",
   "checkFrames",
   "codeBlockRuntime",
@@ -121,10 +148,14 @@
   "withRecord"
  ],
  "modules/core/src/layers/cpu/internal/stretch.js": [
+  "an empty default of playStretch",
   "resume"
  ],
  "modules/core/src/layers/cpu/internal/translation-store.js": [
   "(anonymous)",
+  "an empty default of exportSeed",
+  "an empty default of getDirectoryHandle",
+  "an empty default of getFileHandle",
   "layRecord",
   "roomFor"
  ],
@@ -142,6 +173,9 @@
   "bytesOf",
   "piecesOf"
  ],
+ "modules/core/src/layers/filesystem/internal/opfs-disk.js": [
+  "an empty default of opfsDisk"
+ ],
  "modules/core/src/layers/filesystem/internal/session-source.js": [
   "readInto"
  ],
@@ -155,6 +189,7 @@
   "readInto"
  ],
  "modules/core/src/layers/filesystem/module.js": [
+  "an empty default of rename",
   "handedOut",
   "list",
   "mount",
@@ -169,9 +204,19 @@
   "decodeBc6hBlock",
   "partitionOf"
  ],
+ "modules/core/src/layers/graphics/d3d10/constants.js": [
+  "an empty default of family",
+  "an empty default of format"
+ ],
  "modules/core/src/layers/graphics/d3d10/device.js": [
   "CreateBuffer",
   "ResolveSubresource",
+  "an empty default of D3D10CreateDevice",
+  "an empty default of D3D10CreateDevice1",
+  "an empty default of D3D10CreateDeviceAndSwapChain",
+  "an empty default of D3D10CreateDeviceAndSwapChain1",
+  "an empty default of D3D11CreateDevice",
+  "an empty default of D3D11CreateDeviceAndSwapChain",
   "elementAlignment"
  ],
  "modules/core/src/layers/graphics/d3d10/dxbc.js": [
@@ -180,7 +225,14 @@
  "modules/core/src/layers/graphics/d3d10/dxgi.js": [
   "CreateSwapChainForHwnd",
   "FindClosestMatchingMode",
+  "an empty default of CreateDXGIFactory",
+  "an empty default of CreateDXGIFactory1",
+  "an empty default of CreateDXGIFactory2",
   "outputModes"
+ ],
+ "modules/core/src/layers/graphics/d3d10/effect-fixtures.js": [
+  "an empty default of putAnnotations",
+  "an empty default of putAssignments"
  ],
  "modules/core/src/layers/graphics/d3d10/effect-object.js": [
   "ComputeStateBlockMask",
@@ -200,6 +252,11 @@
   "pieces",
   "prepare"
  ],
+ "modules/core/src/layers/graphics/d3d10/gpuformats.js": [
+  "an empty default of gpuRenderable",
+  "an empty default of textureStorage",
+  "an empty default of viewFormatOf"
+ ],
  "modules/core/src/layers/graphics/d3d10/reflection.js": [
   "GetResourceBindingDescByName",
   "containerOf",
@@ -210,6 +267,9 @@
  "modules/core/src/layers/graphics/d3d10/render.js": [
   "(anonymous)",
   "(anonymous)",
+  "an empty default of builtCompute",
+  "an empty default of computeFor",
+  "an empty default of vertexLayouts",
   "asProgramTexels",
   "blitPipelineFor",
   "clearUnorderedAccessView",
@@ -224,6 +284,11 @@
  ],
  "modules/core/src/layers/graphics/d3d10/resources.js": [
   "resolveViewDesc"
+ ],
+ "modules/core/src/layers/graphics/d3d10/shader-fixtures.js": [
+  "an empty default of op",
+  "an empty default of quadHullShader",
+  "an empty default of withChunks"
  ],
  "modules/core/src/layers/graphics/d3d10/slot-calls.js": [
   "heldToSlots"
@@ -247,6 +312,11 @@
  "modules/core/src/layers/graphics/d3d10/wgsl.js": [
   "(anonymous)",
   "a list to change over",
+  "an empty default of linkDomain",
+  "an empty default of linkGeometry",
+  "an empty default of linkGeometryDraw",
+  "an empty default of linkProgram",
+  "an empty default of translateShader",
   "bodyText",
   "interfaceCall",
   "memoryOf",
@@ -260,6 +330,9 @@
   "writeDepths"
  ],
  "modules/core/src/layers/graphics/d3d7/device.js": [
+  "an empty default of SetRenderTarget",
+  "an empty default of SetTexture",
+  "an empty default of commands",
   "colorFilled",
   "readBack",
   "written"
@@ -280,6 +353,9 @@
   "processVertices",
   "reach"
  ],
+ "modules/core/src/layers/graphics/d3d8/commands.js": [
+  "an empty default of commandObjects"
+ ],
  "modules/core/src/layers/graphics/d3d8/device.js": [
   "CopyRects",
   "CreateAdditionalSwapChain",
@@ -292,6 +368,10 @@
   "GetFrontBuffer",
   "Reset",
   "UpdateTexture",
+  "an empty default of CopyRects",
+  "an empty default of CreateDevice",
+  "an empty default of UpdateTexture",
+  "an empty default of commands",
   "reportRefusedFormat",
   "targetPixels"
  ],
@@ -301,6 +381,7 @@
  "modules/core/src/layers/graphics/d3d8/render.js": [
   "(anonymous)",
   "GetVolumeLevel",
+  "an empty default of stageCascade",
   "builtDraw",
   "describeConstants",
   "drawFields",
@@ -317,12 +398,18 @@
   "translationOf"
  ],
  "modules/core/src/layers/graphics/d3d8/validity.js": [
+  "an empty default of validateStages",
   "validityRow"
  ],
  "modules/core/src/layers/graphics/d3d8/verify-dynamic.js": [
+  "an empty default of range",
   "submitted"
  ],
+ "modules/core/src/layers/graphics/d3d9/caps.js": [
+  "an empty default of capabilityWords"
+ ],
  "modules/core/src/layers/graphics/d3d9/declaration.js": [
+  "an empty default of elementsOfFvf",
   "fixedFunctionLayoutOf",
   "fvfOfElements"
  ],
@@ -336,6 +423,13 @@
   "Reset",
   "StretchRect",
   "UpdateTexture",
+  "an empty default of CheckDeviceMultiSampleType",
+  "an empty default of CreateDevice",
+  "an empty default of GetRenderTargetData",
+  "an empty default of StretchRect",
+  "an empty default of UpdateSurface",
+  "an empty default of UpdateTexture",
+  "an empty default of commands",
   "convertBytes",
   "fillPattern",
   "readFrontInto",
@@ -344,16 +438,24 @@
  ],
  "modules/core/src/layers/graphics/d3d9/resources.js": [
   "GetDC",
+  "an empty default of volumeUpdate",
   "packColour",
   "volumeFor"
  ],
  "modules/core/src/layers/graphics/d3d9/shader.js": [
   "parseShader"
  ],
+ "modules/core/src/layers/graphics/d3d9/stateblock.js": [
+  "an empty default of captureRecord"
+ ],
  "modules/core/src/layers/graphics/d3d9/validity.js": [
   "volumeCreateResult"
  ],
  "modules/core/src/layers/graphics/d3d9/wgsl.js": [
+  "an empty default of fixedVertexStage",
+  "an empty default of fixedVertexStage",
+  "an empty default of fixedVertexStage",
+  "an empty default of translateShader",
   "borderedRead",
   "fixedVertexStage",
   "foldedCoordinate"
@@ -374,11 +476,18 @@
   "uniform"
  ],
  "modules/core/src/layers/graphics/d3dcompiler/sm4-backend.js": [
-  "(anonymous)"
+  "(anonymous)",
+  "an empty default of operand",
+  "an empty default of put",
+  "an empty default of srcTokens"
  ],
  "modules/core/src/layers/graphics/d3dcompiler/sm4-build.js": [
   "(anonymous)",
+  "a list to set variables from",
   "abs",
+  "an empty default of control",
+  "an empty default of control",
+  "an empty default of emit",
   "as",
   "assign",
   "cat",
@@ -394,6 +503,8 @@
   "bltIntoBlocks"
  ],
  "modules/core/src/layers/graphics/ddraw/objects.js": [
+  "an empty default of setCooperativeLevel",
+  "an empty default of testCooperativeLevel",
   "deleteAttachedSurface",
   "setEntries",
   "setSurfaceDesc"
@@ -436,6 +547,8 @@
   "drawInto"
  ],
  "modules/core/src/layers/graphics/gdi/gradient.js": [
+  "a list to set variables from",
+  "a list to set variables from",
   "gradientRect",
   "gradientTriangle"
  ],
@@ -449,21 +562,35 @@
   "windowView"
  ],
  "modules/core/src/layers/graphics/gdi/shapes.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "an empty default of polyPolygon",
   "ellipse",
   "pixelsOf",
   "polyPolygon"
  ],
  "modules/core/src/layers/graphics/gdi/surface.js": [
+  "an empty default of surfaceForPattern",
   "masksOf",
   "surfaceForPattern"
  ],
  "modules/core/src/layers/graphics/gdi/text.js": [
   "extTextOut"
  ],
+ "modules/core/src/layers/graphics/gdi/whole-pixels.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from"
+ ],
  "modules/core/src/layers/graphics/gdi/words.js": [
   "sameWords"
  ],
  "modules/core/src/layers/graphics/glu/exports.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
   "callBack",
   "drawQuadric"
  ],
@@ -488,6 +615,8 @@
   "windowsAbove"
  ],
  "modules/core/src/layers/graphics/opengl/arb-wgsl.js": [
+  "an empty default of emitFragment",
+  "an empty default of emitVertex",
   "destinationOf",
   "emitInstruction",
   "fragmentAttribExpression",
@@ -642,6 +771,9 @@
   "wglChoosePixelFormatARB",
   "whenRead"
  ],
+ "modules/core/src/layers/graphics/opengl/formats.js": [
+  "an empty default of gpuStorageOf"
+ ],
  "modules/core/src/layers/graphics/opengl/glsl-check.js": [
   "(anonymous)",
   "binary",
@@ -658,6 +790,9 @@
   "subroutineCall",
   "unary"
  ],
+ "modules/core/src/layers/graphics/opengl/glsl-front.js": [
+  "an empty default of compileFront"
+ ],
  "modules/core/src/layers/graphics/opengl/glsl-layout.js": [
   "typeLayout",
   "visit"
@@ -672,7 +807,11 @@
   "mergeStage",
   "usedOf"
  ],
+ "modules/core/src/layers/graphics/opengl/glsl-preprocess.js": [
+  "an empty default of preprocess"
+ ],
  "modules/core/src/layers/graphics/opengl/glsl-versions.js": [
+  "an empty default of languageOf",
   "languageOf"
  ],
  "modules/core/src/layers/graphics/opengl/glsl-wgsl-tess.js": [
@@ -711,6 +850,7 @@
   "prepare"
  ],
  "modules/core/src/layers/graphics/opengl/gpu.js": [
+  "an empty default of uniformBlocksFor",
   "bindPlanOf",
   "blit",
   "copyImage",
@@ -729,6 +869,9 @@
  "modules/core/src/layers/graphics/opengl/level-spill.js": [
   "takeBack"
  ],
+ "modules/core/src/layers/graphics/opengl/matrix.js": [
+  "a list to set variables from"
+ ],
  "modules/core/src/layers/graphics/opengl/objects.js": [
   "ownsBytes"
  ],
@@ -737,6 +880,9 @@
  ],
  "modules/core/src/layers/graphics/opengl/pixelformat.js": [
   "flagsAccept"
+ ],
+ "modules/core/src/layers/graphics/opengl/proofs.js": [
+  "an empty default of by"
  ],
  "modules/core/src/layers/graphics/opengl/raster.js": [
   "writeFragment"
@@ -793,6 +939,11 @@
   "serviceOf",
   "viewsInto"
  ],
+ "modules/core/src/layers/graphics/remote/ring-fixtures.js": [
+  "an empty default of carriedTo",
+  "an empty default of carriedTo",
+  "an empty default of ownRings"
+ ],
  "modules/core/src/layers/graphics/remote/screen-here.js": [
   "takePicture",
   "taking"
@@ -831,6 +982,9 @@
   "RSGetScissorRects",
   "RSGetViewports",
   "SOGetTargets",
+  "an empty default of describeAt",
+  "an empty default of stateInterfaces",
+  "an empty default of viewInterfaces",
   "attachBuffer",
   "attachRing",
   "handler",
@@ -863,6 +1017,7 @@
   "CreateDevice",
   "CreateVertexShader",
   "Reset",
+  "an empty default of Present",
   "attach",
   "attachTexture",
   "handBack",
@@ -873,6 +1028,10 @@
   "CreateVolumeTexture",
   "GetDC",
   "Reset",
+  "an empty default of Present",
+  "an empty default of askedOf",
+  "an empty default of textureFamily",
+  "an empty default of writeCaps",
   "attachBuffer",
   "fullScreenUnlikeAnyMode",
   "publishOwned"
@@ -888,6 +1047,7 @@
   "GetExecuteData",
   "SetExecuteData",
   "TransformVertices",
+  "a list to set variables from",
   "enumerateDevices",
   "enumerateTextureDescs",
   "findDevice",
@@ -932,6 +1092,7 @@
   "queryAs"
  ],
  "modules/core/src/layers/graphics/seam/library-services.js": [
+  "an empty default of sharedServices",
   "sharedServices"
  ],
  "modules/core/src/layers/graphics/seam/privatedata.js": [
@@ -940,7 +1101,17 @@
  "modules/core/src/layers/graphics/seam/ring-tally.js": [
   "ringLines"
  ],
+ "modules/core/src/layers/graphics/seam/routines/assemble.js": [
+  "an empty default of argAt",
+  "an empty default of routine"
+ ],
+ "modules/core/src/layers/graphics/seam/routines/command.js": [
+  "an empty default of commandCode",
+  "an empty default of commandCode",
+  "an empty default of touchedFirst"
+ ],
  "modules/core/src/layers/graphics/seam/routines/proof.js": [
+  "an empty default of proofCode",
   "proofCode"
  ],
  "modules/core/src/layers/graphics/seam/shader-validator.js": [
@@ -950,6 +1121,9 @@
  "modules/core/src/layers/graphics/seam/shadow.js": [
   "addSpare",
   "adoptBuffer",
+  "an empty default of renderStateOf",
+  "an empty default of samplerStateOf",
+  "an empty default of stageStateOf",
   "attachBuffer",
   "copiedBytes",
   "copy8",
@@ -964,6 +1138,13 @@
   "syncFor",
   "timedSync"
  ],
+ "modules/core/src/layers/graphics/seam/structs.js": [
+  "an empty default of writeStruct"
+ ],
+ "modules/core/src/layers/graphics/seam/vtables.js": [
+  "an empty default of describe",
+  "an empty default of describe"
+ ],
  "modules/core/src/layers/graphics/vulkan/device.js": [
   "vkCmdBeginRenderPass",
   "vkCreateSwapchainKHR",
@@ -976,12 +1157,22 @@
   "vkGetPhysicalDeviceMemoryProperties"
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
-  "(anonymous)"
+  "(anonymous)",
+  "an empty default of beginFrame"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/astc.js": [
   "a list to change over"
  ],
+ "modules/core/src/layers/graphics/webgpu/internal/changed.js": [
+  "an empty default of changedSpans"
+ ],
  "modules/core/src/layers/graphics/webgpu/internal/fixedfunction.js": [
+  "a list to set variables from",
+  "an empty default of fixedFragmentStage",
+  "an empty default of sampleFunctions",
+  "an empty default of sampleFunctions",
+  "an empty default of sampleFunctions",
+  "an empty default of sampleFunctions",
   "bordered",
   "clipInputs",
   "clipOutputs",
@@ -989,11 +1180,21 @@
   "keyTest",
   "processedCoordinate"
  ],
+ "modules/core/src/layers/graphics/webgpu/internal/object-cache.js": [
+  "an empty default of constructor"
+ ],
  "modules/core/src/layers/graphics/webgpu/internal/pacer.js": [
   "diagnostics"
  ],
+ "modules/core/src/layers/graphics/webgpu/internal/pipeline.js": [
+  "an empty default of vertexBuffersOf"
+ ],
  "modules/core/src/layers/graphics/webgpu/internal/programmable.js": [
+  "an empty default of layoutsFor",
   "layoutsFor"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/upload-batch.js": [
+  "a list to set variables from"
  ],
  "modules/core/src/layers/graphics/webgpu/loss.js": [
   "watch"
@@ -1005,9 +1206,11 @@
   "whenSignalled"
  ],
  "modules/core/src/layers/kernel/internal/threads.js": [
+  "an empty default of runnable",
   "settle"
  ],
  "modules/core/src/layers/kernel/module.js": [
+  "an empty default of flushWrites",
   "diagnostics",
   "flushWrites"
  ],
@@ -1018,22 +1221,37 @@
   "write"
  ],
  "modules/core/src/layers/win32/common/automation.js": [
-  "(anonymous)"
+  "(anonymous)",
+  "an empty default of dual",
+  "an empty default of slotsOf"
  ],
  "modules/core/src/layers/win32/common/call-later.js": [
   "(anonymous)"
  ],
  "modules/core/src/layers/win32/common/com-interface.js": [
-  "(anonymous)"
+  "(anonymous)",
+  "an empty default of describe"
+ ],
+ "modules/core/src/layers/win32/common/compound-writer.js": [
+  "an empty default of streamOf"
  ],
  "modules/core/src/layers/win32/common/kept.js": [
   "withGuestBlock"
+ ],
+ "modules/core/src/layers/win32/common/known-folders.js": [
+  "an empty default of shellFolders"
  ],
  "modules/core/src/layers/win32/common/packed.js": [
   "writePacked"
  ],
  "modules/core/src/layers/win32/common/pointers.js": [
   "pointerWidth"
+ ],
+ "modules/core/src/layers/win32/common/raise.js": [
+  "an empty default of guestException"
+ ],
+ "modules/core/src/layers/win32/common/save-file.js": [
+  "an empty default of saveFile"
  ],
  "modules/core/src/layers/win32/common/shell-link.js": [
   "decode",
@@ -1043,6 +1261,9 @@
   "readToEnd"
  ],
  "modules/core/src/layers/win32/gdi32/drawing.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
   "apiAreaOf",
   "describeBitmap",
   "drawnAreaOf",
@@ -1083,6 +1304,8 @@
   "scaledAdvances"
  ],
  "modules/core/src/layers/win32/gdi32/functions.js": [
+  "an empty default of dibSection",
+  "an empty default of text",
   "bitfieldsOf",
   "bitmap",
   "bitmapPixels",
@@ -1112,6 +1335,8 @@
   "(anonymous)",
   "SetDIBitsToDevice",
   "StretchDIBits",
+  "a list to set variables from",
+  "a list to set variables from",
   "handler",
   "playClip",
   "playEmf",
@@ -1121,6 +1346,7 @@
   "textOf"
  ],
  "modules/core/src/layers/win32/gdi32/paths.js": [
+  "an empty default of pathFigure",
   "pathFigure"
  ],
  "modules/core/src/layers/win32/gdi32/regions.js": [
@@ -1128,10 +1354,17 @@
   "sameSpans"
  ],
  "modules/core/src/layers/win32/gdi32/target-draws.js": [
+  "a list to set variables from",
   "get",
   "note"
  ],
  "modules/core/src/layers/win32/gdi32/wide.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
   "nibOf",
   "strokeFigures"
  ],
@@ -1179,12 +1412,20 @@
  "modules/core/src/layers/win32/kernel32/drives.js": [
   "volumeRecord"
  ],
+ "modules/core/src/layers/win32/kernel32/environment.js": [
+  "an empty default of defaultEnvironment"
+ ],
  "modules/core/src/layers/win32/kernel32/fibers.js": [
   "handler"
+ ],
+ "modules/core/src/layers/win32/kernel32/file-views.js": [
+  "a list to set variables from"
  ],
  "modules/core/src/layers/win32/kernel32/files.js": [
   "(anonymous)",
   "after",
+  "an empty default of moveError",
+  "an empty default of withSystemLibraries",
   "copyFrom",
   "copyPath",
   "directoryRecords",
@@ -1208,12 +1449,15 @@
   "listDirectory"
  ],
  "modules/core/src/layers/win32/kernel32/fls.js": [
+  "an empty default of release",
   "handler"
  ],
  "modules/core/src/layers/win32/kernel32/fpu-context.js": [
   "restoreFloatGroups"
  ],
  "modules/core/src/layers/win32/kernel32/heap.js": [
+  "a list to set variables from",
+  "an empty default of allocateAt",
   "handOverReservation",
   "handler",
   "handler",
@@ -1227,6 +1471,7 @@
   "section"
  ],
  "modules/core/src/layers/win32/kernel32/iocp.js": [
+  "an empty default of completed",
   "handler",
   "handler",
   "handler"
@@ -1238,6 +1483,9 @@
   "derive"
  ],
  "modules/core/src/layers/win32/kernel32/locale.js": [
+  "a list to set variables from",
+  "an empty default of enumerateDateFormats",
+  "an empty default of enumerateFormats",
   "answerLanguages",
   "digitOf",
   "encodeIn",
@@ -1259,6 +1507,8 @@
  ],
  "modules/core/src/layers/win32/kernel32/mapping.js": [
   "a list to change over",
+  "a list to set variables from",
+  "a list to set variables from",
   "capture",
   "framesOf",
   "handler",
@@ -1283,6 +1533,9 @@
  "modules/core/src/layers/win32/kernel32/object-directories.js": [
   "handler",
   "handler"
+ ],
+ "modules/core/src/layers/win32/kernel32/page-runs.js": [
+  "an empty default of constructor"
  ],
  "modules/core/src/layers/win32/kernel32/pipes.js": [
   "abort",
@@ -1329,7 +1582,11 @@
   "withLines",
   "writeSection"
  ],
+ "modules/core/src/layers/win32/kernel32/reparse.js": [
+  "an empty default of reparseRequest"
+ ],
  "modules/core/src/layers/win32/kernel32/resource-update.js": [
+  "a list to set variables from",
   "answer",
   "handler",
   "handler",
@@ -1343,18 +1600,28 @@
   "enumTypes"
  ],
  "modules/core/src/layers/win32/kernel32/routine-frames.js": [
+  "an empty default of callerFrameAt",
+  "an empty default of run",
   "callerFrameAt",
   "run"
  ],
  "modules/core/src/layers/win32/kernel32/seh.js": [
+  "an empty default of unwindSteps",
   "enter",
   "traceLastChance"
+ ],
+ "modules/core/src/layers/win32/kernel32/seh64.js": [
+  "an empty default of call",
+  "an empty default of call",
+  "an empty default of callNested",
+  "an empty default of captureContext"
  ],
  "modules/core/src/layers/win32/kernel32/slimsync.js": [
   "executeOnceAt",
   "srwPlaced"
  ],
  "modules/core/src/layers/win32/kernel32/spawn.js": [
+  "an empty default of launch",
   "handler",
   "resolveImage",
   "standardChosen"
@@ -1393,6 +1660,7 @@
   "handler"
  ],
  "modules/core/src/layers/win32/kernel32/threading.js": [
+  "a list to set variables from",
   "handler",
   "remoteThread"
  ],
@@ -1411,10 +1679,13 @@
   "enterRoutine"
  ],
  "modules/core/src/layers/win32/kernel32/versions.js": [
+  "an empty default of reportedVersion",
   "reportedVersion",
   "verifyVersion"
  ],
  "modules/core/src/layers/win32/kernel32/vfs.js": [
+  "an empty default of rename",
+  "an empty default of renameOrFetch",
   "changed",
   "fileRange",
   "lengthSet",
@@ -1432,6 +1703,9 @@
  "modules/core/src/layers/win32/msvcrt/cdecl.js": [
   "passOn"
  ],
+ "modules/core/src/layers/win32/msvcrt/classes.js": [
+  "an empty default of words"
+ ],
  "modules/core/src/layers/win32/msvcrt/convert.js": [
   "wideDigitValue"
  ],
@@ -1441,7 +1715,14 @@
  "modules/core/src/layers/win32/msvcrt/eh64.js": [
   "readFuncInfo3"
  ],
+ "modules/core/src/layers/win32/msvcrt/float.js": [
+  "an empty default of returningDouble"
+ ],
+ "modules/core/src/layers/win32/msvcrt/format.js": [
+  "an empty default of formatToString"
+ ],
  "modules/core/src/layers/win32/msvcrt/guest-code.js": [
+  "a list to set variables from",
   "code",
   "joined",
   "long"
@@ -1457,6 +1738,7 @@
  ],
  "modules/core/src/layers/win32/msvcrt/io.js": [
   "(anonymous)",
+  "an empty default of pullInto",
   "markFile",
   "pull",
   "pullInto",
@@ -1485,6 +1767,9 @@
  "modules/core/src/layers/win32/msvcrt/msvcp60.js": [
   "write"
  ],
+ "modules/core/src/layers/win32/msvcrt/msvcp80.js": [
+  "a list to set variables from"
+ ],
  "modules/core/src/layers/win32/msvcrt/msvcr120.js": [
   "later"
  ],
@@ -1500,6 +1785,10 @@
   "(anonymous)",
   "handler",
   "spawn"
+ ],
+ "modules/core/src/layers/win32/msvcrt/scan.js": [
+  "an empty default of runScan",
+  "an empty default of scanf"
  ],
  "modules/core/src/layers/win32/msvcrt/secure.js": [
   "handler",
@@ -1527,14 +1816,21 @@
   "(anonymous)",
   "(anonymous)",
   "(anonymous)",
+  "an empty default of scanStream",
   "nextByte",
   "nextUnit",
   "standardRecords",
   "take",
   "takeInto"
  ],
+ "modules/core/src/layers/win32/msvcrt/throw-data.js": [
+  "an empty default of words"
+ ],
  "modules/core/src/layers/win32/msvcrt/time.js": [
   "handler"
+ ],
+ "modules/core/src/layers/win32/msvcrt/ucrt-math.js": [
+  "a list to set variables from"
  ],
  "modules/core/src/layers/win32/msvcrt/ucrtbase.js": [
   "handler",
@@ -1543,6 +1839,9 @@
  ],
  "modules/core/src/layers/win32/msvcrt/widetext.js": [
   "markIn"
+ ],
+ "modules/core/src/layers/win32/ntdll/bitmap.js": [
+  "a list to set variables from"
  ],
  "modules/core/src/layers/win32/ntdll/debug-buffer.js": [
   "handler"
@@ -1586,6 +1885,7 @@
   "handler"
  ],
  "modules/core/src/layers/win32/user32/button-v6.js": [
+  "a list to set variables from",
   "idealSize"
  ],
  "modules/core/src/layers/win32/user32/classes.js": [
@@ -1594,6 +1894,8 @@
  "modules/core/src/layers/win32/user32/controls.js": [
   "(anonymous)",
   "(anonymous)",
+  "a list to set variables from",
+  "a list to set variables from",
   "addItem",
   "buttonProc",
   "buttonTextExtent",
@@ -1659,6 +1961,9 @@
  "modules/core/src/layers/win32/user32/hooks.js": [
   "notify"
  ],
+ "modules/core/src/layers/win32/user32/keys.js": [
+  "an empty default of characterOf"
+ ],
  "modules/core/src/layers/win32/user32/manager.js": [
   "move",
   "publish",
@@ -1669,11 +1974,17 @@
   "adopt",
   "destroyChild"
  ],
+ "modules/core/src/layers/win32/user32/menu-bar.js": [
+  "a list to set variables from"
+ ],
  "modules/core/src/layers/win32/user32/menu-popup.js": [
+  "a list to set variables from",
+  "a list to set variables from",
   "paintPopup"
  ],
  "modules/core/src/layers/win32/user32/menu-track.js": [
   "(anonymous)",
+  "a list to set variables from",
   "popup",
   "press",
   "procedure",
@@ -1729,6 +2040,10 @@
  "modules/core/src/layers/win32/user32/system.js": [
   "(anonymous)",
   "(anonymous)",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "an empty default of resourcePicture",
   "arrangeIconic",
   "arrangement",
   "callWindowProc",
@@ -1783,11 +2098,18 @@
   "(anonymous)",
   "(anonymous)",
   "(anonymous)",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from",
   "activate",
   "activate",
   "activateInThread",
   "activateNow",
   "adoptOrder",
+  "an empty default of activate",
+  "an empty default of afterChange",
+  "an empty default of sendAcross",
   "askActivate",
   "askMinMax",
   "askMouseHooks",
@@ -1850,20 +2172,32 @@
  ],
  "modules/core/src/process/bundle-mount.js": [
   "(anonymous)",
+  "an empty default of (anonymous)",
+  "an empty default of send",
   "bring",
   "expectIndex"
  ],
+ "modules/core/src/process/controller.js": [
+  "a list to set variables from",
+  "an empty default of hook",
+  "an empty default of run"
+ ],
  "modules/core/src/process/figures.js": [
   "read"
+ ],
+ "modules/core/src/process/idle-rounds.js": [
+  "an empty default of idleRounds"
  ],
  "modules/core/src/process/image-resources.js": [
   "sourceOf",
   "versionResourceOf"
  ],
  "modules/core/src/process/layer-config.js": [
+  "an empty default of resolution",
   "routineOf"
  ],
  "modules/core/src/process/libraries.js": [
+  "an empty default of libraryCandidates",
   "libraryCandidates"
  ],
  "modules/core/src/process/library-loader.js": [
@@ -1876,6 +2210,15 @@
   "tellNotified",
   "unload"
  ],
+ "modules/core/src/process/live-dump.js": [
+  "an empty default of pick"
+ ],
+ "modules/core/src/process/profile-links.js": [
+  "a list to set variables from"
+ ],
+ "modules/core/src/process/run-cache.js": [
+  "an empty default of hotBounds"
+ ],
  "modules/core/src/process/run-places.js": [
   "(anonymous)"
  ],
@@ -1887,6 +2230,8 @@
   "resolveKernel"
  ],
  "modules/core/src/process/system-host.js": [
+  "an empty default of ask",
+  "an empty default of journalEvents",
   "diagnostics",
   "send"
  ],
@@ -1894,23 +2239,36 @@
   "unpack"
  ],
  "modules/core/src/system/buffers.js": [
+  "an empty default of ownedBuffer",
   "watchBuffers",
   "watchConstructor",
   "watchPlatform",
   "watchSlice"
  ],
  "modules/core/src/system/enumerations.js": [
+  "an empty default of run",
   "run"
  ],
  "modules/core/src/system/events-across.js": [
   "plainOf"
+ ],
+ "modules/core/src/system/guest-code.js": [
+  "an empty default of compiledAt"
  ],
  "modules/core/src/system/laid-image.js": [
   "(anonymous)",
   "read"
  ],
  "modules/core/src/system/layout.js": [
+  "an empty default of struct",
   "laid"
+ ],
+ "modules/core/src/system/open-worker.js": [
+  "an empty default of post",
+  "an empty default of post"
+ ],
+ "modules/core/src/system/opfs-file.js": [
+  "an empty default of replaceWhole"
  ],
  "modules/core/src/system/parts.js": [
   "load"
@@ -1919,21 +2277,39 @@
   "transformGuestRecords",
   "writeByParts"
  ],
+ "modules/core/src/system/registry.js": [
+  "an empty default of resolve"
+ ],
  "modules/core/src/system/signature.js": [
   "(anonymous)",
   "(anonymous)",
+  "an empty default of declarationOf",
+  "an empty default of pointersOf",
   "declarationOf",
   "isDeclared"
+ ],
+ "modules/core/src/system/slot-rows.js": [
+  "an empty default of slotLayout",
+  "an empty default of slotLayout"
  ],
  "modules/core/src/system/small.js": [
   "delete",
   "delete"
  ],
+ "modules/core/src/system/text.js": [
+  "an empty default of decoderFor"
+ ],
  "modules/core/src/system/undname.js": [
+  "an empty default of signatureOfName",
   "argumentType"
  ],
  "modules/cork/src/emit/bases.js": [
   "helperMemory"
+ ],
+ "modules/cork/src/emit/copy-loop.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from"
  ],
  "modules/cork/src/emit/crt.js": [
   "crtCall",
@@ -1949,27 +2325,40 @@
   "widenedNext"
  ],
  "modules/cork/src/emit/memory.js": [
+  "an empty default of emitStreamWindow",
+  "an empty default of planRegion",
   "armFixed",
   "leadOf"
  ],
  "modules/cork/src/emit/region.js": [
+  "an empty default of constructor",
+  "an empty default of emitRegion",
+  "an empty default of prepareModule",
+  "an empty default of prepareModule",
   "constructor",
   "emitHoistedLoop",
   "finishModule",
   "planCounts"
  ],
  "modules/cork/src/emit/simd.js": [
+  "a list to set variables from",
   "bitwise",
   "emitForm",
   "moveQuad"
  ],
+ "modules/cork/src/emit/width.js": [
+  "an empty default of widthOf"
+ ],
  "modules/cork/src/emit/x87.js": [
+  "an empty default of addBcdHelper",
+  "an empty default of addF80Helpers",
   "emitForm",
   "guard",
   "loadFloat",
   "storeFloat"
  ],
  "modules/cork/src/runtime/batch-record.js": [
+  "an empty default of constructor",
   "readRequest"
  ],
  "modules/cork/src/runtime/by-function.js": [
@@ -1978,6 +2367,7 @@
   "withStarts"
  ],
  "modules/cork/src/runtime/cache.js": [
+  "an empty default of packRegion",
   "layRecord",
   "shapeOfWords"
  ],
@@ -1985,7 +2375,9 @@
   "formableFrom"
  ],
  "modules/cork/src/runtime/copies.js": [
-  "(anonymous)"
+  "(anonymous)",
+  "a list to set variables from",
+  "an empty default of copiesOf"
  ],
  "modules/cork/src/runtime/cut-module.js": [
   "(anonymous)"
@@ -1993,6 +2385,11 @@
  "modules/cork/src/runtime/diagnostics.js": [
   "hotForms",
   "nanFirst"
+ ],
+ "modules/cork/src/runtime/emit-built.js": [
+  "an empty default of emitBatch",
+  "an empty default of emitBuilt",
+  "an empty default of relinkBatch"
  ],
  "modules/cork/src/runtime/first-asked.js": [
   "(anonymous)",
@@ -2015,6 +2412,15 @@
   "known",
   "step"
  ],
+ "modules/cork/src/runtime/layout.js": [
+  "an empty default of longLayout"
+ ],
+ "modules/cork/src/runtime/live-bytes.js": [
+  "an empty default of observedBytes"
+ ],
+ "modules/cork/src/runtime/module-functions.js": [
+  "a list to set variables from"
+ ],
  "modules/cork/src/runtime/modules.js": [
   "chargeFor"
  ],
@@ -2022,6 +2428,10 @@
   "codeBlockPages"
  ],
  "modules/cork/src/runtime/publish.js": [
+  "an empty default of applyRelink",
+  "an empty default of publishBatch",
+  "an empty default of publishBatch",
+  "an empty default of publishLater",
   "compileOn",
   "heldWhole",
   "relinkOne"
@@ -2038,6 +2448,9 @@
  ],
  "modules/cork/src/runtime/shared-modules.js": [
   "set"
+ ],
+ "modules/cork/src/runtime/state.js": [
+  "an empty default of baseState"
  ],
  "modules/cork/src/runtime/store.js": [
   "accepted",
@@ -2064,11 +2477,21 @@
  "modules/cork/src/runtime/translators.js": [
   "(anonymous)",
   "(anonymous)",
+  "an empty default of onWorkerResults",
   "attachTranslator",
   "coverKeys"
  ],
  "modules/cork/src/runtime/write-trace.js": [
   "(anonymous)",
   "write"
+ ],
+ "modules/cork/src/wasm/encoder.js": [
+  "an empty default of atomic",
+  "an empty default of function",
+  "an empty default of function",
+  "an empty default of load",
+  "an empty default of loadV128",
+  "an empty default of store",
+  "an empty default of storeV128"
  ]
 }

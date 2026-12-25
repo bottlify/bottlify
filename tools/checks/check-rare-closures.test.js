@@ -39,6 +39,20 @@ test('two variables changed over by a list are found, a list taken apart is not'
         ['a list to change over']);
 });
 
+test('a list made to set variables from, and an empty default, are found in what a call runs', ()=>{
+    assert.deepEqual(found(`
+        const [top, level] = [1, 2];
+        const both = a=>{ let [low, high] = [a, 0]; return low + high; };
+        const taken = a=>{ const [low] = a; return low; };
+        const open = (how = {})=>how;
+        const said = (options = {})=>options.a;
+        const listed = ({ names = [] })=>names;
+        const full = (how = { a: 1 }, one = 2, none = null)=>[how, one, none];
+        const createThing = (options = {})=>options;
+    `), ['a list to set variables from', 'an empty default of said',
+        'an empty default of listed']);
+});
+
 test('the list lets be what is on it, as often as it is, and says what is gone', ()=>{
     assert.deepEqual(against(['read', 'read', 'write'], ['read', 'write', 'stat']),
         { over: ['read'], gone: ['stat'] });

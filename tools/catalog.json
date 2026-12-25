@@ -1404,7 +1404,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks",
+   "question": "No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor makes a list to set variables from or an empty default; what is there already only shrinks",
    "command": "node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]",
    "tests": [
     "tools/checks/check-rare-closures.test.js"
