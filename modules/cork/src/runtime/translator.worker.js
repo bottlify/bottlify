@@ -12,6 +12,7 @@
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
+import { batchOf, sentAnswer } from './sent-places.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
@@ -146,6 +147,8 @@ function connection(send, loan = null){
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
+    /** Whether what lies in the run's memory crosses as its place there (`sent-places.js`). */
+    let placed = false;
     /** @type {{ posted: Int32Array, postedAt: number,
      *     bell: import('@bottlify/cellar').Doorbell } | null} */
     let doorbell = null;
@@ -166,22 +169,25 @@ function connection(send, loan = null){
         ring();
     }, ()=>loan === null || loan.load(STATE) === SERVING);
     /**
-     * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
-     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
+     * @param {{ id: number, options: any, ready?: boolean, setup?: any, placed?: boolean,
+     *     current?: Int32Array, record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: Omit<Parameters<typeof formBatch>[0], 'form' | 'maps'>, storeVersion?: number,
      *     frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
-     *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
+     *     stored?: import('@bottlify/cellar').SharedIndex | null }} told  as `batchOf` reads it
      */
-    return data=>{
+    return told=>{
+        const data = placed && workspace !== null && told.record !== undefined
+            ? batchOf(told, workspace.memory) : told;
         if (data?.ready === true)
         {
             const given = data.doorbell;
             // The range of the run's memory its runtime took for this worker's
             // translations: placed at each of its batches, as a lent worker serves others.
             workspace = data.workspace ?? null;
+            placed = data.placed === true;
             setup = data.setup;
             words = batchWords(workspace);
             job = progress ?? data.current;
@@ -283,7 +289,8 @@ function connection(send, loan = null){
                     write(batch.framed = take(length));
                 }
             }
-            const record = writeAnswer(words, batch);
+            const record = placed ? sentAnswer(writeAnswer(words, batch))
+                : writeAnswer(words, batch);
             const busyMs = performance.now() - started;
             // The parts of `busyMs` the batch does not time itself (its emitting
             // and encoding are `emitMs` and `encodeMs`).
