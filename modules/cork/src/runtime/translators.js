@@ -9,6 +9,7 @@
  * its entries until publication or cancellation.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
@@ -213,7 +214,8 @@ export function createTranslators(state){
         try
         {
             // An owned worker has no loan word. Keep its exact job past the tables.
-            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0));
+            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0),
+                { name: 'emit' });
         }
         catch (e){
             refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;
@@ -523,7 +525,8 @@ export function createTranslators(state){
                 bytes: WORKER_WORKSPACE_BYTES };
         const current = own && workspace && typeof SharedArrayBuffer === 'function'
             && workspace.memory.buffer instanceof SharedArrayBuffer
-            ? new Int32Array(workspace.memory.buffer, workspace.at + workspace.bytes, 1)
+            ? new Int32Array(bufferReaching(workspace.memory,
+                workspace.at + workspace.bytes + 4), workspace.at + workspace.bytes, 1)
             : undefined;
         adapter.onMessage(data=>{
             if (data?.record)

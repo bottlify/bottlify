@@ -3669,13 +3669,14 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * life: a word per drive letter, raised by every change to the drive, and the
  * sharing every open is settled against (`volume-link.js`).
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     identity: import('@bottlify/cellar').Identity }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
-    const revisionsAt = run.place(26 * 4);
+    const revisionsAt = run.place(26 * 4, { name: 'drives' });
     const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
         revisionsAt, 26).fill(0);
     return { revisions,
@@ -3723,20 +3724,18 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
-/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
- * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
-const LENGTH_FROM = 640 << 20;
-
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
  * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
  * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
+ * None either where the engine writes every page a memory grows by and counts each buffer of it
+ * whole: places make a memory long (`roadmap/decisions.md` A340).
  *
  * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
 export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
-    if (byLength && hot < LENGTH_FROM)
+    if (byLength)
     {
         return 0;
     }
@@ -3745,6 +3744,19 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
     return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
         ? GUEST_SPACE : 0;
 }
+
+/** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live
+ * in its level, and the index and the segments' rounding take as much again. */
+const CACHE_FLOOR = 4 << 20;
+
+/**
+ * The bytes of a bottle of `hot` no program is given, the cache's: none where there is no disk
+ * for what the program is given past its RAM, as they would be taken from its limit.
+ *
+ * @param {number} hot @param {boolean} disk
+ */
+export const cacheFloorOf = (hot, disk)=>(disk
+    ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
 
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
@@ -3765,8 +3777,11 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    // Named, it is had on any engine.
+    const flat = options.cork?.config?.flatSpace;
+    const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
+    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
+        threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
@@ -3961,7 +3976,7 @@ async function startApp(options, onFailure){
     // memory and that turn - the page's link, the pacing - is made once, for every
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
-        at: run.place(doorbellBytes()) }));
+        at: run.place(doorbellBytes(), { name: 'turn' }) }));
     // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);
@@ -4001,7 +4016,7 @@ async function startApp(options, onFailure){
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
         const inGuest = !options.system;
-        const asked = options.machineMemory ?? options.memorySize ?? defaultMemorySize();
+        const asked = options.machineMemory ?? run.limit;
         if (asked > run.limit)
         {
             machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`

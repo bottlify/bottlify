@@ -11,6 +11,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { liesIn } from '../../../system/buffer-now.js';
 import { tellOpen } from '../../../system/link-tell.js';
 import { sharedNow } from './channel.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
@@ -177,7 +178,7 @@ export const rectsOf = edges=>Array.from({ length: edges.length / 4 }, (_, i)=>(
  *     'veil' | 'unveil'>} [screen]  which lays its windows over its GPU's picture
  */
 export function processDisplay(run, device, presentTo, source = 0, uploadLayer, screen){
-    const at = run.place(SHOWN_BYTES);
+    const at = run.place(SHOWN_BYTES, { name: 'shown' });
     const shown = openShown(run.memory, at, true);
     const presentation = framePresenter(device, presentTo, ()=>{}, uploadLayer);
     /**
@@ -310,7 +311,7 @@ export const handPictures = (memory, at, hold, lost)=>{
             serial++;
             const held = writing;
             if (!held || pixels.byteOffset !== held.bytes.byteOffset
-                || pixels.buffer !== held.bytes.buffer || pixels.length > held.bytes.length)
+                || !liesIn(pixels, held.bytes.buffer) || pixels.length > held.bytes.length)
             {
                 throw new Error('a process frame must use its held pixels');
             }

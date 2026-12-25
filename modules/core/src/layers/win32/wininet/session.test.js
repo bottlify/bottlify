@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createWininetFunctions } from './functions.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_INVALID_HANDLE = 6;
@@ -931,7 +932,7 @@ test('an upload releases its run placement on replacement, dispatch and close', 
     start();
     const sending = fx.call('HttpEndRequestA', [request, 0, 0, 0]);
     assert.equal(run.count(), 1);
-    assert.equal(sent[0].body.buffer, run.memory.buffer);
+    assert.ok(liesIn(sent[0].body, run.memory));
     assert.equal(String.fromCharCode(...sent[0].body), 'abc');
     assert.equal(await sending, 1);
     assert.equal(run.count(), 0);
@@ -983,7 +984,7 @@ test('one-shot sends borrow their run placement even if the caller reuses the fr
     const pending = fx.call('HttpSendRequestA', [request, 0, 0, fx.ansi(B, 'abc'), 3]);
     fx.ansi(B, 'xyz');
     assert.equal(run.count(), 1);
-    assert.equal(sent[0].body.buffer, run.memory.buffer);
+    assert.ok(liesIn(sent[0].body, run.memory));
     assert.equal(new TextDecoder().decode(sent[0].body), 'abc');
     assert.equal(await pending, 1);
     assert.equal(run.count(), 0);

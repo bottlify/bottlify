@@ -716,6 +716,29 @@ export function describeBottle(places, cache){
 }
 
 /**
+ * What the program was given past its RAM, how much of it lies on the disk and how fast it comes
+ * back: a game that drowns in its page file is told by the pages a second.
+ *
+ * @param {any[] | null | undefined} layers  the report's tables, the cpu's among them
+ * @param {number} seconds  the program ran
+ */
+export function describePaging(layers, seconds){
+    const { guestMemory: memory, frames, machineMemory }
+        = layers?.find(({ name })=>name === 'cpu')?.metrics ?? {};
+    if (typeof memory?.given !== 'number' || typeof frames?.pagesIn !== 'number')
+    {
+        return 'given past the RAM: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(0)} MB`;
+    const past = Math.max(0, memory.given - memory.ceiling);
+    const rate = seconds > 0 ? `${(frames.pagesIn / seconds).toFixed(0)} a second` : 'not timed';
+    return `given ${mb(memory.given)} of a limit of ${mb(memory.limit)}: ${mb(past)} past the RAM`
+        + ` of ${mb(memory.ceiling)}; ${mb(frames.onDisk * 65536)} on the disk now, ${
+            frames.pagesOut} pages of 64 KB put out and ${frames.pagesIn} brought back (${rate}),`
+        + ` ${memory.refused + memory.roomsRefused + (machineMemory?.refused ?? 0)} gifts refused`;
+}
+
+/**
  * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
  *
  * @param {any} places
@@ -1025,6 +1048,29 @@ export function describeRun({ runHomes, runLeft }){
         + ` ${(at.homeWaitMostUs / 1000).toFixed(1)} at most`;
     return (runLeft ? `its run left after ${runLeft.after} instructions: ${runLeft.why}`
         + ` (then ${homes(runLeft)}); ` : 'its run kept; ') + `now ${homes(runHomes)}`;
+}
+
+/**
+ * The frames away from their homes now and who holds those (Cellar's `away`), the most first:
+ * null for a process with no homes, undefined from a build that did not count.
+ *
+ * @param {any} layers  a run's layer diagnostics
+ */
+export function describeAway(layers){
+    const metrics = (layers ?? []).find((/** @type {any} */ layer)=>layer.name === 'cpu')?.metrics;
+    const away = metrics?.frames === null ? null : metrics?.frames?.away;
+    if (!away)
+    {
+        return `homes: ${away === null ? 'the process has none' : 'not measured'}`;
+    }
+    const { frames, cache, taken, free, names } = away;
+    const { '': unnamed = 0, ...named } = names;
+    const held = Object.entries({ ...named, frames, cache, 'placed with no name': unnamed, taken })
+        .filter(([, pages])=>pages > 0).sort(([, a], [, b])=>b - a);
+    const all = held.reduce((sum, [, pages])=>sum + pages, free);
+    return `homes: ${all} frames away`
+        + (held.length ? `, theirs held by ${held.map(one=>one.join(' ')).join(', ')}` : '')
+        + (free > 0 ? `; ${free} free` : '');
 }
 
 /**

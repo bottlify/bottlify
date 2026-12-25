@@ -243,14 +243,15 @@ test('a writer that finds no room serves its thread until the reader makes some,
         out.publish(KIND.BATCH, batch);
         if (batch === 6)
         {
-            out.mark(99);
+            out.grew(4096, 2 ** 33);
         }
     }
     assert.ok(out.figures().waited > 0, 'the ring filled before the reader read');
     assert.ok(taken.length > 0 && taken.length < 13, 'what made room was read meanwhile');
     into.drain();
-    assert.deepEqual(taken.map(record=>record.kind === KIND.MARK ? `mark ${record.number}`
-        : record.time), [0, 1, 2, 3, 4, 5, 6, 'mark 99', 7, 8, 9, 10, 11]);
+    assert.deepEqual(taken.map(record=>record.kind === KIND.GREW
+        ? [...new Float64Array(record.bytes.slice().buffer)] : record.time),
+    [0, 1, 2, 3, 4, 5, 6, [4096, 2 ** 33], 7, 8, 9, 10, 11]);
     const reader = createReader({ ref: NONE, service: NONE });
     for (const record of taken.filter(one=>one.kind === KIND.BATCH))
     {
@@ -380,7 +381,7 @@ test('the loss of the thread playing a root ends both sides without a worker mes
     run.identities.gone(identity.id);
     assert.equal(out.closed(), true);
     assert.equal(back.closed(), true);
-    assert.throws(()=>out.mark(1), /closed/);
+    assert.throws(()=>out.grew(0, 1), /closed/);
     out.close();
     back.close();
     for (const at of places)

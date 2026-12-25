@@ -16,6 +16,7 @@ import { freshSpace } from '../../cache/testing.fixture.js';
 import { createD3dxFunctions } from './functions.js';
 import { NoRoom } from '@bottlify/cellar';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const E_NOTIMPL = 0x80004001;
@@ -240,7 +241,7 @@ test('one DDS file lives through an asynchronous write and is freed on rejection
     Object.assign(r.host.guest, { run });
     const saver = /** @type {any} */ (createTextureSaver({ ...r.host,
         writeFile: async(path, file)=>{
-            assert.equal(file.buffer, run.memory.buffer);
+            assert.ok(liesIn(file, run.memory));
             await Promise.resolve();
             assert.equal(run.count(), 1);
             assert.equal(readImage(file).mipLevels, 2);

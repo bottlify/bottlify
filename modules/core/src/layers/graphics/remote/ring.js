@@ -10,7 +10,7 @@
  * through another, every record built and read where it lies.
  *
  * A record is a body - a batch of calls as `wire.js` writes them, a value the
- * played side says, or nothing for a mark - and a tail after it: what it is
+ * played side says, or where the program's memory lies now - and a tail after it: what it is
  * (`KIND`), a number it carries and the time it was sent at on the clock both
  * threads read. The tail is written as the record ends, so it is the writer's
  * however long the record grew.
@@ -69,22 +69,23 @@ export const SAMPLE_WORDS = FRAME.LAST + LAST_FRAME_COLUMNS.length;
 /**
  * A single doorbell wakes the sender for space in the call ring or a new reply.
  * The worker gives back both rings and the optional write grant when the root ends.
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} run
  * @param {{ calls?: number, replies?: number, write?: boolean }} [capacity]
  */
 export function placeRings(run, { calls = CALLS_BYTES, replies = REPLIES_BYTES,
     write = false } = {})
 {
-    const callsAt = run.place(ringBytes({ capacity: calls }));
+    const callsAt = run.place(ringBytes({ capacity: calls }), { name: 'calls' });
     let repliesAt = -1;
     let writeAt = -1;
     try
     {
-        repliesAt = run.place(ringBytes({ capacity: replies }));
+        repliesAt = run.place(ringBytes({ capacity: replies }), { name: 'calls' });
         if (write)
         {
-            writeAt = run.place(WRITE_BYTES);
+            writeAt = run.place(WRITE_BYTES, { name: 'calls' });
             new Uint8Array(bufferReaching(run.memory, writeAt + WRITE_BYTES), writeAt, WRITE_BYTES)
                 .fill(0);
         }
@@ -143,8 +144,8 @@ export function ringsAt(memory, [calls, replies, at]){
 export const KIND = Object.freeze({
     /** a batch of calls (`wire.js`) */
     BATCH: 1,
-    /** a mark the writing side placed among its batches; its number says which */
-    MARK: 3,
+    /** the program's memory grew: where it lies in the run's from here on, and its length */
+    GREW: 3,
     /** a value the played side says (`createWriter`'s `value`) */
     VALUE: 4,
     /** A guest destination and the bytes to write there, borrowed while consumed. */
@@ -505,19 +506,24 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         },
 
         /**
-         * A mark among the records, after every one published so far: what
-         * the reader is told in order with them (`KIND.MARK`). The writer
-         * must hold nothing unpublished.
+         * The program's memory grown to `length` bytes at `at` of the run's, among the records
+         * in its order (`KIND.GREW`). The writer must hold nothing unpublished.
          *
-         * @param {number} number
+         * @param {number} at @param {number} length
          */
-        mark(number){
+        grew(at, length){
             if (closed)
             {
                 return;
             }
-            begin('a mark');
-            end(KIND.MARK, number, 0);
+            if (!writer.empty())
+            {
+                throw new Error('remote: a growth in the middle of a batch');
+            }
+            writer.f64(at);
+            writer.f64(length);
+            writer.finish();
+            end(KIND.GREW, 0, 0);
         },
 
         /** What `figures` above counts, as it stands. */
@@ -638,7 +644,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
                     throw e;
                 }
                 const bytes = e.exact ? e.need : Math.max(e.need, gatherBytes * 2, ring.capacity);
-                const at = run.place(bytes);
+                const at = run.place(bytes, { name: 'calls' });
                 try
                 {
                     ring.gatherInto({ memory: run.memory, at, bytes });

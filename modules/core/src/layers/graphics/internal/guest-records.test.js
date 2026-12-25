@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { visitRecordRanges, visitRecords } from './guest-records.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { liesIn } from '../../../system/buffer-now.js';
 
 test('a guest record can straddle any number of fragments, including a one-byte tail', ()=>{
     const memory = Uint8Array.from({ length: 1559 }, (_, i)=>i * 17);
@@ -31,7 +32,7 @@ test('a guest record can straddle any number of fragments, including a one-byte 
                 assert.equal(part.length % size, 0);
                 if (part.length > size || step % size === 0)
                 {
-                    assert.equal(part.buffer, memory.buffer);
+                    assert.ok(liesIn(part, memory));
                 }
                 const at = 13 + first * size;
                 assert.deepEqual(part, memory.subarray(at, at + part.length));

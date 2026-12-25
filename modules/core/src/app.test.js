@@ -20,7 +20,7 @@ import {
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId, runMemoryOf, flatBytesOf,
+    runProcessId, runMemoryOf, flatBytesOf, cacheFloorOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
@@ -2635,6 +2635,14 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
         }
     });
 
+test('a bottle with a disk keeps a 64th of its RAM for the cache, 4 MiB at most', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([64, 256, 512, 2048].map(hot=>cacheFloorOf(hot * MIB, true) / MIB),
+        [1, 4, 4, 4]);
+    assert.equal(cacheFloorOf(96 * MIB + 65536, true) % 65536, 0, 'whole pages');
+    assert.equal(cacheFloorOf(256 * MIB, false), 0, 'it would be taken from the program for good');
+});
+
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
 for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[256, null],
@@ -2680,9 +2688,24 @@ test('an engine that pays for a memory\'s length has a small bottle unasked,'
     const MIB = 2 ** 20;
     assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
     assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
-    assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
-        [0, 0, 2 ** 31]);
+    assert.deepEqual([512, 640, 1024, 4096].map(hot=>flatBytesOf(hot * MIB, true)), [0, 0, 0, 0]);
     assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
+});
+
+test('in Safari a bottle of any size has one run where `flatSpace` is named, else none', async t=>{
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    t.after(()=>own ? Object.defineProperty(globalThis, 'navigator', own)
+        : Reflect.deleteProperty(globalThis, 'navigator'));
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+        userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15' } });
+    for (const mib of [512, 1024])
+    {
+        const windowOf = async(/** @type {any} */ config)=>(await runMemoryOf({
+            executable: new Uint8Array(0), memorySize: mib * 2 ** 20, cork: { config } })).window;
+        assert.equal(await windowOf({}), null, `${mib} MiB`);
+        assert.equal(await windowOf({ flatSpace: false }), null);
+        assert.notEqual(await windowOf({ flatSpace: true }), null);
+    }
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{

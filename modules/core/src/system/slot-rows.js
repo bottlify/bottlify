@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { bufferReaching, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 
 /** @typedef {import('@bottlify/cellar').Table} Table */
 /** @typedef {{ rows: SlotRows, table: Table }} Page */
@@ -19,7 +19,9 @@ import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
  * @param {number} [extra]  Space for fractional columns.
  * @param {number} [at]  its placement, where the caller made it
  */
-export function localTable(run, shape, extra = 0, at = run?.place(tableBytes(shape) + extra)){
+export function localTable(run, shape, extra = 0,
+    at = run?.place(tableBytes(shape) + extra, { name: 'rows' }))
+{
     try
     {
         return openTable(createTableMemory({ local: true, ...shape, memory: run?.memory, at }));
@@ -135,7 +137,8 @@ export class SlotRecord {
             const row = table.slot(this.#lease);
             const at = (table.memory.at ?? 0) + tableBytes(rows.shape) + 8 * rows.fractions * row;
             this.#fractions = rows.run
-                ? new Float64Array(table.memory.buffer, at, rows.fractions)
+                ? new Float64Array(bufferReaching(rows.run.memory,
+                    at + 8 * rows.fractions), at, rows.fractions)
                 : new Float64Array(rows.fractions);
         }
     }

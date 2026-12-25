@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flatBytesOf } from '../../modules/core/src/app.js';
-import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, describeRun,
+import { describeAway, describeBatchRooms, describeBuffers, describeCauses, describeFrames,
+    describeRun,
     describeRelinkTook, describeRelinkWave, describeRelinked,
     describeNeed, describeShare, describeWakes,
     describeLinks,
@@ -16,6 +17,7 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeLongAnswers,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
+    describePaging,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
@@ -308,6 +310,19 @@ test('the line of a flat process\'s run says why it was left and how its frames 
     assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
     assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
     assert.match(line, /; now 3 frames off/);
+});
+
+test('the line of a program\'s homes says whose pages lie in them', ()=>{
+    const line = (/** @type {any} */ away)=>describeAway([{ name: 'cpu',
+        metrics: { frames: { away } } }]);
+    assert.equal(line({ frames: 3, cache: 0, placed: 246, taken: 1, free: 2,
+        names: { emit: 21, tables: 224, '': 1 } }), 'homes: 252 frames away, theirs held by'
+        + ' tables 224, emit 21, frames 3, placed with no name 1, taken 1; 2 free');
+    assert.equal(line({ frames: 0, cache: 0, placed: 0, taken: 0, free: 0, names: {} }),
+        'homes: 0 frames away');
+    assert.equal(line(null), 'homes: the process has none');
+    assert.equal(line(undefined), 'homes: not measured');
+    assert.equal(describeAway(undefined), 'homes: not measured');
 });
 
 test('the line of what relinks took says how much of it was not entered lately', ()=>{
@@ -605,6 +620,24 @@ test('who holds the bottle, by kind, the most first', ()=>{
         + ' processes\' tables and the cache\'s own words 25.0 MB, the cache\'s bodies 15.0 MB,'
         + ' free 1.0 MB; the memory is 256.0 MB long, 9.0 MB of what is no program\'s past its low'
         + ' part');
+});
+
+test('what a program has past its RAM is said with how fast it comes back from the disk', ()=>{
+    const guestMemory = { given: 333 * MIB, limit: 768 * MIB, ceiling: 256 * MIB, refused: 0,
+        roomsRefused: 1 };
+    const frames = { onDisk: 1478, pagesOut: 17326, pagesIn: 15848 };
+    const cpu = (/** @type {any} */ metrics)=>[{ name: 'log', metrics: {} },
+        { name: 'cpu', metrics }];
+    assert.equal(describePaging(cpu({ guestMemory, frames, machineMemory: { refused: 2 } }), 10),
+        'given 333 MB of a limit of 768 MB: 77 MB past the RAM of 256 MB; 92 MB on the disk now,'
+        + ' 17326 pages of 64 KB put out and 15848 brought back (1585 a second), 3 gifts refused');
+    const roomy = { ...guestMemory, given: 90 * MIB };
+    assert.match(describePaging(cpu({ guestMemory: roomy, frames }), 0),
+        /: 0 MB past the RAM .*\(not timed\)/);
+    for (const none of [null, [], cpu({}), cpu({ guestMemory }), cpu({ frames })])
+    {
+        assert.equal(describePaging(none, 10), 'given past the RAM: not measured');
+    }
 });
 
 test('the entry hash is said full, aloud, once entries are left to the host', ()=>{
