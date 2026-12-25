@@ -1491,3 +1491,24 @@ test('texels copied from format to format go through one buffer, each copy its o
     assert.equal(made()[1].createBuffer.destroyed, true);
     assert.deepEqual(gpu.errors, []);
 });
+
+test('a read-back is the texels alone, whatever its rows are padded to, time after time',
+    async()=>{
+        const { gpu, backend } = harness();
+        // Rows of 20, of 252 and of just 256 bytes, the pitch a copy asks for.
+        for (const width of [5, 63, 64])
+        {
+            const surface = backend.createSurface({ width, height: 3, format: 'rgba8unorm' });
+            for (const turn of [1, 2])
+            {
+                const data = Uint8Array.from({ length: width * 3 * 4 }, (_, k)=>k * 7 * turn);
+                backend.uploadTexture({ texture: surface.texture, format: 'rgba8unorm', width,
+                    height: 3, data });
+                const frame = backend.beginFrame();
+                const read = frame.snapshot(surface);
+                frame.end();
+                assert.deepEqual((await read()).data, data, `${width} wide, turn ${turn}`);
+            }
+        }
+        assert.deepEqual(gpu.errors, []);
+    });

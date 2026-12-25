@@ -1538,12 +1538,17 @@ export function createBackend(options){
                 await staging.mapAsync(MapMode.READ);
                 const mapped = new Uint8Array(staging.getMappedRange());
                 const rowBytes = columns * texel;
-                const data = new Uint8Array(rowBytes * rows);
-                for (let row = 0; row < rows; row++)
+                // The rows closed up where they lie, what is written there being this side's
+                // alone: a view for each row was the most a read-back made.
+                if (rowBytes < bytesPerRow)
                 {
-                    data.set(mapped.subarray(row * bytesPerRow,
-                        row * bytesPerRow + rowBytes), row * rowBytes);
+                    for (let row = 1; row < rows; row++)
+                    {
+                        mapped.copyWithin(row * rowBytes, row * bytesPerRow,
+                            row * bytesPerRow + rowBytes);
+                    }
                 }
+                const data = mapped.slice(0, rowBytes * rows);
                 staging.unmap();
                 // A snapshot that was in flight when `dispose()` ran has
                 // nowhere left to park a buffer: `spareStaging` will never
