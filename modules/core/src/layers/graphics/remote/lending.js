@@ -62,18 +62,17 @@ const WHOLE = Object.freeze({});
 
 /**
  * A lend made ahead of the call that reads it may never be read, so its claim must not
- * wait for a read: the room for its copy is taken at the lend (Cellar's `room`).
+ * wait for a read: the room for its copy is taken at the lend (Cellar's `room`). Temporary, till
+ * the Cellar core takes has `readBegun`: in one room and never in pieces, so one no single room
+ * holds is refused and fenced (`roadmap/decisions.md` A347).
  */
-const AHEAD = Object.freeze({ pieces: true, room: true });
+const AHEAD = Object.freeze({ room: true });
 
 /**
  * A call's lend over pages whose stores no hold would stop (`untested`): whole, as a call's,
  * its copy's room taken at the lend, and stashed at once.
  */
 const STASHED = Object.freeze({ room: true });
-
-/** A lend made ahead with no room to hold: its claim's copy in pieces where it must be. */
-const AHEAD_ROOMLESS = Object.freeze({ pieces: true });
 
 /** A claim that may not wait: inside an open record a lend not sent is never read. */
 const NO_WAIT = Object.freeze({ wait: false });
@@ -197,8 +196,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     a lend of the range, or -1 where it is not whole in the memory or Cellar refused it
  *     (no slot free, a frame that would not pin): then the call is fenced. One made `ahead`
  *     of the call that reads it may never be read: it takes its copy's room at the lend, so
- *     its claim never waits for that read; where the stash has none it is lent without
- *     (`aheadRoomless`), and its claim waits for the read as any lend's. One `stashed`
+ *     its claim never waits for that read; where the stash has no one room
+ *     it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
@@ -559,19 +558,14 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.unplaced++;
                 return -1;
             }
-            let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : stashed ? STASHED : WHOLE);
+            // One the whole stash would not hold is never copied: it is read where it lies.
+            const copied = length <= lending.stash;
+            const lend = lender.lend(ramAt + at, length, ahead && copied ? AHEAD
+                : stashed ? STASHED : WHOLE);
             if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {
-                // An untested store can overwrite the range as soon as the program runs on.
-                // Even a lend made ahead must have room before its slot can be sent.
-                if (stashed)
-                {
-                    refusals.stashRoomless++;
-                    return -1;
-                }
-                // Held pages can still wait for their reader without a reserved copy.
-                refusals.aheadRoomless++;
-                lend = lender.lend(ramAt + at, length, AHEAD_ROOMLESS);
+                refusals[stashed ? 'stashRoomless' : 'aheadRoomless']++;
+                return -1;
             }
             if (lend < 0)
             {

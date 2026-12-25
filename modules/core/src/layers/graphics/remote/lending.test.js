@@ -424,9 +424,9 @@ test('a lend refused is counted by why: not in the memory',
             [1, 0, 0, 0]);
     });
 
-test('a lend made ahead that no one room of the stash holds takes its room in pieces, and is'
-    + ' read whole', async()=>{
-    const { ram, lender, read } = await pair(24 << 20);
+test('a lend made ahead that no one room of the stash holds is refused, never one in pieces,'
+    + ' which no reader reads by its number', async()=>{
+    const { lender, read } = await pair(24 << 20);
     // The stash filled by the copies of 16 claimed lends of 1 MiB, every other one
     // read: 8 MiB free, in rooms of 1 MiB.
     const kept = [];
@@ -443,18 +443,9 @@ test('a lend made ahead that no one room of the stash holds takes its room in pi
     {
         read(kept[at], at << 20);
     }
-    for (let at = 0; at < 3 << 20; at++)
-    {
-        ram[(16 << 20) + at] = at % 251;
-    }
-    const lend = lender.lend(16 << 20, 3 << 20, 'other', true);
-    assert.ok(lend >= 0, 'lent, its room in pieces');
-    lender.claim(16 << 20, 1);
-    ram.fill(0, 16 << 20, 19 << 20);
-    const bytes = read(lend, 16 << 20);
-    assert.equal(bytes.length, 3 << 20);
-    assert.ok(bytes.every((value, at)=>value === at % 251), 'stashed in pieces, read in order');
-    assert.equal(lender.diagnostics().pieced, 1);
+    assert.equal(lender.lend(16 << 20, 3 << 20, 'other', true), -1, 'to be fenced');
+    assert.ok(lender.lend(16 << 20, 1 << 19, 'other', true) >= 0, 'one a room holds');
+    assert.deepEqual([lender.diagnostics().pieced, lender.diagnostics().aheadRoomless], [0, 1]);
 });
 
 test('a claim whose copy finds no room sends the batch and waits for the read', async()=>{
@@ -510,13 +501,12 @@ test('a lend made ahead holds its copy\'s room from the lend: with the stash ful
     assert.equal(lender.diagnostics().aheadRoomless, 0);
 });
 
-test('a lend made ahead that finds no room in the stash is lent without, and counted', async()=>{
+test('a lend made ahead that finds no room in the stash is refused, and counted', async()=>{
     const { lender } = await pair(40 << 20);
     assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0, 'the whole stash its room');
-    const roomless = lender.lend(24 << 20, 4096, 'other', true);
-    assert.ok(roomless >= 0, 'lent all the same');
+    assert.equal(lender.lend(24 << 20, 4096, 'other', true), -1, 'to be fenced');
     assert.equal(lender.diagnostics().aheadRoomless, 1);
-    assert.equal(lender.reader.reads(24 << 20, 4096), roomless, 'read in place');
+    assert.equal(lender.reader.reads(24 << 20, 4096), -1);
 });
 
 test('a claim inside an open record over a lend not sent whose copy finds no room is said lost'

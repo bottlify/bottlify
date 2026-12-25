@@ -3513,3 +3513,14 @@ goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two 
 stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
 from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
 another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
+
+**A347. Temporary: a lend made ahead of its call is refused where no one room of the stash holds its
+copy, and the call that reads it is fenced.** Such a copy could be made in pieces, but the worker
+reads every lend by its number, and the Cellar core takes reads one in pieces by number only whole,
+ending it. Found by the place of its range instead it was read as zeros once its frame had gone, or
+its bytes given to the range that lay there next. One longer than the whole
+stash is never copied, and is lent as before. The program waits for the worker where the stash is
+full or in small parts, counted as `aheadRoomless`: 847 of 48,244 in the test that keeps two threads
+lending without a pause, none of 240 in `full-heap.c`, 640 MB of textures in a bottle of 256.
+It goes with the Cellar that has `readBegun`: `AHEAD` in
+`remote/lending.js` takes `pieces: true` again, and `remote/in-place.js` reads by it. *2026-12-25.*

@@ -423,9 +423,10 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 else
                 {
                     memory.ahead(lend, address, length);
-                    // An older lend wholly under it is read by nothing more: given back.
-                    const under = told.filter(one=>one.lend !== lend && one.address >= address
-                        && one.address + one.bytes.length <= address + length);
+                    // An older lend with a newer over each byte of it is read by nothing more:
+                    // given back.
+                    const under = told.filter((one, index)=>one.bytes.every((_, at)=>
+                        told.slice(index + 1).some(newer=>overlaps(newer, one.address + at, 1))));
                     for (const one of under)
                     {
                         assert.ok(lender.settled(one.lend), `round ${round} step ${step}:`
@@ -515,10 +516,9 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
     }
 });
 
-test('seeded lends a call is given read as lent while the program frees frames under them and'
-    + ' is given its ranges in other frames: each byte from the newest lend, else where it lies'
-    + ' now',
-async()=>{
+test('seeded lends, a call\'s and those made ahead of it, read as lent while the program frees'
+    + ' frames under them and is given its ranges in other frames: each byte from the newest'
+    + ' lend, else where it lies now', async()=>{
     // RAM of four 64 KiB frames, the table past them; guest frames 0-3 placed by it.
     const FRAMES = 4;
     let seed = 0x5eed1;
@@ -541,7 +541,7 @@ async()=>{
         const frameAt = frame=>frame + table[frame] / 0x10000;
         /** @param {number} address */
         const ramAt = address=>frameAt(address >>> 16) * 0x10000 + (address & 0xffff);
-        /** @type {{ lend: number, address: number, bytes: Uint8Array, taken: boolean }[]} */
+        /** @type {{ lend: number, address: number, bytes: Uint8Array, taken: boolean, read?: boolean }[]} */
         let told = [];
         const byteAt = (/** @type {number} */ address)=>{
             for (let index = told.length - 1; index >= 0; index--)
@@ -564,11 +564,24 @@ async()=>{
             const kind = next(10);
             if (kind < 3)
             {
+                // Those made ahead come between calls, as the wire's LENT records do.
+                const taken = kind < 2 || !between || told.some(one=>one.taken);
                 const lend = lender.lend(address, length);
                 assert.ok(lend >= 0);
-                told.push({ lend, address, taken: true, bytes: Uint8Array.from({ length },
+                told.push({ lend, address, taken, bytes: Uint8Array.from({ length },
                     (_, at)=>ram[ramAt(address + at)]) });
-                memory.take(lend, address, length);
+                if (taken)
+                {
+                    memory.take(lend, address, length);
+                }
+                else
+                {
+                    memory.ahead(lend, address, length);
+                    // With a newer over each byte of it, read by nothing more.
+                    told = told.filter((one, index)=>!one.bytes.every((_, at)=>
+                        told.slice(index + 1).some(newer=>one.address + at >= newer.address
+                            && one.address + at < newer.address + newer.bytes.length)));
+                }
             }
             else if (kind < 5 && between)
             {
@@ -588,6 +601,11 @@ async()=>{
             {
                 between = false;
                 const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
+                for (const one of told)
+                {
+                    one.read ||= one.address < address + length
+                        && one.address + one.bytes.length > address;
+                }
                 const got = memory.readBytes(address, length);
                 assert.deepEqual(got, want, `round ${round} step ${step}`);
                 const into = new Uint8Array(length + 3).fill(0xee);
@@ -607,11 +625,66 @@ async()=>{
             {
                 memory.unlend();
                 between = true;
-                told = [];
+                told = told.filter(one=>!one.taken && !one.read);
             }
         }
     }
 });
+
+/**
+ * A lend of guest frame 1 made ahead and claimed, the frame out since and guest frame 2 come to
+ * lie in the page it left: 0xaa as it was lent, 0xcc what lies there now.
+ */
+async function aheadAndGone(){
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x30000 + 0x40000,
+        0x30000);
+    const table = new Int32Array(ram.buffer, ram.byteOffset + 0x30000, 0x10000);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, frames, lost: detail=>assert.fail(detail) });
+    let out = false;
+    const memory = createInPlace({ borrower: createBorrower(lending, (address, length)=>
+        (out && address >= 0x10000 && address < 0x20000 ? -1 : placed(address, length)),
+    borrowing), forward: ()=>{} });
+    ram.fill(0xaa, 0x10000, 0x20000);
+    memory.ahead(lender.lend(0x10100, 0x2000), 0x10100, 0x2000);
+    const later = lender.lend(0x18000, 0x100);
+    assert.equal(lender.claim(0x10000, 0x10000), true);
+    out = true;
+    table[2] = -0x10000;
+    ram.fill(0xcc, 0x10000, 0x20000);
+    return { memory, later };
+}
+
+test('a lend made ahead and claimed is read as it was lent though its frame is out since, one'
+    + ' told only then too', async()=>{
+    const { memory, later } = await aheadAndGone();
+    memory.ahead(later, 0x18000, 0x100);
+    assert.equal(memory.readU32(0x10104), 0xaaaaaaaa);
+    assert.deepEqual([...new Set(memory.readBytes(0x10100, 0x2000))], [0xaa]);
+    assert.deepEqual([...new Set(memory.readBytes(0x18000, 0x100))], [0xaa]);
+});
+
+test('a range come to lie where a lend made ahead was made reads its own bytes, not the lend\'s',
+    async()=>{
+        const { memory } = await aheadAndGone();
+        assert.equal(memory.readU32(0x20100), 0xcccccccc);
+        assert.deepEqual([...new Set(memory.readBytes(0x20000, 0x10000))], [0xcc]);
+        memory.unlend();
+        assert.deepEqual([...new Set(memory.readBytes(0x10100, 0x2000))], [0xaa],
+            'and the lend waits for its own reader');
+    });
+
+test('a block given to a new object reads as the memory, not as a lend made ahead of the old one',
+    async()=>{
+        const { ram, memory, lender } = await inPlaceOver(0);
+        const old = lender.lend(0x100, 0x100);
+        memory.ahead(old, 0x100, 0x100);
+        lender.claim(0x100, 0x100);
+        ram.fill(0xdd, 0, 0x1000);
+        memory.renewed(0, 0x1000);
+        assert.equal(lender.settled(old), true);
+        assert.equal(memory.readU32(0x100), 0xdddddddd);
+    });
 
 test('a lend claimed and its frame given another place before the call is played is read as it'
     + ' was lent, and the frame\'s new owner reads its own bytes', async()=>{
