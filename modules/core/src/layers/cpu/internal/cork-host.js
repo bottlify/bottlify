@@ -37,7 +37,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
-import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
+import { paysForLength, releasedCode, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
@@ -48,16 +48,15 @@ import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../..
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
- * growing a memory makes its pages the tab's at once (JavaScriptCore: a grow
- * made every grown page resident), by what the guest was given elsewhere (V8
- * holds a page only once it is written), as Windows counts a process's commit
- * and not its address space.
+ * growing a memory makes its pages the tab's at once (`paysForLength`), by what
+ * the guest was given elsewhere, as Windows counts a process's commit and not
+ * its address space.
  *
  * @param {'length' | 'given' | undefined} asked  `cpu.guestCharge`
  * @returns {boolean} whether by length
  */
 export function guestByLength(asked){
-    return asked === 'length' || (asked === undefined && runsJavaScriptCore());
+    return asked === 'length' || (asked === undefined && paysForLength());
 }
 
 /** The account rounds the outstanding amount of each charge as a whole.

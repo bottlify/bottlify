@@ -63,7 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
+import { paysForLength } from './layers/cpu/internal/gc-nudge.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -3740,20 +3740,19 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
-/** The least bottle in one run where the engine pays for a memory's length: with Doom 3 in 512 MiB
- * Safari showed 30 frames a second so, and 45 by the table (`roadmap/decisions.md` A340). */
-const LENGTH_FROM = 640 << 20;
-
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
  * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
  * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
  *
+ * None where the engine pays for a memory's length: the highest address a program has sets it, 256
+ * MiB for one that holds 27 (`roadmap/decisions.md` A340).
+ *
  * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
-export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
-    if (byLength && hot < LENGTH_FROM)
+export function flatBytesOf(hot, byLength = paysForLength()){
+    if (byLength)
     {
         return 0;
     }
@@ -3782,7 +3781,9 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
+    // Asked for by name, it is had on any engine: a run that measures it there.
+    const asked = options.cork?.config?.flatSpace;
+    const window = asked === false ? 0 : flatBytesOf(hot, asked === true ? false : undefined);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));

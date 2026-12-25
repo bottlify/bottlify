@@ -2659,9 +2659,11 @@ test('an engine that pays for a memory\'s length has a small bottle unasked,'
     const MIB = 2 ** 20;
     assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
     assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
-    assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
-        [0, 0, 2 ** 31]);
-    assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
+    for (const mebibytes of [512, 640, 1024, 4096])
+    {
+        assert.equal(flatBytesOf(mebibytes * MIB, true), 0, `${mebibytes} MiB, by the length`);
+        assert.equal(flatBytesOf(mebibytes * MIB, false), 2 ** 31, `${mebibytes} MiB, as written`);
+    }
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
