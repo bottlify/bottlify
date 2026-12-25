@@ -787,8 +787,9 @@ export function createRelink(state){
     // taken in - every call of it left the region (vcall: 569 k transfers in place of 74,
     // by the order the workloads ran in).
     const REFORMS = 3;
-    /** The blocks up to which a region is formed again only for a call to be sampled no more. */
-    const QUIET_BLOCKS = 16;
+    /** The blocks up to which a region is formed again only for a call to be sampled no more: an
+     * eighth of the most one may have, and no fewer than a loop round one call with room beside. */
+    const QUIET_BLOCKS = Math.max(8, settings.maxRegionBlocks / 8);
     // Readings a call's samples are kept for unless it is due by then: a
     // region formed again is built, compiled and run on the baseline tier
     // again, which only a call hot now pays back, not one that gathers its
