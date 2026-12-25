@@ -142,7 +142,7 @@ export function formatText(message, args){
 /**
  * @param {Object} options
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     identity: import('@bottlify/cellar').Identity }} options.run  where the journal lies,
  *     and the writing thread's identity, which its dictionary's interns take
  * @param {() => number} options.now

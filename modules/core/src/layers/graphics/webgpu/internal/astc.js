@@ -152,16 +152,23 @@ const levelOf = (/** @type {number} */ code)=>{
     const high = (code & 15) >> 1;
     return (flip & 0x80) | (((code >> 4) * 22 + (high << 6 | high)) ^ flip) >> 2;
 };
-/** What each code of them stands for, and the code nearest to each of 8 bits. */
+/** What each code of them stands for. */
 const LEVELS = Uint8Array.from({ length: 48 }, (_, code)=>levelOf(code));
-const NEAREST = Uint8Array.from({ length: 256 }, (_, value)=>{
+/**
+ * The code nearest to each of 8 bits. Many of S3TC's few ends lie midway between two levels: the
+ * first end of a pair takes the upper and the second the lower, or the picture is paler all over.
+ *
+ * @param {number} way  1 for the upper, -1 for the lower
+ */
+const nearest = way=>Uint8Array.from({ length: 256 }, (_, value)=>{
     let best = 0;
     LEVELS.forEach((level, code)=>{
         const nearer = Math.abs(LEVELS[best] - value) - Math.abs(level - value);
-        best = nearer > 0 || nearer === 0 && level > LEVELS[best] ? code : best;
+        best = nearer > 0 || nearer === 0 && (level - LEVELS[best]) * way > 0 ? code : best;
     });
     return best;
 });
+const NEAREST = [nearest(1), nearest(-1)];
 
 /** A weight's two bits as they lie in the block, whose stream of weights runs down from its end. */
 const TURNED = Uint8Array.of(0, 2, 1, 3);
@@ -270,7 +277,7 @@ const threeStops = indices=>{
 const twoPlanes = indices=>{
     for (let k = 0; k < 8; k++)
     {
-        ends[k] = NEAREST[ends[k]];
+        ends[k] = NEAREST[k & 1][ends[k]];
     }
     const turn = ordered(true);
     words[0] = blockMode(0b100) | TWO_PLANES | RGBA;
@@ -360,7 +367,9 @@ const alphaEnds = (kind, low, high)=>{
     {
         if ((used >> index & 1) !== 0)
         {
-            alphaWeights[index] = Math.floor(((alphas[index] - least) * 6 + range) / (2 * range));
+            // Midway between two weights, an even index takes the upper and an odd the lower.
+            alphaWeights[index] = Math.floor(((alphas[index] - least) * 6 + range - (index & 1))
+                / (2 * range));
         }
     }
     return true;

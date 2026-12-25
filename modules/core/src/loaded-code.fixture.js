@@ -11,7 +11,8 @@
  * another test loaded would count as this program's.
  *
  * With a concurrency, how many processes run at once, and programs to put beside the
- * first in C:\App: what the run's own thread loaded, and which processes started where.
+ * first in C:\App: what the run's own thread loaded, which processes started where, and how
+ * many threads were made.
  *
  *   node loaded-code.fixture.js <exe> [concurrency] [exe...]
  */
@@ -27,6 +28,10 @@ registerHooks({ load(url, context, next){
     return next(url, context);
 } });
 
+let threads = 0;
+process.on('worker', ()=>{
+    threads++;
+});
 const { createApp } = await import('./app.js');
 const [, , exe, concurrency = '1', ...beside] = process.argv;
 const files = await Promise.all(beside.map(async path=>({ path: `C:\\App\\${basename(path)}`,
@@ -44,4 +49,4 @@ const output = [];
 app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>output.push(text));
 const code = await app.run({ timeoutMs: 100000 });
 await app.dispose();
-process.stdout.write(JSON.stringify({ code, output: output.join(''), loaded, started }));
+process.stdout.write(JSON.stringify({ code, output: output.join(''), loaded, started, threads }));

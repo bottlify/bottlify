@@ -37,7 +37,8 @@
 import {
     D3DERR_INBEGINSTATEBLOCK, D3DERR_INVALIDPRIMITIVETYPE, D3DERR_INVALIDSTATEBLOCK,
     D3DERR_INVALIDVERTEXFORMAT, D3DERR_NOTINBEGINSTATEBLOCK, D3DERR_SCENE_IN_SCENE,
-    D3DERR_SCENE_NOT_IN_SCENE, D3DERR_SURFACENOTINVIDMEM, D3DERR_VERTEXBUFFERLOCKED, D3DFMT,
+    D3DERR_SCENE_NOT_IN_SCENE, D3DERR_SURFACENOTINVIDMEM, D3DERR_TOOMANYVERTICES,
+    D3DERR_VERTEXBUFFERLOCKED, D3DFMT,
     D3DLIGHTTYPE, D3DRENDERSTATE,
     D3DRENDERSTATE_D3D7_ONLY, D3DRENDERSTATE_MAX, D3DSBT, D3DTRANSFORMSTATE, D3DTSS_MAX,
     D3DTSS_ADDRESS,
@@ -71,6 +72,12 @@ import {
     DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_OUTOFMEMORY,
     DDSCAPS_3DDEVICE, DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
 } from '../ddraw/constants.js';
+
+/**
+ * The most vertices a buffer holds: what an index of sixteen bits reaches, the only kind before
+ * Direct3D 8. Windows' runtime refuses more (Wine's merge request 10361, seen on its driver).
+ */
+const MOST_VERTICES = 0x10000;
 
 /**
  * Direct3D 7 numbers two of its filters apart from Direct3D 8, whose
@@ -621,6 +628,10 @@ export function createDirect3D7(ddraw, services = {}){
             if (!(desc.numVertices > 0))
             {
                 return { hr: DDERR_INVALIDPARAMS, buffer: null };
+            }
+            if (desc.numVertices > MOST_VERTICES)
+            {
+                return { hr: D3DERR_TOOMANYVERTICES, buffer: null };
             }
             const buffer = createVertexBuffer(desc, layout);
             return { hr: buffer ? D3D_OK : DDERR_OUTOFMEMORY, buffer };

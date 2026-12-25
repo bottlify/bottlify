@@ -24,6 +24,7 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from '../remote/ring.js'
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
+import { createGpuRenderer } from './gpu.js';
 import { glRun } from './run.fixture.js';
 
 const HDC = 0x900d;
@@ -87,6 +88,7 @@ async function side(remote){
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         divergence: (api, detail)=>said.push(detail),
         currentThread: ()=>calling.thread + 1,

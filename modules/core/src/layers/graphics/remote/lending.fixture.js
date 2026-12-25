@@ -26,7 +26,8 @@ const AT_ONCE_BYTES = 256 << 10;
  * The ring of calls played where they are made (`playedAtOnce`), in the run: a root's ring
  * of calls, whose room bell its writer waits on as it plays them itself.
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} run
  */
 const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).calls;

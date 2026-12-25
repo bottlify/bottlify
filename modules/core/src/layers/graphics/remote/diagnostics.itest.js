@@ -15,6 +15,7 @@ import { D3D10_DRIVER_TYPE, D3D10_SDK_VERSION, S_OK } from '../d3d10/constants.j
 import { defaultSwapChainDesc } from '../d3d10/dxgi.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { GL } from '../opengl/constants.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { createOpenglRoot } from '../opengl/root.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
@@ -39,7 +40,7 @@ function program(api, { shared, storage }, sender, textures){
     if (api === 'OpenGL')
     {
         const played = playedOpengl(createOpenglRoot, { ...drawing, run: shared.borrowing,
-            backend: ()=>backend });
+            backend: ()=>backend, createRenderer: createGpuRenderer });
         const device = recordedOpengl(createOpenglRoot, { ...deviceRooms(), run: shared.run,
             guest }, sender, holdPages);
         const context = device.CreateContext({});

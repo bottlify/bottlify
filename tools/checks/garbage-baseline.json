@@ -48,15 +48,15 @@
    "engine": {
     "sites": {
      "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 0.0349,
-     "(no JS caller)": 0.0363,
+     "(no JS caller)": 0.779,
      "account modules/core/src/layers/kernel/internal/threads.js": 0.15,
      "hereNow modules/core/src/layers/kernel/internal/threads.js": 0.0734,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.071,
      "ready modules/core/src/layers/kernel/internal/threads.js": 0.0391,
-     "run modules/core/src/process/controller.js": 0.0773,
+     "run modules/core/src/process/controller.js": 1.32,
+     "nextTurn cellar/src/bell.js": 1.29,
      "sweepNext cellar/src/keeper.js": 0.0358,
-     "sweepRecords cellar/src/keeper.js": 0.0351,
-     "turn cellar/src/bell.js": 0.0781
+     "sweepRecords cellar/src/keeper.js": 0.0351
     },
     "sometimes": {
      "bytesThatStay cellar/src/keeper.js": 0.0343,
@@ -800,7 +800,7 @@
   "d3d11": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 15300,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 86.1,
      "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 6.55,
      "(no JS caller)": 326,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 524,
@@ -819,7 +819,6 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 131,
      "lookAsync cellar/src/bell.js": 159,
      "make modules/core/src/layers/graphics/d3d10/commands.js": 5.25,
-     "map modules/core/src/layers/graphics/seam/d3d11.js": 205,
      "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 75.7,
      "over cellar/src/link.js": 23.8,
      "presented modules/core/src/layers/graphics/seam/d3d10.js": 312,
@@ -851,7 +850,7 @@
    },
    "graphics": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 15100,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 85.2,
      "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 615,
      "(no JS caller)": 520,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 465,
@@ -865,7 +864,6 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 380,
      "lookAsync cellar/src/bell.js": 81.9,
      "map modules/core/src/layers/graphics/d3d10/render.js": 201,
-     "rasterize modules/core/src/layers/graphics/d3d10/render.js": 7550,
      "record modules/core/src/layers/graphics/d3d10/render.js": 1480,
      "replay modules/core/src/layers/graphics/d3d10/render.js": 7700,
      "set modules/core/src/system/small.js": 171,
@@ -890,6 +888,7 @@
      "(no JS caller)": 0.0652,
      "account modules/core/src/layers/kernel/internal/threads.js": 0.148,
      "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 29.1,
+     "byBackslashes modules/core/src/layers/win32/kernel32/path-text.js": 104,
      "close modules/core/src/layers/filesystem/internal/handles.js": 109,
      "decode modules/core/src/system/text.js": 280,
      "findByte modules/core/src/layers/memory/internal/accessors.js": 71.4,

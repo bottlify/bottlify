@@ -37,9 +37,8 @@ const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
 /** The way compared with, and the player's. */
 const WAYS = /** @type {const} */ (['pixels', 'canvas']);
 
-/** The engine's worker, which plays one program after another: with the program's process in it,
- * or with each process in a worker of its own. */
-const ENGINES = ['program.engine.worker.js', 'engine.worker.js'];
+/** The engine's worker, which plays one program after another. */
+const ENGINE = 'engine.worker.js';
 
 /** What a program's pictures are of, by `picturesOf`: as it stands, and the next program's. */
 const MOMENTS = ['', ' in the next program'];
@@ -159,7 +158,6 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
             workers[file] = worker;
         }
     });
-    const engine = ()=>ENGINES.find(file=>workers[file]) ?? ENGINES[0];
     /** What that worker asked of the browser's GPU. @param {string} file */
     const askedOf = async file=>{
         const { result } = await cdp.send('Runtime.evaluate', { returnByValue: true,
@@ -273,7 +271,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
             pictures.push(await play());
             // It says it exited before its app is disposed of, and the worker out of the run.
             const runs = ends ? 0 : 1;
-            for (const file of [engine(), ...kept ? ['graphics.worker.js'] : []])
+            for (const file of [ENGINE, ...kept ? ['graphics.worker.js'] : []])
             {
                 let held = -1;
                 await until(`${file} with the memory of ${runs} runs`, async()=>{
@@ -327,7 +325,7 @@ async function picturesOf(cdp, url, ends, seconds, kept, later){
             ? { count: 'its frames', notRecorded: kept || undefined }
             : await ask('window.bottlify.presented()');
         return { pictures, count, inWorker: notRecorded !== undefined,
-            engineAsked: await askedOf(engine()) };
+            engineAsked: await askedOf(ENGINE) };
     }
     finally
     {

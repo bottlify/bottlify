@@ -172,3 +172,19 @@ test('a level is transcoded with nothing made', async()=>{
         assert.ok(made < 2, `${kind}: ${made} bytes a level of 256 blocks`);
     }
 });
+
+test('no channel is written brighter or darker than it was: their errors come out even', ()=>{
+    // A tie between two levels taken up at both ends drew Doom 3's lit walls paler all over.
+    for (const kind of /** @type {const} */ (['dxt3', 'dxt5']))
+    {
+        const blocks = blocksOf(kind, 16384, 10);
+        const got = decodeAstc(astcOf(kind, blocks), 512, 512);
+        const want = /** @type {Uint8Array} */ (decodeS3tc(blocks, kind, 512, 512));
+        const sums = [0, 0, 0, 0];
+        want.forEach((value, at)=>{
+            sums[at & 3] += got[at] - value;
+        });
+        const means = sums.map(sum=>sum / (512 * 512));
+        assert.ok(means.every(mean=>Math.abs(mean) < 0.1), `${kind}: ${means}`);
+    }
+});

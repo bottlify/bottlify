@@ -75,6 +75,29 @@ export function hostFault({ name, detail, eip, calledFrom = 0, vector = HOST_VEC
     };
 }
 
+const WHERE = ', in translated code: the guest was last at ';
+
+/**
+ * An error out of a slice, a trap of the wasm it ran told where: the engine says `unreachable`
+ * alone. Anything else as it is.
+ *
+ * @template T
+ * @param {T} error @param {number} eip  what the guest's state says, which translated code writes
+ *     as it leaves, and with its region's address before a trap of its own
+ * @returns {T}
+ */
+export function toldWhere(error, eip){
+    // Once: a slice may run inside another's call.
+    if (error instanceof WebAssembly.RuntimeError && !error.message.includes(WHERE))
+    {
+        const said = error.message;
+        error.message = `${said}${WHERE}0x${eip.toString(16)}`;
+        // V8 writes the message into the stack as the error is made.
+        error.stack = error.stack?.split(said).join(error.message);
+    }
+    return error;
+}
+
 /**
  * What a vector is called.
  *

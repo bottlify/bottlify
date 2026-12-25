@@ -64,6 +64,8 @@ const STAGE_LABELS = Object.freeze(['d3d10:vs', 'd3d10:ps', 'd3d10:ds', 'd3d10:u
  * four-component element at the largest aligned offset an element may have.
  */
 const UNBOUND_ATTRIBUTE_BYTES = 2048 + 16;
+import { blocksToAstc, hasFourthColour } from '../webgpu/internal/astc.js';
+import { wordsOf as wordsIn } from '../internal/buffer-words.js';
 import { convertTexels, convertedTexelBytes, isSixteenBit, isThreeWords, programTexelBytes,
     sixteenBitFromFloats, threeWordsFromFour }
     from './blocks.js';
@@ -114,6 +116,8 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *                                          without it they are decoded on the processor.
+ * @property {boolean} [astcTextures]  Whether it samples ASTC and not BC: BC1 to BC3 are kept as
+ *     ASTC's blocks.
  * @property {boolean} [depthClipControl]  Whether the GPU device was made with
  *     depth-clip-control, which leaving depth unclipped needs.
  * @property {boolean} [formatsTier1]  Without a backend: whether the GPU behind the
@@ -718,7 +722,7 @@ export function createRenderer(services){
     /** @param {number} corner */
     const cornerOf = corner=>(flooredCorners && corner < 0 ? Math.floor(corner) : corner);
     /** What a texture's GPU format is chosen with: the device's block and depth features. */
-    const formatOptions = { compressed,
+    const formatOptions = { compressed, astc: services.astcTextures === true,
         depth32Stencil: backend ? backend.hasFeature?.('depth32float-stencil8') === true : true,
         formatsTier1: backend ? backend.hasFeature?.('texture-formats-tier1') === true
             : services.formatsTier1 ?? true,
@@ -727,6 +731,9 @@ export function createRenderer(services){
         // A 16-bit normalised texture samples unfiltered alone, which a
         // shader's filtering sampler cannot bind; a 32-bit float filters.
         sixteenBitStandIn: backend ? backend.hasFeature?.('float32-filterable') === true : false };
+
+    /** The same for a texture kept as texels whatever blocks the device samples. */
+    const TEXEL_OPTIONS = { ...formatOptions, compressed: false, astc: false };
 
     /** Whether a 3D texture may keep BC blocks (texture-compression-bc-sliced-3d). */
     const compressedVolumes = backend
@@ -1148,6 +1155,7 @@ export function createRenderer(services){
      * @typedef {Object} ResourceLayout
      * @property {string | null} format  The GPU texture's format, or null for a buffer.
      * @property {import('./gpuformats.js').TextureStorage | null} storage
+     * @property {import('./gpuformats.js').GpuFormatOptions} options  what `storage` was chosen by
      * @property {number} texelBytes     Bytes per block: per texel, but for a compressed format.
      * @property {number} blockEdge      Texels along a block's side.
      * @property {LevelGeometry[]} levels
@@ -1173,6 +1181,7 @@ export function createRenderer(services){
             return {
                 format: null,
                 storage: null,
+                options: formatOptions,
                 texelBytes: 1,
                 blockEdge: 1,
                 levels: [{
@@ -1185,9 +1194,11 @@ export function createRenderer(services){
         }
         // A volume of BC blocks needs its own feature, which an adapter with
         // BC may still lack: without it the volume is decoded on the way in.
-        const storage = textureStorage(desc.Format, desc.BindFlags,
-            resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D && !compressedVolumes
-                ? { ...formatOptions, compressed: false } : formatOptions);
+        // What another device shares is not made again for its fourth colour (`decodedFromNow`).
+        const options = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
+            ? compressedVolumes ? formatOptions : TEXEL_OPTIONS
+            : formatOptions.astc && isShared(desc) ? TEXEL_OPTIONS : formatOptions;
+        const storage = textureStorage(desc.Format, desc.BindFlags, options);
         // What is written into a 16-bit normalised target kept in floats keeps
         // the float a draw or a shader wrote: held to the format's range and
         // rounded to its codes only when it is read back.
@@ -1218,6 +1229,7 @@ export function createRenderer(services){
         return {
             format: storage ? storage.format : null,
             storage,
+            options,
             ...(X8_FORMATS.has(desc.Format) ? { opaque: true } : {}),
             texelBytes: info ? info.bytesPerPixel : 4,
             blockEdge: info ? info.blockEdge : 1,
@@ -1608,6 +1620,41 @@ export function createRenderer(services){
     };
 
     /**
+     * The GPU texture a resource is kept in, by its layout and size.
+     *
+     * @param {any} resource @param {any} backing @param {number} usage
+     */
+    const textureFor = (resource, backing, usage)=>{
+        const { layout, made } = backing;
+        const viewFormats = layout.storage ? layout.storage.viewFormats : [];
+        return madeTexture({
+            label: resource.backBufferIndex === undefined
+                ? `d3d10:texture${resource.dimension - 1}d:${layout.format}`
+                : 'd3d10:back-buffer',
+            size: made.size,
+            mipLevelCount: made.mipLevelCount,
+            sampleCount: backing.sampleCount,
+            // A one-dimensional texture is one row of a two-dimensional
+            // one: WebGPU's own has neither mip levels nor array layers.
+            dimension: made.dimension,
+            format: layout.format,
+            ...(viewFormats.length > 0 ? { viewFormats } : {}),
+            usage,
+        }, backing.maker);
+    };
+
+    /** The surface a swap chain shows: the whole of level zero. @param {any} backing */
+    const surfaceOver = backing=>({
+        texture: backing.texture,
+        view: backing.texture.createView({ label: 'd3d10:target' }),
+        width: backing.made.size.width,
+        height: backing.made.size.height,
+        format: backing.layout.format,
+        mipLevelCount: backing.made.mipLevelCount,
+        label: `d3d10:${backing.layout.format}`,
+    });
+
+    /**
      * Where a view of a resource's bytes starts in them: held memory lies at
      * an offset of the cache's segment, not at the start of a buffer.
      *
@@ -1772,28 +1819,16 @@ export function createRenderer(services){
                     ? desc.Depth
                     : desc.ArraySize,
             };
-            const viewFormats = layout.storage ? layout.storage.viewFormats : [];
             backing.made = { size, mipLevelCount: desc.MipLevels,
                 dimension: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D ? '3d' : '2d',
                 layers: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
                     ? 1 : desc.ArraySize };
             const shared = resource.share && services.sharing?.use(resource.share);
-            backing.texture = shared || madeTexture({
-                label: resource.backBufferIndex === undefined
-                    ? `d3d10:texture${resource.dimension - 1}d:${layout.format}`
-                    : 'd3d10:back-buffer',
-                size,
-                mipLevelCount: desc.MipLevels,
-                sampleCount: desc.SampleDesc.Count,
-                // A one-dimensional texture is one row of a two-dimensional
-                // one: WebGPU's own has neither mip levels nor array layers.
-                dimension: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
-                    ? '3d'
-                    : '2d',
-                format: layout.format,
-                ...(viewFormats.length > 0 ? { viewFormats } : {}),
-                usage,
-            }, backing.maker);
+            backing.usage = usage;
+            backing.texture = shared || textureFor(resource, backing, usage);
+            // Which subresources were sent: one of ASTC's that was not holds no block.
+            backing.sent = layout.storage?.blocks
+                ? new Uint8Array(desc.MipLevels * layout.slices) : null;
             if (!backing.texture)
             {
                 backing.storable = false;
@@ -1813,16 +1848,7 @@ export function createRenderer(services){
                 backing.gpuDirty = true;
                 backing.inGuest = backing.guest !== null;
             }
-            // The surface a swap chain shows: the whole of level zero.
-            backing.surface = {
-                texture: backing.texture,
-                view: backing.texture.createView({ label: 'd3d10:target' }),
-                width: size.width,
-                height: size.height,
-                format: layout.format,
-                mipLevelCount: desc.MipLevels,
-                label: `d3d10:${layout.format}`,
-            };
+            backing.surface = surfaceOver(backing);
         }
         else if (desc.Usage !== D3D10_USAGE.STAGING)
         {
@@ -1848,8 +1874,7 @@ export function createRenderer(services){
      *     or the bytes cannot be carried between the two
      */
     const twinOf = (backing, viewFormat)=>{
-        const own = textureStorage(viewFormat, 0, backing.made?.dimension === '3d'
-            && !compressedVolumes ? { ...formatOptions, compressed: false } : formatOptions);
+        const own = textureStorage(viewFormat, 0, backing.layout.options);
         const format = own?.format;
         const storage = backing.layout.storage;
         if (!format || !backing.texture || !backing.made || format === backing.layout.format
@@ -2284,7 +2309,8 @@ export function createRenderer(services){
      * @returns {{ data: Uint8Array, bytesPerRow: number } | null}
      */
     const texelsForGpu = (layout, geometry, bytes)=>{
-        const conversion = layout.storage ? layout.storage.conversion : null;
+        const conversion = layout.storage && !layout.storage.blocks ? layout.storage.conversion
+            : null;
         if (!conversion && layout.opaque)
         {
             const data = bytes.slice();
@@ -2384,12 +2410,23 @@ export function createRenderer(services){
         const { level, slice } = subresourceOf(resource, subresource);
         const geometry = backing.layout.levels[level];
         const held = subresourceBytes(resource, subresource);
+        const { sent } = backing;
+        const whole = sent?.[subresource] === 0;
+        if (sent)
+        {
+            sent[subresource] = 1;
+            if (backing.layout.storage.blocks === 'dxt1' && hasFourthColour(held.bytes))
+            {
+                decodedFromNow(resource, backing);
+                return;
+            }
+        }
         const layout = backing.layout;
         const is3D = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D;
         let texels;
         let area = { x: 0, y: 0, z: 0, width: geometry.width, height: geometry.height,
             depth: geometry.depth };
-        if (box && !layout.storage.conversion)
+        if (box && !whole && (!layout.storage.conversion || layout.storage.blocks))
         {
             const region = blocksOf(layout, geometry, box);
             const edge = layout.blockEdge;
@@ -2426,6 +2463,61 @@ export function createRenderer(services){
     };
 
     /**
+     * The levels of a texture of ASTC's blocks a view reads that nothing was written into: sent
+     * as the zeros they hold, since zeros are no block of ASTC's as they are one of BC's.
+     *
+     * @param {any} resource @param {any} backing
+     * @param {{ mip: number, levels: number, first: number, count: number }} range
+     */
+    const sendUnsent = (resource, backing, range)=>{
+        const levels = backing.layout.levels.length;
+        for (let slice = range.first; slice < range.first + range.count; slice++)
+        {
+            for (let level = range.mip; level < range.mip + range.levels; level++)
+            {
+                if (backing.sent?.[slice * levels + level] === 0)
+                {
+                    upload(resource, slice * levels + level);
+                }
+            }
+        }
+    };
+
+    /**
+     * A BC1 texture of ASTC's blocks kept as texels for good, given a fourth colour, which has no
+     * place there: made again, and all it was sent goes up again out of its bytes here.
+     *
+     * @param {any} resource @param {any} backing
+     */
+    const decodedFromNow = (resource, backing)=>{
+        const { sent } = backing;
+        const { desc } = resource;
+        const storage = /** @type {import('./gpuformats.js').TextureStorage} */ (
+            textureStorage(desc.Format, desc.BindFlags, TEXEL_OPTIONS));
+        const was = backing.texture;
+        backing.sent = null;
+        backing.levelViews = undefined;
+        backing.layout = { ...backing.layout, options: TEXEL_OPTIONS, storage,
+            format: storage.format };
+        backing.texture = textureFor(resource, backing, backing.usage);
+        // What was recorded reads it yet.
+        leave({ texture: was });
+        if (!backing.texture)
+        {
+            return;
+        }
+        backing.surface = surfaceOver(backing);
+        for (let index = 0; index < sent.length; index++)
+        {
+            sent[index] === 1 && upload(resource, index);
+        }
+    };
+
+    /** The edge of the blocks the GPU holds a texture in, 1 of texels. @param {ResourceLayout} layout */
+    const gpuEdge = ({ storage, blockEdge })=>(storage?.conversion && !storage.blocks ? 1
+        : blockEdge);
+
+    /**
      * Texels as the GPU holds them, into one area of a level: at once, or in their turn where
      * commands recorded before read or write the texture.
      *
@@ -2435,7 +2527,6 @@ export function createRenderer(services){
      */
     const sendArea = (backing, mipLevel, origin, area, texels)=>{
         const { layout } = backing;
-        const compressedBlocks = layout.blockEdge > 1 && !layout.storage.conversion;
         // What lands behind a frame (`behindFrame`) is written before the next is begun.
         if (!landing && (backing.touched ?? 0) > queued)
         {
@@ -2455,7 +2546,8 @@ export function createRenderer(services){
                 bytesPerRow: texels.bytesPerRow,
                 data: texels.data,
                 // Blocks go through a staging buffer, the path they arrive by.
-                staging: compressedBlocks,
+                staging: gpuEdge(layout) > 1,
+                blocks: layout.storage.blocks,
             });
         }
         catch (e){
@@ -2645,16 +2737,29 @@ export function createRenderer(services){
      * @param {{ data: Uint8Array, bytesPerRow: number }} texels
      */
     const orderedTexels = (backing, mipLevel, origin, area, texels)=>{
-        // A converted texture's own texels are no blocks.
-        const edge = backing.layout.storage.conversion ? 1 : backing.layout.blockEdge;
+        const { blocks } = backing.layout.storage;
+        const edge = gpuEdge(backing.layout);
         const rows = Math.ceil(area.height / edge);
-        const bytesPerRow = roundUp(texels.bytesPerRow, 256);
+        const columns = Math.ceil(area.width / edge);
+        const bytesPerRow = roundUp(blocks ? columns * 16 : texels.bytesPerRow, 256);
         const size = bytesPerRow * rows * area.depth;
         const staged = backend.createDynamicBuffer({ label: 'd3d10:ordered-texels', size,
             usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST, keep: false });
         const lock = staged.lock(0, size, LockFlags.DISCARD);
-        putRows(lock.data, 0, bytesPerRow, texels.data, 0, texels.bytesPerRow, texels.bytesPerRow,
-            rows * area.depth);
+        if (blocks)
+        {
+            for (let row = 0; row < rows * area.depth; row++)
+            {
+                blocksToAstc(blocks, texels.data, row * texels.bytesPerRow,
+                    wordsIn(lock.data.buffer), (lock.data.byteOffset + row * bytesPerRow) / 4,
+                    columns);
+            }
+        }
+        else
+        {
+            putRows(lock.data, 0, bytesPerRow, texels.data, 0, texels.bytesPerRow,
+                texels.bytesPerRow, rows * area.depth);
+        }
         staged.unlock(lock);
         staged.markRead();
         rewritten(backing);
@@ -3007,7 +3112,7 @@ export function createRenderer(services){
      */
     const viewOf = view=>{
         let gpu = views.get(view);
-        if (gpu)
+        if (gpu && gpu.of === gpu.backing.texture)
         {
             touch(gpu.backing);
             if (gpu.twin)
@@ -3022,6 +3127,7 @@ export function createRenderer(services){
         {
             return null;
         }
+        backing.sent && sendUnsent(resource, backing, view.range);
         /** @type {{ desc?: any }} */
         const described = {};
         view.GetDesc(described);
@@ -3029,7 +3135,7 @@ export function createRenderer(services){
         const shape = view.dimensionName ?? '';
         const isCube = shape === 'TEXTURECUBE';
         const array = shape.endsWith('ARRAY') || isCube;
-        let chosen = viewFormatOf(backing.layout.storage, desc.Format, formatOptions);
+        let chosen = viewFormatOf(backing.layout.storage, desc.Format, backing.layout.options);
         const twin = chosen.reinterpreted ? twinOf(backing, desc.Format) : null;
         if (twin)
         {
@@ -3059,7 +3165,7 @@ export function createRenderer(services){
                 : view.range.count,
         });
         gpu = { view: created, sampleType: sampleTypeOf(chosen.format, chosen.aspect), dimension,
-            multisampled: backing.sampleCount > 1, backing, twin,
+            multisampled: backing.sampleCount > 1, backing, twin, of: backing.texture,
             stencil: chosen.aspect === 'stencil-only' };
         views.set(view, gpu);
         touch(backing);
@@ -6538,6 +6644,18 @@ export function createRenderer(services){
     };
 
     /**
+     * Whether a resource's bytes here are the program's, whatever was copied into it: blocks the
+     * GPU holds in another form, which nothing draws into. A copy the GPU made of one would leave
+     * the destination's behind.
+     *
+     * @param {any} resource
+     */
+    const bytesHere = resource=>{
+        const { layout } = backingOf(resource);
+        return layout.blockEdge > 1 && !!layout.storage?.conversion;
+    };
+
+    /**
      * A copy of a texture's bytes by the processor.
      *
      * @param {any} destination @param {number} destinationSubresource
@@ -6948,7 +7066,7 @@ export function createRenderer(services){
                 bufferCopy(destination, at.x, source, box);
                 return;
             }
-            if (backend && gpuWritten(source))
+            if (backend && gpuWritten(source) && !bytesHere(source))
             {
                 if (gpuCopy(destination, destinationSubresource, at, source, sourceSubresource,
                     box))

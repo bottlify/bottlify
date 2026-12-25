@@ -111,10 +111,9 @@ files, pass `workerUrl` and `cork: { moduleUrl }`. All of `core-*.js` beside `co
 library a program uses, the guest code of its own width, a drawing API - some while it runs, so
 they must stay reachable for as long as it does. The page loads only the side that talks to the
 engine's worker (the engine itself only for `host: 'thread'` or `assembleModules`). With
-`concurrency` 2 or 4 the engine's own worker loads none of what a process is made of: each
-process's worker does, and a browser answers the second from its cache only where the server says
+`concurrency` 2 or 4 a child process's worker loads what a process is made of again, and a browser answers the second from its cache only where the server says
 how long a file is good (`Cache-Control: max-age`, or `Last-Modified`): with neither, a run of two
-workers downloads all of it twice. A file's name carries the hash of its family's contents, so it
+processes downloads all of it twice. A file's name carries the hash of its family's contents, so it
 can be served as `immutable`; the files without one
 (`core.js`, `*.worker.js`, `cork/index.js`) change with a release. `cork/` is the build of the `@bottlify/cork`
 version the package depends on, installed with it. Another cork named by `moduleUrl` must implement
@@ -153,8 +152,8 @@ await app.dispose();
 
 `createApp({ concurrency })` sets how many processes run at once. A child runs beside its parent
 from `CreateProcess` on, so a launcher keeps running beside the program it starts. With `1` (the
-default) the two take turns on one thread; with `2` or `4` every process, the program included,
-runs in its own worker. The network works at any concurrency: the relay is a WebSocket to the page's
+default) the two take turns on one thread; with `2` or `4` each child runs in its own worker, and
+the program itself where it does with `1`, so a run of one program costs no more. The network works at any concurrency: the relay is a WebSocket to the page's
 own origin, which isolation does not affect. The full rules are under `concurrency` in
 [api.md](api.md).
 

@@ -22,16 +22,20 @@ function following({ depth = 8, most = 32, here = [] } = {}){
     const asked = [];
     /** @type {AbortSignal[]} */
     const signals = [];
+    const looked = { times: 0 };
     const readers = createForwardReaders({ depth: ()=>depth * PACKED, most: most * 2 * PACKED,
         block: index=>({ offset: index * PACKED, packed: PACKED, length: 2 * PACKED }),
-        absent: index=>!kept.has(index),
+        absent: index=>{
+            looked.times++;
+            return !kept.has(index);
+        },
         lastOf: index=>Math.floor(index / 50) * 50 + 49,
         ask(blocks, left){
             signals.push(left);
             asked.push(blocks.map(block=>block.index));
             blocks.forEach(block=>kept.add(block.index));
         } });
-    return { readers, asked, signals };
+    return { readers, asked, signals, kept, looked };
 }
 
 /** @param {number} from @param {number} to */
@@ -53,6 +57,18 @@ test('a reader that goes on has what follows asked for, again once half of it is
     readers.read(6);
     assert.deepEqual(asked.slice(1), [run(11, 14)]);
 });
+
+test('a step that asks for nothing looks at no block, and one found gone has the rest looked at',
+    ()=>{
+        const { readers, asked, kept, looked } = following();
+        run(0, 3).forEach(index=>readers.read(index));
+        looked.times = 0;
+        run(4, 5).forEach(index=>readers.read(index));
+        assert.equal(looked.times, 0, 'what was brought is taken as here');
+        run(6, 10).forEach(index=>kept.delete(index));
+        readers.read(6, { missed: true, end: 6 });
+        assert.deepEqual(asked.slice(1), [run(7, 14)]);
+    });
 
 test('nothing is asked for a reader that jumps, nor one that goes back', ()=>{
     const { readers, asked } = following();

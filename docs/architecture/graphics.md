@@ -289,7 +289,7 @@ flowchart TB
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
   `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). On a
   device with ASTC and no BC the blocks go up as ASTC's, made a row at a time in the staging
-  buffer (`webgpu/internal/astc.js`, Direct3D 7 to 9's too), and are kept here: they would not
+  buffer (`webgpu/internal/astc.js`, Direct3D 7 to 11's too), and are kept here: they would not
   read back as the program's.
   A level asked for in an S3TC format and given whole as texels (`glTexImage2D`) is compressed on
   the way up, as a driver does it: a compute pass (`webgpu/internal/block-encoder.js`) reads the

@@ -214,6 +214,7 @@ test('the exports write the device\'s answer into the program\'s memory once it 
                 return at;
             } },
             backend: ()=>backend,
+            createRenderer: createGpuRenderer,
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         });
         const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (

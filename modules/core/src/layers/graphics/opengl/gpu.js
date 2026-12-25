@@ -414,6 +414,13 @@ const CHECKED_BYTES = 1 << 18;
 const OPEN_CUTS = 8;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
+/**
+ * And for how many frames, a minute's: lists whose lengths move want now more of a size and now
+ * fewer, and a buffer given back is one made again.
+ */
+const KEPT_SPARE_FRAMES = 3600;
+/** How much larger a spare than what is asked is still taken, before a buffer is made. */
+const SPARE_REACH = 4;
 
 /** The bytes a check compares at once: what the program had is kept as a hash a block. */
 const CHECK_BLOCK = 16;
@@ -6903,7 +6910,7 @@ export function createGpuRenderer(services){
     };
     let keptSpareBytes = 0;
     /**
-     * The spare nearest to `size` from above, half as much again at most: lists whose lengths
+     * The spare nearest to `size` from above, `SPARE_REACH` times it at most: lists whose lengths
      * move every frame would else leave each other's waiting, and a new one made beside them.
      *
      * @param {number} size
@@ -6913,7 +6920,7 @@ export function createGpuRenderer(services){
         for (let index = keptSpares.length - 1; index >= 0; index--)
         {
             const held = keptSpares[index].size;
-            if (held >= size && held <= size * 1.5
+            if (held >= size && held <= size * SPARE_REACH
                 && (best < 0 || held < keptSpares[best].size))
             {
                 best = index;
@@ -6942,14 +6949,14 @@ export function createGpuRenderer(services){
         }
         buffer.sparedIn = stats.frames;
     };
-    /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
+    /** Gives back the spares no range took for `KEPT_SPARE_FRAMES`. */
     const releaseSpares = ()=>{
         // By their places: an iterator would make an object for each.
         let stay = 0;
         for (let index = 0; index < keptSpares.length; index++)
         {
             const buffer = keptSpares[index];
-            if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
+            if (stats.frames - buffer.sparedIn < KEPT_SPARE_FRAMES)
             {
                 keptSpares[stay++] = buffer;
                 continue;
@@ -7772,7 +7779,7 @@ export function createGpuRenderer(services){
 
     /**
      * What a read of the framebuffer reads: the read framebuffer's read
-     * buffer, or the window's back buffer.
+     * buffer, or the window's back buffer. One record, filled again by the next.
      *
      * @param {DrawableSurfaces} surfaces @param {any} readFbo @param {Recording} recording
      * @returns {{ view: any, width: number, height: number, flipped: boolean } | null}
@@ -7780,8 +7787,7 @@ export function createGpuRenderer(services){
     const sourceOf = (surfaces, readFbo, recording)=>{
         if (!readFbo)
         {
-            return { view: surfaces.colour, width: surfaces.width, height: surfaces.height,
-                flipped: false };
+            return sourceIs(surfaces.colour, surfaces.width, surfaces.height, false);
         }
         const attachment = readFbo.attachments.get(readFbo.readBuffer);
         const image = attachment ? attachmentImage(attachment) : null;
@@ -7789,8 +7795,17 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        return { view: attachmentView(attachment, recording, false), width: image.width,
-            height: image.height, flipped: true };
+        return sourceIs(attachmentView(attachment, recording, false), image.width, image.height,
+            true);
+    };
+    const sourceNow = { view: /** @type {any} */ (null), width: 0, height: 0, flipped: false };
+    /** @param {any} view @param {number} width @param {number} height @param {boolean} flipped */
+    const sourceIs = (view, width, height, flipped)=>{
+        sourceNow.view = view;
+        sourceNow.width = width;
+        sourceNow.height = height;
+        sourceNow.flipped = flipped;
+        return sourceNow;
     };
 
     /**
@@ -9367,6 +9382,7 @@ export function createGpuRenderer(services){
                 height: source.height, format: source.view.format,
                 mipLevel: attachment?.kind === 'texture' ? attachment.level : 0,
                 layer: attachment?.kind === 'texture' ? attachment.face : 0 };
+            const { flipped } = source;
             const swapped = read.format === COLOUR_FORMAT;
             if (!swapped && read.format !== TEXTURE_FORMAT)
             {
@@ -9387,7 +9403,7 @@ export function createGpuRenderer(services){
                     {
                         continue;
                     }
-                    const line = source.flipped ? y : taken.height - 1 - y;
+                    const line = flipped ? y : taken.height - 1 - y;
                     for (let column = 0; column < width; column++)
                     {
                         const x = rect.x + column;

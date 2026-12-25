@@ -81,7 +81,7 @@ test('every worker\'s entry begins with it, and cork\'s is the same file', async
         (await readdir(new URL(folder, modules), { recursive: true }))
             .filter(name=>/(?<!fixture)\.worker\.js$/.test(name))
             .map(name=>`${folder}/${name.replaceAll('\\', '/')}`)))).flat();
-    assert.ok(entries.length >= 8, entries.join());
+    assert.ok(entries.length >= 7, entries.join());
     for (const entry of entries)
     {
         const [first] = (await text(entry)).match(/^import .*$/m) ?? ['no import'];
