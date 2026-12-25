@@ -2687,7 +2687,6 @@ async function buildApp(options){
         modules.add(record, null);
         faces.set(moduleKeyOf(name), record);
     }
-    await options.libraryPlaces?.measure?.([...modules.all()], memory);
     /**
      * The face a load of `name` binds: where a context redirects the name to
      * an assembly of the engine's (no file of its own, `source` null), that
@@ -2713,6 +2712,8 @@ async function buildApp(options){
      */
     const moduleUnderContext = name=>(name && !/[\\/]/.test(name)
         ? faceFor(name, activation?.redirect(name) ?? null) : null) ?? findModule(name);
+    // Here, as a library may ask for another's addresses while it is made.
+    await options.libraryPlaces?.measure?.([...modules.all()], memory);
     for (const name of ALWAYS_LOADED)
     {
         markLoaded(modules.named(name));
@@ -2730,7 +2731,7 @@ async function buildApp(options){
         modules, options, bridge, cpu, memory, kernel, freeLocalIndex, giveBackBlocks,
         threadLocalImages, dllNotifications, processBits, debuggerNow, attachOrder, librarySpace,
         isKnownDll, answersPath, activation, filesystem, faceFor, loader, dataFiles, standsAt,
-        threadBlocks: ()=>threadBlocks,
+        reportDivergence, threadBlocks: ()=>threadBlocks,
         blocks: ()=>blocks,
         bringImports: (/** @type {any} */ mapped)=>Promise.all(loader.importedBy(mapped)
             .map((/** @type {string} */ name)=>modules.bring(moduleUnderContext(name)))),
@@ -3102,7 +3103,7 @@ async function buildApp(options){
     // (`debug-events.js`), as Windows' loader does: the process, every library
     // mapped with it, then the loader's breakpoint - an int3 of its own, not
     // DbgBreakPoint - each waited on until the debugger continues it.
-    const debugStart = debuggerNow() && !long ? bridge.register('<debug start>', {
+    const debugStart = debuggerNow() ? bridge.register('<debug start>', {
         argBytes: 0,
         handler: async()=>{
             const report = /** @type {NonNullable<typeof options.debugger>} */ (

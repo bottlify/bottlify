@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { argumentPlan, readLongArguments } from '../../bridge/internal/arguments.js';
+import { halvesOf } from '../../bridge/internal/long-machine.fixture.js';
 import { variadic } from './cdecl.js';
 import { shapeOf } from '../../../system/signature.js';
 
@@ -26,7 +27,7 @@ test('a 64-bit caller\'s variadic address is whole, whatever its low half\'s sig
     const registers = /** @type {Record<string, number>} */ ({ rcx: 0, r11: passed[0],
         r8: passed[1], r9: passed[2] });
     readLongArguments(argumentPlan(entry.argBytes / 4, shapeOf(entry)), {
-        readReg64: name=>BigInt(registers[name]),
+        readRegHalf: halvesOf(name=>BigInt(registers[name])),
         readXmm: ()=>[0, 0, 0, 0],
     }, { readU32: address=>(address === 0x28 ? passed[3] : 0) }, 0, args, high);
     args.high = high;
