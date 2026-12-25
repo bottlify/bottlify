@@ -182,12 +182,12 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     // The data's frame rsp points into is a thread's stack, as the runtime names one: with none
     // named every region is compiled strict. By its low half, which is all a stack has: a data
     // area moved past 4 GiB (`high`) has an rsp that lies in none.
-    const [, size, , address] = pieces.find(([offset, bytes])=>
+    const stack = pieces.find(([offset, bytes])=>
         STACK_AT >= offset && STACK_AT < offset + bytes) ?? pieces[0];
+    const low32 = stack[3] % 2 ** 32;
     for (const each of low === undefined ? [layout] : [layout, low])
     {
-        writeStackBounds(new DataView(memory.buffer), each, address % 2 ** 32,
-            address % 2 ** 32 + size);
+        writeStackBounds(new DataView(memory.buffer), each, low32, low32 + stack[1]);
     }
     if (framesClosed)
     {

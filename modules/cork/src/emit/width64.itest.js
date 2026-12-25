@@ -344,7 +344,7 @@ test('a window off rsp on the way in from inside is tested on a way in from outs
     // lea rcx, [rsp+16]; mov [rsp+16], rax; test rbx, rbx; jz end; T: mov [rcx+4], edx;
     // mov rsi, [rcx+8]; hlt; end: hlt. The window opens off rsp and holds T's, whose rcx is a
     // place on the stack on the way from there; entered at T it is anything.
-    const code = '488d4c2410' + '4889442410' + '4885db' + '7408' + '895104' + '488b7108' + 'f4f4';
+    const code = '488d4c241048894424104885db7408895104488b7108f4f4';
     const T = CORPUS.codeAt + 15;
     const data = CORPUS.dataAt;
     const last = CORPUS.codeAt + CORPUS.codeSize - 0x40;
@@ -355,6 +355,7 @@ test('a window off rsp on the way in from inside is tested on a way in from outs
             for (const [name, rcx, faults] of /** @type {const} */ ([['open', data + 0x400, false],
                 ['closed', data + CORPUS.dataSize + 0x4000, true], ['code', last, false]]))
             {
+                let ran = 0;
                 const ends = [true, false].map(translated=>{
                     const m = machine({ config: { precise: false, looseStacks }, space });
                     const at = (/** @type {number} */ r)=>m.layout.regs + r * 8;
@@ -370,10 +371,10 @@ test('a window off rsp on the way in from inside is tested on a way in from outs
                     m.state.halted = false;
                     const { fault, regs } = run(m, translated);
                     // A closed page's word where it lies in the memory, wherever it is mapped.
-                    return { first, fault, regs, ran: m.runner.stats.translated,
-                        stored: faults ? m.view.getUint32(rcx + 4, true) : m.byte(rcx + 4) };
+                    ran += m.runner.stats.translated;
+                    return { first, fault, regs, stored: faults ? m.view.getUint32(rcx + 4, true) : m.byte(rcx + 4) };
                 });
-                const [{ ran, ...region }, { ran: _, ...interpreted }] = ends;
+                const [region, interpreted] = ends;
                 const where = `${space ? 'table' : 'flat'}, loose ${looseStacks}, ${name}`;
                 assert.deepEqual(region, interpreted, where);
                 assert.equal(/^14@/.test(region.fault) || /^13@/.test(region.fault), faults, where);
