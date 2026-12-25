@@ -25,6 +25,7 @@ import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
 import { flagsWritten } from './decode/flag-word.js';
+import { KeptList } from './kept-list.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -1350,7 +1351,7 @@ function preserves(code, start, first, second){
  * and the table has m + 1 entries.
  *
  * @param {(address: number) => number} read @param {Block} block
- * @param {Block[]} blocks @param {Looks} looks
+ * @param {KeptList<Block>} blocks @param {Looks} looks
  * @param {number} [most]  entries a table may have
  * @returns {SwitchTable | null}
  */
@@ -1416,8 +1417,9 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
         return null;
     }
     const held = tested.kind === 'reg' ? index : tested.base;
-    for (const guard of blocks)
+    for (let k = 0; k < blocks.length; k++)
     {
+        const guard = blocks.items[k];
         const { kind, targets, next } = guard.exit;
         // Its records looked at only where its branch may bound the jump's index.
         if (kind !== 'jcc' || next !== block.start && targets[0] !== block.start)
@@ -2455,8 +2457,9 @@ function newForming(){
     const starts = new Starts();
     /** Block references are the emitter's interface. The rows hold their indices
      * plus one, in insertion order for overlapping code and switch guards.
-     * @type {Block[]} */
-    const blocks = [];
+     * @type {KeptList<Block>} */
+    const met = new KeptList();
+    const { items: blocks } = met;
     /** @param {number} address */
     const blockAt = address=>{
         const index = starts.rows[starts.find(address) + BLOCK];
@@ -2564,7 +2567,7 @@ function newForming(){
         for (let grown = true; grown;)
         {
             grown = false;
-            for (let k = 0; k < blocks.length; k++)
+            for (let k = 0; k < met.length; k++)
             {
                 const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | SEEN)) !== OWN)
@@ -2592,7 +2595,7 @@ function newForming(){
         for (let grown = true; grown;)
         {
             grown = false;
-            for (let k = 0; k < blocks.length; k++)
+            for (let k = 0; k < met.length; k++)
             {
                 const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | BACK)) !== OWN)
@@ -2621,7 +2624,7 @@ function newForming(){
                 return false;
             }
         }
-        for (let k = 0; k < blocks.length; k++)
+        for (let k = 0; k < met.length; k++)
         {
             if ((rows[starts.flagsOf(blocks[k].start)] & (OWN | BACK)) === OWN
                 && ran(blocks[k].start))
@@ -2630,7 +2633,7 @@ function newForming(){
             }
         }
         let leaving = 0;
-        for (let k = 0; k < blocks.length; k++)
+        for (let k = 0; k < met.length; k++)
         {
             const row = starts.flagsOf(blocks[k].start);
             if ((rows[row] & OWN) === 0 || blocks[k].exit.table !== undefined)
@@ -2653,7 +2656,7 @@ function newForming(){
         open = late = true;
         depth = 0;
         inPredicted = false;
-        for (let k = 0; k < blocks.length; k++)
+        for (let k = 0; k < met.length; k++)
         {
             if ((rows[starts.flagsOf(blocks[k].start)] & LEAVES) === 0)
             {
@@ -2879,9 +2882,9 @@ function newForming(){
             block.instructions.length = written;
         }
         looks.start(block, source, mode);
-        return wide ? switchTable64(read, block, blocks, looks, switchEntries,
+        return wide ? switchTable64(read, block, met, looks, switchEntries,
             told === undefined ? undefined : baseOf)
-            : switchTable(read, block, blocks, looks, switchEntries);
+            : switchTable(read, block, met, looks, switchEntries);
     };
 
     /** Block indices in address order let `containing` find a block without a second lookup. */
@@ -2910,7 +2913,7 @@ function newForming(){
         const to = place(at);
         const sorted = scratch.sorted;
         sorted.copyWithin(to + 1, to, sortedCount++);
-        sorted[to] = blocks.length;
+        sorted[to] = met.length;
     };
     // Whether two blocks share a byte: a target inside an instruction another
     // block decoded, or an instruction running into a block after it. Until
@@ -2927,7 +2930,7 @@ function newForming(){
             const block = at < 0 ? undefined : blocks[scratch.sorted[at]];
             return block !== undefined && address < block.end ? block : null;
         }
-        for (let i = 0; i < blocks.length; i++)
+        for (let i = 0; i < met.length; i++)
         {
             const block = blocks[i];
             if (address >= block.start && address < block.end)
@@ -2944,7 +2947,7 @@ function newForming(){
     let slots;
     /** @param {number} start */
     const addBlock = start=>{
-        const index = blocks.length;
+        const index = met.length;
         const row = starts.row(start);
         starts.rows[row + BLOCK] = index + 1;
         addStart(start);
@@ -2974,7 +2977,7 @@ function newForming(){
                 }
             }
         }
-        blocks.push(block);
+        met.push(block);
         return block;
     };
 
@@ -3249,7 +3252,7 @@ function newForming(){
             const bytesMost = maxBytes + (room ? room.bytes : maxBytes);
             // What counts against the caps and the room: a predicted callee's blocks all
             // of the region, the others' those that are not a predicted callee's.
-            const blocksNow = inPredicted ? blocks.length : blocks.length - predictedBlocks;
+            const blocksNow = inPredicted ? met.length : met.length - predictedBlocks;
             if (blocksNow >= blocksMost || !translatable(start)
                 || depth === 0 && start !== entry && stopped?.includes(start))
             {
@@ -3516,7 +3519,7 @@ function newForming(){
             {
                 block.instructions.length = written;
             }
-        } while (blocks.length < BLOCK_LIMIT && (next() || goesOn() && next()));
+        } while (met.length < BLOCK_LIMIT && (next() || goesOn() && next()));
 
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */
@@ -3584,7 +3587,7 @@ function newForming(){
         {
             region.stops = stopsKept;
         }
-        const full = capped || blocks.length >= BLOCK_LIMIT;
+        const full = capped || met.length >= BLOCK_LIMIT;
         if (full)
         {
             region.full = true;
@@ -3613,7 +3616,7 @@ function newForming(){
         touched = granted = NO_PAGES;
         lent = null;
         notes = noting = null;
-        blocks.length = 0;
+        met.clear();
         starts.rows = NO_ROWS;
         scratch.reset();
         pending = NO_ROWS;

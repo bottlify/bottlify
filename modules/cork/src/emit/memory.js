@@ -35,6 +35,7 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { RegisterValues } from './register-values.js';
+import { KeptList } from '../kept-list.js';
 import { guestOf } from '../region.js';
 import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, listOf,
     openTables, optionalTables, u8Table, wordTable } from './workspace.js';
@@ -1398,12 +1399,12 @@ export class WindowPlan extends AccessSlots {
     /** @type {Words} */
     skips = NO_ROWS;
     count = 0;
-    /** @type {Int32Array[]} */
-    rows = [];
-    /** @type {Float64Array[]} */
-    offsets = [];
-    /** @type {Float64Array[]} */
-    spans = [];
+    /** @type {KeptList<Int32Array>} */
+    rows = new KeptList();
+    /** @type {KeptList<Float64Array>} */
+    offsets = new KeptList();
+    /** @type {KeptList<Float64Array>} */
+    spans = new KeptList();
     /** Entry windows start with zero register deltas. Only original
      * groups need these columns. @type {(Float64Array | undefined)[]} */
     deltas = [];
@@ -1433,7 +1434,10 @@ export class WindowPlan extends AccessSlots {
         this.slots = this.startOf = this.entry = NO_ROWS;
         this.inherit = this.skip = this.skips = NO_ROWS;
         this.slot = this.start = this.count = this.spanCount = 0;
-        this.rows.length = this.offsets.length = this.spans.length = this.deltas.length = 0;
+        this.rows.clear();
+        this.offsets.clear();
+        this.spans.clear();
+        this.deltas.fill(undefined);
         this.coverage = undefined;
         IDLE_PLANS.length < IDLE_MOST && IDLE_PLANS.push(this);
     }
@@ -1454,19 +1458,19 @@ export class WindowPlan extends AccessSlots {
 
     /** @param {number} id @param {number} field */
     get(id, field){
-        return this.rows[id >>> 5][(id & 31) * WORDS + field];
+        return this.rows.items[id >>> 5][(id & 31) * WORDS + field];
     }
 
     /** @param {number} id @param {number} field @param {number} value */
     set(id, field, value){
-        this.rows[id >>> 5][(id & 31) * WORDS + field] = value;
+        this.rows.items[id >>> 5][(id & 31) * WORDS + field] = value;
     }
 
     /** @param {number} id @param {number} field */
     offset(id, field){
         if (field === LOW)
         {
-            return this.offsets[id >>> 5][(id & 31) * (WORDS / 2) + LOW];
+            return this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW];
         }
         return this.deltas[id >>> 5]?.[(id & 31) * 2 + field - DB] ?? 0;
     }
@@ -1484,7 +1488,7 @@ export class WindowPlan extends AccessSlots {
         const form = (base + 1) | (index + 1) << 5 | scale << 10;
         this.set(id, FORM, form | (origin ? this.get(origin, FORM) & READS_ONLY : 0));
         this.set(id, ORIGIN, origin || id);
-        const row = this.offsets[id >>> 5];
+        const row = this.offsets.items[id >>> 5];
         const at = (id & 31) * (WORDS / 2);
         row[at + LOW] = off;
         if (db !== 0 || di !== 0)
@@ -1505,7 +1509,7 @@ export class WindowPlan extends AccessSlots {
     include(id, off, size, store){
         const lo = this.offset(id, LOW);
         const hi = Math.max(lo + this.get(id, WIDTH), off + size);
-        this.offsets[id >>> 5][(id & 31) * (WORDS / 2) + LOW] = Math.min(lo, off);
+        this.offsets.items[id >>> 5][(id & 31) * (WORDS / 2) + LOW] = Math.min(lo, off);
         this.set(id, WIDTH, hi - Math.min(lo, off));
         if (store)
         {
@@ -1515,7 +1519,7 @@ export class WindowPlan extends AccessSlots {
 
     /** @param {number} span @param {number} field */
     span(span, field){
-        return this.spans[span >>> 5][(span & 31) * 3 + field];
+        return this.spans.items[span >>> 5][(span & 31) * 3 + field];
     }
 
     /** A negative link borrows a child's store list with a change of
@@ -1531,7 +1535,7 @@ export class WindowPlan extends AccessSlots {
         }
         if (!child && head > 0 && low <= this.span(head, 1) && high >= this.span(head, 0))
         {
-            const row = this.spans[head >>> 5];
+            const row = this.spans.items[head >>> 5];
             const at = (head & 31) * 3;
             row[at] = Math.min(row[at], low);
             row[at + 1] = Math.max(row[at + 1], high);
@@ -1547,7 +1551,7 @@ export class WindowPlan extends AccessSlots {
             const words = lastingI32Table(6 * ROWS);
             this.spans.push(doublesOver(words));
         }
-        const row = this.spans[span >>> 5];
+        const row = this.spans.items[span >>> 5];
         const at = (span & 31) * 3;
         row[at] = low;
         row[at + 1] = child || high;
@@ -1761,10 +1765,10 @@ function newPlanner(){
     let delta = NO_DOUBLES;
     /** @type {Values} */
     let values;
-    /** @type {Int32Array[]} */
-    const scratch = [];
-    /** @type {Float64Array[]} */
-    const offsets = [];
+    /** @type {KeptList<Int32Array>} */
+    const scratch = new KeptList();
+    /** @type {KeptList<Float64Array>} */
+    const offsets = new KeptList();
     let open = 0;
     // Alias rows live only down the current path. A split can still
     // extend a window opened above it through the old base.
@@ -1776,10 +1780,10 @@ function newPlanner(){
     let initial = 0;
     let tail = 0;
     /** @param {number} g @param {number} field */
-    const get = (g, field)=>scratch[g >>> 5][(g & 31) * FIELDS + field];
+    const get = (g, field)=>scratch.items[g >>> 5][(g & 31) * FIELDS + field];
     /** @param {number} g @param {number} field @param {number} value */
     const set = (g, field, value)=>{
-        scratch[g >>> 5][(g & 31) * FIELDS + field] = value;
+        scratch.items[g >>> 5][(g & 31) * FIELDS + field] = value;
     };
     /** @param {number} base @param {number} index @param {number} scale */
     const hash = (base, index, scale)=>(base * 31 + index * 7 + scale) & (buckets.length - 1);
@@ -1920,7 +1924,7 @@ function newPlanner(){
                 if (g)
                 {
                     const low = id ? plan.offset(id, LOW)
-                        : offsets[g >>> 5][(g & 31) * (FIELDS / 2) + START];
+                        : offsets.items[g >>> 5][(g & 31) * (FIELDS / 2) + START];
                     const width = id ? plan.get(id, WIDTH) : Math.abs(get(g, LENGTH));
                     if (Math.max(low + width, off + size) - Math.min(low, off) > 4096)
                     {
@@ -1961,7 +1965,7 @@ function newPlanner(){
                     set(g, KEPT, 0);
                     set(g, AT, 0);
                     set(g, LENGTH, store ? size : -size);
-                    const row = offsets[g >>> 5];
+                    const row = offsets.items[g >>> 5];
                     const pos = (g & 31) * (FIELDS / 2);
                     row[pos + START] = off;
                     row[pos + BASE_DELTA] = db;
@@ -1974,7 +1978,7 @@ function newPlanner(){
                 if (!id && (masked && store || !fresh && (!masked || readsTested && !fixed)))
                 {
                     const form = get(g, ADDRESS);
-                    const row = offsets[g >>> 5];
+                    const row = offsets.items[g >>> 5];
                     const pos = (g & 31) * (FIELDS / 2);
                     const low = row[pos + START];
                     id = plan.add((form & 31) - 1, (form >> 5 & 31) - 1, form >> 10,
@@ -1995,7 +1999,7 @@ function newPlanner(){
                 {
                     if (!fresh)
                     {
-                        const row = offsets[g >>> 5];
+                        const row = offsets.items[g >>> 5];
                         const pos = (g & 31) * (FIELDS / 2) + START;
                         const low = row[pos];
                         row[pos] = Math.min(low, off);
@@ -2302,7 +2306,8 @@ function newPlanner(){
         // visited. Only a memory push or call has a second membership.
         extra = wordTable(first[count]);
         buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
-        scratch.length = offsets.length = 0;
+        scratch.clear();
+        offsets.clear();
         open = 0;
         aliases = f64Table(0);
         used = 0;
@@ -2457,7 +2462,8 @@ function newPlanner(){
         members = undefined;
         into = null;
         INHERITED.first = INHERITED.ways = NO_ROWS;
-        scratch.length = offsets.length = 0;
+        scratch.clear();
+        offsets.clear();
     };
     return build;
 }
@@ -3590,9 +3596,12 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         const streams = plan.streams = [];
         for (let i = 0; i < met; i++)
         {
-            STREAMS[i].id > 0 && streams.push(STREAMS[i]);
+            if (STREAMS[i].id > 0)
+            {
+                streams.push(STREAMS[i]);
+                STREAMS[i] = /** @type {any} */ (undefined);
+            }
         }
-        STREAMS.length = 0;
         const turns = widest === 0 ? 1 << 16 : 1 + Math.floor(4096 / widest);
         return { plan, streams, turns, forward: forward && strings, ranges: rangesOf(values) };
     }
