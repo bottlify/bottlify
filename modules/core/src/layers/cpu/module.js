@@ -2418,10 +2418,8 @@ export function createCpuModule(){
                     {
                         return;
                     }
-                    state.engine.writeStackBounds?.(
-                        new DataView(block.buffer, block.byteOffset, block.byteLength),
-                        layout, low, high);
-                    state.host?.pinRange?.(low, high);
+                    state.host?.nameStack?.(low, high,
+                        new DataView(block.buffer, block.byteOffset, block.byteLength), layout);
                 },
 
                 /**

@@ -2340,6 +2340,67 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
 });
 
+test('a push past the edge of a frame lands in the stack, whatever pieces the RAM gave it in',
+    async()=>{
+        const h = spaceHost({ run: await spaceRun() });
+        assert.ok(h.back(0x20000, 0x30000));
+        // The program gave back every other page of what it had: a new stack lies in those.
+        assert.ok(h.back(0x400000, 0x480000));
+        for (let at = 0x400000; at < 0x480000; at += 0x20000)
+        {
+            h.unback(at, at + 0x10000);
+        }
+        h.frames().settle();
+        const [low, high] = [0x40000000, 0x40040000];
+        assert.ok(h.back(low, high));
+        assert.notEqual(h.placed(high - 0x10001), h.placed(high - 0x10000) - 1, 'not in a row');
+        h.nameStack(low, high);
+        // L: mov [esp], ecx; mov [esp-0x1000], ecx; dec ecx; jnz L; hlt - a page's probe.
+        h.writePhysical(0x20000, Uint8Array.of(0x89, 0x0c, 0x24,
+            0x89, 0x8c, 0x24, 0x00, 0xf0, 0xff, 0xff, 0x49, 0x75, 0xf3, 0xf4));
+        for (const esp of [high - 0x8000, high - 0x10000 + 0x800, high - 0x20000 + 0x800])
+        {
+            h.writeU32Data(esp, 0);
+            h.writeU32Data(esp - 0x1000, 0);
+            h.writeReg32('esp', esp);
+            h.writeReg32('ecx', 100_000);
+            h.writeReg32('eip', 0x20000);
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(20_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.fault(), null);
+            assert.deepEqual([h.readU32(esp), h.readU32(esp - 0x1000)], [1, 1],
+                `the stores at esp 0x${esp.toString(16)}`);
+        }
+    });
+
+test('a stack in one row is named whole, one in pieces as far as its last row goes', async()=>{
+    /** @type {number[][]} */
+    const named = [];
+    /** @type {typeof engine.writeStackBounds} */
+    const writeStackBounds = (view, at, low, high)=>{
+        named.push([low, high]);
+        engine.writeStackBounds(view, at, low, high);
+    };
+    const h = spaceHost({ run: await spaceRun(), engine: { ...engine, writeStackBounds } });
+    assert.ok(h.back(0x40000000, 0x40040000));
+    h.nameStack(0x40000000, 0x4003fff0);
+    h.nameStack(0x40001000, 0x40040000);
+    // Its second frame somewhere else: what is above it is in a row still.
+    h.unback(0x40000000, 0x40040000);
+    h.frames().settle();
+    assert.ok(h.back(0x40010000, 0x40020000));
+    assert.ok(h.back(0x50000000, 0x50010000));
+    assert.ok(h.back(0x40020000, 0x40040000));
+    assert.ok(h.back(0x40000000, 0x40010000));
+    h.nameStack(0x40000000, 0x40040000);
+    assert.deepEqual(named, [[0x40000000, 0x4003fff0], [0x40001000, 0x40040000],
+        [0x40020000, 0x40040000]]);
+});
+
 test('a stack put out before it is named is brought back and pinned, in a RAM with no page free',
     async()=>{
         const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });

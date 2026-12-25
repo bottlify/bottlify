@@ -2631,6 +2631,20 @@ export function createCorkHost(config){
         }
         return true;
     };
+    /** Where the row of frames of one delta that ends at `high` begins, no lower than `low`.
+     * @param {number} low @param {number} high */
+    const rowBelow = (low, high)=>{
+        if (frames === null)
+        {
+            return low;
+        }
+        let from = Math.floor((high - 1) / 0x10000) * 0x10000;
+        while (from > low && placed(from - 1) === placed(from) - 1)
+        {
+            from -= 0x10000;
+        }
+        return Math.max(low, from);
+    };
     /**
      * The span in pieces each in one frame: its offset, length and where its
      * bytes lie in the RAM.
@@ -6100,6 +6114,19 @@ export function createCorkHost(config){
             }
             rangePins.set(start, endFrame);
             return true;
+        },
+        /**
+         * Names a thread's stack, `[low, high)`, in a context's state (the running one's by
+         * default): of it what lies in one row of the RAM, pinned, from its top down. Code
+         * that proves esp by the bounds adds one frame's delta to all of it (decisions B13), and
+         * a RAM cut up gives a stack its frames one by one; the rest is reached by the table.
+         *
+         * @param {number} low @param {number} high @param {DataView} [view]
+         * @param {typeof inBlock} [at]
+         */
+        nameStack(low, high, view = blockView, at = inBlock){
+            const pinned = this.pinRange(low, high);
+            engine.writeStackBounds?.(view, at, pinned ? rowBelow(low, high) : high, high);
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
