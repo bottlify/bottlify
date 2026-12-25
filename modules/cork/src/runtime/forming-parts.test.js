@@ -466,7 +466,8 @@ test('a batch\'s store hits start compiling their modules a share at a call', as
     {
         await fill.runtime.flush();
     }
-    const m = machine({ ...config, store, batchRegions: 4, maxBatchRegions: 4, ...ONE_A_CALL });
+    // Asked a region a step: what a step takes together is one module.
+    const m = machine({ ...config, store, batchRegions: 1, maxBatchRegions: 1, ...ONE_A_CALL });
     // The compiles started in one run of this thread, at most: the share a call allows.
     const compile = WebAssembly.compile;
     let inRun = 0;
