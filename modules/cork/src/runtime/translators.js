@@ -14,6 +14,7 @@ import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { addFirstCalls } from './compiled-ahead.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { AGAINS } from './queue.js';
 import { createImageScans } from './image-scans.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
@@ -53,7 +54,7 @@ export function createTranslators(state){
     const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
-    const { candidates, counts, noteHeld, noteWay, refused } = rt;
+    const { candidates, met, counts, noteHeld, noteWay, refused } = rt;
 
     // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
@@ -200,11 +201,8 @@ export function createTranslators(state){
     };
     /** @type {{ region: { entry: number }, entryTop: number }[]} */
     const again = [];
-    /** How often in a row by key: code written all the while is left to the host's counts.
-     * @type {Map<number, number>} */
-    const timesAgain = new Map();
-    /** The region at a key is published. @param {number} key */
-    const cameOf = key=>timesAgain.delete(key);
+    /** The region at a key is published. @param {number} eip @param {number} top */
+    const cameOf = (eip, top)=>met.forget(eip, top, AGAINS);
     /**
      * A region taken into a batch did not come of it - its code written since or made
      * otherwise by now, the translator lost - and is asked for again, now or once no batch
@@ -213,12 +211,11 @@ export function createTranslators(state){
      * @param {{ region: { entry: number }, entryTop: number }} one
      */
     const askAgain = one=>{
-        const key = keyOf(one.region.entry, one.entryTop);
         candidates.land(one.region.entry, one.entryTop);
-        const times = (timesAgain.get(key) ?? 0) + 1;
-        if (times <= AGAIN_MOST)
+        // Code written all the while is left to the host's counts.
+        if (met.countOf(one.region.entry, one.entryTop, AGAINS) < AGAIN_MOST)
         {
-            timesAgain.set(key, times);
+            met.add(one.region.entry, one.entryTop, AGAINS);
             again.push(one);
             noteAgain();
         }

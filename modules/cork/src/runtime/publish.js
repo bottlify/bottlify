@@ -441,7 +441,7 @@ export function createPublish(state, onPublished){
             return 0;
         }
         // It stands: what is asked for again from here on is asked anew.
-        cameOf(keyOf(eip, one.entryTop));
+        cameOf(eip, one.entryTop);
         const returned = goneRegions.cameBack(record, one.came);
         const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
         rt.madeLog?.published({ entry: eip, spans, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
