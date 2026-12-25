@@ -52,6 +52,7 @@
  *     The optional features the device was made with.
  * @property {Record<string, number>} [limits]
  *     The limits it was made with (`maxTextureArrayLayers`, ...).
+ * @property {PromiseLike<{ reason?: string, message?: string }>} [lost]
  */
 
 /**
@@ -149,6 +150,8 @@
  *     of its submit, and of a texture about to be written or destroyed at once (undefined: any):
  *     the screen shows a surface presented where it lies
  * @property {()=>number} [now]            clock for the frame profiler
+ * @property {(detail: string) => void} [late]  told once of an answer the device owes for long
+ * @property {number} [answersLateAfter]   how long that is, in milliseconds
  * @property {number} [frameHistory]       how many frame records to keep
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} [run]
  *     the run the device opens in. Pass timing places its history here at open, before a

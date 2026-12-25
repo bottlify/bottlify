@@ -32,12 +32,13 @@ const LABEL = Object.freeze({ label: 'uploads' });
 /**
  * @param {Object} options
  * @param {any} options.device
+ * @param {{ of: <T>(asked: Promise<T>, what: string) => Promise<T> }} [options.answers]
  * @param {any} options.queue  one without `onSubmittedWorkDone` cannot say what it has done:
  *     its uploads go by the piece, and nothing waits
  * @param {number} [options.atMost]
  * @param {number} [options.usage]  the staging buffers'
  */
-export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST, usage = 0 }){
+export function createUploads({ device, queue, answers, atMost = UPLOADS_AT_MOST, usage = 0 }){
     const piece = Math.max(1, Math.floor(atMost / PIECES));
     /** What the copies made between frames are encoded into, null with none. @type {any} */
     let encoder = null;
@@ -86,7 +87,8 @@ export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST, usage =
         flying += bytes;
         figures.mostFlying = Math.max(figures.mostFlying, flying);
         const done = landing(bytes);
-        queue.onSubmittedWorkDone().then(done, done);
+        const asked = queue.onSubmittedWorkDone();
+        (answers?.of(asked, 'the end of the uploads') ?? asked).then(done, done);
     };
     /** Apart from `counted`, which made a scope for every frame. @param {number} bytes */
     const landing = bytes=>()=>{
