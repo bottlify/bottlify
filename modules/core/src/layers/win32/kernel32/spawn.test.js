@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import {
     createSpawner, createSpawnFunctions, writeThroughProtection,
 } from './spawn.js';
+import { pagesBy } from './page-state.fixture.js';
 import { createProcessTable } from '../../kernel/internal/processes.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE } from './cross-process.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -676,8 +677,8 @@ test('a write into this process goes through code that only executes, and puts i
     const host = fakeHost();
     /** @type {any} */ (host).patchMemory = (/** @type {number} */ address)=>address === 0x600;
     // The page at 0x0 is committed and writable, the one at 0x1000 not there.
-    /** @type {any} */ (host).pageState = (/** @type {number} */ page)=>(page === 0
-        ? { state: 0x1000, protect: 0x04, end: 0x1000 } : { state: 0x10000, protect: 0 });
+    /** @type {any} */ (host).pageState = pagesBy(page=>(page === 0
+        ? { state: 0x1000, protect: 0x04 } : { state: 0x10000, protect: 0 }));
     const fns = createSpawnFunctions(host);
     assert.equal(fns.WriteProcessMemory.handler([CURRENT_PROCESS, 0x600, 0x400, 4, 0]), 1);
     assert.equal(fns.WriteProcessMemory.handler([CURRENT_PROCESS, 0x1900, 0x400, 4, 0]), 0);

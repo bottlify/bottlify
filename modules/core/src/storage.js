@@ -26,6 +26,9 @@
 // A bundle's translations are kept beside its saves in the origin's file
 // system; a launcher clears them from here, as it opens the saves.
 export { clearTranslations } from './layers/cpu/internal/translation-store.js';
+export { inflateRaw } from './system/recode.js';
+import { FilesUnread } from './system/files-unread.js';
+import { recode } from './system/recode.js';
 import { replaceWhole } from './system/opfs-file.js';
 import { utf8 } from './system/text.js';
 import { fromBase64, toBase64 } from './system/base64.js';
@@ -97,98 +100,6 @@ export function normaliseSession(session){
 }
 
 /**
- * Compression that works wherever this runs.
- *
- * The browser has `CompressionStream` and Node has `zlib`, and neither has the
- * other. Both are asked for the same thing, so the difference stays here.
- *
- * @param {Uint8Array} bytes
- * @param {'deflate-raw'} format
- * @param {boolean} compress
- * @param {Uint8Array | null} [into]  the room the result goes into, chunk by chunk as the
- *     stream answers, rather than an array of its own
- * @returns {Promise<Uint8Array>}
- */
-async function recode(bytes, format, compress, into = null){
-    const Stream = compress
-        ? globalThis.CompressionStream
-        : globalThis.DecompressionStream;
-    if (Stream)
-    {
-        // Written into the stream itself, not through a Blob: WebKit keeps a
-        // Blob's bytes in a file of its own on the disk until the Blob is
-        // collected (BlobRegistryImpl::createDataSegment), and a bundle read
-        // a deflated block at a time grew an iPhone's Safari by gigabytes a
-        // run. A view of shared memory is copied, which a stream refuses.
-        const stream = new Stream(format);
-        const writer = stream.writable.getWriter();
-        const part = bytes.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
-        // Their failures are the readable side's, read below.
-        writer.write(/** @type {any} */ (part)).catch(()=>{});
-        writer.close().catch(()=>{});
-        if (into === null)
-        {
-            return new Uint8Array(await new Response(stream.readable).arrayBuffer());
-        }
-        const reader = stream.readable.getReader();
-        let at = 0;
-        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read())
-        {
-            placeInto(into, chunk.value, at);
-            at += chunk.value.length;
-        }
-        return into.subarray(0, at);
-    }
-
-    const zlib = await import('node:zlib');
-    return new Promise((resolve, reject)=>{
-        const done = (/** @type {any} */ error, /** @type {any} */ result)=>{
-            if (error)
-            {
-                reject(error);
-                return;
-            }
-            const out = new Uint8Array(result.buffer, result.byteOffset, result.length);
-            resolve(into === null ? out : (placeInto(into, out, 0), into.subarray(0, out.length)));
-        };
-        if (compress)
-        {
-            zlib.deflateRaw(bytes, { level: 9 }, done);
-        }
-        else
-        {
-            zlib.inflateRaw(bytes, done);
-        }
-    });
-}
-
-/**
- * Inflates a raw deflate stream, wherever this is running.
- *
- * Exported because a bundle block written with deflate needs it, and there is
- * no synchronous way to do this in a browser -- so such a block is decoded when
- * it is fetched rather than when it is read.
- *
- * @param {Uint8Array} bytes
- * @param {Uint8Array | null} [into]  the room the bytes go into (a cache's body)
- * @returns {Promise<Uint8Array>}
- */
-export const inflateRaw = (bytes, into = null)=>recode(bytes, 'deflate-raw', false, into);
-
-/**
- * A recoded chunk where it goes in the room given, which it may not outgrow.
- *
- * @param {Uint8Array} into @param {Uint8Array} chunk @param {number} at
- */
-function placeInto(into, chunk, at){
-    if (at + chunk.length > into.length)
-    {
-        throw new Error('inflate: more bytes than the room given');
-    }
-    into.set(chunk, at);
-}
-
-/**
  * Packs a session into one stream.
  *
  * Framed rather than indexed: a session is read from the front every time, so
@@ -200,7 +111,13 @@ function placeInto(into, chunk, at){
 export async function packSession(session){
     const normal = normaliseSession(session);
     const { files, registry } = normal;
-    const parts = files.map(file=>({ name: utf8.encode(file.path), bytes: file.bytes }));
+    /** @type {{ name: Uint8Array, bytes: Uint8Array }[]} */
+    const parts = [];
+    for (const file of files)
+    {
+        const lazy = /** @type {Partial<LazySessionFile>} */ (file);
+        parts.push({ name: utf8.encode(file.path), bytes: await lazy.read?.() ?? file.bytes });
+    }
     if (registry)
     {
         parts.push({ name: utf8.encode(REGISTRY_ENTRY),
@@ -273,6 +190,15 @@ export async function unpackSession(packed){
     return withLinks({ files, registry }, links);
 }
 
+/** The files an error names as unread; any other error is thrown on. @param {any} error */
+function unreadOf(error){
+    if (error instanceof FilesUnread)
+    {
+        return error.files;
+    }
+    throw error;
+}
+
 /**
  * A session kept in the page's own local storage.
  *
@@ -296,14 +222,41 @@ export function localStorageSession(key){
         return local;
     };
 
+    const load = async()=>{
+        const text = store().getItem(key);
+        return text ? unpackSession(fromBase64(text)) : normaliseSession(null);
+    };
+
     return {
-        async load(){
-            const text = store().getItem(key);
-            return text ? unpackSession(fromBase64(text)) : normaliseSession(null);
-        },
+        load,
         /** @param {Session} session */
         async save(session){
-            store().setItem(key, toBase64(await packSession(session)));
+            const { files, ...rest } = normaliseSession(session);
+            /** @type {SessionFile[]} */
+            const whole = [];
+            /** @type {FilesUnread['files']} */
+            const unread = [];
+            /** @type {Session | null} */
+            let before = null;
+            for (const file of files)
+            {
+                const { read } = /** @type {Partial<LazySessionFile>} */ (file);
+                try
+                {
+                    whole.push(read ? { path: file.path, bytes: await read() } : file);
+                }
+                catch (e){
+                    // All of it is one item: such a file goes on as it was saved last.
+                    unread.push(...unreadOf(e));
+                    before ??= await load();
+                    whole.push(...before.files.filter(one=>one.path === file.path));
+                }
+            }
+            store().setItem(key, toBase64(await packSession({ ...rest, files: whole })));
+            if (unread.length > 0)
+            {
+                throw new FilesUnread(unread);
+            }
         },
     };
 }
@@ -460,16 +413,30 @@ export function opfsSession(key, directory){
      * two copies of all of it each time.
      *
      * @param {any} folder @param {string} path
-     * @param {Uint8Array | { bytes: Uint8Array, parts?: () => Iterable<Uint8Array> }} file
+     * @param {Uint8Array | { bytes: Uint8Array,
+     *     parts?: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array> }} file
      */
     const put = async(folder, path, file)=>{
         const parts = file instanceof Uint8Array ? [file] : file.parts?.() ?? [file.bytes];
+        const name = await entryName(path);
         // Atomic: a save cut short (the disk full, the tab gone) leaves the
         // entry the last save wrote, never half of a saved game.
-        await replaceWhole(folder, await entryName(path), (function* (){
-            yield entryHeader(path);
-            yield* parts;
-        })(), { atomic: true });
+        try
+        {
+            await replaceWhole(folder, name, (async function* (){
+                yield entryHeader(path);
+                yield* parts;
+            })(), { atomic: true });
+        }
+        catch (e){
+            // Where there was none, the one made for it is empty: no entry.
+            const made = await folder.getFileHandle(name).catch(()=>null);
+            if (made && (await made.getFile()).size === 0)
+            {
+                await drop(folder, name);
+            }
+            throw e;
+        }
     };
     /** @param {any} folder @param {string} name */
     const drop = async(folder, name)=>{
@@ -685,10 +652,33 @@ export function opfsSession(key, directory){
          * @param {SessionChange[]} [changes]  what changed since the last save; none for all
          */
         save(session, changes){
-            const normal = normaliseSession(session);
-            const { files, registry } = normal;
-            const links = linksBytes(normal);
+            // A session is not made anew: that would read its registry.
+            const given = session && !Array.isArray(session) ? session : normaliseSession(session);
+            const files = given.files ?? [];
+            const links = linksBytes(given);
+            // Read only where it is written: reading it makes it.
+            const putRegistry = async(/** @type {any} */ into)=>{
+                const { registry } = given;
+                if (registry)
+                {
+                    await put(into, REGISTRY_ENTRY, registryBytes({ registry }));
+                }
+                return Boolean(registry);
+            };
             const linksText = links ? utf8.decode(links) : null;
+            /** @type {FilesUnread['files']} */
+            const unread = [];
+            /** A file put, or noted as unread: the rest is stored whatever one file does.
+             * @param {any} into @param {any} file */
+            const putHere = async(into, file)=>{
+                try
+                {
+                    await put(into, file.path, file);
+                }
+                catch (e){
+                    unread.push(...unreadOf(e));
+                }
+            };
             return inTurn(async()=>{
                 const dir = await open();
                 const folder = await dir.getDirectoryHandle(folderName, { create: true });
@@ -703,13 +693,12 @@ export function opfsSession(key, directory){
                         keep.add(await entryName(file.path));
                         if (!held.has(file))
                         {
-                            await put(folder, file.path, file);
+                            await putHere(folder, file);
                         }
                     }
-                    if (registry)
+                    if (await putRegistry(folder))
                     {
                         keep.add(await entryName(REGISTRY_ENTRY));
-                        await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
                     }
                     if (links)
                     {
@@ -730,7 +719,10 @@ export function opfsSession(key, directory){
                     {
                         await drop(folder, name);
                     }
-                    await drop(dir, legacy);
+                    if (unread.length === 0)
+                    {
+                        await drop(dir, legacy);
+                    }
                     whole = true;
                     return;
                 }
@@ -749,24 +741,21 @@ export function opfsSession(key, directory){
                     {
                         if (!held.has(file) && !here.has(await entryName(file.path)))
                         {
-                            await put(folder, file.path, file);
+                            await putHere(folder, file);
                         }
                     }
-                    if (registry)
+                    await putRegistry(folder);
+                    if (unread.length === 0)
                     {
-                        await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
+                        await drop(dir, legacy);
                     }
-                    await drop(dir, legacy);
                     whole = true;
                 }
                 for (const change of /** @type {SessionChange[]} */ (changes))
                 {
                     if (change.kind === 'registry')
                     {
-                        if (registry)
-                        {
-                            await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
-                        }
+                        await putRegistry(folder);
                         continue;
                     }
                     // A record of the file changed, its number or its attributes,
@@ -779,7 +768,7 @@ export function opfsSession(key, directory){
                     const file = byPath.get(path);
                     if (file && !held.has(file))
                     {
-                        await put(folder, path, file);
+                        await putHere(folder, file);
                     }
                     else
                     {
@@ -799,6 +788,11 @@ export function opfsSession(key, directory){
                         await drop(folder, await entryName(LINKS_ENTRY));
                     }
                     linksSaved = linksText;
+                }
+            }).then(()=>{
+                if (unread.length > 0)
+                {
+                    throw new FilesUnread(unread);
                 }
             });
         },

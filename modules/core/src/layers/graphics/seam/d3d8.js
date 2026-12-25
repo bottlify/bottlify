@@ -47,7 +47,7 @@ import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, materialOf,
     putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
-import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
+import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
@@ -59,7 +59,8 @@ import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createCursorTeller } from './cursor.js';
 import { fpuSetupCode } from './fpu.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { writeCard } from './adapter.js';
+import { VIDEO_ADAPTER_NAME, videoCard } from '../../win32/devices.js';
 import { createPresentQueue, createRaster, rasterStatus } from './raster.js';
 import { createPresentWindows } from './present-window.js';
 import { PRESENTATION_INTERVALS, TEXTURE_OP_CAPS } from '../d3d8/validity.js';
@@ -67,8 +68,8 @@ import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import { declarationLength } from '../d3d8/declaration.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
 import {
-    createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
-    levelIndex,
+    createShadow, syncedMethods, HOST_MIRRORS, appendCommand, createLevelLocks,
+    levelIndex, createDeviceRings,
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import {
@@ -85,6 +86,7 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
+import { ringTally } from './ring-tally.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
 
@@ -341,6 +343,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {(bytes: number) => number} [deps.allocate]
  *        Guest memory for the state a program sets without crossing into the
  *        host; without it every setter stays a trap.
+ * @param {(address: number) => void} [deps.free]  Where it goes back with the device.
  * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
  *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
@@ -359,7 +362,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  *          ) => void} [deps.resolution]
  *        Told the resolution a device is created at, to report as the screen --
  *        and which window it presents into, so a fullscreen one can be placed.
- * @param {() => import('./adapter.js').AdapterIdentity | null} [deps.identity]
+ * @param {import('./adapter.js').VideoCard} [deps.card]
  * @param {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [deps.callGuest]  A call into the program: its own objects' AddRef and
  *     Release, which private data holds them by.
@@ -371,10 +374,11 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  *        The client area of a window, which is the size a back buffer asked
  *        for as zero by zero takes. Without it the configured display is the
  *        nearest size this layer knows.
+ * @param {(window: number) => boolean} [deps.windowExists]  Even while hidden.
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {() => number} [deps.now]  The clock the display's raster runs on, in milliseconds.
  * @param {() => number} [deps.refresh]  The display's rate, in hertz: its raster's and its
@@ -388,10 +392,11 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {import('./shadow.js').ShadowPhases} [deps.phases]  Where a device's entry work is timed.
  */
 export function createDirect3D8Seam(
-    { focus: focusWindows = null, publisher, memory, screen, allocate, allocateCode, privateHeap,
-        divergence, cursor, placeCursor, cursorAt, resolution, identity, callGuest, currentThread,
-        windowClientSize, windowShown, shownIn, now = ()=>performance.now(), waitUntil, presented,
-        refresh = ()=>REFRESH_HZ,
+    { focus: focusWindows = null, publisher, memory, screen, allocate, free, allocateCode,
+        privateHeap,
+        divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
+        currentThread, windowClientSize, windowExists, windowShown, shownIn,
+        now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ,
         traps = new Set(), phases, ringBytes },
 )
 {
@@ -474,12 +479,6 @@ export function createDirect3D8Seam(
      */
     const shadows = new WeakMap();
     /**
-     * Every device's block, for the rings played between turns (`drainRings`).
-     *
-     * @type {Set<WeakRef<ReturnType<typeof createShadow>>>}
-     */
-    const drained = new Set();
-    /**
      * The shadow of the device each buffer and texture belongs to, for the
      * host's own lock and unlock to settle the guest's first, and for a
      * release to make the calls in the ring that may still name the object.
@@ -489,6 +488,7 @@ export function createDirect3D8Seam(
     const resourceShadows = new WeakMap();
     /** @param {any} device */
     const shadowOf = device=>shadows.get(device) ?? null;
+    const rings = createDeviceRings(pointer=>shadowOf(publisher.objectAt(pointer)));
 
     /**
      * A resource's interface, whose methods the host makes after the calls
@@ -512,7 +512,7 @@ export function createDirect3D8Seam(
                 {
                     levelLocks.hostLock(ownerOf(object), object, levelIndex(args));
                 }
-                shadow?.sync();
+                shadow?.sync(name);
                 return method(object, args);
             }])), ...rest);
     /**
@@ -524,7 +524,7 @@ export function createDirect3D8Seam(
      */
     const retire = resource=>{
         privateData.released(resource);
-        resourceShadows.get(resource)?.sync();
+        resourceShadows.get(resource)?.sync('a resource let go of');
     };
     /**
      * @param {(at: number) => Uint8Array} code
@@ -739,6 +739,10 @@ export function createDirect3D8Seam(
         }
         const pointer = publisher.publish(object, interfaces, id);
         guest.setPtr(out, pointer);
+        if (pointer && interfaces === deviceInterfaces)
+        {
+            rings.add(pointer);
+        }
         return pointer === 0 ? failure : D3D_OK;
     };
 
@@ -802,8 +806,10 @@ export function createDirect3D8Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * A target or depth-stencil asked for with samples is made with one, and
@@ -1496,7 +1502,8 @@ export function createDirect3D8Seam(
             // Into a window that is gone, nothing is presented (Wine's d3d8
             // test_destroyed_window; Direct3D 9 answers D3D_OK there).
             const window = (args[2] >>> 0) || deviceWindow;
-            if (window !== 0 && windowClientSize && windowClientSize(window) === null)
+            if (window !== 0 && (windowExists ? !windowExists(window)
+                : windowClientSize?.(window) === null))
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -1727,10 +1734,7 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            rects === 0
-                ? null
-                : Array.from({ length: count >>> 0 }, (_, index)=>fields.readStruct(
-                    rects + index * 16, { x1: 0, y1: 4, x2: 8, y2: 12 })),
+            rects === 0 ? null : clearRects(fields, rects, count >>> 0),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */
@@ -2084,11 +2088,13 @@ export function createDirect3D8Seam(
         CopyRects: (device, [source, rects, count, destination, points])=>{
             /** @type {{ moves?: any[] }} */
             const held = {};
+            const into = publisher.objectAt(destination);
             const hr = device.CopyRects(
                 publisher.objectAt(source),
                 readArrayOf(rects, count >>> 0, RECT), count >>> 0,
-                publisher.objectAt(destination),
+                into,
                 readArrayOf(points, count >>> 0, POINT), held);
+            levelLocks.filling(device, into);
             /** @param {number} code */
             const settle = code=>{
                 if (code === D3D_OK)
@@ -2608,17 +2614,7 @@ export function createDirect3D8Seam(
         DeletePixelShader: (device, [handle])=>device.DeletePixelShader(handle >>> 0),
     };
 
-    // Every method of the device first makes what the guest did since the
-    // host last looked -- the buffers it let go of, then the calls in the
-    // command ring -- so a read, a draw or a present sees the state the
-    // program set last, through the same methods a trap would have called,
-    // which is where validation and invalidation live; and after it, what
-    // the guest's routines check a call against is the device's again.
-    const refusedLoudly = loudRefusals('Direct3D 8', divergence);
-    /** @type {Record<string, (device: any, args: number[]) => number | Promise<number>>} */
-    const syncedMethods = Object.fromEntries(Object.entries(deviceMethods)
-        .map(([name, method])=>[name, (/** @type {any} */ device, /** @type {number[]} */ args)=>
-            refusedLoudly(name, settledAfter(shadowOf(device), ()=>method(device, args)), args)]));
+    const synced = syncedMethods(deviceMethods, shadowOf, loudRefusals('Direct3D 8', divergence));
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
         ? {
@@ -2652,7 +2648,7 @@ export function createDirect3D8Seam(
         return [name, (/** @type {number[]} */ call)=>appendCommand(words, placed, mirror, call)];
     }));
     const deviceInterfaces = [
-        describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, syncedMethods, deviceGuests,
+        describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, synced, deviceGuests,
             (/** @type {any} */ device)=>privateData.sweep(holder=>ownerOf(holder) === device),
             IN_PLACE),
     ];
@@ -2745,7 +2741,6 @@ export function createDirect3D8Seam(
      * @param {number} address @param {number} flags D3DENUM_*
      */
     const writeAdapterIdentifier = (address, flags)=>{
-        const { vendorId, deviceId, description } = describeAdapter(identity?.() ?? null);
         const block = new Uint8Array(D3DADAPTER_IDENTIFIER8_FIELDS);
         /** @param {string} text @param {number} at */
         const ascii = (text, at)=>{
@@ -2755,14 +2750,9 @@ export function createDirect3D8Seam(
             }
         };
         ascii(DISPLAY_DRIVER.file, D3DADAPTER_IDENTIFIER8.Driver);
-        ascii(description, D3DADAPTER_IDENTIFIER8.Description);
+        ascii(VIDEO_ADAPTER_NAME, D3DADAPTER_IDENTIFIER8.Description);
         const view = new DataView(block.buffer);
-        // A version of 1.0.0.0: the product word of the LARGE_INTEGER is its
-        // high dword, and a program that prints it prints something sane.
-        view.setUint32(D3DADAPTER_IDENTIFIER8.DriverVersion + 4, 0x00010000, true);
-        view.setUint32(D3DADAPTER_IDENTIFIER8.VendorId, vendorId, true);
-        view.setUint32(D3DADAPTER_IDENTIFIER8.DeviceId, deviceId, true);
-        block.set(ADAPTER_GUID, D3DADAPTER_IDENTIFIER8.DeviceIdentifier);
+        writeCard(block, D3DADAPTER_IDENTIFIER8.DriverVersion, card);
         // Certified unless the caller said not to ask: the flag exists because
         // asking took seconds on real Windows, and a program that passes it
         // expects a zero rather than an answer.
@@ -3075,20 +3065,34 @@ export function createDirect3D8Seam(
                 const shadow = createShadow({
                     ringBytes,
                     allocate,
+                    free,
                     guest: memory.guest,
                     shared: memory.sharedMemory, placedRun: memory.placedRun,
+                    unpinRun: memory.unpinRun,
                     pumpMemory: memory.pumpMemory,
+                    outsideFrames: memory.outsideFrames,
                     device: held.device,
                     divergence,
                     phases,
                     // The surfaces the guest's target getters hand out, as Direct3D 9's.
-                    handedOut: surface=>((publisher.adapterFor(surface)?.pointers.size ?? 0) === 0
-                        ? [0, 0]
-                        : [publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8),
-                            publisher.countCell(surface)]),
+                    surfacePointer: surface=>(publisher.adapterFor(surface)?.pointers.size
+                        ? publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8)
+                        : 0),
+                    countCell: surface=>publisher.countCell(surface),
                     commands: { take: records=>{
-                        const made = held.device.commands(records, D3D8_COMMANDS.commandObjects(
-                            records, publisher.objectAt, null, runObjects));
+                        ringTally.finding();
+                        const objects = D3D8_COMMANDS.commandObjects(records, publisher.objectAt,
+                            null, runObjects);
+                        ringTally.making();
+                        let made;
+                        try
+                        {
+                            made = held.device.commands(records, objects);
+                        }
+                        finally
+                        {
+                            ringTally.handed();
+                        }
                         // A state block applied or a target set in the ring:
                         // the block is brought to what the blocks applied hold
                         // and to the viewport, and what a draw is checked
@@ -3114,11 +3118,15 @@ export function createDirect3D8Seam(
                     } },
                 });
                 shadows.set(held.device, shadow);
-                drained.add(new WeakRef(shadow));
+                // The last reference can be a resource's: the device's pointers end with it.
+                held.device.whenGone = ()=>{
+                    shadow.close();
+                    publisher.unpublish(held.device);
+                };
                 held.device.guestState = ()=>shadow.address();
                 // The device's count holds what is bound at a count of zero
                 // until it is unbound, which may be a record in the ring.
-                held.device.settleGuestRefs = ()=>shadow.sync();
+                held.device.settleGuestRefs = ()=>shadow.sync('the device\'s count');
             }
             const result = handBack(held.device, deviceInterfaces, IID_IDirect3DDevice8,
                 out, D3DERR_OUTOFVIDEOMEMORY);
@@ -3162,29 +3170,7 @@ export function createDirect3D8Seam(
         { screen, resolution, focusWindows });
 
     return {
-        /**
-         * Each device's command ring played where it holds `least` bytes or more
-         * (`createShadow` `drain`): between the engine's turns. Answers how many
-         * were played.
-         *
-         * @param {number} least
-         */
-        drainRings(least){
-            let played = 0;
-            for (const ref of drained)
-            {
-                const shadow = ref.deref();
-                if (shadow)
-                {
-                    played += shadow.drain(least) ? 1 : 0;
-                }
-                else
-                {
-                    drained.delete(ref);
-                }
-            }
-            return played;
-        },
+        drainRings: rings.drain,
 
         /**
          * Publishes the object Direct3DCreate8 hands back.

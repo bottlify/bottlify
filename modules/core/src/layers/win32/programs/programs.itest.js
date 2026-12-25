@@ -249,6 +249,37 @@ test('a session\'s first process runs RunOnce before its program, as a logon doe
         assert.match(said[2], /other width/);
     });
 
+test('RunOnce of a 64-bit Windows is read in both views, each command\'s paths its writer\'s',
+    { timeout: 120000 }, async t=>{
+        const [SYSTEM, WOW] = ['C:\\WINDOWS\\system32', 'C:\\WINDOWS\\SysWOW64'];
+        const app = await createApp({
+            executable: waitingParent('rundll32 C:\\App\\reg.dll,Entry child'),
+            imagePath: 'C:\\App\\setup.exe', machine: 'amd64',
+            files: [{ path: 'C:\\App\\reg.dll', bytes: registeringLibrary() },
+                { path: `${WOW}\\both.dll`, bytes: registeringLibrary() },
+                { path: `${SYSTEM}\\both.dll`, bytes: buildExe({ bits: 64, dll: true, imports: {},
+                    codeSize: 0x10, code: ()=>[0xc3] }) }],
+            unattended: true,
+        });
+        t.after(()=>app.dispose());
+        const hive = app.registry();
+        const NARROW_KEY = RUN_ONCE_KEY.replace('Software', 'Software\\Wow6432Node');
+        const [native, narrow] = [RUN_ONCE_KEY, NARROW_KEY].map(path=>
+            hive.create(hive.root(HKEY_LOCAL_MACHINE), path).key);
+        // The 64-bit setup's system32 is the 64-bit library's folder, kept for a 64-bit
+        // session; the 32-bit setup's is SysWOW64.
+        hive.setValue(native, 'wide', 1, encodeAnsi(`regsvr32 /s ${SYSTEM}\\both.dll`));
+        // As an install that runs no guest code leaves it (`steam/redist.js`).
+        hive.setValue(native, 'left', 1, encodeAnsi(`regsvr32.exe /s "${WOW}\\both.dll"`));
+        hive.setValue(narrow, 'narrow', 1, encodeAnsi(`regsvr32 /s ${SYSTEM}\\both.dll`));
+        assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+        const names = (/** @type {string} */ path)=>hive.values(
+            hive.open(hive.root(HKEY_LOCAL_MACHINE), path)).map((/** @type {any} */ one)=>one.name);
+        assert.deepEqual([names(RUN_ONCE_KEY), names(NARROW_KEY)], [['wide'], []]);
+        assert.equal(registryText(app.registry(), HKEY_CURRENT_USER,
+            'Software\\Bottlify\\Registered', ''), 'yes', 'the 32-bit library registered');
+    });
+
 test('rundll32 calls the entry with the rest of the line, its W spelling first, and exits 0',
     { timeout: 120000 }, async t=>{
         const ansi = await startedBy(t, 'rundll32.exe "C:\\App\\reg.dll",Entry  one two');

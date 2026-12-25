@@ -33,7 +33,9 @@
  * save them under those bits.
  */
 
-import { unpackWord } from './arrays.js';
+import { wordsOf } from '../internal/buffer-words.js';
+import { Mark } from '../internal/mark.js';
+import { ArrayRecord, unpackWord } from './arrays.js';
 import { GL } from './constants.js';
 import { PROGRAM_LIMITS, parseProgram } from './arb-program.js';
 import { createProgramObject } from './objects.js';
@@ -58,31 +60,38 @@ const ATTRIB_TYPES = new Set([
     GL.DOUBLE, GL.INT_2_10_10_10_REV, GL.UNSIGNED_INT_2_10_10_10_REV, GL.FIXED, GL.HALF_FLOAT,
 ]);
 
-/**
- * @typedef {Object} GenericAttribArray
- * @property {number} enabled
- * @property {number} size
- * @property {number} type
- * @property {number} normalised
- * @property {number} stride
- * @property {number} pointer
- * @property {number} buffer  the ARRAY_BUFFER bound when the pointer was set
- * @property {number} divisor  zero for an element a vertex, n for one every n instances
- * @property {number} [integer]  1 when glVertexAttribIPointer set it: read as integers
- * @property {number} [literalStride]  a binding point's stride (4.3, `context-attrib-binding.js`)
- */
+/** A parameter as it is written, and its words. */
+const GIVEN = new Float32Array(4);
+const GIVEN_WORDS = new Uint32Array(GIVEN.buffer);
 
-/** @returns {GenericAttribArray} */
-const createAttribArray = ()=>({
-    enabled: 0, size: 4, type: GL.FLOAT, normalised: 0, stride: 0, pointer: 0, buffer: 0,
-    divisor: 0, integer: 0,
-});
+/**
+ * Writes a parameter's four values, copied, for a caller fills them again. By their bits: as
+ * numbers a minus zero is a zero, and no NaN is itself.
+ *
+ * @param {Float32Array} file @param {number} at @param {ArrayLike<number>} values
+ * @returns {boolean} whether it held others
+ */
+function putParameter(file, at, values){
+    GIVEN.set(values);
+    const words = wordsOf(file.buffer);
+    const first = (file.byteOffset >>> 2) + at;
+    let moved = false;
+    for (let k = 0; k < 4; k++)
+    {
+        moved ||= words[first + k] !== GIVEN_WORDS[k];
+        words[first + k] = GIVEN_WORDS[k];
+    }
+    return moved;
+}
 
 /** The types glVertexAttribIPointer takes: the integers (OpenGL 3.0 section 2.8). */
 /** @type {Set<number>} */
 const INTEGER_ATTRIB_TYPES = new Set([
     GL.BYTE, GL.UNSIGNED_BYTE, GL.SHORT, GL.UNSIGNED_SHORT, GL.INT, GL.UNSIGNED_INT,
 ]);
+
+/** The programs loaded by any context: a load's number is no other's, where its name may be. */
+let loads = 0;
 
 /**
  * @param {any} context
@@ -106,6 +115,8 @@ export function installProgramCalls(context, kernel){
      * @type {Map<number, number>}
      */
     const envVersions = new Map([[GL.VERTEX_PROGRAM_ARB, 0], [GL.FRAGMENT_PROGRAM_ARB, 0]]);
+    /** The parameters written, whatever they held, and programs let go of (`parametersWritten`). */
+    let written = 0;
     /** The default object of each target: what a binding of zero draws with. */
     /** @type {Map<number, import('./objects.js').ProgramObject>} */
     const defaults = new Map([
@@ -120,8 +131,9 @@ export function installProgramCalls(context, kernel){
 
     /** @type {number[][]} the current generic vertex attributes */
     const attribValues = Array.from({ length: GENERIC_ATTRIBS }, ()=>[0, 0, 0, 1]);
-    /** @type {GenericAttribArray[]} */
-    const attribArrays = Array.from({ length: GENERIC_ATTRIBS }, createAttribArray);
+    /** @type {ArrayRecord[]} */
+    const attribArrays = Array.from({ length: GENERIC_ATTRIBS },
+        ()=>new ArrayRecord(kernel.side.arrayShapes ??= new Mark(), 4, GL.FLOAT));
 
     /**
      * The program object a target draws from: the bound one, or the target's
@@ -137,6 +149,9 @@ export function installProgramCalls(context, kernel){
             : kernel.shareGroup().programs.objects.get(name) ?? defaults.get(target);
     };
 
+    // How often one was written here, for whoever keeps a copy: a run may be played without its
+    // writes, so what this context holds does not say. A property, which a recording sends not.
+    Object.defineProperty(context, 'parametersWritten', { get: ()=>written });
     Object.assign(kernel.side, {
         programs: {
             bindings,
@@ -144,6 +159,24 @@ export function installProgramCalls(context, kernel){
             env,
             attribValues,
             attribArrays,
+            /**
+             * A generic attribute's pointer as it is, with nothing refused.
+             *
+             * @param {number} index @param {number} size @param {number} type
+             * @param {number} normalised @param {number} stride @param {number} pointer
+             * @param {number} buffer  the buffer object it is an offset into, 0 for none
+             */
+            putAttribPointer(index, size, type, normalised, stride, pointer, buffer){
+                const array = kernel.side.arrayAlias?.record(index) ?? attribArrays[index];
+                array.size = size;
+                array.type = type;
+                array.normalised = normalised;
+                array.stride = stride;
+                array.pointer = pointer;
+                array.buffer = buffer;
+                array.integer = 0;
+                kernel.side.attribBinding?.fromPointer(index);
+            },
 
             /** @param {number} target @returns {number} */
             envVersion(target){
@@ -156,7 +189,7 @@ export function installProgramCalls(context, kernel){
              * the conventional name, last pointer write wins.
              *
              * @param {number} index
-             * @returns {GenericAttribArray | null}
+             * @returns {ArrayRecord | null}
              */
             genericArray(index){
                 const array = attribArrays[index];
@@ -197,7 +230,7 @@ export function installProgramCalls(context, kernel){
         saveClientPrograms(mask){
             return (mask & GL.CLIENT_VERTEX_ARRAY_BIT) === 0
                 ? null
-                : { arrays: attribArrays.map(array=>({ ...array })),
+                : { arrays: attribArrays.map(array=>array.saved()),
                     binding: kernel.side.attribBinding?.save() ?? null };
         },
 
@@ -207,7 +240,7 @@ export function installProgramCalls(context, kernel){
             {
                 return;
             }
-            /** @type {GenericAttribArray[]} */ (saved.arrays).forEach((array, i)=>{
+            /** @type {import('./arrays.js').SavedArray[]} */ (saved.arrays).forEach((array, i)=>{
                 Object.assign(attribArrays[i], array);
             });
             // After the arrays: the model writes the records it is the source of.
@@ -286,6 +319,7 @@ export function installProgramCalls(context, kernel){
                     continue;
                 }
                 group.programs.remove(name);
+                written++;
                 for (const [target, bound] of bindings)
                 {
                     if (bound === name)
@@ -398,7 +432,7 @@ export function installProgramCalls(context, kernel){
             program.text = text;
             program.parsed = parsed;
             program.format = format;
-            program.version++;
+            program.version = loads = loads + 1 | 0;
         },
 
         // --- the parameters ---
@@ -413,19 +447,11 @@ export function installProgramCalls(context, kernel){
             if (enter('glProgramEnvParameter4fARB', target, index, values)
                 && checkIndex(index, file) && file)
             {
-                // `values` is already exactly four wide, whether it came from
-                // the four immediate words or the reused vector scratch: the
-                // set below is the copy out of it the scratch's reuse relies on.
-                const at = index * 4;
-                // A program sets its whole parameter file before most draws
-                // whether or not a light's own values moved since the last
-                // one; the version below is what tells the uniform cache in
-                // gpu.js the two apart, so it must move only on an actual
-                // change, never on a call that repeats what is already there.
-                if (file[at] !== values[0] || file[at + 1] !== values[1]
-                    || file[at + 2] !== values[2] || file[at + 3] !== values[3])
+                written++;
+                // The version is what tells the uniform cache in gpu.js a file that moved from
+                // one written over with what it held, as a program does before most draws.
+                if (putParameter(file, index * 4, values))
                 {
-                    file.set(values, at);
                     envVersions.set(target, (envVersions.get(target) ?? 0) + 1);
                 }
             }
@@ -441,14 +467,10 @@ export function installProgramCalls(context, kernel){
             if (enter('glProgramLocalParameter4fARB', target, index, values)
                 && checkIndex(index, program?.local))
             {
-                // `values` is already exactly four wide; see the env
-                // parameter setter above for why the copy is no longer sliced.
                 const object = /** @type {import('./objects.js').ProgramObject} */ (program);
-                const at = index * 4;
-                if (object.local[at] !== values[0] || object.local[at + 1] !== values[1]
-                    || object.local[at + 2] !== values[2] || object.local[at + 3] !== values[3])
+                written++;
+                if (putParameter(object.local, index * 4, values))
                 {
-                    object.local.set(values, at);
                     object.localVersion++;
                 }
             }
@@ -457,7 +479,7 @@ export function installProgramCalls(context, kernel){
         /**
          * @param {number} target
          * @param {number} index
-         * @returns {number[] | null}
+         * @returns {Float32Array | null}  its own copy, bits and all
          */
         glGetProgramEnvParameterfvARB(target, index){
             if (!enter('glGetProgramEnvParameterfvARB', target, index))
@@ -475,13 +497,13 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return null;
             }
-            return [...file.subarray(index * 4, index * 4 + 4)];
+            return file.slice(index * 4, index * 4 + 4);
         },
 
         /**
          * @param {number} target
          * @param {number} index
-         * @returns {number[] | null}
+         * @returns {Float32Array | null}  its own copy, bits and all
          */
         glGetProgramLocalParameterfvARB(target, index){
             if (!enter('glGetProgramLocalParameterfvARB', target, index))
@@ -499,7 +521,7 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return null;
             }
-            return [...program.local.subarray(index * 4, index * 4 + 4)];
+            return program.local.slice(index * 4, index * 4 + 4);
         },
 
         /**
@@ -671,17 +693,8 @@ export function installProgramCalls(context, kernel){
             }
             // An aliased index is the conventional array: the generic write
             // is another way of writing the same pointer record.
-            const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
-             */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
-            array.size = size;
-            array.type = type;
-            array.normalised = normalised ? 1 : 0;
-            array.stride = stride;
-            array.pointer = pointer;
-            array.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
-            array.integer = 0;
-            kernel.side.attribBinding?.fromPointer(index);
+            kernel.side.programs.putAttribPointer(index, size, type, normalised ? 1 : 0, stride,
+                pointer, record(GL.ARRAY_BUFFER_BINDING).values[0]);
         },
 
         /**
@@ -707,7 +720,7 @@ export function installProgramCalls(context, kernel){
                 return;
             }
             const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
+             * @type {ArrayRecord}
              */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
             array.size = size;
             array.type = type;
@@ -745,7 +758,7 @@ export function installProgramCalls(context, kernel){
             diverge('a 64-bit vertex attribute (glVertexAttribLPointer) is read at single'
                 + ' precision');
             const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
+             * @type {ArrayRecord}
              */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
             array.size = size;
             array.type = type;
@@ -776,10 +789,8 @@ export function installProgramCalls(context, kernel){
         /**
          * The packed attribute forms (3.3, GL_ARB_vertex_type_2_10_10_10_rev):
          * glVertexAttribP*, glVertexP*, glTexCoordP*, glMultiTexCoordP*,
-         * glNormalP3ui, glColorP* and glSecondaryColorP3ui. The word's first
-         * `count` components are what the unpacked form takes; the rest are
-         * (0, 0, 1) for an attribute or vertex and its texture coordinates.
-         *
+         * glNormalP3ui, glColorP* and glSecondaryColorP3ui. The unpacked form
+         * takes the word's first `count` components; the rest are (0, 0, 1).
          * @param {'attrib' | 'vertex' | 'texCoord' | 'normal' | 'color' | 'secondary'} kind
          * @param {number} index  the generic attribute, or the texture unit's enum
          * @param {number} type @param {boolean} normalised
@@ -840,7 +851,7 @@ export function installProgramCalls(context, kernel){
                 return;
             }
             const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
+             * @type {ArrayRecord}
              */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
             array.divisor = divisor >>> 0;
             kernel.side.attribBinding?.divisor(index, divisor >>> 0);
@@ -873,7 +884,7 @@ export function installProgramCalls(context, kernel){
             }
             const alias = kernel.side.arrayAlias?.record(index) ?? null;
             const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
+             * @type {ArrayRecord}
              */ (alias ?? attribArrays[index]);
             switch (pname)
             {
@@ -889,6 +900,8 @@ export function installProgramCalls(context, kernel){
                     return [array.type];
                 case GL.VERTEX_ATTRIB_ARRAY_NORMALIZED_ARB:
                     return [array.normalised ?? 0];
+                case GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING:
+                    return [array.buffer];
                 case GL.VERTEX_ATTRIB_ARRAY_DIVISOR:
                     return [array.divisor ?? 0];
                 case GL.VERTEX_ATTRIB_ARRAY_INTEGER:
@@ -928,7 +941,7 @@ export function installProgramCalls(context, kernel){
                 return null;
             }
             const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
+             * @type {ArrayRecord}
              */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
             return [array.pointer];
         },

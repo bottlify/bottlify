@@ -29,9 +29,11 @@
  */
 
 import { NoRoom, zero } from '@bottlify/cellar';
+import { putAt } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
-import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
+import { PIECE_SIZE, SMALLEST_PIECE, readFromInto, zeroes } from './memory-store.js';
 import { URGENT } from './urgent.js';
+import { UNDER } from '../../../system/laid-image.js';
 
 /**
  * Where the pieces are kept: one space of the run's cache, its bodies only
@@ -52,13 +54,20 @@ import { URGENT } from './urgent.js';
  */
 
 /**
- * A piece of a file: its bytes while it is being written (`bytes`, memory the
- * cache holds, let go of by `release`), else the cache's body of it (`kept`).
- * Shared by reference between a file and what a `contents` handed out
- * (`refs`), and copied before it is changed while more than one holds it.
+ * A piece of a file: its bytes while it is being written (`bytes`, held by the cache until
+ * `release`), else the cache's body of it (`kept`), else a read-only source's still
+ * (`from`). `refs` count the file and what a `contents` handed out: held by more than one,
+ * it is copied before it is changed. `pin` is the last write that held a view of it.
  *
  * @typedef {{ key: string, length: number, bytes: Uint8Array | null,
- *     release: (() => void) | null, kept: boolean, refs: number }} Piece
+ *     release: (() => void) | null, kept: boolean, refs: number, from: Sourced | null,
+ *     pin: number }} Piece
+ */
+
+/**
+ * Where a piece's bytes lie in a file of a source (`over`).
+ *
+ * @typedef {{ source: import('./memory-store.js').SourceStore, path: string, at: number }} Sourced
  */
 
 /**
@@ -91,22 +100,8 @@ const putTo = target=>Object.assign(
         adopted: ()=>{},
     });
 
-/**
- * Has `read` fill `target`, a store's memory past the end of a file: zeroes
- * again where it throws, as what lies past an end is.
- *
- * @param {Uint8Array} target @param {(put: import('./memory-store.js').Put) => void} read
- */
-export function fillFrom(target, read){
-    try
-    {
-        read(putTo(target));
-    }
-    catch (e){
-        target.fill(0);
-        throw e;
-    }
-}
+/** How long room made for a write waits for it. */
+const ASIDE_MS = 1000;
 
 /**
  * A page file over `space`, holding at most `workingBytes` of pieces being
@@ -135,8 +130,10 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /** The pieces being written, held, least recently written first. @type {Set<Piece>} */
     const working = new Set();
     let workingTotal = 0;
+    /** The most held at once: held memory cannot go to the disk, whatever the cache lacks. */
+    let workingPeak = 0;
     /** The number the next piece's body is named by. */
-    let next = 0;
+    let next = 1;
     /** The number the next hold is named by: a piece grown holds two at once. */
     let nextHold = 0;
     /** The pieces the cache holds a body of, and their bytes. @type {Set<Piece>} */
@@ -146,6 +143,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let refused = null;
     /** The bytes the last write refused for a full disk had no room for. */
     let wanted = PIECE_SIZE;
+    /** Room made for the write to come (`makeRoom`), held: free, another would have it by then.
+     * @type {{ bytes: Uint8Array, release: () => void }[]} */
+    const aside = [];
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let asideUntil;
     /** Whether the write under way may take the programs' frames for its pieces. */
     let urgent = false;
     /** The first write refused for a full disk, said once. @type {Error | null} */
@@ -154,14 +156,16 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let unread = null;
     /** Trims since the cache refused with nothing of this file let go of: none try to put. */
     let stalled = -1;
-    /** Pieces a write in progress holds views of, which no trim puts. @type {Set<Piece>} */
-    const pinned = new Set();
+    /** The number of the write in progress: no trim puts a piece it pinned (`pin`). */
+    let writing = 1;
+    /** The piece written last, the last of `working`: most writes go on in it. @type {Piece | null} */
+    let newest = null;
     let closing = false;
     let closed = false;
     /** Contents handed out and not yet released, which keep the page file past `close`. */
     let outstanding = 0;
     const counts = { put: 0, putBytes: 0, readBytes: 0, loaded: 0, copied: 0, holds: 0,
-        diskFull: 0, unread: 0 };
+        diskFull: 0, unreadPieces: 0 };
 
     /** The cache's body of `piece` let go of, where it has one. @param {Piece} piece */
     const forget = piece=>{
@@ -222,7 +226,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     const putOldest = ()=>{
         for (const piece of working)
         {
-            if (!pinned.has(piece))
+            if (piece.pin !== writing)
             {
                 return putOne(piece);
             }
@@ -265,6 +269,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      * @returns {{ bytes: Uint8Array, release: () => void }}
      */
     const holdBytes = length=>{
+        const ready = aside.findIndex(one=>one.bytes.length === length);
+        if (ready >= 0)
+        {
+            return aside.splice(ready, 1)[0];
+        }
         for (;;)
         {
             const got = takeHeld(length);
@@ -293,23 +302,42 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
-     * Room for the piece a write was refused as a full disk for, and for one more where there
-     * is any (a guest frame reaches into two at most), for a caller that borrows the bytes it
-     * writes and has let go of them: a frame borrowed would be given away under it. Any other
-     * writes with `urgent`. False where nothing can go. `wanted` may be another write's by
-     * then: too little asked for is a refusal again, never a wrong byte.
+     * Room for the piece a write was refused as a full disk for (`wanted`), and for one more
+     * where there is any: a guest frame reaches into two at most. For a caller that has let go of
+     * the bytes it writes, a frame lent being given away under it. False where nothing can go.
+     * Kept for that write until one is made, or for `ASIDE_MS`: it may never come.
+     *
+     * @param {boolean} [ofFrames]  asked of the programs' frames too, which one that stands in
+     *     this call cannot give
      */
-    const makeRoom = ()=>{
-        const room = [0, 1].flatMap(()=>takeHeld(wanted, URGENT) ?? []);
-        for (const one of room)
+    const makeRoom = (ofFrames = true)=>{
+        letAside();
+        for (let one = 0; one < 2; one++)
         {
-            one.release();
+            const room = takeHeld(wanted, ofFrames ? URGENT : undefined);
+            if (room)
+            {
+                aside.push(room);
+            }
         }
-        return room.length > 0;
+        if (aside.length > 0)
+        {
+            asideUntil = setTimeout(letAside, ASIDE_MS);
+        }
+        return aside.length > 0;
+    };
+    /** What a write left of the room made for it, let go of. */
+    const letAside = ()=>{
+        clearTimeout(asideUntil);
+        while (aside.length > 0)
+        {
+            aside.pop()?.release();
+        }
     };
 
     /** A write refused for good, said once as a loss: the disk is full. */
     const sayFull = ()=>{
+        letAside();
         if (!full)
         {
             full = fsError(ErrorCode.DISK_FULL,
@@ -334,30 +362,72 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
-     * Hands `length` bytes of `piece` from `within` to `put`, a view of where
+     * Hands `length` bytes of `piece` from `within` to `put`, views of where
      * they lie, valid inside the call.
      *
      * @param {Piece} piece @param {number} within @param {number} length
-     * @param {(bytes: Uint8Array) => void} put
+     * @param {import('./memory-store.js').Put} put
      */
     const read = (piece, within, length, put)=>{
         if (piece.bytes)
         {
-            put(piece.bytes.subarray(within, within + length));
+            put(piece.bytes.subarray(within, within + length), 0);
             return;
         }
+        if (piece.from)
+        {
+            const { source, path, at } = piece.from;
+            const got = readFromInto(source, path, at + within, length, put);
+            if (got !== length)
+            {
+                throw new Error(`page file: "${path}" answered ${got} of the ${length} bytes at`
+                    + ` ${at + within} its source listed`);
+            }
+            return;
+        }
+        readKept(piece, within, length, put);
+    };
+
+    /**
+     * Whether `part` had the body of a piece in the store, waited for where it is cold. A wait
+     * the cache ends with no room is a no as any: there may be some once a piece held is put.
+     *
+     * @param {Piece} piece @param {(body: Uint8Array) => boolean} part
+     */
+    const broughtBack = (piece, part)=>{
+        try
+        {
+            return space.with(piece.key, part, { wait: true }) === true;
+        }
+        catch (e){
+            if (!(e instanceof NoRoom))
+            {
+                throw e;
+            }
+            return false;
+        }
+    };
+
+    /**
+     * `read` of a piece that lies in the store. Apart, as the write that is urgent: a function
+     * with a closure in it is given a scope at every call by JavaScriptCore.
+     *
+     * @param {Piece} piece @param {number} within @param {number} length
+     * @param {import('./memory-store.js').Put} put
+     */
+    const readKept = (piece, within, length, put)=>{
         const part = (/** @type {Uint8Array} */ body)=>{
-            put(body.subarray(within, within + length));
+            put(body.subarray(within, within + length), 0);
             return true;
         };
         // A cold body is brought back for room the pieces being written make
         // as they are put: a body can go to the disk, held memory cannot.
-        while (space.with(piece.key, part, { wait: true }) !== true)
+        while (!broughtBack(piece, part))
         {
             if (space.look(piece.key) !== 'cold' || !putOldest())
             {
                 // Its memory all held or only copies a full disk will not take.
-                counts.unread++;
+                counts.unreadPieces++;
                 const error = new Error(`page file: the run's cache has no room to bring back a`
                     + ` piece of ${piece.length} bytes the program wrote`);
                 if (!unread)
@@ -377,14 +447,14 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      * @param {Piece} piece @param {number} length
      */
     const copyHeld = (piece, length)=>{
-        if (!piece.bytes && space.look(piece.key) === 'cold')
+        if (piece.kept && !piece.bytes && space.look(piece.key) === 'cold')
         {
             read(piece, 0, 0, ()=>{});
         }
         const held = holdBytes(length);
         try
         {
-            read(piece, 0, piece.length, part=>held.bytes.set(part));
+            read(piece, 0, piece.length, putTo(held.bytes));
             return held;
         }
         catch (e){
@@ -463,14 +533,25 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         make(length, source){
             const held = source ? copyHeld(source, length) : holdBytes(length);
             /** @type {Piece} */
-            const piece = { key: String(next++), length, bytes: held.bytes, release: held.release,
-                kept: false, refs: 1 };
+            const piece = { key: String(next++), length, bytes: held.bytes,
+                release: ()=>held.release(),
+                kept: false, refs: 1, from: null, pin: 0 };
             working.add(piece);
+            newest = piece;
             workingTotal += length;
+            workingPeak = Math.max(workingPeak, workingTotal);
             return piece;
         },
 
         read,
+
+        /**
+         * A piece whose bytes are a source's still: nothing of it is held here.
+         *
+         * @param {Sourced} from @param {number} length @returns {Piece}
+         */
+        over: (from, length)=>({ key: String(next++), length, bytes: null, release: null,
+            kept: false, refs: 1, from, pin: 0 }),
 
         /**
          * A piece one write fills whole, put in the cache from where its
@@ -487,7 +568,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
             /** @type {Piece} */
             const piece = { key: String(next++), length: bytes.length, bytes: null, release: null,
-                kept: true, refs: 1 };
+                kept: true, refs: 1, from: null, pin: 0 };
             if (!space.put(piece.key, bytes))
             {
                 refuse();
@@ -515,8 +596,12 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 counts.loaded++;
                 return bytes;
             }
-            working.delete(piece);
-            working.add(piece);
+            if (piece !== newest)
+            {
+                working.delete(piece);
+                working.add(piece);
+                newest = piece;
+            }
             return piece.bytes;
         },
 
@@ -559,10 +644,13 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 workingTotal -= piece.length;
             }
             piece.bytes = held.bytes;
-            piece.release = held.release;
+            piece.release = ()=>held.release();
+            piece.from = null;
             piece.length = length;
             working.add(piece);
+            newest = piece;
             workingTotal += length;
+            workingPeak = Math.max(workingPeak, workingTotal);
             return piece.bytes;
         },
 
@@ -574,11 +662,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
          * @param {Piece} piece
          */
         pin(piece){
-            pinned.add(piece);
+            piece.pin = writing;
         },
 
         unpin(){
-            pinned.clear();
+            writing++;
         },
 
         /** @param {Piece} piece */
@@ -606,8 +694,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         trim,
 
         /**
-         * Puts a piece filled to its end now, not once the bound is passed:
-         * what appends a file whole does not come back to it.
+         * Puts a piece now, not once the bound is passed: what brings a file in
+         * whole does not come back to it.
          *
          * @param {Piece} piece
          */
@@ -616,6 +704,50 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             {
                 putOne(piece);
             }
+        },
+
+        /**
+         * Where a snapshot's pieces lie, for frames filled from them on any thread: a list
+         * of their bodies' names, a body beside them (`BodiesPlace`'s `list`), `drop` its end.
+         * Null where a piece being written cannot be put, or one still a source's does not
+         * lie in the run's cache to be read at once.
+         *
+         * @param {(Piece | undefined)[]} pieces @param {number} size
+         * @returns {{ place: import('./memory-store.js').FilePlace, drop: () => void } | null}
+         */
+        placed(pieces, size){
+            const first = pieces.find(piece=>piece?.from)?.from;
+            const under = first ? first.source.placeOf?.(first.path, false) ?? null : null;
+            if (first && (!under?.atOnce || PIECE_SIZE % under.blockSize !== 0
+                || pieces.some((piece, index)=>piece?.from
+                    && (piece.from.source !== first.source || piece.from.path !== first.path
+                        || piece.from.at !== index * PIECE_SIZE
+                        // Cut short: zeroes follow, where the source goes on.
+                        || piece.length < Math.min(PIECE_SIZE, under.size - piece.from.at)))))
+            {
+                return null;
+            }
+            const words = new Uint32Array(Math.ceil(size / PIECE_SIZE));
+            for (const [index, piece] of pieces.entries())
+            {
+                if (piece?.bytes && !putOne(piece))
+                {
+                    return null;
+                }
+                if (piece && index < words.length)
+                {
+                    words[index] = piece.from ? UNDER : Number(piece.key);
+                }
+            }
+            const list = `l${next++}`;
+            if (!space.put(list, new Uint8Array(words.buffer)))
+            {
+                return null;
+            }
+            return { place: { space: 'pages', prefix: '', firstBlock: 0, blockSize: PIECE_SIZE,
+                size, list, under, atOnce: true, missing: [] }, drop: ()=>{
+                space.drop(list);
+            } };
         },
 
         /** @param {object} token @param {(Piece | undefined)[]} pieces */
@@ -653,6 +785,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
          */
         close(){
             closing = true;
+            letAside();
             if (outstanding === 0)
             {
                 finishClose();
@@ -660,6 +793,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         },
 
         makeRoom,
+        letAside,
         sayFull,
 
         /**
@@ -688,6 +822,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 ...full ? { full: full.message } : {},
                 ...unread ? { unread: unread.message } : {},
                 workingBytes: workingTotal,
+                workingPeak,
                 workingPieces: working.size,
                 workingLimit: workingBytes,
                 keptPieces: kept.size,
@@ -798,7 +933,7 @@ export function createPageFileStore(pageFile){
             if (held > 0)
             {
                 const to = into + done;
-                pageFile.read(/** @type {Piece} */ (piece), within, held, bytes=>put(bytes, to));
+                pageFile.read(/** @type {Piece} */ (piece), within, held, putAt(put, to));
             }
             if (held < span && !zeroed)
             {
@@ -857,6 +992,8 @@ export function createPageFileStore(pageFile){
         // Detached readers keep the token alive. The registered pieces
         // never refer back to the token or to the contents.
         const token = { released: false };
+        /** @type {(() => void) | undefined} */
+        let drop;
         /** @param {number} offset @param {number} length */
         const read = (offset, length)=>{
             if (token.released)
@@ -873,6 +1010,7 @@ export function createPageFileStore(pageFile){
         const paged = {
             owner: pageFile,
             pieceCount: pieces.length,
+            sourced: pieces.some(piece=>piece?.from),
             [snapshotPieces]: pieces,
             get released(){
                 return token.released;
@@ -887,12 +1025,19 @@ export function createPageFileStore(pageFile){
                 return read(at, Math.min(PIECE_SIZE, size - at));
             },
             read,
+            /** Where it lies for a view's frames, until it is released (`placed`). */
+            place(){
+                const found = token.released ? null : pageFile.placed(pieces, size);
+                drop = found?.drop;
+                return found?.place ?? null;
+            },
             release(){
                 if (token.released)
                 {
                     return;
                 }
                 token.released = true;
+                drop?.();
                 pageFile.unlend(token, pieces);
             },
         };
@@ -915,8 +1060,21 @@ export function createPageFileStore(pageFile){
      * @param {boolean} [urgent]  the room it needs is asked of the programs' frames too, by a
      *     caller that borrows none (`makeRoom`), and a refusal is said: it is for good
      */
-    const write = (path, offset, bytes, urgent = false)=>(urgent
-        ? pageFile.urgently(()=>writeNow(path, offset, bytes)) : writeNow(path, offset, bytes));
+    const write = (path, offset, bytes, urgent = false)=>{
+        if (urgent)
+        {
+            writeUrgently(path, offset, bytes);
+        }
+        else
+        {
+            writeNow(path, offset, bytes);
+        }
+        pageFile.letAside();
+    };
+
+    /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
+    const writeUrgently = (path, offset, bytes)=>
+        pageFile.urgently(()=>writeNow(path, offset, bytes));
 
     /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
     const writeNow = (path, offset, bytes)=>{
@@ -925,50 +1083,50 @@ export function createPageFileStore(pageFile){
             throw fsError(ErrorCode.INVALID_PARAMETER, `Negative offset writing "${path}"`);
         }
         const entry = file(path);
+        const { length } = bytes;
+        /** Those the write fills whole, by index: put as they lie. @type {Map<number, Piece> | null} */
+        let wholes = null;
         // Every piece the write needs is taken first, its bytes unchanged (a
         // copy, a longer piece, zeroes where none was): a full disk refuses
         // the write before any of it lands.
-        /** @type {{ index: number, within: number, done: number, span: number,
-         *     whole: Piece | null, target: Uint8Array | null }[]} */
-        const spans = [];
         try
         {
-            for (let done = 0; done < bytes.length;)
+            for (let done = 0; done < length;)
             {
-                const at = offset + done;
-                const index = Math.floor(at / PIECE_SIZE);
-                const within = at % PIECE_SIZE;
-                const span = Math.min(bytes.length - done, PIECE_SIZE - within);
+                const index = Math.floor((offset + done) / PIECE_SIZE);
+                const within = (offset + done) % PIECE_SIZE;
+                const span = Math.min(length - done, PIECE_SIZE - within);
                 const whole = span === PIECE_SIZE
                     ? pageFile.whole(bytes.subarray(done, done + span)) : null;
-                const target = whole ? null : pieceFor(entry, index, within + span);
-                if (!whole)
+                if (whole)
                 {
+                    (wholes ??= new Map()).set(index, whole);
+                }
+                else
+                {
+                    pieceFor(entry, index, within + span);
                     pageFile.pin(/** @type {Piece} */ (entry.pieces[index]));
                 }
-                spans.push({ index, within, done, span, whole, target });
                 done += span;
             }
         }
         catch (e){
-            for (const { whole } of spans)
-            {
-                if (whole)
-                {
-                    pageFile.release(whole);
-                }
-            }
+            wholes?.forEach(whole=>pageFile.release(whole));
             throw e;
         }
         finally
         {
             pageFile.unpin();
         }
-        for (const { index, within, done, span, whole, target } of spans)
+        for (let done = 0; done < length;)
         {
+            const index = Math.floor((offset + done) / PIECE_SIZE);
+            const within = (offset + done) % PIECE_SIZE;
+            const span = Math.min(length - done, PIECE_SIZE - within);
+            const whole = wholes?.get(index);
+            const old = entry.pieces[index];
             if (whole)
             {
-                const old = entry.pieces[index];
                 if (old)
                 {
                     pageFile.release(old);
@@ -977,8 +1135,10 @@ export function createPageFileStore(pageFile){
             }
             else
             {
-                /** @type {Uint8Array} */ (target).set(bytes.subarray(done, done + span), within);
+                /** @type {Uint8Array} */ (/** @type {Piece} */ (old).bytes).set(span === length
+                    ? bytes : bytes.subarray(done, done + span), within);
             }
+            done += span;
         }
         pageFile.trim();
         entry.size = Math.max(entry.size, offset + bytes.length);
@@ -1028,26 +1188,31 @@ export function createPageFileStore(pageFile){
         write,
 
         /**
-         * @param {string} path @param {number} length
-         * @param {(put: import('./memory-store.js').Put) => void} read
+         * @param {string} path @param {import('./memory-store.js').SourceStore} source
+         * @param {string} from  its path there @param {number} size
          */
-        append(path, length, read){
+        over(path, source, from, size){
             const entry = file(path);
-            const index = Math.floor(entry.size / PIECE_SIZE);
-            const within = entry.size % PIECE_SIZE;
-            const held = pieceFor(entry, index, within + length);
-            try
+            dropPieces(entry);
+            for (let at = 0; at < size; at += PIECE_SIZE)
             {
-                fillFrom(held.subarray(within, within + length), read);
-                entry.size += length;
-                if (within + length === PIECE_SIZE)
-                {
-                    pageFile.finish(/** @type {Piece} */ (entry.pieces[index]));
-                }
+                entry.pieces.push(pageFile.over({ source, path: from, at },
+                    Math.min(PIECE_SIZE, size - at)));
             }
-            finally
+            entry.size = size;
+        },
+
+        /** @param {string} path */
+        bringIn(path){
+            const entry = existing(path);
+            for (const [index, piece] of entry.pieces.entries())
             {
-                pageFile.trim();
+                if (piece?.from)
+                {
+                    pieceFor(entry, index, piece.length);
+                    pageFile.finish(/** @type {Piece} */ (entry.pieces[index]));
+                    pageFile.trim();
+                }
             }
         },
 
@@ -1073,7 +1238,13 @@ export function createPageFileStore(pageFile){
                     }
                 }
                 const piece = entry.pieces[last];
-                if (within !== 0 && piece)
+                if (within !== 0 && piece?.from)
+                {
+                    // A shorter piece of the source: what lies past a piece is zeroes.
+                    entry.pieces[last] = pageFile.over(piece.from, Math.min(within, piece.length));
+                    pageFile.release(piece);
+                }
+                else if (within !== 0 && piece)
                 {
                     pieceFor(entry, last, piece.length).fill(0, within);
                     pageFile.trim();
@@ -1165,7 +1336,7 @@ export function createPageFileStore(pageFile){
             entries.set(path, { directory: true, size: 0, pieces: [] });
         },
 
-        makeRoom: ()=>pageFile.makeRoom(),
+        makeRoom: urgent=>pageFile.makeRoom(urgent),
         sayFull: ()=>pageFile.sayFull(),
 
         /** The page file's pieces held in memory, every store on it together. */

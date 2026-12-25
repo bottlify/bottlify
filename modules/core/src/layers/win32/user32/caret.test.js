@@ -10,6 +10,7 @@ import { createCaret } from './caret.js';
 import { createMessageQueue } from './messages.js';
 import { createWindowFunctions } from './windows.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testDirectory } from './directory.fixture.js';
 
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_NOACCESS = 998;
@@ -201,7 +202,7 @@ test('the window manager takes a window\'s caret off for BeginPaint and back at 
         const log = [];
         const handles = new Map();
         let next = 4;
-        const fns = /** @type {any} */ (createWindowFunctions({
+        const fns = /** @type {any} */ (createWindowFunctions({ directory: testDirectory(),
             guest: guestOver(bytes),
             handles: {
                 open: (type, object)=>{

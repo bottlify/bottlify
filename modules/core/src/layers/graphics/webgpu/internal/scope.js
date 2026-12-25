@@ -25,6 +25,8 @@ export class Cuts {
         this.waiting = [];
         /** @type {number[]} */
         this.outers = [];
+        /** When each was cut, as its cutter says (`mark`), 0 where it does not. @type {number[]} */
+        this.times = [];
         this.out = 0;
         /** The last two submitted cuts that ended a frame shown. Any cut counts as one while
          * the owner has shown none. */
@@ -71,8 +73,12 @@ export class Cuts {
         return this.presents;
     }
 
-    /** @param {number} [cut]  the recording cut, if it was opened @returns {number} */
-    mark(cut = this.open()){
+    /**
+     * @param {number} [cut]  the recording cut, if it was opened
+     * @param {number} [time]  when, for a frame that ends long after (`timeOf`)
+     * @returns {number}
+     */
+    mark(cut = this.open(), time = 0){
         const outer = this.outer?.mark() ?? 0;
         const at = this.placeOf(cut);
         if (at < 0)
@@ -83,8 +89,15 @@ export class Cuts {
         {
             this.outers[at] = outer;
         }
+        this.times[this.placeOf(cut)] = time;
         this.presents++;
         return cut;
+    }
+
+    /** When a cut not submitted yet was made, or 0. @param {number} cut */
+    timeOf(cut){
+        const at = this.placeOf(cut);
+        return at < 0 ? 0 : this.times[at];
     }
 
     /** The cuts made and not submitted. @returns {number[]} */
@@ -107,6 +120,7 @@ export class Cuts {
     /** @param {number} cut @param {number} outer */
     put(cut, outer){
         this.waiting[this.out] = cut;
+        this.times[this.out] = 0;
         this.outers[this.out++] = outer;
     }
 
@@ -115,6 +129,7 @@ export class Cuts {
         this.out--;
         this.waiting[at] = this.waiting[this.out];
         this.outers[at] = this.outers[this.out];
+        this.times[at] = this.times[this.out];
     }
 
     /** The recordings open are never cut: their owner ends. */
@@ -235,8 +250,10 @@ export function scopeOf(backend){
     };
     const scope = Object.create(backend);
     scope.frames = new Cuts(backend.frames ?? null);
-    /** @param {any} [owner]  the innermost scope that cuts @param {number} [cut] */
-    scope.markPresent = (owner = scope, cut = undefined)=>backend.markPresent(owner, cut);
+    /** @param {any} [owner]  the innermost scope that cuts @param {number} [cut]
+     * @param {number} [time] */
+    scope.markPresent = (owner = scope, cut = undefined, time = undefined)=>
+        backend.markPresent(owner, cut, time);
     scope.openRecording = (owner = scope)=>backend.openRecording(owner);
     /** @param {any} [options] @param {any} [owner] */
     scope.beginFrame = (options, owner = scope)=>backend.beginFrame(options, owner);

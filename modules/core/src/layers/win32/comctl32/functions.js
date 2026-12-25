@@ -278,7 +278,6 @@ export function createComctlFunctions(host){
 function dllGetVersion(host, version){
     const { guest } = host;
     return {
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([info])=>{
             if (wholeAddress(info) === 0)
@@ -324,7 +323,6 @@ function dllGetVersion(host, version){
 function registerClassName(host, classes){
     const { guest } = host;
     return {
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([name])=>{
             if (wholeAddress(name) === 0)

@@ -11,7 +11,7 @@ import { linkSide } from '../../../system/run-link.js';
  * @typedef {import('@bottlify/cellar').MemoryHandle} Run
  * @typedef {import('@bottlify/cellar').Link} Link
  * @typedef {(detail: string) => void} Report
- * @typedef {Pick<import('./connect.js').Connection, 'lost' | 'refused'>} Listener
+ * @typedef {Pick<import('./connect.js').Connection, 'lost' | 'refused' | 'late'>} Listener
  */
 
 const SHAPE = { capacity: 16 << 10, stash: 4096 };
@@ -23,7 +23,7 @@ const SHAPE = { capacity: 16 << 10, stash: 4096 };
  * @param {Run} run @param {Link} graphics @param {number} id
  */
 export async function placeGraphicsClient(run, graphics, id){
-    const at = run.place(linkBytes(SHAPE));
+    const at = run.place(linkBytes(SHAPE), { name: 'link' });
     try
     {
         createLinkMemory({ ...SHAPE, memory: run.memory, at });
@@ -55,6 +55,13 @@ export function joinGraphicsClient(run, at, lost){
             for (const listener of listeners)
             {
                 listener.lost(...args);
+            }
+        },
+        /** @param {string} message */
+        late(message){
+            for (const listener of listeners)
+            {
+                listener.late(message);
             }
         },
         /** @param {string} message @param {number} seen */

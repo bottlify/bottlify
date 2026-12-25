@@ -19,10 +19,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { RoomRefused } from '@bottlify/cellar';
 import { bridgeModule } from './module.js';
 import { Level } from '../log/internal/journal.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
+import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
 
 /** Where a held thread spins. */
 const PARK = 0x00900000;
@@ -57,6 +59,9 @@ async function bridge(record = 0){
     let running = main;
     /** @type {any[]} */
     const resumed = [];
+    /** The bridge's, which the kernel answers another executor's thread by.
+     * @type {(thread: any, reply: () => void) => void} */
+    let crossingAs = ()=>{};
     /** @type {Map<string, number>} what each registered trap pops */
     const cleanups = new Map();
 
@@ -64,6 +69,7 @@ async function bridge(record = 0){
     const apis = {
         cpu: {
             bits: ()=>32,
+            ...stackByEsp,
             /** @param {string} which */
             readReg32: which=>regs[which] ?? 0,
             /** @param {string} which @param {number} value */
@@ -84,8 +90,13 @@ async function bridge(record = 0){
         },
         kernel: {
             currentThread: ()=>running,
+            /** @param {any} run */
+            answerCrossingsBy: run=>{
+                crossingAs = run;
+            },
             threads: ()=>[main, worker],
             holdThread: ()=>{},
+            noteHostTime: ()=>{},
             parkThread: ()=>{},
             /** @param {any} which @param {any} where */
             scheduleResume: (which, where)=>resumed.push({ thread: which.name, ...where }),
@@ -143,6 +154,8 @@ async function bridge(record = 0){
             /** @type {any} */ (onTrap)(id);
         },
         cleanups,
+        /** What another executor's thread raised, answered. @param {any} on @param {() => void} reply */
+        crossing: (on, reply)=>crossingAs(on, reply),
         /** Which trap id the last `register` took. */
         lastTrap: ()=>nextTrap - 1,
     };
@@ -177,6 +190,68 @@ test('each suspended thread keeps its own call frame through the answer', async(
         ['call', 'park', 'finish', 'finish']);
 });
 
+test('a caller is the last one named or in a call: another thread\'s, answered inside, has its own',
+    async()=>{
+        const machine = await bridge();
+        const { api, main, worker } = machine;
+        /** @type {string[]} */
+        const callers = [];
+        const note = ()=>void callers.push(api.callerThread()?.name);
+        api.register('TEST.dll!Inner', { argBytes: 0, handler: ()=>{
+            note();
+            return 0;
+        } });
+        const inner = machine.lastTrap();
+        api.register('TEST.dll!Outer', { argBytes: 0, handler: ()=>{
+            note();
+            // A fault of the worker's, which no call of its own stands for.
+            machine.crossing(worker, note);
+            // After a wait, a call of the worker's begun inside what goes on as the main thread.
+            api.answering(main, ()=>{
+                machine.crossing(worker, ()=>{
+                    machine.trap(inner, worker, WORKER.top - 0x100);
+                    note();
+                });
+                note();
+            });
+            note();
+            return 0;
+        } });
+        machine.trap(machine.lastTrap(), main, MAIN.top - 0x100);
+        assert.deepEqual(callers,
+            ['main', 'thread-3', 'thread-3', 'thread-3', 'main', 'main']);
+    });
+
+test('answers out of turn, one refused, each go to the call that waits for them', async()=>{
+    const machine = await bridge(4);
+    /** @type {{ resolve: (value: number) => void, reject: (error: Error) => void }[]} */
+    const asked = [];
+    const handler = ()=>new Promise((resolve, reject)=>{
+        asked.push({ resolve, reject });
+    });
+    machine.api.register('TEST.dll!Wait', { argBytes: 4, handler });
+    const id = machine.lastTrap();
+    for (let round = 0; round < 3; round++)
+    {
+        machine.trap(id, machine.main, MAIN.top - 0x100);
+        machine.trap(id, machine.worker, WORKER.top - 0x100);
+        const [first, second] = asked.splice(0);
+        second.resolve(20 + round);
+        await settle();
+        assert.equal(machine.api.waitingOnHost(), 1);
+        first.resolve(10 + round);
+        await settle();
+        assert.deepEqual(machine.resumed.splice(0).map(where=>[where.esp, where.returnValue]),
+            [[WORKER.top - 0xf8, 20 + round], [MAIN.top - 0xf8, 10 + round]]);
+    }
+    assert.equal(machine.api.failure(), null);
+    machine.trap(id, machine.main, MAIN.top - 0x100);
+    asked[0].reject(new Error('gone'));
+    await settle();
+    assert.match(String(machine.api.failure()), /gone/);
+    assert.equal(machine.resumed.length, 0);
+});
+
 test('a handler holding the processor calls back onto its own thread', async()=>{
     const machine = await bridge();
     /** @type {number[]} */
@@ -198,6 +273,26 @@ test('a handler holding the processor calls back onto its own thread', async()=>
     assert.ok(built.esp < MAIN.top && built.esp > MAIN.limit,
         `the frame at 0x${built.esp.toString(16)} is on main's own stack`);
 });
+
+test('a wait inside a callback begun after an await is a wait, and not the call that began it',
+    async()=>{
+        // _initterm walks its table so: the program's first wait inside an initialiser was taken
+        // for _initterm itself calling back, and counted runnable for as long as it lasted.
+        const machine = await bridge();
+        const { api, main } = machine;
+        api.register('TEST.dll!Walks', { argBytes: 4, handler: async()=>{
+            await null;
+            return api.callGuest({ entry: 0x00402000, thread: main });
+        } });
+        machine.trap(machine.lastTrap(), main, MAIN.top - 0x100);
+        await settle();
+        const inside = machine.resumed.at(-1);
+        assert.equal(inside.eip, 0x00402000);
+        assert.equal(/** @type {any} */ (main).awaitingHost, false, 'its callback is to run');
+        api.register('TEST.dll!Waits', { argBytes: 4, handler: ()=>new Promise(()=>{}) });
+        machine.trap(machine.lastTrap(), main, inside.esp - 0x100);
+        assert.equal(/** @type {any} */ (main).awaitingHost, true);
+    });
 
 test('a function the bridge cannot register is named in the journal, and thrown', async()=>{
     // It ends the program that imports it; from a worker nothing else says which one it was.
@@ -476,7 +571,7 @@ test('the diagnostics table carries the last 256 calls in detail, not the whole 
         machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
     }
     await settle();
-    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).metrics.recentDetailed;
+    const detailed = /** @type {any} */ (bridgeModule.diagnostics()).whole().recentDetailed;
     assert.equal(detailed.length, 256);
     assert.equal(detailed.at(-1).name, 'TEST.dll!Often');
     await bridgeModule.dispose();
@@ -570,6 +665,63 @@ test('steps a handler answers with enter each guest call in the slice the call c
     assert.deepEqual(machine.resumed, []);
 });
 
+test('a call refused memory after it waited, or between its steps, is answered too', async()=>{
+    const machine = await bridge();
+    const sig = 'HRESULT Later(void)';
+    const refused = ()=>new RoomRefused('no page', 'none');
+    machine.api.register('TEST.dll!Later', { sig, handler: ()=>Promise.reject(refused()) });
+    machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+    await settle();
+    assert.equal(machine.resumed.length, 1, 'the thread goes on');
+    assert.equal(machine.resumed[0].returnValue >>> 0, 0x8007000e);
+    assert.equal(machine.api.suspended(), 0);
+
+    machine.api.register('TEST.dll!Steps', { sig, handler: ()=>machine.api.drive(
+        (/** @returns {import('./internal/drive.js').Steps} */ function*(){
+            yield { entry: 0x00402000, args: [] };
+            throw refused();
+        })()) });
+    const esp = MAIN.top - 0x100;
+    machine.trap(machine.lastTrap(), machine.main, esp);
+    assert.equal(machine.regs.eip, 0x00402000);
+    machine.regs.ecx = 7;
+    machine.trap(/** @type {number} */ (machine.api.sentinelTrap()), machine.main, esp);
+    await settle();
+    assert.equal(machine.api.suspended(), 0);
+    assert.equal(machine.resumed.length, 2);
+    assert.equal(machine.resumed[1].returnValue >>> 0, 0x8007000e);
+});
+
+test('steps refused memory once they have waited are answered as any late call is', async()=>{
+    const machine = await bridge();
+    const sig = 'HRESULT Waits(void)';
+    const refused = ()=>new RoomRefused('no page', 'none');
+    /** @type {[string, () => import('./internal/drive.js').Steps][]} */
+    const ways = [
+        ['after a wait', function*(){
+            yield Promise.resolve(1);
+            throw refused();
+        }],
+        ['by what they wait for', function*(){
+            yield Promise.reject(refused());
+        }],
+        // eslint-disable-next-line require-yield
+        ['by their answer', function*(){
+            return Promise.reject(refused());
+        }],
+    ];
+    for (const [n, [way, steps]] of ways.entries())
+    {
+        machine.api.register(`TEST.dll!Waits${n}`, { sig, handler: ()=>
+            machine.api.drive(steps()) });
+        machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+        await settle();
+        assert.equal(machine.resumed.length, n + 1, `the thread goes on, refused ${way}`);
+        assert.equal(machine.resumed[n].returnValue >>> 0, 0x8007000e, way);
+        assert.equal(machine.api.suspended(), 0, way);
+    }
+});
+
 test('steps that call the guest for nothing answer as a plain handler does', async()=>{
     const machine = await bridge();
     machine.api.register('TEST.dll!NoSteps', {
@@ -583,6 +735,41 @@ test('steps that call the guest for nothing answer as a plain handler does', asy
     assert.equal(machine.regs.eax, 42);
     assert.deepEqual(machine.resumed, []);
 });
+
+for (const waits of [false, true])
+{
+    test(`an exception a handler raises is dispatched as steps, ${
+        waits ? 'once it has waited' : 'at once'}`, async()=>{
+        const machine = await bridge();
+        const refused = Object.assign(new Error('refused'), { code: 'GUEST_ACCESS',
+            address: 0x10, length: 4, mode: 'write' });
+        machine.api.onGuestFault(()=>machine.api.drive((/** @returns {import('./internal/drive.js').Steps} */ function*(){
+            return (yield { entry: 0x00402000, args: [5], thread: machine.main }) + 1;
+        })()));
+        machine.api.register('TEST.dll!Refused', { argBytes: 0, handler: ()=>{
+            if (waits)
+            {
+                return Promise.resolve().then(()=>{
+                    throw refused;
+                });
+            }
+            throw refused;
+        } });
+        machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(machine.api.failure(), null);
+        // The handler of the program's, entered in the slice or on the thread's resume.
+        const esp = waits ? machine.resumed.at(-1).esp : machine.regs.esp;
+        assert.equal(waits ? machine.resumed.at(-1).eip : machine.regs.eip, 0x00402000);
+        assert.equal(machine.readU32(esp + 4), 5);
+        machine.regs.esp = esp + 4;
+        machine.regs.ecx = 6;
+        machine.trap(/** @type {number} */ (machine.api.sentinelTrap()), machine.main, esp + 4);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(waits ? machine.resumed.at(-1).returnValue : machine.regs.eax, 7);
+        assert.equal(machine.api.suspended(), 0);
+    });
+}
 
 /**
  * An object with a method answered in place and one that is not, published

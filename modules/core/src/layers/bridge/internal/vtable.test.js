@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { LONG_RSP, longMachine } from './long-machine.fixture.js';
+import { argumentPlan, typedArguments } from './arguments.js';
 import { createVtables } from './vtable.js';
 import { driven } from './drive.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
@@ -344,7 +345,7 @@ test('a method waiting for a guest step keeps the arguments it was called with',
     const { table, handlers } = interfaces();
     /** @param {number[]} args */
     function* steps(args){
-        yield { entry: 0x400000 };
+        yield { entry: 0x400000, args: [] };
         return args[0];
     }
     const method = { name: 'Step', argBytes: 8,
@@ -843,6 +844,17 @@ test('a 64-bit process\'s interfaces have eight-byte slots, traps for the i386 c
     assert.deepEqual(slots.map(([low])=>low), [0x1010, 0x6000, 0x6000, 0x1040, 0x1050],
         'AddRef and Release the x86-64 counts, every other slot a trap: the i386 guest method too');
     assert.equal(words.get(vtable + 7 * 8), 0x7100, 'a guest method built for the width is code');
+    // Of the same interface, one whose counts are the host's shares no table with it.
+    const hosted = METHODS.slice(0, 3).map(method=>(method.builtin === 'queryInterface' ? method
+        : { ...method, atTrap: true }));
+    const plain = METHODS.slice(0, 3);
+    const [counts, traps] = [plain, hosted].map(own=>{
+        const at = /** @type {number} */ (words.get(table.publish({ ...longObject,
+            interfaceFor: (/** @type {string} */ id)=>({ id, methods: own }) }, IID)));
+        return [1, 2].map(slot=>words.get(at + slot * 8));
+    });
+    assert.deepEqual(counts, [0x6000, 0x6000]);
+    assert.ok(traps.every(at=>at !== undefined && at !== 0x6000), 'the traps themselves');
     assert.deepEqual(registered.get(`${IID}::Scale`).floats, { 1: 'f32' },
         'a float argument is declared to the bridge');
     assert.deepEqual(registered.get(`${IID}::Seek`).quadwords, [1],
@@ -892,7 +904,9 @@ function callOf(sig, given, bits, answer){
     const fn = registered[3];
     if (bits === 32)
     {
-        const rax = fn.handler(slots.map(Number));
+        const args = slots.map(Number);
+        typedArguments(argumentPlan(args.length, fn), args);
+        const rax = fn.handler(args);
         return { args: seen[0], rax: BigInt(rax) };
     }
     const [rcx, r11, r8, r9, ...stack] = slots.map(BigInt);
@@ -920,12 +934,12 @@ test('a method is handed each address of its signature whole, past 4 GiB as belo
     // A dword's high half is the caller's leftover, and an address with a low dword of zero is
     // no null pointer; a size past a dword is the largest one, as a function's is.
     assert.deepEqual(handed(SIG, pointer=>[pointer, 0x700000000n + 5n, FAR, HALF, FAR + 16,
-        2 ** 34, FAR + 0x100]), [5, FAR, HALF, FAR + 16, -1, FAR + 0x100]);
+        2 ** 34, FAR + 0x100]), [5, FAR, HALF, FAR + 16, 0xffffffff, FAR + 0x100]);
     // Below 4 GiB, and above 2, which a 32-bit program's stack holds as a negative dword.
     assert.deepEqual(handed(SIG, pointer=>[pointer, 5, 0x1000, 0, 0x90000000, 16, 0x2000]),
         [5, 0x1000, 0, 0x90000000, 16, 0x2000]);
     assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x1000, 0, 0x90000000 | 0, 16, 0x2000], 32),
-        [-1, 0x1000, 0, 0x90000000, 16, 0x2000]);
+        [0xffffffff, 0x1000, 0, 0x90000000, 16, 0x2000]);
 });
 
 test('a method\'s answer is an address whole where its signature says so, and a dword else', ()=>{

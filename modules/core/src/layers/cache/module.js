@@ -22,8 +22,9 @@
 
 import { ChannelClosed, createReader, openClient, openKeeperClient, reserveFlags }
     from '@bottlify/cellar';
-import { cacheWrites, dropCommitted } from './writes.js';
-import { createScratches } from './scratch.js';
+import { cacheWrites, dropCommitted, largeRooms } from './writes.js';
+import { createScratches, heldLine } from './scratch.js';
+import { NamesHeld } from '../../system/names-held.js';
 
 /** @typedef {import('./scratch.js').Scratch} Scratch */
 /** @typedef {import('./scratch.js').Held} Held */
@@ -55,8 +56,9 @@ import { createScratches } from './scratch.js';
  * @property {(key: string) => void} drop
  * @property {(prefix: string) => void} dropPrefix  committed bodies under `prefix`,
  *     whoever put it; one read now goes when its last reader leaves
- * @property {(key: string, length: number, options?: { urgent?: boolean })
- *     => { bytes: Uint8Array, release: () => void } | null} hold  memory of `length` bytes
+ * @property {(key: string, length: number, options?: { urgent?: boolean, zero?: boolean })
+ *     => { bytes: Uint8Array, release: () => void, memory?: { buffer: ArrayBufferLike } }
+ *     | null} hold  memory of `length` bytes
  *     this thread writes and reads in place for as long as it holds it, counted in the run's
  *     budget under the space; null where there is no room; `urgent`: room that must be had
  *     (Cellar's urgent room), a refusal thrown as `NoRoom` saying why
@@ -67,7 +69,8 @@ import { createScratches } from './scratch.js';
  * own (`join`): the keeper's one memory and the root of its index, which hold
  * every body placed before and after.
  *
- * @typedef {{ shared: import('@bottlify/cellar').SharedIndex }} Joined
+ * @typedef {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} Joined
+ * `pageFile`: whether the run has one (`RunCache.pageFile`)
  */
 
 /** Joins a thread to the run's cache: what it makes its reader over. @typedef {() => Joined | null} Join */
@@ -95,8 +98,8 @@ import { createScratches } from './scratch.js';
  */
 const OWNED = reserveFlags({ onlyCopy: true, disk: 'run' });
 
-/** Whole names a space keeps made, at most: past it it makes them again. */
-const NAMES_KEPT = 1 << 16;
+/** Whole names in each of a space's two generations: more than a program asks for in turns. */
+const NAMES_KEPT = 256;
 
 /**
  * The names `name/...` of the run's cache as a space, read through `reader`.
@@ -123,27 +126,30 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
     /** What every put of the space asks for, as the word Cellar reads. */
     const writes = cacheWrites(reader, reserveFlags({ onlyCopy, disk, idle }));
     /**
-     * Each key's whole name, made once: a hit is then a lookup by the same
-     * string, whose hash the engine keeps (a key is a caller's own string
-     * kept the same way, a block's or a range's).
+     * Each key's whole name, joined once while it is asked again and again: a hit makes
+     * nothing. Two generations, as most names are read once and never again: a name met goes
+     * to the younger, and what the older holds is forgotten as the younger fills.
      *
      * @type {Map<string, string>}
      */
-    const names = new Map();
+    let younger = new Map();
+    /** @type {Map<string, string>} */
+    let older = new Map();
     /** @param {string} key */
-    const named = key=>{
-        let whole = names.get(key);
-        if (whole === undefined)
+    const joined = key=>{
+        const whole = older.get(key) ?? `${name}/${key}`;
+        if (younger.size >= NAMES_KEPT)
         {
-            if (names.size >= NAMES_KEPT)
-            {
-                names.clear();
-            }
-            whole = `${name}/${key}`;
-            names.set(key, whole);
+            const forgotten = older;
+            older = younger;
+            forgotten.clear();
+            younger = forgotten;
         }
+        younger.set(key, whole);
         return whole;
     };
+    /** @param {string} key */
+    const named = key=>younger.get(key) ?? joined(key);
     return {
         look: key=>reader.look(named(key)),
         with: (key, read, options)=>reader.with(named(key), read, options),
@@ -232,10 +238,12 @@ export function joinedSpace(joined, name){
  * @param {Joined} joined
  * @param {{ channel: Uint8Array, prefix: string }} served  the owner's channel and
  *     the prefix of its names, as the keeper's side served them (`RunCache.serve`)
- * @param {import('@bottlify/cellar').Identity} [identity]  this thread's in the run's
- *     memory: its end of the channel is taken over, and closed, once it is said gone
+ * @param {{ pages?: import('@bottlify/cellar').Pages, identity?:
+ *     import('@bottlify/cellar').Identity }} [run]  the run's memory as this thread joined it:
+ *     `pages`, whose programs' frames are asked for room that must be had; `identity`, by which
+ *     its end of the channel is taken over, and closed, once it is said gone
  */
-export function channelSpace(joined, { channel, prefix }, identity){
+export function channelSpace(joined, { channel, prefix }, { pages, identity } = {}){
     const carrier = openClient(channel, identity === undefined ? {} : { identity });
     const client = openKeeperClient(carrier);
     /**
@@ -261,6 +269,7 @@ export function channelSpace(joined, { channel, prefix }, identity){
                 place.set(given);
                 return true;
             } },
+        pages,
     });
     const writes = cacheWrites(reader, OWNED);
     const { space, held, holds, releaseHolds } = ownerNames(reader, prefix, ()=>!closed);
@@ -432,25 +441,22 @@ export function ownedSpace(reader, { prefix, release }){
  *
  * @param {Reader} reader @param {string} prefix @param {() => boolean} out  whether the
  *     owner has not gone yet: a hold after it went is refused
- * @returns {{ space: CacheSpace, held: Set<string>, holds: Map<string, { length: number }>,
+ * @returns {{ space: CacheSpace, held: Set<string>, holds: NamesHeld<{ length: number }>,
  *     releaseHolds: () => void }}
  */
 function ownerNames(reader, prefix, out){
     const names = cacheSpace(reader, prefix.slice(0, -1), { onlyCopy: true, disk: 'run' });
     /** @type {Set<string>} */
     const held = new Set();
-    /** @type {Map<string, { length: number, release: () => void }>} */
-    const holds = new Map();
+    /** @type {NamesHeld<{ length: number, release: () => void }>} */
+    const holds = new NamesHeld();
     return {
         held,
         holds,
         releaseHolds(){
             // A standalone owner has no keeper release. On a run's reader
             // the names still need freeing after the keeper took the bytes back.
-            for (const hold of holds.values())
-            {
-                hold.release();
-            }
+            holds.forEach(hold=>hold.release());
             holds.clear();
         },
         space: {
@@ -463,13 +469,15 @@ function ownerNames(reader, prefix, out){
                 {
                     return null;
                 }
-                const mine = { length, release: got.release };
+                const { bytes, release, memory } = got;
+                const mine = { length, release };
                 holds.set(key, mine);
-                return { bytes: got.bytes, release: ()=>{
+                // Of the hold its release alone is kept: its view may be made anew (`scratch.js`).
+                return { bytes, memory, release: ()=>{
                     if (holds.get(key) === mine && out())
                     {
                         holds.delete(key);
-                        got.release();
+                        release();
                     }
                 } };
             },
@@ -500,14 +508,13 @@ function ownerNames(reader, prefix, out){
 /**
  * The memory an owner holds, as it counts it: how many holds, and their bytes.
  *
- * @param {Map<string, { length: number }>} holds
+ * @param {NamesHeld<{ length: number }>} holds
  */
 function holdingOf(holds){
     let bytes = 0;
-    for (const { length } of holds.values())
-    {
+    holds.forEach(({ length })=>{
         bytes += length;
-    }
+    });
     return { holds: holds.size, bytes };
 }
 
@@ -541,6 +548,7 @@ export function createCacheModule(){
          *     room?: ((bytes: number) => boolean) | null,
          *     pageFile?: import('@bottlify/cellar').PageFile | null,
          *     bring?: ((space: string, name: string) => string | Promise<void> | null) | null,
+         *     need?: ((space: string, names: string[]) => (() => void) | null) | null,
          *     bringNow?: ((space: string, name: string) => boolean) | null } | null} config
          *     `join`: how another thread of this process (an executor) is joined to
          *     the run's cache, to read it in place too; `serve`: a channel a worker
@@ -556,8 +564,10 @@ export function createCacheModule(){
          *     was first made (a bundle's block fetched again), not waited for: why it
          *     cannot be, where it was asked for before and refused, else a promise settled
          *     once it is here or refused;
-         *     `bringNow`: the same, waited for on this thread where another makes it, what
-         *     the thread is asked answered meanwhile: false where only this thread's
+         *     `need`: bodies that stay, in memory or on the disk, until what it answers is
+         *     called, where only this thread's event loop makes them again;
+         *     `bringNow`: the same as `bring`, waited for on this thread where another makes
+         *     it, what the thread is asked answered meanwhile: false where only this thread's
          *     event loop makes it, and nothing was asked
          * @returns {Promise<{ space: (name: string, options?: { onlyCopy?: boolean,
          *     disk?: 'kept' | 'run' | 'never', idle?: 'go' | 'stay' }) => CacheSpace,
@@ -569,6 +579,7 @@ export function createCacheModule(){
          *     room: ((bytes: number) => boolean) | null,
          *     pageFile: import('@bottlify/cellar').PageFile | null,
          *     bring: (space: string, name: string) => string | Promise<void> | null,
+         *     need: (space: string, names: string[]) => (() => void) | null,
          *     bringNow: (space: string, name: string) => boolean }>}
          *     `scratch`: memory a layer keeps between calls, held in the run's cache
          *     (`scratch.js`); `hold`: memory of one length an object keeps for its
@@ -619,11 +630,13 @@ export function createCacheModule(){
                 owner,
                 /** @param {string} name */
                 scratch: name=>rooms.scratch(name),
-                /** @param {string} name @param {number} length @param {boolean} [whole] */
-                hold: (name, length, whole)=>rooms.hold(name, length, whole),
+                /** @param {string} name @param {number} length @param {boolean} [whole]
+                 * @param {number} [least] */
+                hold: (name, length, whole, least)=>rooms.hold(name, length, whole, least),
                 room: config?.room ?? null,
                 pageFile: config?.pageFile ?? null,
                 bring: (space, name)=>config?.bring?.(space, name) ?? null,
+                need: (space, names)=>config?.need?.(space, names) ?? null,
                 bringNow: (space, name)=>config?.bringNow?.(space, name) === true,
             };
         },
@@ -641,6 +654,11 @@ export function createCacheModule(){
                     // What the layers keep between calls and for an object's life,
                     // held in the run's cache; the rooms it refused counted.
                     scratch: scratches?.figures() ?? 'not built',
+                    // The same by name on one line, which a report keeps where it drops
+                    // a deeper structure.
+                    heldByName: heldLine([scratches?.figures().byName ?? {}]),
+                    // Rooms over 1 MiB asked in one piece on this thread, all its processes'.
+                    largeRooms: largeRooms(),
                 },
                 issues: [],
             };

@@ -17,10 +17,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { D3DFMT, D3DPOOL, D3DRS as D3DRS9, D3DSWAPEFFECT, D3D_OK } from './constants.js';
 import { D3DSAMP } from './samplerstates.js';
 import { D3DFMT_INDEX, D3DPT, D3DRS, D3DTS, D3DTSS } from '../d3d8/constants.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { createDirect3D9 } from './device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
@@ -28,7 +31,7 @@ import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, HYBRID_LIGHTING, varyingLocation,
 } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { drawsOf } from '../webgpu/internal/shader-reads.fixture.js';
 import { GROUP_GENERATION } from '../webgpu/internal/bindings.js';
 import { multiplyMatrices } from '../d3d8/matrix.js';
@@ -102,7 +105,8 @@ const STRIDE = 24;
 
 /**
  * @param {{ dumpDraws?: boolean, refusePipeline?: (descriptor: any) => string | null,
- *     model?: number, features?: string[], driverRules?: 'legacy' | 'current' }} [options]
+ *     model?: number, features?: string[], driverRules?: 'legacy' | 'current',
+ *     liveDump?: { dumpFrames: number, shaderText?: (id: string) => any } }} [options]
  */
 function harness(options = {}){
     const gpu = createFakeDevice({ refusePipeline: options.refusePipeline,
@@ -133,6 +137,7 @@ function harness(options = {}){
         divergence: (_api, detail, severity)=>(severity === 'loss' ? losses : reports)
             .push(detail),
         dumpDraws: options.dumpDraws ?? false,
+        ...(options.liveDump ? { liveDump: options.liveDump } : {}),
         ...(options.driverRules ? { driverRules: options.driverRules } : {}),
     });
     /** @type {{ device?: any }} */
@@ -275,20 +280,17 @@ test('a shader pair draws: layout from the declaration, modules, constants, text
 
         // The constants each stage was bound to, byte for byte: the vertex
         // floats to c5 and then the viewport's scale for the half-pixel move
-        // of the position, all sixteen integers, the booleans.
+        // of the position. No integer or boolean, which neither shader reads.
         const groups = h.groupsOfDraw();
         const viewport = h.device.viewportState.scale;
         assert.deepEqual([...new Float32Array(h.boundBytes(groups.get(0), 0).buffer)],
             [...matrix, 0, 0, 0, 0, 0.5, 0.5, 0.5, 1, ...viewport, 0, 0].map(Math.fround));
-        const ints = new Int32Array(h.boundBytes(groups.get(0), 1).buffer);
-        assert.deepEqual([...ints.subarray(4, 8)], [3, 4, 5, 6]);
-        assert.equal(ints.length, 64);
+        assert.equal(groups.get(0).descriptor.entries.length, 1);
         const pixelFloats = new Float32Array(h.boundBytes(groups.get(1), 0).buffer);
         assert.equal(pixelFloats.length, 12);
         assert.deepEqual([...pixelFloats.subarray(8, 12)].map(v=>Math.round(v * 10) / 10),
             [0.1, 0.2, 0.3, 0.4]);
-        const bools = new Uint32Array(h.boundBytes(groups.get(1), 2).buffer);
-        assert.deepEqual([...bools], [0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert.equal(groups.get(1).descriptor.entries.length, 1);
 
         // The texture at sampler zero, through a sampler carrying the state
         // the program set: linear magnification, point everything else.
@@ -1017,9 +1019,9 @@ test('a vertex shader over the fixed pixel stage is prepared once for the state 
         assert.equal(h.device.diagnostics().prepared.built, 2);
         assert.equal(h.device.diagnostics().statesNamed, 2);
 
-        const firsts = h.gpu.of('setBindGroup')
-            .filter((/** @type {any} */ call)=>call.index === 0)
-            .map((/** @type {any} */ call)=>new Float32Array(call.resolved[0].range.buffer)[0]);
+        const firsts = drawsOf(h.gpu.calls)
+            .map(({ vertex })=>new Float32Array(
+                /** @type {Uint32Array} */ (vertex.bits.c).buffer)[0]);
         assert.deepEqual(firsts, [1, 2, 3, 4, 4], 'each draw its own c0');
         const buffers = h.gpu.of('setVertexBuffer')
             .map((/** @type {any} */ call)=>call.buffer);
@@ -1750,6 +1752,54 @@ test('a shader pair reads a member of another stream from that stream\'s buffer'
     assert.equal(h.device.release(), 0);
 });
 
+test('a further stream is read at the stride it has at the draw: bound, let go of, bound again,'
+    + ' at another', async()=>{
+    // With nothing bound every vertex reads the start of a buffer of zeros, a stride of zero
+    // (Wine's d3d9 test_color_vertex): a stream let go of and bound again at the stride it had
+    // changes how the draw reads it, twice.
+    const h = harness();
+    /** @type {{ shader?: any }} */
+    const vs = {};
+    /** @type {{ shader?: any }} */
+    const ps = {};
+    h.device.CreateVertexShader(VERTEX_SHADER, vs);
+    h.device.CreatePixelShader(PIXEL_SHADER, ps);
+    h.device.SetVertexShader(vs.shader);
+    h.device.SetPixelShader(ps.shader);
+    /** @type {{ declaration?: any }} */
+    const split = {};
+    assert.equal(h.device.CreateVertexDeclaration([
+        { Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT3, Method: 0,
+            Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 },
+        { Stream: 1, Offset: 0, Type: D3DDECLTYPE.D3DCOLOR, Method: 0,
+            Usage: D3DDECLUSAGE.COLOR, UsageIndex: 0 },
+    ], split), D3D_OK);
+    h.device.SetVertexDeclaration(split.declaration);
+    /** @type {{ buffer?: any }} */
+    const colours = {};
+    assert.equal(h.device.CreateVertexBuffer(64, 0, 0, D3DPOOL.MANAGED, colours), D3D_OK);
+    const strides = [];
+    for (const [buffer, stride] of [[colours.buffer, 4], [null, 0], [colours.buffer, 4],
+        [colours.buffer, 8], [null, 0], [colours.buffer, 8]])
+    {
+        assert.equal(h.device.SetStreamSource(1, buffer, 0, stride), D3D_OK);
+        await h.draw();
+        strides.push(h.gpu.of('setPipeline').at(-1).pipeline.descriptor.vertex.buffers[1]
+            .arrayStride);
+    }
+    assert.deepEqual(strides, [4, 0, 4, 8, 0, 8]);
+    /** @type {{ stateBlock?: any }} */
+    const block = {};
+    assert.equal(h.device.BeginStateBlock(), D3D_OK);
+    assert.equal(h.device.SetStreamSource(1, colours.buffer, 0, 4), D3D_OK);
+    assert.equal(h.device.EndStateBlock(block), D3D_OK);
+    const made = Object.values(block)[0];
+    assert.equal(made.Apply(), D3D_OK);
+    await h.draw();
+    assert.equal(h.gpu.of('setPipeline').at(-1).pipeline.descriptor.vertex.buffers[1].arrayStride,
+        4, 'and as a state block binds it');
+});
+
 test('an indexed draw is instanced by stream zero\'s count, a stream stepping by instance',
     async()=>{
         // D3D9 instancing: stream zero carries D3DSTREAMSOURCE_INDEXEDDATA and
@@ -1856,9 +1906,8 @@ test('draws that change only their constants share a preparation and read their 
     assert.equal(h.device.Present(), D3D_OK);
     await h.device.idle();
 
-    const colours = h.gpu.of('setBindGroup')
-        .filter((/** @type {any} */ call)=>call.index === 0)
-        .map((/** @type {any} */ call)=>[...new Float32Array(call.resolved[0].range.buffer)]
+    const colours = drawsOf(h.gpu.calls)
+        .map(({ vertex })=>[...new Float32Array(/** @type {Uint32Array} */ (vertex.bits.c).buffer)]
             .slice(20, 24));
     assert.deepEqual(colours, [[0, 0, 0, 1], [1, 1, 1, 1], [2, 2, 2, 1], [2, 2, 2, 1]]);
     assert.equal(h.gpu.of('createRenderPipeline').length, 2, 'one pipeline per state');
@@ -2403,8 +2452,6 @@ test('draws cycling through textures on three samplers keep a bounded number of 
     async()=>{
         // Every draw binds a new triple of a hundred textures; the scene keeps them all.
         // A list of bindings kept for each triple met grows the heap a draw for good.
-        const v8 = await import('node:v8');
-        const vm = await import('node:vm');
         v8.setFlagsFromString('--expose-gc');
         const collect = /** @type {() => void} */ (vm.runInNewContext('gc'));
         const SAMPLERS = 3;
@@ -2592,3 +2639,155 @@ test('a draw samples as on a device that drew nothing before, two devices by tur
         devices.forEach(device=>device.end());
         assert.ok(kinds.size > 48, `${kinds.size} pairs of modules, past sixteen a pixel shader`);
     });
+
+test('a shader drawn with and released is let go of, where a dump may ask for the ones alive',
+    async()=>{
+        v8.setFlagsFromString('--expose-gc');
+        const collect = /** @type {() => void} */ (vm.runInNewContext('gc'));
+        const liveDump = /** @type {{ dumpFrames: number, shaderText?: (id: string) => any }} */ (
+            { dumpFrames: 0 });
+        const h = harness({ liveDump });
+        /** @type {{ ref: WeakRef<any>, id: number }[]} */
+        const made = [];
+        const drawAnother = async()=>{
+            /** @type {{ shader?: any }} */
+            const vs = {};
+            /** @type {{ shader?: any }} */
+            const ps = {};
+            assert.equal(h.device.CreateVertexShader(VERTEX_SHADER, vs), D3D_OK);
+            assert.equal(h.device.CreatePixelShader(PIXEL_SHADER, ps), D3D_OK);
+            h.device.SetVertexShader(vs.shader);
+            h.device.SetPixelShader(ps.shader);
+            await h.draw();
+            // The device holds the two set until others are.
+            for (const { shader } of [vs, ps])
+            {
+                made.push({ ref: new WeakRef(shader), id: shader.id });
+                shader.release();
+            }
+        };
+        for (let k = 0; k < 12; k++)
+        {
+            await drawAnother();
+        }
+        await new Promise(resolve=>setTimeout(resolve, 10));
+        collect();
+        const alive = made.filter(({ ref })=>ref.deref() !== undefined);
+        assert.ok(alive.length <= 4, `${alive.length} of ${made.length} alive`);
+        const last = /** @type {{ id: number }} */ (made.at(-1));
+        assert.ok(liveDump.shaderText?.(`ps${last.id}`)?.translations.length > 0,
+            'the one set is there to be asked for');
+        assert.equal(liveDump.shaderText?.(`ps${made[1].id}`), null, 'one gone answers nothing');
+    });
+
+test('a shader\'s text made anew after the draws that followed is the one its module was built of',
+    async()=>{
+        const liveDump = /** @type {{ dumpFrames: number, shaderText?: (id: string) => any }} */ (
+            { dumpFrames: 0 });
+        const h = harness({ liveDump, model: 3 });
+        let seed = 7;
+        const pick = (/** @type {readonly any[]} */ list)=>{
+            seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+            return list[(seed >>> 8) % list.length];
+        };
+        /** @type {(tokens: readonly number[], kind: 'Vertex' | 'Pixel') => any} */
+        const made = (tokens, kind)=>{
+            /** @type {{ shader?: any }} */
+            const out = {};
+            assert.equal(h.device[`Create${kind}Shader`](tokens, out), D3D_OK);
+            return out.shader;
+        };
+        const vertex = [made(VERTEX_SHADER, 'Vertex'), made(VERTEX_SHADER, 'Vertex'), null];
+        const pixel = [made(PIXEL_SHADER, 'Pixel'), made([versionToken(SHADER_KIND.PIXEL, 1, 1),
+            OPCODE.TEX, 0xb00f0000, OPCODE.MOV, 0x800f0000, 0xb0e40000, END_TOKEN], 'Pixel'), null];
+        const states = [[D3DRS.FOGENABLE, [0, 1]], [D3DRS.FOGTABLEMODE, [0, 1, 3]],
+            [D3DRS.ALPHATESTENABLE, [0, 1]], [D3DRS.ALPHAFUNC, [3, 5, 7]],
+            [D3DRS.SHADEMODE, [1, 2]], [D3DRS9.SRGBWRITEENABLE, [0, 1]],
+            [D3DRS.CLIPPLANEENABLE, [0, 1, 3]], [D3DRS.LIGHTING, [0, 1]]];
+        h.device.SetTexture(0, h.texture);
+        for (let draw = 0; draw < 200; draw++)
+        {
+            h.device.SetVertexShader(pick(vertex));
+            h.device.SetPixelShader(pick(pixel));
+            const [state, values] = pick(states);
+            assert.equal(h.device.SetRenderState(state, pick(values)), D3D_OK);
+            h.device.SetSamplerState(0, D3DSAMP.ADDRESSU, pick([1, 2, 4]));
+            await h.draw();
+        }
+        const built = new Set(h.gpu.of('createShaderModule').map(({ descriptor })=>
+            descriptor.code));
+        let again = 0;
+        for (const [stage, shaders] of /** @type {[string, any[]][]} */ (
+            [['vs', vertex], ['ps', pixel]]))
+        {
+            for (const shader of shaders.filter(Boolean))
+            {
+                for (const { tag, wgsl } of liveDump.shaderText?.(`${stage}${shader.id}`)
+                    .translations ?? [])
+                {
+                    // The plain one is asked what it reads and writes, and never built.
+                    if (tag !== 'vs')
+                    {
+                        assert.ok(built.has(wgsl), `${stage}${shader.id} ${tag}`);
+                        again++;
+                    }
+                }
+            }
+        }
+        assert.ok(again > 40, `${again} made anew`);
+        assert.deepEqual(h.losses, []);
+        const { shaderTexts } = h.device.diagnostics();
+        assert.ok(shaderTexts.madeAnew >= again && shaderTexts.held < 5,
+            JSON.stringify(shaderTexts));
+    });
+
+test('draws of one state over more textures than a level has materials make nothing, each bound'
+    + ' its own, through a pixel shader and through the fixed stage', async()=>{
+    for (const fixed of [false, true])
+    {
+        const h = harness();
+        const { device, gpu } = h;
+        /** @type {{ shader?: any }} */
+        const shader = {};
+        assert.equal(device.CreateVertexShader(fixed ? TEXTURED_VERTEX_SHADER : VERTEX_SHADER,
+            shader), D3D_OK);
+        device.SetVertexShader(shader.shader);
+        if (!fixed)
+        {
+            assert.equal(device.CreatePixelShader(PIXEL_SHADER, shader), D3D_OK);
+            device.SetPixelShader(shader.shader);
+        }
+        const textures = Array.from({ length: 24 }, ()=>{
+            /** @type {{ texture?: any }} */
+            const made = {};
+            assert.equal(device.CreateTexture(2, 2, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made),
+                D3D_OK);
+            return made.texture;
+        });
+        const frame = async()=>{
+            device.BeginScene();
+            for (let draw = 0; draw < 96; draw++)
+            {
+                device.SetTexture(0, textures[draw % 24]);
+                device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1);
+            }
+            device.EndScene();
+            device.Present();
+            await device.idle();
+        };
+        await frame();
+        const views = gpu.of('setBindGroup').filter((/** @type {any} */ call)=>call.index === 2)
+            .map((/** @type {any} */ call)=>call.group.descriptor.entries);
+        assert.equal(views.length, 96);
+        assert.equal(new Set(views.map(entries=>entries[0].resource)).size, 24);
+        views.forEach((entries, draw)=>{
+            assert.equal(entries[0].resource, views[draw % 24][0].resource);
+            assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.binding), [0, 1]);
+        });
+        const named = ['boundBindings', 'bindingListOf', 'keptBindings', 'samplerEntriesOf',
+            'replayProgram', 'preparedThrough', ...fixed ? [] : ['samplerBindingsOf']];
+        assert.equal(await bytesMadeIn('/d3d8/render.js', frame, { named }), 0,
+            fixed ? 'the fixed stage' : 'a shader');
+        assert.deepEqual(gpu.errors, []);
+    }
+});

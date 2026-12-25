@@ -14,6 +14,7 @@ import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { liesIn } from '../../../system/buffer-now.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from '../opengl/constants.js';
 import { indexBounds } from '../opengl/gpu-layout.js';
@@ -53,7 +54,7 @@ test('the played memory is the RAM itself to the port: every width read where it
     assert.equal(port.u32(edge - 2), 0x04030201);
     assert.equal(port.u32(edge), 0x06050403, 'across the edge');
     assert.equal(port.u64(edge - 2), 0x0807060504030201n);
-    assert.equal(port.view(edge - 2, 4).buffer, ram.buffer, 'a view of the RAM, no copy');
+    assert.ok(liesIn(port.view(edge - 2, 4), ram.buffer), 'a view of the RAM, no copy');
     // Copied into a caller's array where it says, from where the bytes lie.
     assert.deepEqual([...port.snapshot(edge - 2, 4, new Uint8Array(8), 3)],
         [0, 0, 0, 1, 2, 3, 4, 0]);
@@ -423,9 +424,10 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 else
                 {
                     memory.ahead(lend, address, length);
-                    // An older lend wholly under it is read by nothing more: given back.
-                    const under = told.filter(one=>one.lend !== lend && one.address >= address
-                        && one.address + one.bytes.length <= address + length);
+                    // An older lend with a newer over each byte of it is read by nothing more:
+                    // given back.
+                    const under = told.filter((one, index)=>one.bytes.every((_, at)=>
+                        told.slice(index + 1).some(newer=>overlaps(newer, one.address + at, 1))));
                     for (const one of under)
                     {
                         assert.ok(lender.settled(one.lend), `round ${round} step ${step}:`
@@ -515,10 +517,9 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
     }
 });
 
-test('seeded lends a call is given read as lent while the program frees frames under them and'
-    + ' is given its ranges in other frames: each byte from the newest lend, else where it lies'
-    + ' now',
-async()=>{
+test('seeded lends, a call\'s and those made ahead of it, read as lent while the program frees'
+    + ' frames under them and is given its ranges in other frames: each byte from the newest'
+    + ' lend, else where it lies now', async()=>{
     // RAM of four 64 KiB frames, the table past them; guest frames 0-3 placed by it.
     const FRAMES = 4;
     let seed = 0x5eed1;
@@ -541,7 +542,7 @@ async()=>{
         const frameAt = frame=>frame + table[frame] / 0x10000;
         /** @param {number} address */
         const ramAt = address=>frameAt(address >>> 16) * 0x10000 + (address & 0xffff);
-        /** @type {{ lend: number, address: number, bytes: Uint8Array, taken: boolean }[]} */
+        /** @type {{ lend: number, address: number, bytes: Uint8Array, taken: boolean, read?: boolean }[]} */
         let told = [];
         const byteAt = (/** @type {number} */ address)=>{
             for (let index = told.length - 1; index >= 0; index--)
@@ -564,11 +565,24 @@ async()=>{
             const kind = next(10);
             if (kind < 3)
             {
+                // Those made ahead come between calls, as the wire's LENT records do.
+                const taken = kind < 2 || !between || told.some(one=>one.taken);
                 const lend = lender.lend(address, length);
                 assert.ok(lend >= 0);
-                told.push({ lend, address, taken: true, bytes: Uint8Array.from({ length },
+                told.push({ lend, address, taken, bytes: Uint8Array.from({ length },
                     (_, at)=>ram[ramAt(address + at)]) });
-                memory.take(lend, address, length);
+                if (taken)
+                {
+                    memory.take(lend, address, length);
+                }
+                else
+                {
+                    memory.ahead(lend, address, length);
+                    // With a newer over each byte of it, read by nothing more.
+                    told = told.filter((one, index)=>!one.bytes.every((_, at)=>
+                        told.slice(index + 1).some(newer=>one.address + at >= newer.address
+                            && one.address + at < newer.address + newer.bytes.length)));
+                }
             }
             else if (kind < 5 && between)
             {
@@ -588,6 +602,11 @@ async()=>{
             {
                 between = false;
                 const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
+                for (const one of told)
+                {
+                    one.read ||= one.address < address + length
+                        && one.address + one.bytes.length > address;
+                }
                 const got = memory.readBytes(address, length);
                 assert.deepEqual(got, want, `round ${round} step ${step}`);
                 const into = new Uint8Array(length + 3).fill(0xee);
@@ -607,11 +626,117 @@ async()=>{
             {
                 memory.unlend();
                 between = true;
-                told = [];
+                told = told.filter(one=>!one.taken && !one.read);
             }
         }
     }
 });
+
+test('a lend made ahead whose copy lies in pieces of the stash is read at any place and length by'
+    + ' every road, as it was lent, and gives its room back', async()=>{
+    const LENT = 0x40000;
+    const { run, ram, lending, placed, borrowing } = await lendingOver(0x140000, -1, 1, 0, 0,
+        1 << 20);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, placed, borrowing);
+    const memory = createInPlace({ borrower, forward: ()=>{} });
+    const free = lender.diagnostics().stashFree;
+    // The stash full of copies of 32 KiB, every other one read.
+    const small = Array.from({ length: 32 }, (_, at)=>lender.lend(LENT + at * 0x8000, 0x8000));
+    small.forEach((_, at)=>assert.equal(lender.claim(LENT + at * 0x8000, 1), true));
+    small.forEach((lend, at)=>at % 2 && borrower.lends.borrow(lend, ()=>{}));
+    ram.subarray(0, LENT).forEach((_, at)=>void (ram[at] = at * 7 + (at >> 8)));
+    const was = ram.slice(0, LENT);
+    const lend = lender.lend(0, LENT, 'other', true);
+    assert.ok(lend >= 0);
+    memory.ahead(lend, 0, LENT);
+    assert.equal(lender.claim(0, LENT), true);
+    assert.equal(lender.diagnostics().pieced, 1, 'in pieces');
+    ram.fill(0xee, 0, LENT);
+    // A newer one, in one place, over the middle.
+    const over = lender.lend(0x9000, 0x100);
+    memory.take(over, 0x9000, 0x100);
+    was.fill(0xee, 0x9000, 0x9100);
+    for (const [at, length] of [[0, LENT], [0x7fff, 3], [0x7ffe, 4], [0x8000, 0x8000], [1, 1],
+        [0x8f00, 0x300], [0x3fffc, 4], [0xffff, 0x10002], [0x12345, 0x4321]])
+    {
+        const want = was.subarray(at, at + length);
+        const said = `${length} at ${at}`;
+        assert.deepEqual(memory.readBytes(at, length), want, said);
+        assert.deepEqual(new Uint8Array(memory.window(at, length)), want, `a window of ${said}`);
+        const into = new Uint8Array(length + 2);
+        memory.readInto(at, length, into, 1);
+        assert.deepEqual(into.subarray(1, 1 + length), want, `into another, ${said}`);
+        const folded = new Uint8Array(length);
+        memory.foldRuns(at, length, (seed, done, bytes, from = 0, size = 0)=>{
+            folded.set(bytes.subarray(from, from + size), done);
+            return seed;
+        }, 0);
+        assert.deepEqual(folded, want, `folded, ${said}`);
+    }
+    assert.equal(memory.readU32(0x7ffe), new DataView(was.buffer).getUint32(0x7ffe, true));
+    memory.unlend();
+    assert.equal(lender.settled(lend), true);
+    small.forEach((one, at)=>at % 2 || borrower.lends.borrow(one, ()=>{}));
+    lender.lend(0, 1);
+    assert.equal(lender.diagnostics().stashFree, free, 'its room and its list of pieces are back');
+});
+
+/**
+ * A lend of guest frame 1 made ahead and claimed, the frame out since and guest frame 2 come to
+ * lie in the page it left: 0xaa as it was lent, 0xcc what lies there now.
+ */
+async function aheadAndGone(){
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x30000 + 0x40000,
+        0x30000);
+    const table = new Int32Array(ram.buffer, ram.byteOffset + 0x30000, 0x10000);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, frames, lost: detail=>assert.fail(detail) });
+    let out = false;
+    const memory = createInPlace({ borrower: createBorrower(lending, (address, length)=>
+        (out && address >= 0x10000 && address < 0x20000 ? -1 : placed(address, length)),
+    borrowing), forward: ()=>{} });
+    ram.fill(0xaa, 0x10000, 0x20000);
+    memory.ahead(lender.lend(0x10100, 0x2000), 0x10100, 0x2000);
+    const later = lender.lend(0x18000, 0x100);
+    assert.equal(lender.claim(0x10000, 0x10000), true);
+    out = true;
+    table[2] = -0x10000;
+    ram.fill(0xcc, 0x10000, 0x20000);
+    return { memory, later };
+}
+
+test('a lend made ahead and claimed is read as it was lent though its frame is out since, one'
+    + ' told only then too', async()=>{
+    const { memory, later } = await aheadAndGone();
+    memory.ahead(later, 0x18000, 0x100);
+    assert.equal(memory.readU32(0x10104), 0xaaaaaaaa);
+    assert.deepEqual([...new Set(memory.readBytes(0x10100, 0x2000))], [0xaa]);
+    assert.deepEqual([...new Set(memory.readBytes(0x18000, 0x100))], [0xaa]);
+});
+
+test('a range come to lie where a lend made ahead was made reads its own bytes, not the lend\'s',
+    async()=>{
+        const { memory } = await aheadAndGone();
+        assert.equal(memory.readU32(0x20100), 0xcccccccc);
+        assert.deepEqual([...new Set(memory.readBytes(0x20000, 0x10000))], [0xcc]);
+        memory.unlend();
+        assert.deepEqual([...new Set(memory.readBytes(0x10100, 0x2000))], [0xaa],
+            'and the lend waits for its own reader');
+    });
+
+test('a block given to a new object reads as the memory, not as a lend made ahead of the old one',
+    async()=>{
+        const { ram, memory, lender } = await inPlaceOver(0);
+        const old = lender.lend(0x100, 0x100);
+        memory.ahead(old, 0x100, 0x100);
+        lender.claim(0x100, 0x100);
+        ram.fill(0xdd, 0, 0x1000);
+        memory.renewed(0, 0x1000);
+        assert.equal(lender.settled(old), true);
+        assert.equal(memory.readU32(0x100), 0xdddddddd);
+    });
 
 test('a lend claimed and its frame given another place before the call is played is read as it'
     + ' was lent, and the frame\'s new owner reads its own bytes', async()=>{

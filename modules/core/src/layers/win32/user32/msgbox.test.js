@@ -12,6 +12,7 @@ import { messageBoxButtons, messageBoxDefault } from './msgbox.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 // Above 0xffff: a name pointer below that is an atom or a resource number.
 const TEXT = 0x11000;
@@ -52,7 +53,7 @@ function setup({ unattended, answer, loadString, faultReported, fatal } = {}){
     let nextHandle = 4;
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const fns = /** @type {any} */ (
-        /** @type {unknown} */ (createWindowFunctions({
+        /** @type {unknown} */ (createWindowFunctions({ directory: testDirectory(),
             guest: guestOver(bytes),
             handles: {
                 open: (/** @type {string} */ type, /** @type {any} */ object)=>{

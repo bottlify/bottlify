@@ -50,10 +50,6 @@
   "layers/graphics/webgpu/backend.js": {
    "read uses": 1
   },
-  "layers/graphics/webgpu/internal/presenter.js": {
-   "read stored": 1,
-   "read uses": 1
-  },
   "layers/log/module.js": {
    "read uses": 2
   },
@@ -159,6 +155,10 @@
    "read uses": 1
   },
   "layers/win32/kernel32/mapping.js": {
+   "read uses": 1
+  },
+  "layers/win32/kernel32/own-context.js": {
+   "read kept": 1,
    "read uses": 1
   },
   "layers/win32/kernel32/pipes.js": {

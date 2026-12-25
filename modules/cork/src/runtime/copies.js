@@ -29,16 +29,24 @@ const CAUSES = ['again', 'callee', 'after', 'loop', 'middle', 'joined'];
  * of, one made inside another or a second time, and a caller it was formed into last. */
 const OWN = 0, PATH = 1, WITHIN = 2, CALLED = 3;
 
+/** @typedef {{ bytes: number, blocks: number, crossed: number }} Copied  `crossed`: how often the
+ * program would have come to such code by a way between regions, had it only the one */
 /**
  * @param {Iterable<Region>} regions  the live ones
- * @returns {{ bytes: number, distinct: number, copies: Record<string, { bytes: number,
- *     blocks: number }>, within: Record<string, number> }}  `within`: the regions that start
- *     inside another, by the same causes
+ * @param {Map<number, number>} [ran]  how often each block ran, by its start, where a profile says
+ * @param {{ top: number, form: string }[]} [made]  by region, its x87 top and how it was compiled
+ * @returns {{ bytes: number, distinct: number, copies: Record<string, Copied>,
+ *     again: Record<string, { regions: number, bytes: number }>,
+ *     within: Record<string, number> }}  `within`: the regions that start inside another, by
+ *     the same causes
  */
-export function copiesOf(regions){
+export function copiesOf(regions, ran = new Map(), made = []){
     /** By block start: its length, and its holders with how each holds it.
      * @type {Map<number, { bytes: number, holders: { at: number, called: boolean }[] }>} */
     const held = new Map();
+    /** The ways on from each block, by its start, and whether it calls: there and back.
+     * @type {Map<number, { to: Set<number>, calls: boolean }>} */
+    const ways = new Map();
     /** By an address some region goes on at after a call or jumps back to. @type {Set<number>} */
     const after = new Set();
     /** @type {Set<number>} */
@@ -56,6 +64,11 @@ export function copiesOf(regions){
                 const one = held.get(start) ?? { bytes: end - start, holders: [] };
                 held.set(start, one);
                 one.holders.push({ at, called: (flags[k] & INSIDE) !== 0 });
+                const calls = exit.kind === 'call' || exit.kind === 'indirect';
+                const on = ways.get(start) ?? { to: new Set(), calls };
+                ways.set(start, on);
+                [...exit.targets, calls ? undefined : exit.next].forEach(to=>
+                    to !== undefined && on.to.add(to));
                 if (exit.kind === 'call' || exit.kind === 'indirect' || exit.kind === 'trap')
                 {
                     after.add(exit.next);
@@ -82,7 +95,8 @@ export function copiesOf(regions){
         return others.length === 0 ? null : after.has(entry) ? 'after' : heads.has(entry) ? 'loop'
             : 'middle';
     });
-    const copies = Object.fromEntries(CAUSES.map(cause=>[cause, { bytes: 0, blocks: 0 }]));
+    const copies = Object.fromEntries(CAUSES.map(cause=>[cause,
+        { bytes: 0, blocks: 0, crossed: 0 }]));
     /** @type {Record<string, number>} */
     const within = { after: 0, loop: 0, middle: 0 };
     starts.forEach(why=>{
@@ -91,8 +105,27 @@ export function copiesOf(regions){
             within[why]++;
         }
     });
+    /** What the second regions of an entry have other than the first: the x87 `top`, the `form`,
+     * `both`, or nothing told (`same`).
+     * @type {Record<string, { regions: number, bytes: number }>} */
+    const again = {};
+    /** @param {number} at */
+    const unlike = at=>{
+        const [own, other] = [made[at], made[/** @type {number} */ (first.get(entries[at]))]];
+        const top = own?.top !== other?.top;
+        return own?.form !== other?.form ? top ? 'both' : 'form' : top ? 'top' : 'same';
+    };
+    starts.forEach((why, at)=>{
+        if (why === 'again')
+        {
+            (again[unlike(at)] ??= { regions: 0, bytes: 0 }).regions++;
+        }
+    });
     let bytes = 0;
     let distinct = 0;
+    /** By block: the region it would live in, and by each other that holds it, why.
+     * @type {Map<number, { home: number, by: Map<number, string> }>} */
+    const homes = new Map();
     for (const [start, { bytes: length, holders }] of held)
     {
         distinct += length;
@@ -100,12 +133,36 @@ export function copiesOf(regions){
         const ranked = holders.map(({ at, called })=>({ at, rank: called ? CALLED
             : starts[at] !== null ? WITHIN : entries[at] === start ? OWN : PATH }))
             .sort((a, b)=>a.rank - b.rank);
+        const home = { home: ranked[0].at, by: new Map() };
+        homes.set(start, home);
         for (const { at, rank } of ranked.slice(1))
         {
-            const cause = copies[rank === CALLED ? 'callee' : starts[at] ?? 'joined'];
-            cause.bytes += length;
-            cause.blocks++;
+            const why = rank === CALLED ? 'callee' : starts[at] ?? 'joined';
+            home.by.set(at, why);
+            copies[why].bytes += length;
+            if (why === 'again')
+            {
+                again[unlike(at)].bytes += length;
+            }
+            copies[why].blocks++;
         }
     }
-    return { bytes, distinct, copies, within };
+    for (const [start, { to: on, calls }] of ways)
+    {
+        // How a block's runs parted between its ways on the profile does not say: by how often
+        // each of them ran.
+        const from = /** @type {{ home: number }} */ (homes.get(start)).home;
+        const taken = [...on].map(to=>/** @type {[number, number]} */ (
+            [to, Math.min(ran.get(start) ?? 0, ran.get(to) ?? 0)]));
+        const all = taken.reduce((sum, [, count])=>sum + count, 0);
+        for (const [to, count] of taken)
+        {
+            const why = homes.get(to)?.by.get(from);
+            if (why !== undefined && all > 0)
+            {
+                copies[why].crossed += (calls ? 2 : 1) * (ran.get(start) ?? 0) * count / all;
+            }
+        }
+    }
+    return { bytes, distinct, again, copies, within };
 }

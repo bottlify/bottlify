@@ -6,7 +6,9 @@
 
 /*
  * The interface typed.c serves through its type library, which describes it
- * to the universal marshaler: test/fixtures/typed32.tlb and typed64.tlb.
+ * to the universal marshaler (com-pairs.itest.js): test/fixtures/typed32.tlb
+ * and typed64.tlb, made by widl 8.5 with `node scripts/build-fixtures.mjs
+ * typed32.tlb typed64.tlb`, which runs `widl --win32 -t` and `widl --win64 -t`.
  */
 
 import "oaidl.idl";

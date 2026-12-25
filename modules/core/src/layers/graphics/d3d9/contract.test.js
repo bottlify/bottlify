@@ -11,6 +11,7 @@
  * the one a conformance test of the real runtime pins.
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testHold } from '../../cache/testing.fixture.js';
@@ -440,7 +441,7 @@ test('a draw with a shader bound succeeds, and the renderer is handed the whole 
     assert.equal(reports.length, 0, 'the device reports nothing: the renderer decides');
     const program = device.stageProcessing.program;
     assert.ok(program);
-    assert.equal(program.vertex, vs.shader.parsed);
+    assert.equal(program.vertex, vs.shader.facts);
     assert.equal(program.vertexId, vs.shader.id);
     assert.equal(program.pixel, null);
     assert.equal(program.declaration?.length, 1,
@@ -492,14 +493,14 @@ test('pre-transformed vertices skip a bound vertex shader, which stays bound for
         assert.ok(program);
         assert.equal(program.vertex, null);
         assert.equal(program.vertexId, 0);
-        assert.equal(program.pixel, ps.shader.parsed);
+        assert.equal(program.pixel, ps.shader.facts);
         device.SetPixelShader(null);
 
         // Untransformed vertices run the shader again.
         assert.equal(device.SetFVF(FVF_XYZ), D3D_OK);
         assert.equal(device.stageProcessing.vertexShader, vs.shader.id);
         assert.equal(device.stageProcessing.fixedFunctionVertex, false);
-        assert.equal(device.stageProcessing.program?.vertex, vs.shader.parsed);
+        assert.equal(device.stageProcessing.program?.vertex, vs.shader.facts);
 
         device.SetVertexShader(null);
         device.SetVertexDeclaration(null);
@@ -1429,7 +1430,7 @@ test('what the ring checks a draw against is asked without a draw, and reports n
     const { device } = make({ services: { divergence: (/** @type {string} */ _api,
         /** @type {string} */ detail)=>reports.push(detail) } });
     assert.equal(device.SetFVF(0x44), D3D_OK);
-    assert.equal(device.ringState().drawable & 4, 0, 'no buffer on stream zero to draw from');
+    assert.equal(ringStateOf(device).drawable & 4, 0, 'no buffer on stream zero to draw from');
     assert.deepEqual(reports, []);
 });
 

@@ -30,7 +30,10 @@ export const OBJECTS_AND_SID = struct([['PRESENT', 'u32'], ['OBJECT_TYPE', 'u8',
 export const OBJECTS_AND_NAME = struct([['PRESENT', 'u32'], ['OBJECT_TYPE', 'u32'],
     ['TYPE_NAME', 'ptr'], ['INHERITED_NAME', 'ptr'], ['NAME', 'ptr']]);
 
-/** SECURITY_DESCRIPTOR, absolute on a 32-bit machine: pointers where the offsets go. */
+/** SECURITY_DESCRIPTOR in its absolute form: the parts' pointers, at the process's width. */
+export const ABSOLUTE = struct([['REVISION', 'u8'], ['SBZ1', 'u8'], ['CONTROL', 'u16'],
+    ['OWNER', 'ptr'], ['GROUP', 'ptr'], ['SACL', 'ptr'], ['DACL', 'ptr']]);
+/** And in its self-relative form: each part's offset from its start, a dword at any width. */
 export const SD = Object.freeze({ REVISION: 0, CONTROL: 2, OWNER: 4, GROUP: 8, SACL: 12, DACL: 16,
     SIZE: 20 });
 export const SE_OWNER_DEFAULTED = 0x0001;
@@ -71,6 +74,40 @@ const TRUSTEE_ACE_TYPES = new Set([0, 1, 2, 3, 0x11]);
  * @property {Uint8Array | null} [sacl]
  */
 
+/** @typedef {'OWNER' | 'GROUP' | 'SACL' | 'DACL'} PartName */
+
+/**
+ * A descriptor of either form where it lies: its control word, and where each part is, 0 for
+ * one it does not have.
+ *
+ * @typedef {{ at: number, control: number, relative: boolean,
+ *     part: (name: PartName) => number }} HeldDescriptor
+ */
+
+/**
+ * The reader of a descriptor's header, the one place its two layouts are told apart. Null for
+ * what is not one: its revision is one, as InitializeSecurityDescriptor writes.
+ *
+ * @param {import('../common/guest.js').Guest} guest
+ * @returns {(descriptor: number) => HeldDescriptor | null}
+ */
+export function descriptorReader(guest){
+    const layout = ABSOLUTE.at(guest.pointerSize);
+    return descriptor=>{
+        const at = wholeAddress(descriptor);
+        if (at === 0 || guest.u8(at) !== 1)
+        {
+            return null;
+        }
+        const control = guest.u16(at + SD.CONTROL);
+        const relative = (control & SE_SELF_RELATIVE) !== 0;
+        return { at, control, relative, part: name=>{
+            const offset = relative ? guest.u32(at + SD[name]) : 0;
+            return relative ? offset && at + offset : guest.ptr(at + layout[name]);
+        } };
+    };
+}
+
 /**
  * What authz.dll asks of advapi32: every right a descriptor grants whoever
  * `member` says a SID means - all ones with no DACL, null for no descriptor.
@@ -93,10 +130,11 @@ const TRUSTEE_ACE_TYPES = new Set([0, 1, 2, 3, 0x11]);
  * @param {import('../common/guest.js').Guest} guest
  */
 export function createDescriptorCodec(guest){
+    const heldAt = descriptorReader(guest);
 
     /** A SID in guest memory, laid out, or null when it is not one. @param {number} sid */
     const sidAt = sid=>{
-        if ((sid >>> 0) === 0)
+        if (wholeAddress(sid) === 0)
         {
             return null;
         }
@@ -106,7 +144,7 @@ export function createDescriptorCodec(guest){
     };
 
     /** An ACL in guest memory, its whole size as its header gives it. @param {number} acl */
-    const aclAt = acl=>((acl >>> 0) === 0 ? null
+    const aclAt = acl=>(wholeAddress(acl) === 0 ? null
         : guest.snapshot(acl, guest.u16(acl + 2)));
 
     /**
@@ -157,22 +195,16 @@ export function createDescriptorCodec(guest){
      * @param {number} descriptor @returns {DescriptorParts | null}
      */
     const partsOf = descriptor=>{
-        if ((descriptor >>> 0) === 0 || guest.u8(descriptor) !== 1)
+        const held = heldAt(descriptor);
+        if (held === null)
         {
             return null;
         }
-        const at = wholeAddress(descriptor);
-        const control = guest.u16(at + SD.CONTROL);
-        const relative = (control & SE_SELF_RELATIVE) !== 0;
-        /** @param {number} slot */
-        const part = slot=>{
-            const value = guest.u32(at + slot);
-            return relative && value !== 0 ? (at + value) >>> 0 : value;
-        };
+        const { control, part } = held;
         /** @type {DescriptorParts} */
         const parts = { control };
-        const owner = sidAt(part(SD.OWNER));
-        const group = sidAt(part(SD.GROUP));
+        const owner = sidAt(part('OWNER'));
+        const group = sidAt(part('GROUP'));
         if (owner)
         {
             parts.owner = owner;
@@ -183,11 +215,11 @@ export function createDescriptorCodec(guest){
         }
         if ((control & SE_DACL_PRESENT) !== 0)
         {
-            parts.dacl = aclAt(part(SD.DACL));
+            parts.dacl = aclAt(part('DACL'));
         }
         if ((control & SE_SACL_PRESENT) !== 0)
         {
-            parts.sacl = aclAt(part(SD.SACL));
+            parts.sacl = aclAt(part('SACL'));
         }
         return parts;
     };
@@ -258,5 +290,5 @@ export function createDescriptorCodec(guest){
         return kept;
     };
 
-    return { sidAt, aclAt, acesIn, partsOf, selfRelative, partsAskedFor };
+    return { heldAt, sidAt, aclAt, acesIn, partsOf, selfRelative, partsAskedFor };
 }

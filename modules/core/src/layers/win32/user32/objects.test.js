@@ -27,6 +27,7 @@ import { OBJECT_LAYOUT } from './objects.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -162,7 +163,7 @@ function fakeHandles(){
 function setup(extra = {}, pointerSize = 4){
     const memory = fakeMemory(undefined, pointerSize);
     const queue = createMessageQueue();
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         ...extra,
         guest: memory.guest,
         handles: extra.handles ?? fakeHandles(),
@@ -1664,7 +1665,7 @@ function listening(){
     const errors = [];
     const memory = fakeMemory();
     const board = { text: /** @type {string | null} */ (null), version: 0 };
-    const fns = /** @type {any} */ (createWindowFunctions({
+    const fns = /** @type {any} */ (createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles: fakeHandles(),
         queue: createMessageQueue(),
@@ -1822,6 +1823,21 @@ test('a monochrome icon is a mask twice its height, the colour in its lower half
     fns.DrawIcon.handler([1, 0, 0, icon]);
     assert.deepEqual(drawn && [drawn.width, drawn.height, ...drawn.bgra],
         [1, 1, 255, 255, 255, 255], 'drawn white, opaque, at half the mask\'s height');
+});
+
+test('a standard icon is copied at the size asked for, an icon of its own', ()=>{
+    // Wine's comctl32 misc.c, test_LoadIconWithScaleDown: LoadIconMetric's of IDI_APPLICATION.
+    const { memory, fns } = setup();
+    const [IMAGE_ICON, IDI_APPLICATION] = [1, 32512];
+    for (const size of [16, 32, 42])
+    {
+        const copy = fns.CopyImage.handler([IDI_APPLICATION, IMAGE_ICON, size, size, 0]);
+        assert.ok(copy !== 0 && copy !== IDI_APPLICATION);
+        assert.equal(fns.GetIconInfo.handler([copy, OUT]), 1);
+        assert.deepEqual([0, 4, 8].map(at=>memory.u32(OUT + at)), [1, size >> 1, size >> 1]);
+        assert.equal(fns.DestroyIcon.handler([copy]), 1);
+    }
+    assert.equal(fns.CopyImage.handler([0, IMAGE_ICON, 16, 16, 0]), 0);
 });
 
 test('CopyIcon is a new handle to the same picture, and a standard icon copies too', ()=>{
@@ -2098,4 +2114,25 @@ test('the menu bar is laid out for GetMenuItemRect, its layout stale once it cha
     memory.putString(TITLE, 'Edit');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 2, TITLE]), 'text');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 7, TITLE]), 'id');
+    // Wine's menu.c, invalidate_menu_bar: other items of the same text, added in their place.
+    staleAfter(()=>{
+        fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+        fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+    }, 'item');
+    // The same test: these two lay it out again as GetMenuItemRect does.
+    fns.GetMenuItemRect.handler([hwnd, menu, 0, OUT]);
+    const [left, top] = [memory.u32(OUT) | 0, memory.u32(OUT + 4) | 0];
+    for (const [what, call] of /** @type {[string, () => number][]} */ ([
+        ['MenuItemFromPoint', ()=>fns.MenuItemFromPoint.handler([hwnd, menu, left, top]) + 1],
+        ['HiliteMenuItem', ()=>fns.HiliteMenuItem.handler([hwnd, menu, 0, 0x80 | MF_BYPOSITION])]]))
+    {
+        staleAfter(()=>{
+            fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+            fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+        }, 'item');
+        assert.equal(call(), 1, what);
+        memory.putU32s(OUT, [32]);
+        fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 1, OUT]);
+        assert.ok(memory.u32(OUT + 12) > 0, `${what} laid it out`);
+    }
 });

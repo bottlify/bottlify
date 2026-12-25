@@ -44,10 +44,13 @@ The loader binds the second where the activation context puts the name in the en
 (`faceFor` in [`app.js`](../../modules/core/src/app.js)), for an import, `LoadLibrary` and
 `GetModuleHandle` alike, and user32 makes a window by the class name the context redirects:
 version 6's Button, reported as `Button` (`roadmap/decisions.md` A257).
+Its code comes when a process loads it, as any library's; user32 knows its window classes by name
+from the start ([`comctl32/classes.js`](../../modules/core/src/layers/win32/comctl32/classes.js)), and
+a window of one made without it brings the code with its first message.
 
 | Where | What lives there |
 | --- | --- |
-| Engine thread (a process's own thread with `concurrency` above 1) | The function tables, image building, the bridge and the handlers |
+| Engine thread (a child's own thread with `concurrency` above 1) | The function tables, image building, the bridge and the handlers |
 | Program memory | The DLL images; the stub table from `0x100000` (16,384 slots of 16 bytes); COM objects and their method tables |
 
 ```mermaid
@@ -119,6 +122,15 @@ own source in every win32 library as built, a helper's spec too (`check-wide-add
 `cutHandlers`). An undeclared argument whose high half names an address past 4 GiB is watched
 while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
 said once a function - its bytes would be read or written 4 GiB below.
+
+When the machine has no memory for a call, the program gets Windows' own answer and the run goes
+on. The bridge takes it from the type its `sig` returns (`noRoomFor` in `system/signature.js`):
+E_OUTOFMEMORY for an HRESULT, STATUS_NO_MEMORY for an NTSTATUS, 0 with the last error
+ERROR_NOT_ENOUGH_MEMORY for a BOOL or a pointer. Where the type does not tell - WaitForSingleObject's
+DWORD, whose 0 is success - the entry says it by `noRoom`. A function that tells neither way answers 0
+and is a loss in the journal; `check-no-room.mjs` keeps their number from growing. Each function is
+said once and counted in the report (`refusedRoom`). A handler takes its memory before it changes
+anything: the bridge undoes nothing.
 
 The memory layer's `readInto` fills the requested span of a caller's buffer and returns the
 number of bytes read. After disposal it clears just that span and returns zero. A counted
@@ -263,16 +275,31 @@ sequenceDiagram
   the program runs itself, with no trap, at cork's speed; only what they cannot handle goes to the
   bridge. Some are written as x86: msvcrt's and kernel32's functions a program calls most, among
   them the interlocked calls, critical sections, slim reader/writer locks, one-time
-  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events and mutexes nobody
-  waits on. An event has a word of its own in program memory: SetEvent and ResetEvent change it
-  and WaitForSingleObject takes a signalled one with `lock cmpxchg`, and a poll of one that is not
+  initialisation, SLists, the heap's small blocks (up to 1 KiB), and events,
+  mutexes and semaphores nobody waits on. An event has a word of its own in program memory:
+  SetEvent and ResetEvent change it and a wait on it alone (WaitForSingleObject,
+  WaitForMultipleObjects of one handle, and their Ex forms) takes a signalled one with
+  `lock cmpxchg`, and a poll of one that is not
   signalled times out there, so a thread on another executor handing work to another, or polling
   for it, does not wait for the process's executor to answer. The host takes the word over (one
   flag) while a thread is queued on the event, since only the host wakes a waiter. A mutex nobody
   else wants is taken and given back in the guest the same way, on a word of the mutex's own,
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
-  touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
+  touches it. With several executors a wait looks at a mutex another thread holds some thousands
+  of times before the host queues it: its owner may be running beside it, and a queued thread is
+  given the mutex while off the processor. A semaphore's count is taken and given back so too.
+  An alertable wait asks the host while any thread has a routine queued (QueueUserAPC), as it
+  runs before the object is looked at. All of these run in 32-bit and
+  64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
+  keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
+  drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  calling thread's stack (any other pointer is the host's to answer), and ShowCursor
+  changes its count there, the host called only as the count crosses zero and the cursor shows or
+  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
+  empty: the host says so after a look that found nothing, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and
   `return host()` hands a rare case to that handler. For a 64-bit process the same source is
@@ -286,7 +313,8 @@ sequenceDiagram
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program
   brought), it simply returns 0. Otherwise the program stops with `unimplemented import`, and the
-  error names the function needed and its caller.
+  error names the function needed and its caller. Of the engine's own libraries, the first call is
+  a loss: an error in the journal with the library and the name, kept in the run's report.
 
 ## Which DLL the program gets
 
@@ -306,9 +334,19 @@ flowchart TD
   runtimes the engine stands in for whoever's copy it is (`DSETUP.dll`, `MSVCR80.dll`,
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
-- **Ours when the bottle has no copy:** the other runtimes the engine has a table for - Visual
-  C++ 2008's `MSVCR90.dll` and `MSVCP90.dll`, 2003's `MSVCR71.dll` and `MSVCP71.dll` - and the
-  libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
+- **The bottle's Visual C++ runtime before ours:** 2003's `MSVCR71.dll` and `MSVCP71.dll`, 2008's
+  `MSVCR90.dll` and `MSVCP90.dll`, 2013's `MSVCR120.dll` and `MSVCP120.dll`, and 2015 to 2022's
+  `MSVCP140.dll`. Asked once as a
+  process starts (`runtimesOf`, decision A330): where the bottle has the C runtime's file (the
+  `.exe` folder, `system32` - `SysWOW64` for a 32-bit program on a 64-bit Windows - the current
+  folder, PATH), both names are files, for the program's imports and a library loaded later
+  alike, and one that is not there is missing; where it has none, ours answer. A C++ library's
+  file alone stands over our C runtime, `MSVCP80.dll`'s too, but for `MSVCP120.dll`'s, which asks
+  for more than ours has and is passed over. An assembly the program's manifest names is looked
+  in first.
+- **Ours when the bottle has no copy:** the runtimes above (the registry names no
+  redistributable, so a setup still puts its own) and
+  the libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
   program imports: its dialogs are not shown and answer Cancel, each said as a loss; and Visual
   C++ 6's `MSVCP60.dll`, whose `std::string` and `std::wstring` keep that compiler's layout and
   share their text by count, as its headers inline; a position past the end or a string too long
@@ -322,6 +360,19 @@ flowchart TD
   64-bit process finds it with no exports, its imports of it missing; MSVCP71, 80 and 90 give
   a 64-bit process their members under its compiler's names, in its layout. The old iostream
   library, `MSVCIRT.dll`, is the same: 32-bit names and layouts, nothing for a 64-bit process.
+- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes,
+  makes a locale's id and has, at both widths and over kernel32's own, the threads of the headers
+  (`std::thread`, mutexes, condition variables, `call_once` and their clock,
+  `msvcrt/cxx-threads.js`), the files of `<filesystem>` and of a stream's opening
+  (`msvcrt/cxx-files.js`), the exponentials of `<complex>` (`msvcrt/cxx-math.js`) and
+  `std::random_device`; its streams and locales, and the Concurrency classes of both, are missing
+  exports.
+- **Nor is 2015's `MSVCP140.dll`** (`msvcrt/msvcp140.js`): the same exceptions, `system_category`
+  and `regex_error` beside them, threads whose mutexes and condition variables lie in the program's
+  own objects, `call_once` over InitOnceExecuteOnce, the opening of a stream's file and
+  `std::random_device`. Streams, locales, `exception_ptr`, futures and `<experimental/filesystem>`
+  are missing exports, as `MSVCP140_1.dll`, `_2`, `_ATOMIC_WAIT` and `CONCRT140.dll` are missing
+  libraries.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers
@@ -390,11 +441,14 @@ flowchart TD
   copies back. A module keeps no copy of its file for its resources or its TLS directory: both are
   read where it lies in guest memory, as Windows reads them, and a DLL's file and mapped image are
   let go once it is bound.
+- **Shell.Application** (`shell32/automation.js`) reads the volume's folders, what is in them and
+  where their shortcuts lead, saves a shortcut changed, and starts a program; Explorer's windows,
+  verbs, services and a file's date and type are declared members that answer E_NOTIMPL, said.
 - **DirectX's redistributables** (`d3dx9_*` and the rest) are not part of the engine: a game brings
   them, through its installer's DirectX setup, which puts them in `C:\WINDOWS\system32\`, or as DLLs
   beside its `.exe`. A copy beside the `.exe` is loaded as the real DLL; for every other the
   engine's table answers `d3dx9_*`, `d3dx10_*` and `d3dx11_42`/`_43`, the copy in `system32`
-  included. D3DX 10 and 11 are one library over two devices: the image loaders make their
+  included, whether the search, PATH, the current folder or a `LoadLibraryEx` flag names it. D3DX 10 and 11 are one library over two devices: the image loaders make their
   textures through the device's own creates, the compiles go to `D3DCompile`.
 - **Where an engine library stands as a file:** in the system folder, as a file a setup or a
   program can find, read and replace (`withSystemLibraries`). The programs the engine runs in
@@ -417,7 +471,9 @@ flowchart TD
   `Wow6432Node`, but for the keys both widths share (Windows 7's list), and in the classes only
   CLSID, DirectShow, Interface, Media Type and MediaFoundation have a 32-bit view, under
   `Classes\Wow6432Node`. KEY_WOW64_32KEY and KEY_WOW64_64KEY name a view per call, and a key keeps
-  the view it was reached through for the keys opened under it. Every layer of the process gets
+  the view it was reached through for the keys opened under it. A path that names `Wow6432Node`
+  itself is the 32-bit view's key for a process of either width, and one of its own keys opened
+  in that view has no 64-bit ones under it, KEY_WOW64_64KEY or not. Every layer of the process gets
   the view, so COM's lookups and the rest read what the process's own calls would. A 64-bit
   machine's own keys are in both views, as its setup writes them (`bothViews`). The Windows
   Installer writes each component's keys where its width's view has them (`registryPath`), as
@@ -436,6 +492,11 @@ flowchart TD
   link, both beside the installation and in a separate worker. A fetched record names its
   database streams. An input record serves ranges on demand during a call. The installation
   releases the link after the server exits.
+- **An interface between processes** crosses by what describes it: its type library
+  (`oleaut32/marshal.js`), or the proxy and stub MIDL made, whose generated code and format
+  strings run over the engine's NDR runtime ([`core/src/layers/win32/rpcrt4/`](../../modules/core/src/layers/win32/rpcrt4/)).
+  Memory is each process's width and what is sent has none, so a client and a server of
+  different widths reach each other.
 - **The Windows Imaging Component** (`windowscodecs.dll`) is the engine's too, its factory a COM
   class as on Windows: its decoders reuse the D3DX and media layers' readers, and a bitmap's
   pixels live in guest memory, since its lock hands the program a pointer into them. The

@@ -13,6 +13,7 @@ import { createPassThru } from './passthru.js';
 import { createComObject } from '../ole32/objects.js';
 import { mediaTypes } from '../common/media-type.js';
 import { guestOver, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const RGB8 = '{E436EB7A-524F-11CE-9F53-0020AF0BA770}';
 const RGB565 = '{E436EB7B-524F-11CE-9F53-0020AF0BA770}';
@@ -104,7 +105,7 @@ test('the colour converter writes into a guest sample across split pixels and in
     const put = guest.setBytes;
     let published = 0;
     guest.setBytes = (at, data)=>{
-        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(liesIn(data, guest.run?.memory));
         assert.ok(data.length <= 65536 && data.length % to.stride === 0);
         published += data.length;
         put(at, data);

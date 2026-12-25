@@ -47,12 +47,7 @@ import {
  * @property {number} instance   the handle
  */
 
-/**
- * @typedef {Object} Surface
- * @property {'surface'} kind
- * @property {number} instance
- * @property {number} hwnd
- */
+/** @typedef {import('./physical.js').Surface} Surface */
 
 /**
  * @param {import('./physical.js').VulkanContext} context
@@ -399,12 +394,19 @@ export function createInstanceCommands(context){
                     return VkResult.ERROR_INITIALIZATION_FAILED;
                 }
             }
-            const device = createDevice(context, {
-                physicalDevice: handle >>> 0,
-                extensions: new Set(extensions),
-            });
-            guest.set32(pDevice >>> 0, device.handle);
-            return VkResult.SUCCESS;
+            const made = ()=>{
+                const device = createDevice(context, {
+                    physicalDevice: handle >>> 0,
+                    extensions: new Set(extensions),
+                });
+                guest.set32(pDevice >>> 0, device.handle);
+                return VkResult.SUCCESS;
+            };
+            // A run has a GPU device on this thread only once a program asks for one here.
+            return context.openDevice()?.then(made, (/** @type {any} */ e)=>{
+                context.diverge(`vkCreateDevice: ${e?.message ?? e}`);
+                return VkResult.ERROR_INITIALIZATION_FAILED;
+            }) ?? made();
         },
 
         // --- VK_KHR_surface and VK_KHR_win32_surface ---

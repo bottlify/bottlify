@@ -52,14 +52,19 @@ function yl2x(y, x){
 }
 
 /**
- * `fscale`: x times two to n truncated, a NaN n taken as 0 and n held to
- * +-2100, applied in two steps of at most a double's own range each, so
- * that a result a double holds is reached from a power one does not.
+ * `fscale`: x times two to n truncated, by an infinity or by zero where n is
+ * an infinity, a NaN where n is one. Else n is held to +-2100 and applied in
+ * two steps of at most a double's own range each, so that a result a double
+ * holds is reached from a power one does not.
  *
  * @param {number} x @param {number} n
  */
 function scale(x, n){
-    let count = Math.trunc(Math.min(Math.max(n, -2100), 2100)) || 0;
+    if (!Number.isFinite(n))
+    {
+        return x * Math.max(n, 0);
+    }
+    let count = Math.trunc(Math.min(Math.max(n, -2100), 2100));
     let value = x;
     for (let pass = 0; pass < 2; pass++)
     {

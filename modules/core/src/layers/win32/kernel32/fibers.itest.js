@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
 
 import { createApp } from '../../../app.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
@@ -203,6 +204,32 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 // By the table alone: flat code finds each stack where its address says.
                 assert.ok(cork.oneRun ? stackFrame === 0 : stackFrame > 0 && stackFrame < 100,
                     `${stackFrame} left for a stack`);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        });
+}
+
+for (const [name, own] of /** @type {const} */ ([['fibers', false], ['fibers', true],
+    ['fibers64', false], ['fibers64', true]]))
+{
+    test(`what a program counts on of fibers: ${name}${own ? ', its thread on its own stack' : ''}`,
+        { timeout: 60_000 }, async()=>{
+            const executable = new Uint8Array(await readFile(
+                new URL(`../../../../test/fixtures/${name}.exe`, import.meta.url)));
+            const app = await createApp({ executable,
+                commandLine: `"C:\\${name}.exe"${own ? ' own' : ''}` });
+            let text = '';
+            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ said)=>{
+                text += said;
+            });
+            try
+            {
+                assert.equal(await app.run({ timeoutMs: 50_000 }), 0, text);
+                assert.equal(text.match(/^ok /gm)?.length, own ? 9 : 8, text);
+                assert.doesNotMatch(text, /FAIL/, text);
             }
             finally
             {

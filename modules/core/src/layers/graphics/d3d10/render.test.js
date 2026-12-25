@@ -19,7 +19,7 @@
  * **Recorded commands.** What a GPU would do is checked by what it was asked
  * to do -- which pass, which pipeline with which descriptor, which bind group
  * entries, which draw -- through the recording device in
- * `webgpu/internal/fake-device.js`. Nothing here judges a frame by looking.
+ * `webgpu/internal/fake-device.fixture.js`. Nothing here judges a frame by looking.
  */
 
 import { test } from 'node:test';
@@ -44,9 +44,12 @@ import {
     quadHullShader, r, ret, s, sample, solidPixelShader, t, triangleGeometryShader, utof, v,
 } from './shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { QUIET_FRAMES } from '../webgpu/internal/shader-text.js';
+import { boundAtDraws } from '../webgpu/internal/bound-at-draws.fixture.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { generationOf } from '../webgpu/internal/object-cache.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import {
     clear as referenceClear, createReferenceSurface, toBase64,
 } from '../webgpu/internal/reference.js';
@@ -111,7 +114,7 @@ function harness(options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const desc = defaultSwapChainDesc();
@@ -243,6 +246,14 @@ function queuedBytes(h, gpu){
     assert.ok(writes.length > 0, 'the buffer reached the queue');
     return writes[writes.length - 1].bytes;
 }
+
+/**
+ * What each draw read of the first constant buffer of its pixel shader, once the frame is on the
+ * GPU's queue.
+ *
+ * @param {ReturnType<typeof harness>} h
+ */
+const constantsRead = h=>boundAtDraws(h.gpu.calls).map(groups=>[...groups[1][0].range]);
 
 /** @param {import('../webgpu/internal/reference.js').ReferenceSurface} surface @param {number} x @param {number} y */
 const pixelAt = (surface, x, y)=>
@@ -467,6 +478,30 @@ test('recorded: the triangle is one pipeline, its state, and one draw', async()=
     }
 });
 
+test('each new pipeline of a frame is built from its own draw\'s state, not the last\'s', async()=>{
+    // The state is one object filled again at each draw, and a pipeline is built over turns.
+    const h = harness();
+    const { vertices } = bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+    const { device } = h;
+    const [LINES, STRIP, LIST] = [D3D10_PRIMITIVE_TOPOLOGY.LINELIST,
+        D3D10_PRIMITIVE_TOPOLOGY.TRIANGLESTRIP, D3D10_PRIMITIVE_TOPOLOGY.TRIANGLELIST];
+    for (const [topology, stride, mask] of [[LINES, 16, 0xffffffff], [STRIP, 32, 1],
+        [LIST, 48, 0xffffffff]])
+    {
+        device.IASetPrimitiveTopology(topology);
+        device.IASetVertexBuffers(0, [vertices], [stride], [0]);
+        device.OMSetBlendState(null, null, mask);
+        device.Draw(3, 0);
+    }
+    await h.present();
+    assert.deepEqual(h.gpu.of('createRenderPipeline').map(({ descriptor })=>[
+        descriptor.primitive.topology, descriptor.vertex.buffers[0].arrayStride,
+        descriptor.multisample.mask, descriptor.label.split('|')[6]]), [
+        ['line-list', 16, 0xffffffff, 'line-list'], ['triangle-strip', 32, 1, 'triangle-strip'],
+        ['triangle-list', 48, 0xffffffff, 'triangle-list']]);
+    assert.deepEqual(h.divergences, []);
+});
+
 test('a second frame with the same state reuses the pipeline and draws again', async()=>{
     const h = harness();
     bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
@@ -478,6 +513,29 @@ test('a second frame with the same state reuses the pipeline and draws again', a
     assert.equal(h.gpu.count('draw'), 2);
     assert.equal(h.gpu.count('submit'), 2);
     assert.equal(h.device.diagnostics().pipelines, 1);
+});
+
+test('a draw whose pipeline is made asks the shader translator for nothing: what its stages'
+    + ' bind was read once a shader', async()=>{
+    // A stride of whole words is fetched by the GPU; one of 18 bytes the vertex stage reads itself.
+    for (const stride of [16, 18])
+    {
+        const h = harness();
+        const { vertices } = bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+        h.device.IASetVertexBuffers(0, [vertices], [stride], [0]);
+        const frame = async()=>{
+            for (let draw = 0; draw < 20; draw++)
+            {
+                h.device.Draw(3, 0);
+            }
+            await h.present();
+        };
+        await frame();
+        assert.equal(await bytesMadeIn('/d3d10/wgsl.js', frame, { idle: ['/d3d10/wgsl.js'] }), 0,
+            `a stride of ${stride}`);
+        assert.equal(h.gpu.count('createRenderPipeline'), 1);
+        assert.deepEqual(h.divergences, []);
+    }
 });
 
 test('a draw with no viewport, target or vertex shader draws nothing and is counted', async()=>{
@@ -539,22 +597,15 @@ test('a dynamic constant buffer is mapped, written, and bound at the draw', asyn
     const layouts = h.gpu.of('createBindGroupLayout');
     const fragmentLayout = layouts.find((/** @type {any} */ call)=>
         call.descriptor.label === 'd3d10:ps');
-    assert.deepEqual(fragmentLayout.descriptor.entries,
-        [{ binding: 0, visibility: 2, buffer: { type: 'uniform', minBindingSize: 16 } }]);
-    const groups = h.gpu.of('createBindGroup');
-    const fragmentGroup = groups.find((/** @type {any} */ call)=>
-        call.descriptor.layout === fragmentLayout.createBindGroupLayout);
-    assert.ok(fragmentGroup, 'the pixel stage got a group');
-    const entry = fragmentGroup.descriptor.entries[0];
-    assert.equal(entry.binding, 0);
-    assert.equal(entry.resource.size, 16);
-    assert.deepEqual([...queuedBytes(h, entry.resource.buffer)], [...floatBytes([1, 0.5, 0, 1])],
+    assert.deepEqual(fragmentLayout.descriptor.entries, [{ binding: 0, visibility: 2,
+        buffer: { type: 'uniform', minBindingSize: 16, hasDynamicOffset: true } }]);
+    assert.deepEqual(constantsRead(h), [[...floatBytes([1, 0.5, 0, 1])]],
         'the bytes written through the map are the ones the draw reads');
     assert.deepEqual(h.gpu.of('setBindGroup').map((/** @type {any} */ call)=>call.index), [0, 1]);
 });
 
-test('a default constant buffer updated between two draws of a frame is renamed: each draw'
-    + ' reads the bytes given before it', async()=>{
+test('a default constant buffer updated between two draws of a frame: each draw reads the bytes'
+    + ' given before it, by one bind group', async()=>{
     const h = harness();
     const { device } = h;
     bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
@@ -577,14 +628,148 @@ test('a default constant buffer updated between two draws of a frame is renamed:
     device.UpdateSubresource(constants.resource, 0, null, floatBytes([0, 1, 0, 1]), 16, 16);
     device.Draw(3, 0);
     await h.present();
-    const fragmentLayout = h.gpu.of('createBindGroupLayout').find((/** @type {any} */ call)=>
-        call.descriptor.label === 'd3d10:ps');
-    const read = h.gpu.of('createBindGroup').filter((/** @type {any} */ call)=>
-        call.descriptor.layout === fragmentLayout.createBindGroupLayout)
-        .map((/** @type {any} */ call)=>call.descriptor.entries[0].resource.buffer);
-    assert.equal(new Set(read).size, 2, 'two backings');
-    assert.deepEqual(read.map((/** @type {any} */ buffer)=>[...queuedBytes(h, buffer)]),
+    assert.deepEqual(constantsRead(h),
         [[...floatBytes([1, 0, 0, 1])], [...floatBytes([0, 1, 0, 1])]]);
+    assert.equal(h.gpu.of('createBindGroup').length, 2, 'one a stage');
+});
+
+test('vertices and indices nobody maps, rewritten in part between draws that still wait for their'
+    + ' pipeline, reach each draw as they were when it was made', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @param {number} bind @param {Uint8Array} pSysMem */
+    const buffer = (bind, pSysMem)=>{
+        /** @type {{ resource?: any }} */
+        const made = {};
+        assert.equal(device.CreateBuffer({ ByteWidth: pSysMem.length, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: bind, CPUAccessFlags: 0, MiscFlags: 0 }, { pSysMem }, made), S_OK);
+        return made.resource;
+    };
+    const vertexBytes = floatBytes(TRIANGLE.flat());
+    const indexBytes = Uint8Array.of(0, 0, 1, 0, 2, 0, 0, 0);
+    const vertices = buffer(D3D10_BIND.VERTEX_BUFFER, vertexBytes);
+    const indices = buffer(D3D10_BIND.INDEX_BUFFER, indexBytes);
+    device.IASetVertexBuffers(0, [vertices], [16], [0]);
+    device.IASetIndexBuffer(indices, DXGI_FORMAT.R16_UINT, 0);
+    // The pipeline comes when the test says, long after the calls.
+    const make = h.gpu.device.createRenderPipelineAsync;
+    let come = ()=>{};
+    const awaited = new Promise(resolve=>{
+        come = ()=>resolve(undefined);
+    });
+    h.gpu.device.createRenderPipelineAsync = async(/** @type {any} */ descriptor)=>{
+        await awaited;
+        return make.call(h.gpu.device, descriptor);
+    };
+    /** @type {{ vertices: number[], indices: number[] }[]} */
+    const expected = [];
+    /** @param {any} resource @param {Uint8Array} kept @param {number} left @param {number} value */
+    const update = (resource, kept, left, value)=>{
+        const bytes = new Uint8Array(4).fill(value);
+        device.UpdateSubresource(resource, 0, { left, right: left + 4, top: 0, bottom: 1, front: 0,
+            back: 1 }, bytes, 0, 0);
+        kept.set(bytes, left);
+    };
+    for (let n = 0; n < 4; n++)
+    {
+        device.DrawIndexed(3, 0, 0);
+        expected.push({ vertices: [...vertexBytes], indices: [...indexBytes] });
+        if (n === 1)
+        {
+            // The frame goes, and waits; the next is begun over it.
+            assert.equal(h.swapChain.Present(0, 0), S_OK);
+        }
+        update(vertices, vertexBytes, 16 + 4 * n, n + 1);
+        update(indices, indexBytes, 4, n % 3);
+    }
+    /** What each draw reads as its frame is submitted. @type {typeof expected} */
+    const read = [];
+    const { submit } = h.gpu.queue;
+    let seen = 0;
+    h.gpu.queue.submit = (/** @type {any[]} */ buffers)=>{
+        submit.call(h.gpu.queue, buffers);
+        const bound = [h.gpu.of('setVertexBuffer'), h.gpu.of('setIndexBuffer')];
+        for (; seen < h.gpu.count('drawIndexed'); seen++)
+        {
+            const [vertex, index] = bound.map(calls=>calls[Math.min(seen, calls.length - 1)]);
+            read.push({ vertices: [...vertex.buffer.bytes], indices: [...index.buffer.bytes] });
+        }
+    };
+    come();
+    await h.present();
+    assert.deepEqual(read, expected);
+    assert.deepEqual(h.divergences, []);
+});
+
+test('a dynamic buffer rewritten in part between draws of a frame reaches each draw as it was'
+    + ' when it was made, and a texel by a page\'s edge is the only one that changes', async()=>{
+    const guest = guestMemory();
+    const h = harness({ guest: guest.storage });
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    const access = { CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 };
+    /** @type {{ resource?: any }} */
+    const made = {};
+    const kept = new Uint8Array(3 * 4096);
+    assert.equal(device.CreateBuffer({ ByteWidth: kept.length, Usage: D3D10_USAGE.DYNAMIC,
+        BindFlags: D3D10_BIND.VERTEX_BUFFER, ...access }, null, made), S_OK);
+    device.IASetVertexBuffers(0, [made.resource], [16], [0]);
+    /** @param {any} resource @param {number} type @param {number} at @param {number[]} bytes */
+    const write = (resource, type, at, bytes)=>{
+        /** @type {{ pData?: number }} */
+        const mapped = {};
+        assert.equal(resource.Map(0, type, 0, mapped), S_OK);
+        guest.store(/** @type {number} */ (mapped.pData) + at, Uint8Array.from(bytes));
+        resource.Unmap(0);
+    };
+    /** @type {number[][]} */
+    const expected = [];
+    for (const [type, at] of /** @type {const} */ ([[D3D10_MAP.WRITE_DISCARD, 0],
+        [D3D10_MAP.WRITE_NO_OVERWRITE, 4096], [D3D10_MAP.WRITE_DISCARD, 0],
+        [D3D10_MAP.WRITE_NO_OVERWRITE, 8192], [null, 0], [D3D10_MAP.WRITE_DISCARD, 4096]]))
+    {
+        const bytes = [expected.length + 1, 2, 3, 4];
+        kept.set(bytes, at);
+        if (type === null)
+        {
+            // As a command list plays what a deferred context mapped.
+            device.WriteMapped(made.resource, kept.slice());
+        }
+        else
+        {
+            write(made.resource, type, at, bytes);
+        }
+        device.Draw(3, 0);
+        expected.push([0, 4096, 8192].map(place=>kept[place]));
+    }
+    /** @type {any} */
+    const texture = {};
+    assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Width: 80, Height: 40,
+        Usage: D3D10_USAGE.DYNAMIC, ...access }, null, texture), S_OK);
+    const texels = new Uint8Array(80 * 40 * 4);
+    for (const at of [4092, 4096, 8188, 8192, 0, texels.length - 4])
+    {
+        write(texture.resource, D3D10_MAP.WRITE_DISCARD, at, [at & 255, at >> 8, 7, 9]);
+        texels.set([at & 255, at >> 8, 7, 9], at);
+    }
+    await h.present();
+    /** @type {number[][]} */
+    const read = [];
+    let bound = /** @type {any} */ (null);
+    for (const call of h.gpu.calls)
+    {
+        bound = call.op === 'setVertexBuffer' ? call.buffer : bound;
+        call.op === 'draw' && read.push([0, 4096, 8192].map(at=>bound.bytes[at]));
+    }
+    // What NO_OVERWRITE writes beside a draw's vertices is in the buffer that draw reads.
+    expected[0][1] = expected[1][1];
+    expected[2][2] = expected[3][2];
+    assert.deepEqual(read, expected);
+    const gpu = h.gpu.of('createTexture').find((/** @type {any} */ call)=>
+        call.descriptor.size.width === 80).texture;
+    assert.deepEqual([...gpu.bytes], [...texels]);
+    assert.deepEqual(h.divergences, []);
 });
 
 test('a vertex slot the layout reads with nothing bound reads zeros: WebGPU refuses a frame'
@@ -616,8 +801,72 @@ test('a vertex slot the layout reads with nothing bound reads zeros: WebGPU refu
         'the empty slot was given zeros');
 });
 
-test('a constant buffer smaller than the shader declares is bound whole, padded with zeros to'
-    + ' the declaration: WebGPU refuses the frame over a smaller binding', async()=>{
+test('constants never written again are read right when the frames\' uniforms have gone round, by'
+    + ' the groups of the first frame', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {any} */
+    const out = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 1), dclConstantBuffer(1, 1024), dclOutput(o(0)),
+            mov(o(0), cb(0, 0)), mov(o(0), cb(1, 1023)), ret()],
+    }), out), S_OK);
+    device.PSSetShader(out.shader);
+    const [still, large] = [16, 16384].map(ByteWidth=>{
+        assert.equal(device.CreateBuffer({ ByteWidth, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+        { pSysMem: new Uint8Array(ByteWidth).fill(0xa5) }, out), S_OK);
+        return out.resource;
+    });
+    device.PSSetConstantBuffers(0, [still, large]);
+    // The uniforms' ring is 4 MiB: 256 of the large ones go round it.
+    for (let frame = 0; frame < 300; frame++)
+    {
+        device.UpdateSubresource(large, 0, null, new Uint8Array(16384).fill(frame), 16384, 16384);
+        device.Draw(3, 0);
+        await h.present();
+        assert.deepEqual(constantsRead(h).at(-1), new Array(16).fill(0xa5), `frame ${frame}`);
+        h.gpu.calls.length = 0;
+    }
+    assert.deepEqual(h.gpu.errors, []);
+    const { created } = h.backend.diagnostics().bindGroups;
+    assert.ok(created <= 6, `${created} groups in 300 frames: a stage's for each page of the ring`);
+});
+
+test('a constant buffer the GPU filled keeps those bytes where a shader declares more than it'
+    + ' holds', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {any} */
+    const out = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 2), dclOutput(o(0)), mov(o(0), cb(0, 1)), ret()],
+    }), out), S_OK);
+    device.PSSetShader(out.shader);
+    const [constants, filled] = [[D3D10_BIND.CONSTANT_BUFFER, 1],
+        [D3D10_BIND.STREAM_OUTPUT, 2]].map(([BindFlags, value])=>{
+        assert.equal(device.CreateBuffer({ ByteWidth: 16, Usage: D3D10_USAGE.DEFAULT, BindFlags,
+            CPUAccessFlags: 0, MiscFlags: 0 },
+        { pSysMem: new Uint8Array(16).fill(value) }, out), S_OK);
+        return out.resource;
+    });
+    device.CopyResource(constants, filled);
+    device.PSSetConstantBuffers(0, [constants]);
+    device.Draw(3, 0);
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    assert.deepEqual([...boundAtDraws(h.gpu.calls)[0][1][0].range],
+        [...new Array(16).fill(2), ...new Array(16).fill(0)]);
+});
+
+test('a constant buffer smaller than the shader declares is read as the declaration, zeros past'
+    + ' its end: WebGPU refuses the frame over a smaller binding', async()=>{
     const h = harness();
     const { device } = h;
     bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
@@ -642,23 +891,9 @@ test('a constant buffer smaller than the shader declares is bound whole, padded 
     device.PSSetConstantBuffers(0, [null]);
     device.Draw(3, 0);
     await h.present();
-    const layout = h.gpu.of('createBindGroupLayout').find((/** @type {any} */ call)=>
-        call.descriptor.label === 'd3d10:ps');
-    const entries = h.gpu.of('createBindGroup').filter((/** @type {any} */ call)=>
-        call.descriptor.layout === layout.createBindGroupLayout)
-        .map((/** @type {any} */ call)=>call.descriptor.entries[0]);
-    assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.resource.size), [32, 32],
-        'the buffer, and nothing bound, are both read as the two registers declared');
-    // A GPU buffer is made zeroed: past the buffer's own bytes nothing is written.
-    assert.deepEqual([...queuedBytes(h, entries[0].resource.buffer)].slice(0, 16),
-        [...floatBytes([1, 0.5, 0, 1])], 'its own bytes');
-    const made = h.gpu.of('createBuffer').find((/** @type {any} */ call)=>
-        call.createBuffer === entries[0].resource.buffer);
-    assert.ok(made.descriptor.size >= 32, 'room for the two registers');
-    const outgrown = h.gpu.of('createBuffer').find((/** @type {any} */ call)=>
-        /^d3d10:buffer#16#/.test(call.descriptor.label));
-    await h.present();
-    assert.ok(outgrown.createBuffer.destroyed, 'the copy it outgrew is given back');
+    assert.deepEqual(h.gpu.errors, []);
+    assert.deepEqual(constantsRead(h), [[...floatBytes([1, 0.5, 0, 1, 0, 0, 0, 0])],
+        new Array(32).fill(0)], 'the buffer, and nothing bound');
 });
 
 test('a constant buffer read at a computed register reaches as far as the buffer bound, past'
@@ -778,7 +1013,7 @@ test('a buffer whose bytes live in guest memory maps to its address, and an unma
         BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, staging),
     S_OK);
     device.CopyResource(staging.resource, source.resource);
-    assert.equal(staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
+    assert.equal(await staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
     assert.deepEqual([...guest.memory.subarray(/** @type {number} */ (mapped.pData),
         /** @type {number} */ (mapped.pData) + 16)], Array.from({ length: 16 }, (_, i)=>i + 1));
     staging.resource.Unmap(0);
@@ -1166,10 +1401,10 @@ test('a frame is written down on asking: each clear and draw a line, handed over
     assert.equal(shaders.length, 2, 'each shader once, before the draw that first uses it');
     assert.match(shaders[1], /^shader ps\d+: in .* out SV_TARGET0@o0\n/);
     const lines = handed[0].lines.filter(line=>!line.startsWith('shader '));
-    assert.match(lines[0], /^clear t\d+:\S+:8x8:nz=0% colour=0,0,1,1$/);
+    assert.match(lines[0], /^clear t\d+:\S+:8x8:on the GPU colour=0,0,1,1$/);
     assert.match(lines[1],
-        /^draw 3 x1 topology=\d+ vs=vs\d+ gs=- ps=ps\d+ rt=\[t\d+:\S+:8x8:nz=\d+%\]/);
-    assert.match(lines[1], / blend=5\/6\/1,2\/1\/1:m15 factor=0\.25,0\.5,0\.75,1 cb0=0\.5,0,0,1 vb0=-1,-1,0,1,3,-1,0,1,-1,3,0,1$/,
+        /^draw 3 x1 topology=\d+ vs=vs\d+ gs=- ps=ps\d+ rt=\[t\d+:\S+:8x8:on the GPU\]/);
+    assert.match(lines[1], / blend=5\/6\/1,2\/1\/1:m15 factor=0\.25,0\.5,0\.75,1 cb0=0\.5,0,0,1 vb0=on the GPU$/,
         'the blend, its factor and the constants the pixel shader is given');
     assert.match(lines.at(-1) ?? '', /^frame \d+: presents back buffer t\d+:/);
     assert.equal(liveDump.dumpFrames, 0);
@@ -1238,6 +1473,83 @@ test('a 16-bit normalised volume is converted slice by slice, each in its place,
         assert.deepEqual(upload.size, { width: 2, height: 1, depthOrArrayLayers: 3 });
     });
 
+/**
+ * A quad drawn with a texture bound, read whole.
+ *
+ * @param {ReturnType<typeof harness>} h @param {any} texture
+ */
+function drawnWith(h, texture){
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {{ shader?: any }} */
+    const ps = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [
+            dclResource(0, RESOURCE_DIMENSION.TEXTURE2D, RETURN_TYPE.FLOAT), dclOutput(o(0)),
+            dclTemps(1), mov(r(0), l(0, 0, 0, 0)), ld(o(0), r(0), t(0)), ret(),
+        ],
+    }), ps), S_OK);
+    device.PSSetShader(ps.shader);
+    /** @type {{ view?: any }} */
+    const view = {};
+    assert.equal(device.CreateShaderResourceView(texture, null, view), S_OK);
+    device.PSSetShaderResources(0, [view.view]);
+}
+
+test('a texture updated between two draws of a frame is written between them, and one no'
+    + ' recorded command reads at once', async()=>{
+    for (const [Format, size, pitch, compressed] of /** @type {const} */ ([
+        [DXGI_FORMAT.R8G8B8A8_UNORM, 8, 32, false],
+        [DXGI_FORMAT.BC1_UNORM, 8, 16, true],
+    ]))
+    {
+        const h = harness({ compressedTextures: true });
+        const { device } = h;
+        /** @type {{ resource?: any }} */
+        const texture = {};
+        assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Width: size, Height: size, Format },
+            null, texture), S_OK);
+        const length = pitch * size / (compressed ? 4 : 1);
+        /** @param {number} value */
+        const update = value=>device.UpdateSubresource(texture.resource, 0, null,
+            new Uint8Array(length).fill(value), pitch, 0);
+        drawnWith(h, texture.resource);
+        update(1);
+        if (!compressed)
+        {
+            assert.equal(h.gpu.of('writeTexture').length, 1, 'nothing recorded reads it');
+        }
+        device.Draw(3, 0);
+        update(2);
+        device.Draw(3, 0);
+        await h.present();
+        const order = h.gpu.calls.map((/** @type {any} */ call)=>call.op)
+            .filter((/** @type {string} */ name)=>name === 'draw' || name === 'copyBufferToTexture');
+        assert.deepEqual(order, [...compressed ? ['copyBufferToTexture'] : [], 'draw',
+            'copyBufferToTexture', 'draw'], `format ${Format}`);
+        const copy = h.gpu.of('copyBufferToTexture').at(-1);
+        assert.deepEqual([copy.source.bytesPerRow, copy.source.rowsPerImage, copy.size],
+            [256, length / pitch, { width: size, height: size, depthOrArrayLayers: 1 }]);
+        const bytes = queuedBytes(h, copy.source.buffer);
+        for (let row = 0; row < length / pitch; row++)
+        {
+            const at = (copy.source.offset ?? 0) + row * 256;
+            assert.ok(bytes.subarray(at, at + pitch)
+                .every((/** @type {number} */ byte)=>byte === 2));
+        }
+        assert.deepEqual(h.divergences, []);
+        // Once that frame is on the queue a write is behind it by itself: the queue's own, or
+        // blocks' one copy, which only a buffer can bring.
+        const writes = h.gpu.of('copyBufferToTexture').length;
+        update(3);
+        // The copy is encoded as its submit is made, a frame's at the latest.
+        await h.present();
+        assert.equal(h.gpu.of('copyBufferToTexture').length, writes + (compressed ? 1 : 0));
+    }
+});
+
 test('UpdateSubresource lands a box at its offset and uploads that box alone', ()=>{
     const h = harness();
     const { device } = h;
@@ -1268,7 +1580,7 @@ test('UpdateSubresource lands a box at its offset and uploads that box alone', (
     assert.ok(diverged(h, 'UpdateSubresource'));
 });
 
-test('CopyResource moves the bytes the program wrote and uploads the destination', async()=>{
+test('CopyResource between textures is the GPU\'s, and into a staging one a read-back', async()=>{
     const h = harness();
     const { device } = h;
     /** @type {{ resource?: any }} */
@@ -1279,10 +1591,13 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     const destination = {};
     assert.equal(device.CreateTexture2D(TEXTURE_2X2, null, destination), S_OK);
     device.CopyResource(destination.resource, source.resource);
+    await h.present();
     const uploads = h.gpu.of('writeTexture');
-    assert.equal(uploads.length, 2);
-    assert.deepEqual([...uploads[1].bytes], [...TEXELS]);
-    assert.notEqual(uploads[1].destination.texture, uploads[0].destination.texture);
+    assert.equal(uploads.length, 1, 'the GPU has the only copy, and makes the other');
+    const [made] = h.gpu.of('copyTextureToTexture');
+    assert.equal(made.source.texture, uploads[0].destination.texture);
+    assert.notEqual(made.destination.texture, uploads[0].destination.texture);
+    assert.deepEqual([...made.destination.texture.bytes], [...TEXELS]);
     assert.deepEqual(h.divergences, []);
 
     // A staging copy is readable back through a map.
@@ -1295,11 +1610,11 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     device.CopyResource(staging.resource, source.resource);
     /** @type {{ data?: Uint8Array | null, rowPitch?: number }} */
     const mapped = {};
-    assert.equal(staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
+    assert.equal(await staging.resource.Map(0, D3D10_MAP.READ, 0, mapped), S_OK);
     assert.deepEqual([...(/** @type {Uint8Array} */ (mapped.data))], [...TEXELS]);
     assert.equal(mapped.rowPitch, 8);
     staging.resource.Unmap(0);
-    assert.equal(h.gpu.count('writeTexture'), 2, 'a staging resource is never uploaded');
+    assert.equal(h.gpu.count('writeTexture'), 1, 'a staging resource is never uploaded');
 
     // Out of a render target, the GPU copies what it drew, in its turn.
     /** @type {{ resource?: any }} */
@@ -1309,9 +1624,9 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     device.CopyResource(destination.resource, target.resource);
     await h.present();
     const copies = h.gpu.of('copyTextureToTexture');
-    assert.equal(copies.length, 1);
-    assert.equal(copies[0].destination.texture, uploads[1].destination.texture);
-    assert.deepEqual(copies[0].size, { width: 2, height: 2, depthOrArrayLayers: 1 });
+    assert.equal(copies.length, 2);
+    assert.equal(copies[1].destination.texture, made.destination.texture);
+    assert.deepEqual(copies[1].size, { width: 2, height: 2, depthOrArrayLayers: 1 });
     assert.ok(!diverged(h, 'copy out of a render target'));
 
     // A copy between resources of different extents is not a copy.
@@ -1319,7 +1634,7 @@ test('CopyResource moves the bytes the program wrote and uploads the destination
     assert.ok(diverged(h, 'different extents'));
 });
 
-test('CopySubresourceRegion places a box at the destination offset', ()=>{
+test('CopySubresourceRegion places a box at the destination offset', async()=>{
     const h = harness();
     const { device } = h;
     /** @type {{ resource?: any }} */
@@ -1332,11 +1647,25 @@ test('CopySubresourceRegion places a box at the destination offset', ()=>{
         destination), S_OK);
     device.CopySubresourceRegion(destination.resource, 0, 2, 1, 0, source.resource, 0,
         { left: 1, top: 0, front: 0, right: 2, bottom: 2, back: 1 });
-    const upload = h.gpu.of('writeTexture')[1];
-    assert.deepEqual([...upload.bytes], [0, 255, 0, 255, 255, 255, 255, 255],
-        'the column copied, and no more');
-    assert.deepEqual(upload.destination.origin, { x: 2, y: 1, z: 0 });
-    assert.deepEqual(upload.size, { width: 1, height: 2, depthOrArrayLayers: 1 });
+    // And one out of a staging texture, whose bytes are here.
+    /** @type {{ resource?: any }} */
+    const staging = {};
+    assert.equal(device.CreateTexture2D({ ...TEXTURE_2X2, Usage: D3D10_USAGE.STAGING, BindFlags: 0,
+        CPUAccessFlags: D3D10_CPU_ACCESS.WRITE }, [{ pSysMem: TEXELS, SysMemPitch: 8 }], staging),
+    S_OK);
+    device.CopySubresourceRegion(destination.resource, 0, 0, 0, 0, staging.resource, 0,
+        { left: 1, top: 0, front: 0, right: 2, bottom: 2, back: 1 });
+    await h.present();
+    const [copy] = h.gpu.of('copyTextureToTexture');
+    assert.deepEqual(copy.source.origin, { x: 1, y: 0, z: 0 });
+    assert.deepEqual(copy.destination.origin, { x: 2, y: 1, z: 0 });
+    assert.deepEqual(copy.size, { width: 1, height: 2, depthOrArrayLayers: 1 });
+    const column = [[0, 255, 0, 255], [255, 255, 255, 255]];
+    const none = [0, 0, 0, 0];
+    assert.deepEqual([...copy.destination.texture.bytes], [column[0], none, none, none,
+        column[1], none, column[0], none, none, none, column[1], none, none,
+        none, none, none].flat(),
+    'each column where it was asked, and no more');
 });
 
 test('a render target view of a volume\'s W slices clears each of them, through a view of the'
@@ -1396,6 +1725,77 @@ test('GenerateMips draws each level from the one above on the GPU', async()=>{
     assert.deepEqual(sources.slice(0, 2), [0, 1], 'each drawn from the level above it');
     assert.deepEqual(h.divergences, []);
 });
+
+test('GenerateMips draws a volume\'s levels slice by slice, and a texture\'s of one dimension',
+    async()=>{
+        // Wine's d3d11 test_generate_mips: a volume's levels came out empty.
+        const h = harness();
+        const bits = { Format: TEXTURE_2X2.Format, Usage: D3D10_USAGE.DEFAULT, CPUAccessFlags: 0,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE | D3D10_BIND.RENDER_TARGET,
+            MiscFlags: D3D10_RESOURCE_MISC.GENERATE_MIPS, Width: 4, MipLevels: 3 };
+        /** @type {{ resource?: any, view?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture3D({ ...bits, Height: 4, Depth: 4 }, null, out), S_OK);
+        assert.equal(h.device.CreateShaderResourceView(out.resource, null, out), S_OK);
+        h.device.GenerateMips(out.view);
+        await h.present();
+        const passes = ()=>h.gpu.of('beginRenderPass').map((/** @type {any} */ call)=>{
+            const { view, depthSlice } = call.descriptor.colorAttachments[0];
+            return [view.viewDescriptor.dimension, view.viewDescriptor.baseMipLevel, depthSlice];
+        });
+        assert.deepEqual(passes(), [['3d', 1, 0], ['3d', 1, 1], ['3d', 2, 0]]);
+        assert.deepEqual(h.gpu.of('draw').map((/** @type {any} */ call)=>call.args.at(-1)),
+            [0, 1, 0], 'the slice each draw reads for');
+        assert.equal(h.device.CreateTexture1D({ ...bits, ArraySize: 1 }, null, out), S_OK);
+        assert.equal(h.device.CreateShaderResourceView(out.resource, null, out), S_OK);
+        h.device.GenerateMips(out.view);
+        await h.present();
+        assert.deepEqual(passes().slice(3).map(([dimension, level])=>[dimension, level]),
+            [['2d', 1], ['2d', 2]]);
+        assert.deepEqual(h.divergences, []);
+    });
+
+test('levels made and targets resolved every frame make no view and no bind group after the first',
+    async()=>{
+        const h = harness();
+        const { device } = h;
+        bindTriangle(h, TRIANGLE, [0, 1, 0, 1]);
+        /** @type {any} */
+        const out = {};
+        const made = { ...TEXTURE_2X2, Width: 16, Height: 16, MipLevels: 5,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE | D3D10_BIND.RENDER_TARGET,
+            MiscFlags: D3D10_RESOURCE_MISC.GENERATE_MIPS };
+        const mips = ['CreateTexture2D', 'CreateTexture3D'].map(create=>{
+            assert.equal(device[create]({ ...made, ArraySize: 2, Depth: 4 }, null, out), S_OK);
+            assert.equal(device.CreateShaderResourceView(out.resource, null, out), S_OK);
+            return out.view;
+        });
+        const [RGBA8, SRGB] = [DXGI_FORMAT.R8G8B8A8_UNORM, DXGI_FORMAT.R8G8B8A8_UNORM_SRGB];
+        const sampled = sampledTarget(h, DXGI_FORMAT.R8G8B8A8_TYPELESS, 4);
+        const resolved = sampledTarget(h, DXGI_FORMAT.R8G8B8A8_TYPELESS);
+        assert.equal(device.CreateRenderTargetView(sampled, { Format: RGBA8, ViewDimension: 6 },
+            out), S_OK);
+        device.OMSetRenderTargets([out.view], null);
+        /** @type {number[][]} */
+        const counts = [];
+        for (let frame = 0; frame < 6; frame++)
+        {
+            device.Draw(3, 0);
+            mips.forEach(view=>device.GenerateMips(view));
+            // One texture seen in two formats: a view of each, both kept.
+            device.ResolveSubresource(resolved, 0, sampled, 0, RGBA8);
+            device.ResolveSubresource(resolved, 0, sampled, 0, SRGB);
+            await h.present();
+            counts.push([h.gpu.count('createView'), h.gpu.count('createBindGroup')]);
+        }
+        const formats = h.gpu.of('beginRenderPass').filter((/** @type {any} */ { descriptor })=>
+            descriptor.label === 'pass:d3d10:resolve').map((/** @type {any} */ { descriptor })=>
+            descriptor.colorAttachments[0].view.viewDescriptor.format);
+        assert.deepEqual(formats.slice(-2), ['rgba8unorm', 'rgba8unorm-srgb']);
+        assert.ok(counts[0][0] >= 19 && counts[0][1] >= 14, `${counts[0]}: some were made`);
+        assert.deepEqual(counts, counts.map(()=>counts[0]), 'and none after');
+        assert.deepEqual(h.divergences, []);
+    });
 
 test('GenerateMips on the processor filters a texture made for it and leaves any other alone',
     ()=>{
@@ -1868,6 +2268,22 @@ test('a 10.1 blend state blends each target by its own description', async()=>{
     assert.deepEqual(one.blend.color, { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha',
         operation: 'add' });
     assert.equal(one.writeMask, 0x7);
+
+    // MIN and MAX take no factors, whichever the program set: WebGPU refuses any but one.
+    assert.equal(device.CreateBlendState1({
+        AlphaToCoverageEnable: false, IndependentBlendEnable: false,
+        RenderTarget: [{ ...plain, BlendEnable: true, SrcBlend: D3D10_BLEND.INV_DEST_COLOR,
+            BlendOp: D3D10_BLEND_OP.MAX, SrcBlendAlpha: D3D10_BLEND.SRC1_ALPHA,
+            BlendOpAlpha: D3D10_BLEND_OP.MIN }, plain, plain, plain, plain, plain, plain, plain],
+    }, blend), S_OK);
+    device.OMSetBlendState(blend.state, null, 0xffffffff);
+    device.Draw(3, 0);
+    await h.present();
+    assert.equal(h.gpu.count('draw'), 2, h.divergences.join('; '));
+    const [extreme] = h.gpu.of('createRenderPipeline').at(-1).descriptor.fragment.targets;
+    assert.deepEqual(extreme.blend, {
+        color: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+        alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'min' } });
 });
 
 test('a blend by the shader\'s second output takes both outputs to the first target where the'
@@ -2447,6 +2863,16 @@ test('a view of a typeless texture is cast where WebGPU allows it, and read thro
     assert.ok(carried);
     assert.ok(h.gpu.calls.indexOf(carried) < h.gpu.calls.findIndex((/** @type {any} */ call)=>
         call.op === 'beginRenderPass'), 'carried before the draw\'s pass');
+    // A program that draws so does at every frame: the copy is asked by the same record.
+    const asked = ()=>device.diagnostics().lastFrame.find((/** @type {any} */ command)=>
+        command.kind === 'reinterpret').destination;
+    const first = asked();
+    device.Draw(3, 0);
+    await h.present();
+    const carries = h.gpu.of('copyBufferToTexture').filter((/** @type {any} */ call)=>
+        call.destination.texture === twin.texture);
+    assert.equal(carries.length, 2, 'carried again');
+    assert.equal(asked(), first);
     assert.ok(!diverged(h, 'reads it as'), h.divergences.join('\n'));
 });
 
@@ -3286,6 +3712,7 @@ test('a draw through the tessellator is five compute passes and a draw of the do
     const vertex = gpu.of('createShaderModule').find((/** @type {any} */ call)=>
         call.module === pipeline.vertex.module).descriptor.code;
     assert.match(vertex, /@builtin\(vertex_index\) dsVertex: u32/);
+    assert.match(vertex, /@builtin\(position\) @invariant position/);
     assert.match(vertex, /dsDomain = /);
     assert.equal(device.diagnostics().tessellation.draws, 1);
     assert.equal(device.diagnostics().tessellation.patches, 3);
@@ -3877,3 +4304,82 @@ test('a draw whose vertices carry no SV_Position rasterizes nothing and loses no
     assert.equal(h.device.diagnostics().skipped.untranslatable, 0);
     assert.ok(!h.divergences.some(line=>line.includes('lost:')), h.divergences.join('\n'));
 });
+
+test('a shader\'s text goes when no pipeline was linked for long, and a new one links the same',
+    async()=>{
+        const h = harness();
+        bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+        const frames = async(/** @type {number} */ count)=>{
+            for (let frame = 0; frame < count; frame++)
+            {
+                h.device.Draw(3, 0);
+                await h.present();
+            }
+        };
+        await frames(1);
+        const texts = ()=>h.device.diagnostics().shaderTexts;
+        assert.deepEqual([texts().living, texts().held, texts().madeAnew], [2, 2, 0]);
+        await frames(QUIET_FRAMES + 60);
+        assert.deepEqual([texts().living, texts().held, texts().madeAnew], [2, 0, 0],
+            'drawn with in every frame, and nothing linked');
+        /** @type {{ state?: any }} */
+        const state = {};
+        assert.equal(h.device.CreateRasterizerState({ FillMode: 3, CullMode: 1,
+            FrontCounterClockwise: false, DepthBias: 0, DepthBiasClamp: 0,
+            SlopeScaledDepthBias: 0, DepthClipEnable: true, ScissorEnable: false,
+            MultisampleEnable: false, AntialiasedLineEnable: false }, state), S_OK);
+        h.device.RSSetState(state.state);
+        await frames(1);
+        assert.equal(h.gpu.count('createRenderPipeline'), 2);
+        assert.deepEqual([texts().held, texts().madeAnew], [2, 2]);
+        const codes = h.gpu.of('createShaderModule').map((/** @type {any} */ { descriptor })=>
+            descriptor.code);
+        assert.equal(new Set(codes).size, 2, 'the texts the first pipeline was linked of');
+        assert.deepEqual(h.divergences, []);
+    });
+
+test('a frame lost in the middle of its replay loses none after it, its clears waiting or not',
+    async()=>{
+        const h = harness();
+        const { device, renderTargetView: view, backend } = h;
+        bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+        /** A frame of a clear and a draw, and a second clear no draw meets. @param {number} red */
+        const frame = async red=>{
+            device.ClearRenderTargetView(view, [red, 0, 0, 1]);
+            device.Draw(3, 0);
+            device.ClearRenderTargetView(view, [red, 1, 0, 1]);
+            await h.present();
+        };
+        await frame(0.25);
+        const { beginFrame } = backend;
+        for (const failing of ['beginPass', 'end'])
+        {
+            h.divergences.length = 0;
+            backend.beginFrame = (/** @type {any[]} */ ...asked)=>{
+                const begun = beginFrame.apply(backend, asked);
+                const kept = begun[failing];
+                begun[failing] = (/** @type {any[]} */ ...args)=>{
+                    begun[failing] = kept;
+                    failing === 'end' && kept.apply(begun, args);
+                    throw new Error('lost here');
+                };
+                return begun;
+            };
+            await frame(0.5);
+            backend.beginFrame = beginFrame;
+            assert.deepEqual(h.divergences, ['Direct3D 10: lost a frame: lost here']);
+            const shown = h.presented.length;
+            for (let after = 0; after < 5; after++)
+            {
+                const from = h.gpu.of('beginRenderPass').length;
+                await frame(0.75);
+                const cleared = h.gpu.of('beginRenderPass').slice(from)
+                    .map((/** @type {any} */ call)=>call.descriptor.colorAttachments[0]?.clearValue);
+                assert.deepEqual(cleared.filter((/** @type {any} */ value)=>value?.r === 0.75)
+                    .map((/** @type {any} */ value)=>value.g), [0, 1], `${failing}, ${after}`);
+            }
+            assert.equal(h.presented.length, shown + 5, 'every frame after it is shown');
+            assert.equal(h.divergences.length, 1, h.divergences.join(' / '));
+        }
+        assert.deepEqual(h.gpu.errors, []);
+    });

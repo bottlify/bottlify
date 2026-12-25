@@ -15,6 +15,8 @@
 
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
+import { createHolders } from './holders.js';
+import { createEntryTable } from './entry-table.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -35,8 +37,9 @@ export function createRegions(state){
      * @type {Record<string, number>}
      */
     const crtFormed = {};
-    /** @type {Map<number, RegionRecord>} entry index -> the region that made it */
-    const recordOf = new Map();
+    /** By an entry's index, the region that made it. */
+    const recordOf = /** @type {ReturnType<typeof createEntryTable<RegionRecord>>} */ (
+        createEntryTable());
     /**
      * Blocks of a region that left held at their own start, entered there with nothing
      * run, by eip * 16 + the entry's top (`heldOnEntry`): no entry of their region's
@@ -63,24 +66,24 @@ export function createRegions(state){
         heldStarts.add(eip * 16 + entries.topOf(index));
         entries.remove(index);
         recordOf.delete(index);
-        record.slots = record.slots.filter(slot=>slot !== index);
+        // By no closure over `index`: it would cost an object at every leave held above.
+        const slot = record.slots.indexOf(index);
+        slot >= 0 && record.slots.splice(slot, 1);
         entries.noteStart(eip);
         counts.heldEntries++;
     };
     /** By the start of a block inside a structured region's loop that has no entry, the
-     * regions holding it so. @type {Map<number, Set<RegionRecord>>} */
-    const closedIn = new Map();
+     * regions holding it so. */
+    const closedIn = /** @type {ReturnType<typeof createHolders<RegionRecord>>} */ (
+        createHolders());
     /** By page, the closed starts on it: those pages carry `PageFlag.CLOSED`, and the
      * interpreter tier in wasm runs no miss of the hash there, which the host must count
      * (`missAt`) for the copies. @type {Map<number, number>} */
     const closedPages = new Map();
     /** @param {number} start @param {RegionRecord} record */
     const forgetClosed = (start, record)=>{
-        const holders = closedIn.get(start);
-        holders?.delete(record);
-        if (holders?.size === 0)
+        if (closedIn.delete(start, record))
         {
-            closedIn.delete(start);
             const page = start >>> 12;
             const left = (closedPages.get(page) ?? 1) - 1;
             if (left > 0)
@@ -129,8 +132,9 @@ export function createRegions(state){
      * each.
      *
      * @param {RegionRecord[]} records
+     * @param {import('./made-log.js').Death} why  for a run under observation
      */
-    const unpublish = records=>{
+    const unpublish = (records, why)=>{
         // The pages the dropped regions lay on.
         /** @type {Set<number>} */
         const touched = new Set();
@@ -142,6 +146,7 @@ export function createRegions(state){
                 recordOf.delete(slot);
             }
             releaseFunction(record);
+            rt.madeLog?.died(record, why);
             leaveHeld(record);
             for (const p of rt.facts.pages(record.facts))
             {
@@ -160,9 +165,9 @@ export function createRegions(state){
         for (const p of touched)
         {
             const left = byPage.get(p);
-            codePages.clearCode(p);
             if (!left?.size)
             {
+                codePages.clearCode(p);
                 unwatch(p, WATCH_REGIONS);
                 pageExtents.delete(p);
                 continue;
@@ -171,6 +176,7 @@ export function createRegions(state){
             const tally = pageExtents.get(p);
             if (tally === undefined)
             {
+                codePages.clearCode(p);
                 continue;
             }
             let from = 0;
@@ -183,11 +189,7 @@ export function createRegions(state){
             {
                 to--;
             }
-            if (to > from)
-            {
-                codePages.markCode(p * 4096 + (from << Tables.CODE_GRANULE_SHIFT),
-                    (to - from) << Tables.CODE_GRANULE_SHIFT);
-            }
+            codePages.clearCode(p, from, to);
         }
     };
     return {

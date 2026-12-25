@@ -24,6 +24,8 @@
  *
  * The table names every call the ring carries, so a call added to it without
  * its cases here fails too.
+ * A new road to a program's parameters needs a case of its own in `BETWEEN`: seeded programs
+ * alone let four broken rules of `routines/repeat.js` pass.
  */
 
 import { test } from 'node:test';
@@ -33,9 +35,11 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK } from '../seam/block.js';
+import { GL_BLOCK, GL_DOUBT, SHADOW } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
+import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
+import { OTHER_NAMES, PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -88,10 +92,12 @@ const floats = values=>values.map(f);
  * One call under test: its arguments -- 'data' is the address of `data`,
  * dwords or bytes -- the steps made through the exports first, on both
  * libraries alike, and what the error flag must then answer. `inside` makes
- * it between glBegin and glEnd, `current: false` with no context current.
+ * it between glBegin and glEnd, `current: false` with no context current; `judged`: a value
+ * its routine does not keep decides, so it is in doubt each time.
  *
  * @typedef {{ label: string, args: (number | 'data')[], data?: number[] | Uint8Array,
- *     before?: (gl: Gl) => void, error?: number, inside?: boolean, current?: boolean }} Case
+ *     before?: (gl: Gl) => void, error?: number, inside?: boolean, current?: boolean,
+ *     judged?: boolean }} Case
  */
 
 /**
@@ -202,6 +208,7 @@ const pair = processor=>{
         const divergences = [];
         const opengl = createOpengl({
             run: glRun,
+            verifyBlock: true,
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
@@ -462,7 +469,14 @@ function once(processor, name, one){
 
     direct.table[name].handler(values);
     poison();
+    const guest = wordsAt(processor);
+    const reason = isDraw(name) ? whyLeft(name, values,
+        blockWords(guest, guest.u32(TEBS[0] + TEB_GL_CONTEXT))) : null;
     const trapped = processor.run(name, values, 0);
+    if (reason !== null && (reason === 'not known') !== (trapped === null))
+    {
+        wrong.push(`${where}: ${trapped ? 'left' : 'taken'}, and the reason is ${reason}`);
+    }
     if (trapped)
     {
         ring.table[name].handler(trapped);
@@ -470,7 +484,23 @@ function once(processor, name, one){
     // The error flag, read through the export: a host entry, which plays the ring first
     // and writes what a draw's routine checks, which the routines kept as the call left it.
     const kept = drawWords(processor);
+    const doubted = doubt(processor);
     const errors = [direct.gl('glGetError'), ring.gl('glGetError')];
+    if (trapped === null && errors[1] !== GL.NO_ERROR && doubted === 0)
+    {
+        wrong.push(`${where}: raised ${hex(errors[1])} and its routine had no doubt`);
+    }
+    if (trapped === null && errors[1] === GL.NO_ERROR && PROOFS[name].key && !inside
+        && !PAIRED.has(name) && !one.judged)
+    {
+        // Seen, and proved by the answer: made again it is in no doubt.
+        const again = processor.run(name, values, 0) === null && doubt(processor);
+        if (doubted === 0 || again !== 0)
+        {
+            wrong.push(`${where}: in doubt ${doubted !== 0} the first time, ${again !== 0} again`);
+        }
+        direct.table[name].handler(values);
+    }
     if (errors[1] === GL.NO_ERROR && !equal(kept, drawWords(processor)))
     {
         wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw to check,`
@@ -517,6 +547,15 @@ function once(processor, name, one){
     return { wrong, taken: trapped === null };
 }
 
+/** The program's memory by its words. @param {ReturnType<typeof machine>} processor */
+const wordsAt = processor=>({ u32: (/** @type {number} */ at)=>new DataView(
+    processor.host.readPhysical(at, 4).slice().buffer).getUint32(0, true) });
+
+/** A context's block as `whyLeft` takes it. @param {ReturnType<typeof wordsAt>} guest
+ * @param {number} block  zero with none */
+const blockWords = (guest, block)=>(block === 0 ? null : { at: 0,
+    words: Uint32Array.from({ length: SHADOW.SIZE >> 2 }, (_, k)=>guest.u32(block + k * 4)) });
+
 /**
  * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or
  * null with no context current there.
@@ -546,6 +585,16 @@ const poison = ()=>{
 };
 
 const equal = isDeepStrictEqual;
+/** The calls that made again are errors. */
+const PAIRED = new Set(['glBegin', 'glEnd']);
+
+/** The slot of the call in doubt in the first thread's block. @param {ReturnType<typeof machine>} processor */
+const doubt = processor=>{
+    const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
+        .slice().buffer).getUint32(0, true);
+    const block = word(TEBS[0] + TEB_GL_CONTEXT);
+    return block === 0 ? 0 : word(block + GL_DOUBT.CALL);
+};
 
 /** @param {number} value */
 const hex = value=>`0x${(value >>> 0).toString(16)}`;
@@ -563,6 +612,16 @@ const buffer = (size = 32, target = GL.ARRAY_BUFFER)=>(/** @type {Gl} */ gl)=>{
 
 /** A triangle over the whole picture, three positions of three floats. */
 const COVER = floats([-1, -1, 0, 3, -1, 0, -1, 3, 0]);
+
+/** Where the case of five names has its priorities. */
+const PRIORITIES_AT = DATA + 20;
+/** Textures 1 to 3, the first left bound to be read back. @param {Gl} gl */
+const prioritized = gl=>{
+    for (const name of [3, 2, 1])
+    {
+        gl('glBindTexture', GL.TEXTURE_2D, name);
+    }
+};
 
 /**
  * A draw's state: the triangle's positions in a buffer object (`client`: in
@@ -593,6 +652,14 @@ const drawable = ({ client = false, elements = false } = {})=>(/** @type {Gl} */
 };
 
 /** Three indices as shorts, bytes and ints. */
+/** A texture of 4 by 4, bound, and a colour to copy into it. @param {Gl} gl */
+const COPIED = gl=>{
+    gl('glBindTexture', GL.TEXTURE_2D, 5);
+    gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0);
+    gl('glClearColor', ...floats([1, 0.5, 0.25, 1]));
+    gl('glClear', GL.COLOR_BUFFER_BIT);
+};
+
 const SHORTS = Uint8Array.of(0, 0, 1, 0, 2, 0);
 const BYTES = Uint8Array.of(0, 1, 2);
 const INTS = [0, 1, 2];
@@ -802,6 +869,18 @@ const CASES = {
     glPointSize: [
         { label: 'three', args: [f(3)], error: GL.NO_ERROR },
         { label: 'zero', args: [f(0)], error: GL.INVALID_VALUE },
+    ],
+    glCopyTexSubImage2D: [
+        { label: 'a part of the level', args: [GL.TEXTURE_2D, 0, 1, 1, 0, 0, 2, 2],
+            before: COPIED, error: GL.NO_ERROR },
+        { label: 'past the level', args: [GL.TEXTURE_2D, 0, 3, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_VALUE },
+        { label: 'before the level', args: [GL.TEXTURE_2D, 0, -1, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_VALUE },
+        { label: 'a level there is not', args: [GL.TEXTURE_2D, 1, 0, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_OPERATION },
+        { label: 'a target there is not', args: [BAD, 0, 0, 0, 0, 0, 2, 2],
+            before: COPIED, error: GL.INVALID_ENUM },
     ],
     glClear: [
         { label: 'colour and depth', args: [GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT],
@@ -1042,6 +1121,22 @@ const CASES = {
             args: [...d(-1), ...d(1), ...d(-1), ...d(1), ...d(2), ...d(2)],
             error: GL.INVALID_VALUE },
     ],
+    glPrioritizeTextures: [
+        { label: 'textures, one out of range each way, a name of none and 0 among them',
+            args: [5, 'data', PRIORITIES_AT], data: [1, 0, 9, 2, 3, ...floats([0.25, 0.5, 0.75, 7,
+                -1])], before: prioritized, error: GL.NO_ERROR },
+        { label: 'one', args: [1, 'data', DATA + 4], data: [1, f(0.5)], before: prioritized },
+        { label: 'one twice, the last counts', args: [2, 'data', DATA + 8],
+            data: [1, 1, ...floats([0.5, 0.125])], before: prioritized },
+        { label: 'none', args: [0, 'data', DATA], error: GL.NO_ERROR },
+        { label: 'fewer than none', args: [-1, 'data', DATA], error: GL.INVALID_VALUE },
+        { label: 'as many as a record takes', args: [512, 'data', DATA + 2048],
+            data: [...new Array(511).fill(9), 1, ...floats(new Array(512).fill(0.5))],
+            before: prioritized },
+        { label: 'more than it takes', args: [513, 'data', DATA + 2052],
+            data: [...new Array(512).fill(9), 1, ...floats(new Array(513).fill(0.5))],
+            before: prioritized },
+    ],
     glProgramEnvParameter4fvARB: [
         { label: 'a vertex parameter', args: [GL.VERTEX_PROGRAM_ARB, 3, 'data'], data: VECTOR,
             error: GL.NO_ERROR },
@@ -1101,7 +1196,8 @@ const CASES = {
         { label: 'a position', args: [GL.LIGHT0 + 2, GL.POSITION, 'data'], data: VECTOR },
         { label: 'a direction, three long', args: [GL.LIGHT0, GL.SPOT_DIRECTION, 'data'],
             data: VECTOR },
-        { label: 'a scalar', args: [GL.LIGHT0, GL.SPOT_EXPONENT, 'data'], data: [f(2)] },
+        { label: 'a scalar', judged: true, args: [GL.LIGHT0, GL.SPOT_EXPONENT, 'data'],
+            data: [f(2)] },
         { label: 'a light there is not', args: [GL.LIGHT0 + 8, GL.DIFFUSE, 'data'],
             data: VECTOR },
         { label: 'a parameter there is not', args: [GL.LIGHT0, BAD, 'data'], data: VECTOR },
@@ -1114,7 +1210,7 @@ const CASES = {
     ],
     glFogfv: [
         { label: 'the colour', args: [GL.FOG_COLOR, 'data'], data: VECTOR, error: GL.NO_ERROR },
-        { label: 'the start', args: [GL.FOG_START, 'data'], data: [f(10)] },
+        { label: 'the start', judged: true, args: [GL.FOG_START, 'data'], data: [f(10)] },
         { label: 'a parameter there is not', args: [BAD, 'data'], data: VECTOR },
     ],
     glFogf: [
@@ -1125,13 +1221,13 @@ const CASES = {
     glLightModelfv: [
         { label: 'the ambient light', args: [GL.LIGHT_MODEL_AMBIENT, 'data'], data: VECTOR,
             error: GL.NO_ERROR },
-        { label: 'two-sided', args: [GL.LIGHT_MODEL_TWO_SIDE, 'data'], data: [f(1)] },
+        { label: 'two-sided', judged: true, args: [GL.LIGHT_MODEL_TWO_SIDE, 'data'], data: [f(1)] },
         { label: 'a parameter there is not', args: [BAD, 'data'], data: VECTOR },
     ],
     glTexEnvfv: [
         { label: 'the colour', args: [GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, 'data'],
             data: VECTOR, error: GL.NO_ERROR },
-        { label: 'the mode', args: [GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, 'data'],
+        { label: 'the mode', judged: true, args: [GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, 'data'],
             data: [f(GL.MODULATE)] },
         { label: 'a parameter there is not', args: [GL.TEXTURE_ENV, BAD, 'data'], data: VECTOR,
             error: GL.INVALID_ENUM },
@@ -1154,7 +1250,7 @@ const CASES = {
         { label: 'an object plane', args: [GL.S, GL.OBJECT_PLANE, 'data'], data: VECTOR,
             error: GL.NO_ERROR },
         { label: 'an eye plane', args: [GL.Q, GL.EYE_PLANE, 'data'], data: VECTOR },
-        { label: 'the mode', args: [GL.R, GL.TEXTURE_GEN_MODE, 'data'],
+        { label: 'the mode', judged: true, args: [GL.R, GL.TEXTURE_GEN_MODE, 'data'],
             data: [f(GL.EYE_LINEAR)] },
         { label: 'a parameter there is not', args: [GL.S, BAD, 'data'], data: VECTOR,
             error: GL.INVALID_ENUM },
@@ -1250,7 +1346,8 @@ for (const count of [2, 3, 4])
  * A fragment shader with a uniform of every kind the ring's uniform calls
  * write, at the locations its declarations give them: f1 0, f2 1, f3 2, f4 3,
  * i1 4, i2 5, i3 6, i4 7, fa 8-11, f2a 12-13, f4a 14-15, ia 16-18, i2a 19-20,
- * i4a 21-22, m2 23-24, m4 25, m24 26, m42 27, s 28, b 29.
+ * i4a 21-22, m2 23-24, m4 25, m24 26, m42 27, s 28, b 29, f3a 30-31, i3a 32-33, m3 34-35,
+ * m23 36, m32 37, m34 38, m43 39.
  */
 const UNIFORMS = `uniform float f1; uniform vec2 f2; uniform vec3 f3; uniform vec4 f4;
 uniform int i1; uniform ivec2 i2; uniform ivec3 i3; uniform ivec4 i4;
@@ -1258,13 +1355,16 @@ uniform float fa[4]; uniform vec2 f2a[2]; uniform vec4 f4a[2];
 uniform int ia[3]; uniform ivec2 i2a[2]; uniform ivec4 i4a[2];
 uniform mat2 m2[2]; uniform mat4 m4; uniform mat2x4 m24; uniform mat4x2 m42;
 uniform sampler2D s; uniform bool b;
+uniform vec3 f3a[2]; uniform ivec3 i3a[2]; uniform mat3 m3[2];
+uniform mat2x3 m23; uniform mat3x2 m32; uniform mat3x4 m34; uniform mat4x3 m43;
 void main()
 {
     vec4 v = vec4(f1) + vec4(f2, f3.xy) + f4 + vec4(float(i1)) + vec4(vec2(i2), vec2(i3.xy))
         + vec4(i4) + vec4(fa[0] + fa[3]) + vec4(f2a[1], f2a[0]) + f4a[1]
         + vec4(float(ia[2])) + vec4(vec2(i2a[1]), vec2(i2a[0])) + vec4(i4a[1])
         + vec4(m2[1][0], m2[0][1]) + m4[2] + m24[1] + vec4(m42[3], m42[0])
-        + texture2D(s, vec2(0.5));
+        + texture2D(s, vec2(0.5)) + vec4(f3a[1] + f3a[0] + vec3(i3a[1] + i3a[0]), 1.0)
+        + vec4(m3[1][2] + m3[0][0] + m23[1] + m43[3], 1.0) + m34[2] + vec4(m32[2], m32[0]);
     gl_FragColor = b ? v : -v;
 }
 `;
@@ -1306,14 +1406,6 @@ const GENERATED_FRAMEBUFFER = (/** @type {Gl} */ gl)=>{
 };
 
 Object.assign(CASES, {
-    glActiveTexture: CASES.glActiveTextureARB,
-    glClientActiveTexture: CASES.glClientActiveTextureARB,
-    glBindBuffer: CASES.glBindBufferARB,
-    glBufferData: CASES.glBufferDataARB,
-    glBufferSubData: CASES.glBufferSubDataARB,
-    glVertexAttribPointer: CASES.glVertexAttribPointerARB,
-    glEnableVertexAttribArray: CASES.glEnableVertexAttribArrayARB,
-    glDisableVertexAttribArray: CASES.glDisableVertexAttribArrayARB,
     glBlendFuncSeparate: [
         { label: 'separate factors', args: [GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.ONE,
             GL.CONSTANT_ALPHA], error: GL.NO_ERROR },
@@ -1400,6 +1492,8 @@ Object.assign(CASES, {
         { label: 'a negative count', args: [8, -1, 'data'], before: uniforms, data: [0],
             error: GL.INVALID_VALUE }],
     glUniform2fv: uniformCases(12, [2, 'data'], 19, { data: floats([1, 2, 3, 4]) }),
+    glUniform3fv: uniformCases(30, [2, 'data'], 21, { data: floats([1, 2, 3, 4, 5, 6]) }),
+    glUniform3iv: uniformCases(32, [2, 'data'], 14, { data: [1, -2, 3, -4, 5, -6] }),
     glUniform4fv: uniformCases(14, [2, 'data'], 21,
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
     glUniform1iv: [...uniformCases(16, [3, 'data'], 8, { data: [1, -2, 3] }),
@@ -1419,7 +1513,17 @@ Object.assign(CASES, {
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
     glUniformMatrix4x2fv: uniformCases(27, [1, 1, 'data'], 26,
         { data: floats([1, 2, 3, 4, 5, 6, 7, 8]) }),
+    glUniformMatrix3fv: uniformCases(34, [2, 0, 'data'], 25,
+        { data: floats(Array.from({ length: 18 }, (unused, k)=>k + 0.5)) }),
+    ...Object.fromEntries(/** @type {const} */ ([['2x3', 36, 37], ['3x2', 37, 36], ['3x4', 38, 39],
+        ['4x3', 39, 38]]).map(([size, at, wrong])=>[`glUniformMatrix${size}fv`,
+        uniformCases(at, [1, 1, 'data'], wrong,
+            { data: floats(Array.from({ length: 12 }, (unused, k)=>k - 0.5)) })])),
 });
+for (const [name, call] of Object.entries(OTHER_NAMES))
+{
+    CASES[name] = CASES[call];
+}
 
 test('every call the ring carries has its cases, and only those', ()=>{
     assert.deepEqual(Object.keys(CASES).sort(), Object.keys(GL_COMMANDS.COMMANDS).sort());
@@ -1445,11 +1549,12 @@ for (let part = 0; part < PARTS; part++)
  * given (`ring`) -- which it must take, or leave to its trap, as `expect`
  * says -- or one through the export (`host`), whose answer, and the `out`
  * bytes it wrote, are compared and kept, under `keep` for a later step's
- * argument. An argument may be 'data', 'out' or a name kept before.
+ * argument; or a setup step of a case's (`make`). An argument may be 'data', 'out' or a
+ * name kept before.
  *
  * @typedef {{ ring?: string, host?: string, args?: (number | string)[],
  *     data?: number[] | Uint8Array, on?: number, expect?: 'taken' | 'trap',
- *     out?: number, keep?: string }} Step
+ *     out?: number, keep?: string, make?: (gl: Gl) => void }} Step
  */
 
 /**
@@ -1461,7 +1566,8 @@ for (let part = 0; part < PARTS; part++)
  * answers no error: what the routines kept against what the host writes.
  *
  * @param {Step[]} steps
- * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string> }}
+ * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string>,
+ *     doubts: any, repeats: { left: number, forgotten: number }, drawsLeft: any }}
  */
 function sequence(steps){
     const processor = machine();
@@ -1473,11 +1579,19 @@ function sequence(steps){
     /** @type {string[]} */
     const wrong = [];
     let trapped = 0;
+    /** Whether a list may be open: its calls change the routines' words and not the context. */
+    let compiling = false;
     /** @type {Set<string>} */
     const taken = new Set();
     steps.forEach((step, at)=>{
         const { ring: routine, host, args = [], data = [], on = 0, expect, out = 0, keep } = step;
         calling.thread = on;
+        if (step.make)
+        {
+            step.make(direct.gl);
+            step.make(ring.gl);
+            return;
+        }
         const where = `step ${at}, ${routine ?? host}`;
         [direct, ring].forEach((side, index)=>{
             processor.host.writePhysical(DATA, data instanceof Uint8Array ? data
@@ -1513,7 +1627,7 @@ function sequence(steps){
                 const kept = index === 1 && on === 0 ? drawWords(processor) : null;
                 const answer = side.table[host].handler(values);
                 if (kept && host === 'glGetError' && answer === GL.NO_ERROR
-                    && !equal(kept, drawWords(processor)))
+                    && !compiling && !equal(kept, drawWords(processor)))
                 {
                     wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw`
                         + ` to check, the host ${JSON.stringify(drawWords(processor))}`);
@@ -1526,6 +1640,7 @@ function sequence(steps){
                 }
             }
         });
+        compiling = host === 'glNewList' || (compiling && host !== 'glEndList');
         if (host && !equal(answers[0].at(-1), answers[1].at(-1)))
         {
             wrong.push(`${where}: ${JSON.stringify(answers[0].at(-1))} made at once, `
@@ -1545,7 +1660,10 @@ function sequence(steps){
         wrong.push(`reported ${JSON.stringify(direct.divergences)} made at once, `
             + `${JSON.stringify(ring.divergences)} through the ring`);
     }
-    return { wrong, answers: answers[1], trapped, taken };
+    return { wrong, answers: answers[1], trapped, taken,
+        doubts: ring.opengl.diagnostics().doubts,
+        repeats: ring.opengl.diagnostics().repeats,
+        drawsLeft: ring.opengl.diagnostics().drawsLeft };
 }
 
 /** A float's bytes, as a getter writes it. @param {number[]} values */
@@ -1562,10 +1680,11 @@ test('a getter after calls the ring took sees them, and the first error is the o
         { host: 'glGetError' },
         { host: 'glGetError' },
         { host: 'glIsEnabled', args: [GL.BLEND] },
-        // Inside glBegin/glEnd: a vertex is taken there, a matrix mode is an error.
+        // Inside glBegin/glEnd: a vertex is taken there, a matrix mode is an error and
+        // the host's, as the block keeps the mode.
         { ring: 'glBegin', args: [GL.TRIANGLES], expect: 'taken' },
         { ring: 'glVertex2f', args: floats([0, 0]), expect: 'taken' },
-        { ring: 'glMatrixMode', args: [GL.PROJECTION], expect: 'taken' },
+        { ring: 'glMatrixMode', args: [GL.PROJECTION], expect: 'trap' },
         { ring: 'glColor3ub', args: [0xff, 0, 0x80], expect: 'taken' },
         { ring: 'glEnd', args: [], expect: 'taken' },
         { host: 'glGetError' },
@@ -1826,3 +1945,933 @@ test('seeded programs of arrays, bindings and draws leave the contexts and their
         assert.ok(taken.has(name), `the routine of ${name} took some of its calls`);
     }
 });
+
+/**
+ * A program of calls an error hangs on, of few arguments, so that each comes again after what
+ * it hangs on has changed: names of one target asked for another and deleted, framebuffers
+ * with and without an image, their buffers chosen, primitives left open, lists compiled of
+ * calls that are errors, a buffer's store made for good, programs that are not there.
+ *
+ * @param {() => number} random @param {number} length
+ * @param {boolean} calm  fewer errors, and none of the calls that are in doubt each time, so
+ *     that questions with no doubt come often
+ * @returns {Step[]}
+ */
+function doubtfulProgram(random, length, calm){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const name = ()=>pick([0, 1, 2, 3]);
+    /** Mostly what there is, now and then what there is not. @param {readonly number[]} list */
+    const some = list=>(random() < (calm ? 0.01 : 0.06) ? BAD : pick(list));
+    const texture = ()=>some([GL.TEXTURE_2D, GL.TEXTURE_2D, GL.TEXTURE_CUBE_MAP]);
+    const bound = ()=>some([GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER]);
+    const size = ()=>(random() < 0.05 ? -1 : 4);
+    const mode = ()=>some([GL.TRIANGLES, GL.TRIANGLES, GL.LINES]);
+    /** @param {string} call @param {(() => any)[]} args @returns {() => Step} */
+    const ring = (call, ...args)=>()=>({ ring: call, args: args.map(arg=>arg()) });
+    /** @param {string} call @param {(() => any)[]} args @returns {() => Step} */
+    const host = (call, ...args)=>()=>({ host: call, args: args.map(arg=>arg()) });
+    const is = (/** @type {any} */ value)=>()=>value;
+    /** @type {(() => Step)[]} */
+    const makers = [
+        ring('glEnable', ()=>some([GL.BLEND, GL.DEPTH_TEST, GL.CULL_FACE])),
+        ring('glDisable', ()=>some([GL.BLEND, GL.DEPTH_TEST, GL.CULL_FACE])),
+        ring('glBindTexture', texture, name),
+        ring('glBindBufferARB', bound, name),
+        ring('glBindProgramARB', ()=>some([GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]), name),
+        ring('glBindFramebufferEXT', ()=>some([GL.FRAMEBUFFER, GL.DRAW_FRAMEBUFFER,
+            GL.READ_FRAMEBUFFER]), ()=>pick([0, 1, 2])),
+        ring('glDrawBuffer', ()=>some([GL.NONE, GL.BACK, GL.COLOR_ATTACHMENT0])),
+        ring('glReadBuffer', ()=>some([GL.NONE, GL.BACK, GL.COLOR_ATTACHMENT0])),
+        ring('glClear', ()=>pick([GL.COLOR_BUFFER_BIT, GL.COLOR_BUFFER_BIT, 0x10000000])),
+        ring('glDrawArrays', mode, is(0), size),
+        ring('glDrawElements', mode, ()=>(random() < 0.1 ? -1 : 3),
+            ()=>some([GL.UNSIGNED_SHORT]), is('data')),
+        ring('glDrawRangeElementsEXT', mode, is(1), ()=>pick([0, 2, 2]), is(3),
+            is(GL.UNSIGNED_SHORT), is('data')),
+        ring('glBegin', mode),
+        ring('glVertex3f', is(0), is(0), is(0)),
+        ring('glEnd'),
+        ring('glEnd'),
+        ring('glLoadIdentity'),
+        ring('glPushMatrix'),
+        ring('glPopMatrix'),
+        ring('glViewport', is(0), is(0), size, size),
+        ring('glLineWidth', ()=>pick([f(1), f(2), f(1), f(0)])),
+        ring('glTexParameteri', texture, is(GL.TEXTURE_MIN_FILTER),
+            ()=>some([GL.NEAREST, GL.LINEAR])),
+        ring('glTexEnvfv', is(GL.TEXTURE_ENV), ()=>pick([GL.TEXTURE_ENV_COLOR,
+            GL.TEXTURE_ENV_MODE]), is('data')),
+        ring('glBufferDataARB', bound, is(16), is(0), ()=>some([GL.STATIC_DRAW])),
+        ring('glBufferSubDataARB', bound, is(0), ()=>pick([4, 32]), is('data')),
+        ring('glUseProgram', ()=>pick([0, 2, 2, 7])),
+        ring('glUniform1f', ()=>pick([0, 1]), is(f(1))),
+        ring('glCopyTexSubImage2D', is(GL.TEXTURE_2D), is(0), is(0), is(0), is(0), is(0),
+            ()=>pick([1, 8]), is(1)),
+        host('glNewList', is(1), ()=>pick([GL.COMPILE, GL.COMPILE_AND_EXECUTE])),
+        host('glEndList'),
+        host('glEndList'),
+        host('glCallList', is(1)),
+        host('glPushAttrib', is(0xfffff)),
+        host('glPopAttrib'),
+        host('glBufferStorage', bound, is(16), is(0), is(0)),
+        host('glTexImage2D', is(GL.TEXTURE_2D), is(0), is(GL.RGBA), ()=>pick([0, 4, 4]),
+            is(4), is(0), is(GL.RGBA), is(GL.UNSIGNED_BYTE), is(0)),
+        host('glFramebufferTexture2DEXT', is(GL.FRAMEBUFFER), is(GL.COLOR_ATTACHMENT0),
+            is(GL.TEXTURE_2D), name, is(0)),
+        ()=>({ host: pick(['glDeleteTextures', 'glDeleteBuffersARB', 'glDeleteProgramsARB',
+            'glDeleteFramebuffersEXT']), args: [1, 'data'], data: [name()] }),
+    ];
+    /** @type {Step[]} */
+    const steps = [{ make: uniforms }, { host: 'glGetError' }];
+    for (let i = 0; i < length; i++)
+    {
+        const step = pick(makers)();
+        if (calm && (step.ring && !PROOFS[step.ring].key || PAIRED.has(step.ring ?? '')))
+        {
+            continue;
+        }
+        if (step.host === 'glCallList')
+        {
+            // Never into itself: such a list is made as many times as its nesting allows.
+            steps.push({ host: 'glEnd' }, { host: 'glEndList' });
+        }
+        steps.push({ data: [0x00010000, 2, 0, 0], ...step });
+        if (random() < 0.4)
+        {
+            steps.push({ host: 'glGetError' });
+        }
+    }
+    return steps;
+}
+
+test('a run whose calls its routines have all seen raises no error, whatever became of what '
+    + 'they name', { timeout: 300000 }, ()=>{
+    let sure = 0;
+    let raised = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        const { wrong, answers, doubts } = sequence(doubtfulProgram(seeded(seed), 400,
+            seed % 2 === 0));
+        assert.deepEqual(wrong, [], `seed ${seed}`);
+        sure += doubts.errors.sure;
+        raised += answers.filter(answer=>typeof answer === 'number' && answer >= 0x500
+            && answer <= 0x506).length;
+    }
+    assert.ok(sure > 300, `${sure} questions with no doubt`);
+    assert.ok(raised > 500, `${raised} errors`);
+});
+
+/** Words that are four numbers' and four others: zeros of both signs, NaNs of two kinds. */
+const WORDS = [0, 0x80000000, 0x3f800000, 0x7fc00000, 0x7fc00123, 0xffc00000];
+
+/**
+ * A program that writes its programs' parameters by every road there is, most of them with what
+ * they hold, and reads them back: `length` steps, on two contexts that come to share their
+ * programs, current on two threads at once and one after the other on one.
+ *
+ * @param {() => number} random @param {number} length
+ * @param {boolean} calm  few errors, and most values the same, so that most calls may be left out
+ * @returns {Step[]}
+ */
+function parametersProgram(random, length, calm){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const target = ()=>(random() < (calm ? 0.002 : 0.03) ? BAD
+        : pick([GL.VERTEX_PROGRAM_ARB, GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB]));
+    const index = ()=>(random() < (calm ? 0.004 : 0.05) ? pick([95, 96, 255, 256, 0xffffffff])
+        : pick([0, 1, 61]));
+    // Few values, or a parameter would seldom be given what it holds.
+    const values = ()=>(calm && random() < 0.9 ? [0x3f800000, 0, 0x7fc00123, 0x80000000]
+        : pick([[0, 0, 0, 0], [0x80000000, 0, 0, 0],
+            [0, 0, 0, 0x3f800000], [0x3f800000, 0x7fc00000, 0, 0],
+            [0x3f800000, 0x7fc00123, 0, 0],
+            [pick(WORDS), pick(WORDS), pick(WORDS), pick(WORDS)]]));
+    const kind = ()=>pick(['Env', 'Local']);
+    let on = 0;
+    let [begun, second, beside] = [false, false, false];
+    /** @type {Step[]} */
+    const steps = [{ host: 'wglGetCurrentContext', keep: 'first' },
+        { host: 'wglCreateContext', args: [HDC], keep: 'second' }];
+    /** @param {Step} step */
+    const add = step=>steps.push({ ...step, on });
+    /** Each parameter there may be, read on both. @param {number} thread */
+    const readAll = thread=>{
+        for (const at of [GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB])
+        {
+            for (const which of [0, 1, 61, 95])
+            {
+                for (const of of ['Env', 'Local'])
+                {
+                    steps.push({ host: `glGetProgram${of}ParameterfvARB`, args: [at, which, 'out'],
+                        out: 16, on: thread });
+                }
+            }
+        }
+    };
+    for (let i = 0; i < length; i++)
+    {
+        // Calm, the calls that make all unknown come seldom.
+        const chance = calm && random() < 0.85 ? random() * 0.7 : random();
+        if (chance < 0.7)
+        {
+            const words = values();
+            const [at, which] = [target(), index()];
+            add(random() < 0.7 ? { ring: `glProgram${kind()}Parameter4fvARB`,
+                args: [at, which, 'data'], data: words }
+                : { ring: `glProgram${kind()}Parameter4fARB`, args: [at, which, ...words] });
+        }
+        else if (chance < 0.82)
+        {
+            // A name bound to both targets is refused at one of them.
+            add({ ring: 'glBindProgramARB', args: [target(), pick([0, 1, 2, 3])] });
+        }
+        else if (chance < 0.86)
+        {
+            add({ host: `glProgram${kind()}Parameter4dvARB`, args: [target(), index(), 'data'],
+                data: pick([0, 1, -0]) === 1 ? [0, 0x3ff00000, 0, 0, 0, 0, 0, 0]
+                    : [0, 0x80000000, 0, 0, 0, 0, 0, 0] });
+        }
+        else if (chance < 0.88)
+        {
+            add({ host: 'glDeleteProgramsARB', args: [1, 'data'], data: [pick([1, 2, 3])] });
+        }
+        else if (chance < 0.91)
+        {
+            // Never into itself, as an end refused inside glBegin would leave it.
+            steps.push({ host: 'glEnd', on }, { host: 'glEndList', on },
+                { host: 'glCallList', args: [1], on });
+            begun = false;
+        }
+        else if (chance < 0.93)
+        {
+            add({ host: 'glNewList', args: [1, pick([GL.COMPILE, GL.COMPILE_AND_EXECUTE])] });
+        }
+        else if (chance < 0.955)
+        {
+            begun = !begun;
+            add(begun ? { ring: 'glBegin', args: [GL.TRIANGLES] } : { ring: 'glEnd' });
+        }
+        else if (chance < 0.97)
+        {
+            // The other context: on a thread of its own beside this one, or in its place.
+            steps.push({ host: 'glEnd', on }, { host: 'glEndList', on });
+            begun = false;
+            if (!second)
+            {
+                steps.push({ host: 'wglShareLists', args: ['first', 'second'], on: 0 });
+            }
+            second = true;
+            beside = random() < 0.5;
+            steps.push({ host: 'wglMakeCurrent', args: [HDC, 0], on: 0 },
+                { host: 'wglMakeCurrent', args: [HDC, 0], on: 1 },
+                { host: 'wglMakeCurrent', args: [HDC, beside || random() < 0.5 ? 'first'
+                    : 'second'], on: 0 });
+            if (beside)
+            {
+                steps.push({ host: 'wglMakeCurrent', args: [HDC, 'second'], on: 1 });
+            }
+            on = 0;
+        }
+        else if (chance < 0.985)
+        {
+            // Whichever's turn it is, no list and no primitive left open.
+            steps.push({ host: 'glEnd', on }, { host: 'glEndList', on });
+            begun = false;
+            on = beside ? 1 - on : 0;
+        }
+        else
+        {
+            add({ host: `glGetProgram${kind()}ParameterfvARB`, args: [target(), index(), 'out'],
+                out: 16 });
+            add({ host: 'glGetError' });
+        }
+    }
+    steps.push({ host: 'glEnd', on }, { host: 'glEndList', on });
+    readAll(on);
+    return steps;
+}
+
+test('parameters written with what they hold make no record, and each holds what it would',
+    { timeout: 300000 }, ()=>{
+        let left = 0;
+        let forgotten = 0;
+        for (let seed = 1; seed <= 60; seed++)
+        {
+            const { wrong, repeats } = sequence(parametersProgram(seeded(seed), 500,
+                seed % 2 === 0));
+            assert.deepEqual(wrong, [], `seed ${seed}`);
+            left += repeats.left;
+            forgotten += repeats.forgotten;
+        }
+        assert.ok(left > 1500, `${left} left out`);
+        assert.ok(forgotten > 500, `${forgotten} times unknown`);
+    });
+
+/** A program, 4, whose geometry shader takes points and no other primitive. @param {Gl} gl */
+const pointsOnly = gl=>{
+    const program = [[GL.VERTEX_SHADER, `#version 150 compatibility
+void main() { gl_Position = gl_Vertex; }`], [GL.GEOMETRY_SHADER, `#version 150 compatibility
+layout(points) in; layout(points, max_vertices = 1) out;
+void main() { gl_Position = gl_in[0].gl_Position; EmitVertex(); }`],
+    [GL.FRAGMENT_SHADER, `#version 150 compatibility
+void main() { gl_FragColor = vec4(1.0); }`]].map(([kind, text])=>{
+        const shader = gl('glCreateShader', /** @type {number} */ (kind));
+        const at = gl.put(new TextEncoder().encode(`${text}\0`));
+        gl('glShaderSource', shader, 1, gl.put([at]), 0);
+        gl('glCompileShader', shader);
+        return shader;
+    });
+    const made = gl('glCreateProgram');
+    program.forEach(shader=>gl('glAttachShader', made, shader));
+    gl('glLinkProgram', made);
+    assert.equal(made, 4);
+};
+
+/** @param {string} ring @param {(number | string)[]} args @returns {Step} */
+const step = (ring, ...args)=>({ ring, args, data: [0x00010000, 2, 0, 0] });
+/** @param {string} host @param {(number | string)[]} args @returns {Step} */
+const atHost = (host, ...args)=>({ host, args, data: [1, 0, 0, 0] });
+
+/**
+ * What a call's error hangs on beside its arguments: the calls that are all taken with no
+ * error, then those of them that make the last one an error. Only the last could raise the
+ * doubt, as every call before it has been seen.
+ *
+ * @type {Record<string, { made?: Step[], seen: Step[], then: Step[], error: number }>}
+ */
+const HANGS = {
+    'the framebuffer drawn into': {
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0), step('glClear', GL.COLOR_BUFFER_BIT)],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glClear', GL.COLOR_BUFFER_BIT)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the framebuffer of a draw by arrays': {
+        made: [{ make: drawable() }],
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the framebuffer of a draw by elements': {
+        made: [{ make: drawable() }],
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0),
+            step('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data')],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data')],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the framebuffer of a primitive': {
+        made: [],
+        seen: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            step('glBindFramebufferEXT', GL.FRAMEBUFFER, 0), step('glBegin', GL.TRIANGLES),
+            step('glVertex3f', 0, 0, 0), step('glEnd')],
+        then: [step('glBindFramebufferEXT', GL.FRAMEBUFFER, 1), step('glBegin', GL.TRIANGLES),
+            step('glVertex3f', 0, 0, 0), step('glEnd')],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'vertices to draw into it': {
+        made: [atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 1)],
+        seen: [step('glDrawArrays', GL.TRIANGLES, 0, 0), step('glBegin', GL.TRIANGLES),
+            step('glEnd'), atHost('glGetError')],
+        then: [step('glBegin', GL.TRIANGLES), step('glVertex3f', 0, 0, 0), step('glEnd')],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the buffers a clear reaches': {
+        made: [{ make: COPIED }, atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 1),
+            atHost('glFramebufferTexture2DEXT', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0,
+                GL.TEXTURE_2D, 5, 0)],
+        seen: [step('glDrawBuffer', GL.COLOR_ATTACHMENT0 + 1),
+            step('glDrawBuffer', GL.COLOR_ATTACHMENT0), step('glClear', GL.COLOR_BUFFER_BIT)],
+        then: [step('glDrawBuffer', GL.COLOR_ATTACHMENT0 + 1),
+            step('glClear', GL.COLOR_BUFFER_BIT)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'the program in use': {
+        made: [{ make: uniforms }],
+        seen: [step('glUniform1f', 0, f(1)), step('glUseProgram', 0)],
+        then: [step('glUseProgram', 0), step('glUniform1f', 0, f(1))],
+        error: GL.INVALID_OPERATION,
+    },
+    'the primitives its geometry shader takes, at glBegin': {
+        made: [{ make: pointsOnly }],
+        seen: [step('glUseProgram', 4), step('glUseProgram', 0),
+            step('glBegin', GL.TRIANGLES), step('glEnd')],
+        then: [step('glUseProgram', 4), step('glBegin', GL.TRIANGLES)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the primitives its geometry shader takes, at a draw': {
+        made: [{ make: drawable() }, { make: pointsOnly }],
+        seen: [step('glUseProgram', 4), step('glUseProgram', 0),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glUseProgram', 4), step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        error: GL.INVALID_OPERATION,
+    },
+    'what a name was made for since': {
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 1)],
+        then: [atHost('glDeleteTextures', 1, 'data'),
+            atHost('glBindTexture', GL.TEXTURE_CUBE_MAP, 1), atHost('glGetError'),
+            step('glBindTexture', GL.TEXTURE_2D, 1)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the target a name is asked for': {
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 1),
+            step('glBindTexture', GL.TEXTURE_CUBE_MAP, 2)],
+        then: [step('glBindTexture', GL.TEXTURE_CUBE_MAP, 1)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the level a copy goes into': {
+        made: [{ make: COPIED }, atHost('glBindTexture', GL.TEXTURE_2D, 6)],
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 6), step('glBindTexture', GL.TEXTURE_2D, 5),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glBindTexture', GL.TEXTURE_2D, 6),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the unit a copy is made on': {
+        made: [{ make: COPIED }],
+        seen: [step('glActiveTextureARB', GL.TEXTURE0 + 1), step('glActiveTextureARB', GL.TEXTURE0),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glActiveTextureARB', GL.TEXTURE0 + 1),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the size of a copy': {
+        made: [{ make: COPIED }],
+        seen: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 5)],
+        error: GL.INVALID_VALUE,
+    },
+    'the size of the level': {
+        made: [{ make: COPIED }],
+        seen: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 2, 2, 0, 0, 2, 2)],
+        then: [atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 2, 2, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, 0), step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 2, 2, 0, 0, 2, 2)],
+        error: GL.INVALID_VALUE,
+    },
+    'a list it was compiled into': {
+        seen: [atHost('glNewList', 1, GL.COMPILE), step('glEnable', BAD), atHost('glEndList')],
+        then: [step('glEnable', BAD)],
+        error: GL.INVALID_ENUM,
+    },
+    'the buffer whose store is made': {
+        made: [atHost('glBindBufferARB', GL.ARRAY_BUFFER, 2),
+            atHost('glBufferStorage', GL.ARRAY_BUFFER, 16, 0, 0)],
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 2),
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW)],
+        then: [step('glBindBufferARB', GL.ARRAY_BUFFER, 2),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW)],
+        error: GL.INVALID_OPERATION,
+    },
+    'a part past the end of its buffer': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, 16, 'data'),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [step('glBufferSubDataARB', GL.ARRAY_BUFFER, 24, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller than the part': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part of a buffer mapped since': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ make: gl=>gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY) },
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_OPERATION,
+    },
+    'a part of a buffer deleted, its name given again': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ host: 'glDeleteBuffersARB', args: [1, 'data'], data: [1] },
+            { host: 'glGenBuffersARB', args: [1, 'out'], out: 4 },
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part of a buffer deleted and bound again with no store': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ host: 'glDeleteBuffersARB', args: [1, 'data'], data: [1] },
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller by a call too large for the ring': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 40000, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 30000, 16, 'data')],
+        then: [atHost('glBufferDataARB', GL.ARRAY_BUFFER, 20000, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 30000, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made for good, and smaller': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [atHost('glBufferStorage', GL.ARRAY_BUFFER, 8, 0, GL.DYNAMIC_STORAGE_BIT),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a buffer deleted, and made smaller, by a list': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [atHost('glNewList', 1, GL.COMPILE_AND_EXECUTE),
+            { host: 'glDeleteBuffersARB', args: [1, 'data'], data: [1] },
+            atHost('glEndList'), step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller while a list is compiled': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [atHost('glNewList', 1, GL.COMPILE),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            atHost('glEndList'), atHost('glCallList', 1),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part that begins before its buffer': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, 16, 'data')],
+        then: [step('glBufferSubDataARB', GL.ARRAY_BUFFER, -8, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'an open primitive': {
+        seen: [step('glLoadIdentity'), step('glBegin', GL.LINES), step('glEnd')],
+        then: [step('glBegin', GL.LINES), step('glLoadIdentity')],
+        error: GL.INVALID_OPERATION,
+    },
+    'none open': {
+        seen: [step('glBegin', GL.LINES), step('glEnd')],
+        then: [step('glEnd')],
+        error: GL.INVALID_OPERATION,
+    },
+    'a negative count': {
+        seen: [step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glDrawArrays', GL.TRIANGLES, 0, -3)],
+        error: GL.INVALID_VALUE,
+    },
+    'a negative height': {
+        seen: [step('glViewport', 0, 0, 4, 4)],
+        then: [step('glViewport', 0, 0, 4, -4)],
+        error: GL.INVALID_VALUE,
+    },
+    'a range that ends before it starts': {
+        seen: [step('glDrawRangeElementsEXT', GL.TRIANGLES, 0, 2, 3, GL.UNSIGNED_SHORT, 'data')],
+        then: [step('glDrawRangeElementsEXT', GL.TRIANGLES, 2, 0, 3, GL.UNSIGNED_SHORT, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'an error of a call its routine left to the host': {
+        made: [{ make: drawable({ client: true }) },
+            atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 1)],
+        seen: [step('glDrawArrays', GL.TRIANGLES, 0, 3), atHost('glGetError'),
+            step('glDisableClientState', GL.VERTEX_ARRAY), atHost('glGetError')],
+        then: [{ make: drawable() }, step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        error: GL.INVALID_FRAMEBUFFER_OPERATION,
+    },
+    'an error before it': {
+        seen: [],
+        then: [step('glEnable', BAD), atHost('glGetError'), step('glEnable', BAD)],
+        error: GL.INVALID_ENUM,
+    },
+};
+
+for (const [what, { made = [], seen, then, error }] of Object.entries(HANGS))
+{
+    test(`a call that was no error is in doubt again under ${what}`, ()=>{
+        const { wrong, answers, doubts } = sequence([...made, atHost('glGetError'), ...seen,
+            atHost('glGetError'), ...seen, atHost('glGetError'), ...then, atHost('glGetError')]);
+        assert.deepEqual(wrong, []);
+        assert.equal(answers.at(-1), error);
+        // Seen twice: the second time with no doubt, but where a host's call is among them.
+        assert.ok(seen.some(({ host })=>host) || seen.length === 0 || doubts.errors.sure > 0,
+            JSON.stringify(doubts));
+    });
+}
+
+test('a frame made again raises no doubt, however many calls of a kind it makes', ()=>{
+    const caps = [GL.BLEND, GL.DEPTH_TEST, GL.CULL_FACE, GL.ALPHA_TEST, GL.STENCIL_TEST,
+        GL.SCISSOR_TEST, GL.TEXTURE_2D, GL.LIGHTING, GL.FOG, GL.NORMALIZE, GL.POLYGON_OFFSET_FILL,
+        GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB];
+    const frame = [
+        ...caps.flatMap(cap=>[step('glEnable', cap), step('glDisable', cap)]),
+        ...Array.from({ length: 300 }, (_, i)=>step('glBindTexture', GL.TEXTURE_2D, i + 1)),
+        ...Array.from({ length: 100 }, (_, i)=>step('glBindBufferARB', GL.ARRAY_BUFFER, i + 1)),
+        ...Array.from({ length: 8 }, (_, i)=>step('glActiveTextureARB', GL.TEXTURE0 + i)),
+        ...Array.from({ length: 40 }, (_, i)=>step('glProgramEnvParameter4fvARB',
+            i % 2 ? GL.VERTEX_PROGRAM_ARB : GL.FRAGMENT_PROGRAM_ARB, i >> 1, 'data')),
+        ...[GL.NEVER, GL.LESS, GL.EQUAL, GL.LEQUAL, GL.GREATER, GL.NOTEQUAL, GL.GEQUAL,
+            GL.ALWAYS].map(func=>step('glDepthFunc', func)),
+        atHost('glGetError'),
+    ];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.deepEqual(doubts.errors, { asked: 3, sure: 2, unread: 2 });
+    assert.equal(doubts.runs.doubtful, 1);
+});
+
+test('what a load named and no frame asks for puts nothing of a frame in doubt', ()=>{
+    // A level's names, three times the places there are, then frames of a few hundred of them.
+    const load = Array.from({ length: 3000 }, (_, i)=>step('glBindTexture', GL.TEXTURE_2D, i + 1));
+    const random = seeded(3);
+    const used = Array.from({ length: 300 }, ()=>1 + Math.floor(random() * 3000));
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    /** Ten runs, the first with every clear there is. */
+    const frame = Array.from({ length: 10 }, (_, part)=>[
+        ...(part ? [GL.DEPTH_BUFFER_BIT] : [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT,
+            GL.STENCIL_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT]).map(mask=>
+            step('glClear', mask)),
+        ...used.slice(part * 30, part * 30 + 30).map(name=>
+            step('glBindTexture', GL.TEXTURE_2D, name)),
+        atHost('glFlush')]).flat();
+    const frames = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>frame).flat();
+    // Images enough to fill the clears' places too, each a key they had not.
+    const before = [...load, ...Array.from({ length: 12 }, ()=>[image,
+        ...frame.slice(0, 4), atHost('glFlush')]).flat(), ...frames(6)];
+    const settled = sequence(before);
+    const after = sequence([...before, ...frames(10), image, ...frames(3)]);
+    assert.deepEqual(after.wrong, []);
+    // Thirteen frames of ten runs: some of the frame after the image, and no other.
+    const doubtful = after.doubts.runs.doubtful - settled.doubts.runs.doubtful;
+    assert.ok(doubtful >= 1 && doubtful <= 3, `${doubtful}: ${JSON.stringify(after.doubts.by)}`);
+});
+
+test('eight hundred textures a frame, of names far apart, are bound in no doubt once known', ()=>{
+    // Names as a level leaves them: some of three thousand, after as many of another's.
+    const gone = Array.from({ length: 3000 }, (_, k)=>step('glBindTexture', GL.TEXTURE_2D, k + 1));
+    const frame = Array.from({ length: 800 }, (_, k)=>
+        step('glBindTexture', GL.TEXTURE_2D, 3001 + k * 1597 % 3000));
+    const doubtful = (/** @type {number} */ frames)=>sequence([...gone, atHost('glFlush'),
+        ...Array.from({ length: frames }, ()=>[...frame, atHost('glFlush')]).flat()])
+        .doubts.runs.doubtful;
+    assert.equal(doubtful(8), doubtful(3), 'the frames after are all known');
+});
+
+test('clears are in no doubt a frame after an image, whichever places their keys share', ()=>{
+    const masks = [GL.COLOR_BUFFER_BIT, GL.DEPTH_BUFFER_BIT, GL.STENCIL_BUFFER_BIT,
+        GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT, GL.DEPTH_BUFFER_BIT | GL.STENCIL_BUFFER_BIT];
+    const frame = [...masks.map(mask=>step('glClear', mask)), atHost('glFlush')];
+    const image = atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1, 1, 0, GL.RGBA,
+        GL.UNSIGNED_BYTE, 0);
+    const doubtful = (/** @type {number} */ frames)=>sequence(Array.from({ length: 60 }, ()=>
+        [image, ...Array.from({ length: frames }, ()=>frame).flat()]).flat())
+        .doubts.runs.doubtful;
+    assert.equal(doubtful(8), doubtful(4), 'no image leaves two of them in doubt for good');
+});
+
+test('buffers written again, whole and in parts, are in no doubt, whatever else is bound', ()=>{
+    // A vertex cache's frame: more pairs of a vertex and an index buffer than any table holds.
+    const frame = [
+        ...Array.from({ length: 120 }, (_, i)=>[
+            step('glBindBufferARB', GL.ELEMENT_ARRAY_BUFFER, 200 + i % 7),
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1 + i),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 64, 0, GL.STREAM_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, i % 5 * 8, 16 + i % 3 * 8, 'data')]).flat(),
+        atHost('glGetError'),
+    ];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts.by));
+});
+
+test('an error nobody asked for leaves the runs after it in no doubt, and is there when asked',
+    ()=>{
+        const frame = [step('glEnable', GL.BLEND), step('glDepthFunc', GL.LESS),
+            atHost('glFlush')];
+        const { wrong, answers, doubts } = sequence([...frame, step('glEnable', BAD),
+            atHost('glFlush'), ...frame, ...frame, ...frame, ...frame, atHost('glHint', BAD, BAD),
+            ...frame, ...frame, ...frame, atHost('glGetError'), atHost('glGetError')]);
+        assert.deepEqual(wrong, []);
+        assert.deepEqual(answers.slice(-2), [GL.INVALID_ENUM, GL.NO_ERROR]);
+        // The first frame, the error, and a frame after each of the two.
+        assert.ok(doubts.runs.doubtful <= 4, JSON.stringify(doubts));
+        assert.deepEqual(doubts.failed, { 'a run doubted at glEnable 0x500': 1,
+            'glHint 0x500': 1 });
+    });
+
+test('names generated and images given leave in no doubt what they do not decide', ()=>{
+    const frame = [step('glEnable', GL.BLEND), step('glBindTexture', GL.TEXTURE_2D, 1),
+        step('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR),
+        atHost('glFlush')];
+    const { wrong, doubts } = sequence([...frame,
+        { host: 'glGenTextures', args: [2, 'out'], out: 8 }, ...frame,
+        { host: 'glGenBuffersARB', args: [2, 'out'], out: 8 }, ...frame,
+        atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0),
+        ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts));
+});
+
+test('glGetError is answered with the ring unread where nothing in it is in doubt', ()=>{
+    const frame = [step('glEnable', GL.BLEND), step('glDepthFunc', GL.LESS), atHost('glGetError')];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame, step('glEnable', BAD),
+        atHost('glGetError'), ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.errors.asked, 5);
+    assert.equal(doubts.errors.unread, 2, JSON.stringify(doubts));
+});
+
+test('names a routine bound are handed out by no glGen, and are again once deleted', ()=>{
+    /** What glGen* answered into 'out', then the names given back. @type {Step[]} */
+    const steps = [];
+    for (const [gen, remove, bind, target] of /** @type {[string, string, string, number][]} */ ([
+        ['glGenTextures', 'glDeleteTextures', 'glBindTexture', GL.TEXTURE_2D],
+        ['glGenBuffersARB', 'glDeleteBuffersARB', 'glBindBufferARB', GL.ARRAY_BUFFER],
+        ['glGenProgramsARB', 'glDeleteProgramsARB', 'glBindProgramARB', GL.VERTEX_PROGRAM_ARB]]))
+    {
+        steps.push(step(bind, target, 1), step(bind, target, 3), step(bind, target, 0),
+            { host: gen, args: [4, 'out'], out: 16 },
+            { host: remove, args: [2, 'data'], data: [1, 3] },
+            { host: gen, args: [3, 'out'], out: 12 },
+            step(bind, target, 20000), { host: gen, args: [1, 'out'], out: 4 });
+    }
+    const { wrong, answers } = sequence(steps);
+    assert.deepEqual(wrong, []);
+    const words = (/** @type {any} */ answer)=>[...new Uint32Array(Uint8Array.from(answer[1])
+        .buffer)];
+    for (const from of [0, 4, 8])
+    {
+        assert.deepEqual(words(answers[from]), [2, 4, 5, 6]);
+        assert.deepEqual(words(answers[from + 2]), [1, 3, 7]);
+        assert.deepEqual(words(answers[from + 3]), [8]);
+    }
+});
+
+test('a name whose bind was refused is handed out as one nobody bound', ()=>{
+    const words = (/** @type {any} */ answer)=>[...new Uint32Array(Uint8Array.from(answer[1])
+        .buffer)];
+    // A target there is not; then a core context, which binds no name glGen* did not give.
+    const refused = sequence([step('glBindBufferARB', BAD, 1),
+        { host: 'glGenBuffersARB', args: [1, 'out'], out: 4 }]);
+    assert.deepEqual(refused.wrong, []);
+    assert.deepEqual(words(refused.answers[0]), [1]);
+    for (const [bind, target, gen] of /** @type {[string, number, string][]} */ ([
+        ['glBindBuffer', GL.ARRAY_BUFFER, 'glGenBuffers'],
+        ['glBindTexture', GL.TEXTURE_2D, 'glGenTextures']]))
+    {
+        const core = sequence([
+            { host: 'wglCreateContextAttribsARB', args: [HDC, 0, 'data'], keep: 'core',
+                data: [0x2091, 3, 0x2092, 2, 0x9126, 1, 0] },
+            { host: 'wglMakeCurrent', args: [HDC, 'core'] },
+            step(bind, target, 1),
+            { host: gen, args: [1, 'out'], out: 4 }]);
+        assert.deepEqual(core.wrong.filter(line=>!line.startsWith('step 0')), [], bind);
+        assert.deepEqual(words(core.answers.at(-1)), [1], bind);
+    }
+});
+
+test('a matrix stack is in no doubt until it is full or empty, each its own', ()=>{
+    const saves = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
+        step('glPushMatrix'));
+    const takes = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
+        step('glPopMatrix'));
+    for (const [mode, limit, before] of /** @type {[number, number, Step[]][]} */ ([
+        [GL.MODELVIEW, 32, []], [GL.PROJECTION, 2, []],
+        [GL.TEXTURE, 2, [step('glActiveTextureARB', GL.TEXTURE0 + 3)]]]))
+    {
+        const steps = [...before, step('glMatrixMode', mode), atHost('glGetError'),
+            ...saves(limit - 1), ...takes(limit - 1), atHost('glGetError')];
+        const within = sequence([...steps, ...steps]);
+        assert.deepEqual(within.wrong, []);
+        assert.equal(within.answers.every(answer=>answer === GL.NO_ERROR), true);
+        assert.equal(within.doubts.by.glPushMatrix, undefined);
+        assert.equal(within.doubts.by.glPopMatrix, undefined);
+        const over = sequence([...steps, ...saves(limit), atHost('glGetError')]);
+        assert.deepEqual(over.wrong, []);
+        assert.equal(over.answers.at(-1), GL.STACK_OVERFLOW);
+        const under = sequence([...steps, ...saves(1), ...takes(2), atHost('glGetError')]);
+        assert.deepEqual(under.wrong, []);
+        assert.equal(under.answers.at(-1), GL.STACK_UNDERFLOW);
+    }
+});
+
+test('a ring played while its thread stands inside a routine settles no doubt', ()=>{
+    const processor = machine();
+    const { ring } = pair(processor);
+    const settled = ()=>/** @type {any} */ (ring.opengl.diagnostics().doubts).runs.doubtful;
+    ring.gl('glGetError');
+    const before = settled();
+    // As the routine leaves it that has raised its doubt and not written its call.
+    const slot = GL_COMMANDS.commandSlot('glEnable');
+    const [block] = new Uint32Array(processor.host.readPhysical(TEBS[0] + TEB_GL_CONTEXT, 4)
+        .slice().buffer);
+    processor.host.writePhysical(block + GL_DOUBT.CALL, new Uint8Array(u32(slot)));
+    ring.opengl.drainRings(0);
+    assert.equal(settled(), before);
+    ring.gl('glGetError');
+    assert.equal(settled(), before + 1);
+});
+
+test('the priorities a list holds are those given as it was made, and each texture has its own',
+    ()=>{
+        /** @param {string} how @param {number[]} data @returns {Step} */
+        const give = (how, data)=>({ [how]: 'glPrioritizeTextures',
+            args: [data.length / 2, 'data', DATA + data.length * 2], data });
+        /** @param {number} name @returns {Step[]} */
+        const priorityOf = name=>[{ ring: 'glBindTexture', args: [GL.TEXTURE_2D, name] },
+            { host: 'glGetTexParameterfv', args: [GL.TEXTURE_2D, GL.TEXTURE_PRIORITY, 'out'],
+                out: 4 }];
+        const { wrong, answers, trapped } = sequence([
+            ...[1, 2, 3].map(name=>({ ring: 'glBindTexture', args: [GL.TEXTURE_2D, name] })),
+            { host: 'glNewList', args: [1, GL.COMPILE] },
+            give('ring', [1, 2, f(0.25), f(0.5)]),
+            { host: 'glEndList' },
+            give('ring', [1, 2, 3, f(1), f(0), f(0.75)]),
+            ...priorityOf(1), ...priorityOf(2), ...priorityOf(3),
+            { host: 'glCallList', args: [1] },
+            ...priorityOf(1), ...priorityOf(2), ...priorityOf(3), { host: 'glGetError' }]);
+        assert.deepEqual(wrong, []);
+        assert.equal(trapped, 0);
+        assert.deepEqual(answers.filter(Array.isArray).map(([, bytes])=>
+            new Float32Array(new Uint8Array(bytes).buffer)[0]), [1, 0, 0.75, 0.25, 0.5, 0.75]);
+    });
+
+const [ONE, TWO] = [[0x3f800000, 0, 0x80000000, 0x7fc00123], [0x40000000, 0, 0, 0]];
+/** @param {'Env' | 'Local'} of @param {number[]} data @param {number} [on] @param {number} [at] */
+const write = (of, data, on = 0, at = 1)=>({ ring: `glProgram${of}Parameter4fvARB`,
+    args: [GL.VERTEX_PROGRAM_ARB, at, 'data'], data, on });
+/** A program bound, known to be one from before: in no doubt. @param {number} name
+ * @param {number} [target] */
+const boundAs = (name, target = GL.VERTEX_PROGRAM_ARB)=>
+    ({ ring: 'glBindProgramARB', args: [target, name] });
+/** @param {'Env' | 'Local'} of @param {number} [on] @param {number} [at] @returns {Step} */
+const read = (of, on = 0, at = 1)=>({ host: `glGetProgram${of}ParameterfvARB`,
+    args: [GL.VERTEX_PROGRAM_ARB, at, 'out'], out: 16, on });
+const SETTLED = { host: 'glFlush' };
+
+/**
+ * What stands between a parameter kept and the next write of the same, each time the reason the
+ * write may not be left out. `known`: the calls made before, so that none is in doubt.
+ *
+ * @type {Record<string, Step[]>}
+ */
+const BETWEEN = {
+    'the host writes the environment': [{ host: 'glProgramEnvParameter4dvARB', data: [0, 0, 0, 0,
+        0, 0, 0, 0], args: [GL.VERTEX_PROGRAM_ARB, 1, 'data'] }],
+    'the host writes the program\'s own': [{ host: 'glProgramLocalParameter4dvARB', data: [0, 0, 0,
+        0, 0, 0, 0, 0], args: [GL.VERTEX_PROGRAM_ARB, 1, 'data'] }],
+    'a list writes both': [{ host: 'glCallList', args: [1] }],
+    'another program is bound': [boundAs(2), write('Local', TWO), boundAs(1)],
+    'a program whose places are the same is bound': [boundAs(1025), write('Local', TWO),
+        boundAs(1)],
+    'the program is let go of and its name used again': [
+        { host: 'glDeleteProgramsARB', args: [1, 'data'], data: [1] }, boundAs(1)],
+    'a bind is refused, and the write is the bound one\'s': [boundAs(3), write('Local', TWO),
+        boundAs(1)],
+    'the write is refused inside glBegin': [step('glBegin', GL.TRIANGLES), write('Env', TWO),
+        write('Local', TWO), step('glEnd'), write('Env', TWO), write('Local', TWO), read('Env'),
+        read('Local'), { host: 'glGetError' }],
+    'one it holds is refused inside glBegin': [step('glBegin', GL.TRIANGLES), write('Env', ONE),
+        step('glEnd'), { host: 'glGetError' }, step('glBegin', GL.TRIANGLES), write('Local', ONE),
+        step('glEnd'), { host: 'glGetError' }],
+    'a list is being made': [{ host: 'glNewList', args: [2, GL.COMPILE] }, write('Env', TWO),
+        write('Local', TWO), { host: 'glEndList' }, write('Env', TWO), write('Local', TWO),
+        read('Env'), read('Local')],
+    'another context writes the program, in this one\'s place': [
+        { host: 'wglMakeCurrent', args: [HDC, 'second'] }, boundAs(1), write('Local', TWO), SETTLED,
+        { host: 'wglMakeCurrent', args: [HDC, 'first'] }],
+    'another context writes it, beside this one': [
+        { host: 'wglMakeCurrent', args: [HDC, 'second'], on: 1 }, { ...boundAs(1), on: 1 },
+        write('Local', TWO, 1), { ...SETTLED, on: 1 }, write('Local', ONE), SETTLED,
+        write('Local', ONE), SETTLED,
+        write('Local', TWO, 1), { ...SETTLED, on: 1 }],
+    'another context wrote it beside this one, and is gone': [
+        { host: 'wglMakeCurrent', args: [HDC, 'second'], on: 1 }, { ...boundAs(1), on: 1 },
+        write('Local', TWO, 1), { host: 'wglMakeCurrent', args: [HDC, 0], on: 1 }],
+};
+
+for (const [what, between] of Object.entries(BETWEEN))
+{
+    test(`a parameter is written again where ${what}`, ()=>{
+        const again = [write('Env', ONE), write('Local', ONE), write('Env', ONE),
+            write('Local', ONE)];
+        /** @type {Step[]} */
+        const known = [{ host: 'wglGetCurrentContext', keep: 'first' },
+            { host: 'wglCreateContext', args: [HDC], keep: 'second' },
+            { host: 'wglShareLists', args: ['first', 'second'] },
+            { host: 'glNewList', args: [1, GL.COMPILE] }, write('Env', TWO), write('Local', TWO),
+            { host: 'glEndList' }, boundAs(3, GL.FRAGMENT_PROGRAM_ARB),
+            boundAs(0, GL.FRAGMENT_PROGRAM_ARB), boundAs(2), boundAs(1025), boundAs(1), SETTLED,
+            write('Env', TWO), write('Local', TWO), SETTLED];
+        // With the ring played after it, and the block's words written, and without.
+        for (const settled of [[], [SETTLED]])
+        {
+            const { wrong, repeats } = sequence([...known, ...again, ...between, ...settled,
+                ...again, read('Env'), read('Local'), { host: 'glGetError' }]);
+            assert.deepEqual(wrong, []);
+            assert.ok(repeats.left >= 2, `${repeats.left} left out before it`);
+        }
+    });
+}
+
+test('a parameter of which one word differs is written, by either call', ()=>{
+    for (const kind of /** @type {const} */ (['Env', 'Local']))
+    {
+        const steps = [boundAs(1), SETTLED, ...[0, 1, 2, 3].flatMap(word=>[false, true].flatMap(
+            pointer=>[0, 1].flatMap(value=>{
+                const words = ONE.map((held, k)=>(k === word ? held ^ value : held));
+                const args = [GL.VERTEX_PROGRAM_ARB, 1];
+                return [pointer ? { ring: `glProgram${kind}Parameter4fvARB`,
+                    args: [...args, 'data'], data: words }
+                    : { ring: `glProgram${kind}Parameter4fARB`, args: [...args, ...words] },
+                read(kind)];
+            })))];
+        assert.deepEqual(sequence(steps).wrong, []);
+    }
+});
+
+test('a context that comes to share programs has its own of no name, and what it holds', ()=>{
+    // Program 0 is all it may have written: with a program of a name it could not share.
+    const { wrong, answers } = sequence([{ host: 'wglGetCurrentContext', keep: 'first' },
+        { host: 'wglCreateContext', args: [HDC], keep: 'second' },
+        { host: 'wglMakeCurrent', args: [HDC, 'second'] }, write('Local', TWO),
+        { host: 'wglMakeCurrent', args: [HDC, 'first'] }, write('Local', ONE), SETTLED,
+        write('Local', ONE), SETTLED,
+        { host: 'wglShareLists', args: ['second', 'first'] }, read('Local'),
+        write('Local', ONE), read('Local')]);
+    assert.deepEqual(wrong, []);
+    assert.equal(answers.at(-3), 1, 'they share');
+});
+
+test('the report says why each draw was left to the host, a ring full too',
+    ()=>{
+        const draw = { ring: 'glDrawElements', args: [GL.TRIANGLES, 8190, GL.UNSIGNED_SHORT,
+            'data'], data: new Uint8Array(16380) };
+        // As long as fits a record, with nothing for the drawing side to do.
+        const filler = { ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 16384, 'data'],
+            data: new Uint8Array(16384) };
+        const { wrong, trapped, drawsLeft } = sequence([{ make: drawable() },
+            { ring: 'glBufferDataARB',
+                args: [GL.ARRAY_BUFFER, 16384, 0, GL.STATIC_DRAW] }, { host: 'glFlush' },
+            ...new Array(63).fill(filler), draw,
+            { ...draw, args: [GL.TRIANGLES, 8196, GL.UNSIGNED_SHORT, 'data'],
+                data: new Uint8Array(16392) },
+            { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
+            { make: drawable({ client: true }) }, { host: 'glFlush' }, draw]);
+        assert.deepEqual(wrong, []);
+        assert.equal(trapped, 3);
+        assert.deepEqual(drawsLeft, {
+            'glDrawElements: the ring full': { calls: 1, elements: 8190 },
+            'glDrawElements: more indices than a record takes': { calls: 1, elements: 8196 },
+            'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
+    });

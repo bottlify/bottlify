@@ -386,8 +386,10 @@ function seededBatches(seed){
             a.forEach((one, place)=>writer.value(one, refOf, 0, sites[which][place]));
             /** @type {any} */
             const call = { op: OP.CALL, t, m, a: a.map(asRead) };
-            const sections = pick(4) | (pick(2) === 0 ? SECTION.LENT : 0);
+            const sections = pick(4) | (pick(2) === 0 ? SECTION.LENT : 0)
+                | (pick(4) === 0 ? SECTION.REFUSED : 0);
             writer.u8(sections);
+            call.refused = (sections & SECTION.REFUSED) !== 0 || undefined;
             if (sections & SECTION.ALLOCS)
             {
                 call.allocs = Array.from({ length: pick(3) }, ()=>pick(1 << 24));
@@ -731,8 +733,8 @@ test('nested reads borrow their own lend bytes, released even when a reader stop
     }, length);
 });
 
-test('a call\'s arguments are read into one list a count, and a reading within a call keeps'
-    + ' the outer call\'s as read', ()=>{
+test('a call\'s arguments and its services\' answers are read into one list a count, and a'
+    + ' reading within a call keeps the outer call\'s as read', ()=>{
     /** @param {number[]} numbers */
     const batchOf = numbers=>{
         const writer = writerOverRing();
@@ -744,7 +746,10 @@ test('a call\'s arguments are read into one list a count, and a reading within a
             writer.u8(2);
             writer.value(number, ()=>undefined);
             writer.value(number + 1, ()=>undefined);
-            writer.u8(0);
+            writer.u8(SECTION.REPLIES);
+            writer.u32(2);
+            writer.value(-number, ()=>undefined);
+            writer.value(`${number}`, ()=>undefined);
             writer.u8(WAIT.NONE);
         }
         return writer.give();
@@ -754,21 +759,22 @@ test('a call\'s arguments are read into one list a count, and a reading within a
     const reader = createReader({ ref: number=>number, service: ()=>null });
     /** @type {Set<unknown>} */
     const lists = new Set();
-    /** @type {number[][]} */
+    /** @type {any[][]} */
     const seen = [];
+    const all = (/** @type {any} */ call)=>[...call.a, ...call.replies];
     reader.read(outer.buffer, call=>{
         const args = /** @type {any[]} */ (call.a);
-        lists.add(args);
+        lists.add(args).add(call.replies);
         if (args[0] === 3)
         {
-            reader.read(inner.buffer, nested=>void seen.push([.../** @type {any[]} */ (
-                nested.a)]), inner.length);
+            reader.read(inner.buffer, nested=>void seen.push(all(nested)), inner.length);
         }
-        seen.push([...args]);
+        seen.push(all(call));
     }, outer.length);
-    // A list a call: one made at every record was the played side's garbage.
-    assert.equal(lists.size, 1);
-    assert.deepEqual(seen, [[1, 2], [100, 101], [3, 4], [5, 6]]);
+    // One made at every record was the played side's garbage.
+    assert.equal(lists.size, 2);
+    assert.deepEqual(seen, [[1, 2, -1, '1'], [100, 101, -100, '100'], [3, 4, -3, '3'],
+        [5, 6, -5, '5']]);
 });
 
 test('a ring run\'s pieces read back as they went, read where they lie through one pieces a'
@@ -865,6 +871,72 @@ test('a run\'s list of objects is read into the reading\'s one list, an answer\'
         assert.deepEqual(first.map((/** @type {any} */ one)=>one.ref), [9]);
         assert.notEqual(first, owned.value(given.buffer, given.length), 'a list of its own');
     });
+
+test('a list reads back as given, of numbered objects or with anything else among them', ()=>{
+    const service = { service: true };
+    const refOf = (/** @type {any} */ value)=>(value === service ? SERVICE_REF : value?.number);
+    // Object 0 and a null are told apart; the long one goes over many parts of a batch.
+    const lists = [[], [null], [{ number: 0 }, null, { number: 0xfffffffe }],
+        [{ number: 1 }, 5, { number: 2 }], [{ number: 1 }, undefined], [{ number: 3 }, service],
+        [{ number: 3 }, { plain: 1 }], Array.from({ length: 30000 }, (_, at)=>(at % 7 === 0
+            ? null : { number: at }))];
+    for (const [at, list] of lists.entries())
+    {
+        const writer = writerOverRing({ capacity: 4 << 20 });
+        writer.list(list, refOf);
+        writer.value('after', refOf);
+        const { buffer, length } = writer.give();
+        /** @type {any[]} */
+        const read = [];
+        const reader = createReader({ ref: number=>({ number }), service: ()=>service,
+            owned: true });
+        read.push(reader.value(buffer, length));
+        assert.deepEqual(read[0], list, `list ${at}`);
+    }
+});
+
+test('a command run reads its records between two offsets in the batch', ()=>{
+    const writer = writerOverRing();
+    const ref = (/** @type {number} */ n)=>n;
+    for (const n of [10, 20])
+    {
+        writer.u8(OP.CALL);
+        writer.u32(n);
+        writer.string('commands');
+        writer.u8(2);
+        writer.value(Uint8Array.of(n, 2, 3, 4), ()=>undefined);
+        writer.list([n], ()=>undefined);
+        writer.u8(0);
+        writer.u8(WAIT.NONE);
+    }
+    const { buffer, length } = writer.give();
+    const start = 80;
+    const memory = new SharedArrayBuffer(start + length + 8);
+    new Uint8Array(memory).set(new Uint8Array(buffer, 0, length), start);
+    const options = { ref, service: ()=>null, run: 'commands' };
+    const seen = new Set();
+    let end = start;
+    createReader(options).read(memory, call=>{
+        const [bytes, list, from, to] = /** @type {any[]} */ (call.a);
+        assert.equal(bytes.byteLength, memory.byteLength);
+        assert.ok(from >= end && to <= start + length);
+        assert.deepEqual([...bytes.subarray(from, to)], [call.t, 2, 3, 4]);
+        assert.deepEqual(list, [call.t]);
+        seen.add(bytes);
+        end = to;
+    }, length, start);
+    assert.equal(seen.size, 1);
+    assert.throws(()=>createReader(options).read(memory, ()=>{}, end - start - 1, start),
+        /past the end of its batch/);
+    createReader({ ...options, owned: true }).read(memory, call=>{
+        assert.equal(call.a?.length, 2);
+        assert.equal(call.a?.[0].length, 4);
+        assert.notEqual(call.a?.[0].buffer, memory);
+    }, length, start);
+    new Uint8Array(memory)[start + length - 1] = WAIT.PACED;
+    assert.throws(()=>createReader(options).read(memory, ()=>{}, length, start),
+        /cannot keep its batch/);
+});
 
 test('batches of one memory are read with nothing made for each, a nested reading apart, and a'
     + ' record cut short is refused', async()=>{

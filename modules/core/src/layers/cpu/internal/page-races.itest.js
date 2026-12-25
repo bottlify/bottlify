@@ -90,7 +90,7 @@ for (const { name, change, tier, code, executors } of [
                 const ready = heard(worker);
                 await run.attach(worker, { extra: { stop, kept, tier, code: CODE,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
-                    config: { ...config, executor, slotAt: host.slotAt() } } });
+                    config: { ...config, executor, ...host.makeRoomFor(executor) } } });
                 assert.equal(await ready, 'ready');
             }
             const ends = Promise.all(workers.map(heard));
@@ -175,7 +175,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 await run.attach(worker, { extra: { stop, kept: new SharedArrayBuffer(0x10000),
                     tier: 'translated', code: CODE,
                     engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
-                    config: { ...config, executor: 1, slotAt: host.slotAt() } } });
+                    config: { ...config, executor: 1, ...host.makeRoomFor(1) } } });
                 assert.equal(await ready, 'ready');
                 const end = heard();
                 // Its loop made and running, with no page tested.
@@ -226,3 +226,123 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(marked >= FRAMES, `${marked} homes`);
     });
 }
+
+/** Frames of the run changing all the while, by what is done to them. */
+const RUN = 2 ** 30;
+/** @type {Record<string, { at: number, frames: number,
+ *     change: (host: any, at: number) => void }>} */
+const onTheirWay = {
+    'going out and coming home': { at: DATA, frames: 1, change: (host, at)=>{
+        host.writePhysical(at, Uint8Array.of(1, 2, 3, 4));
+        host.frames().evictNow(at, 0x10000);
+        host.frames().settle();
+        host.readPhysical(at, 4);
+    } },
+    'given up and taken again': { at: DATA, frames: 1, change: (host, at)=>{
+        host.unback(at, at + 0x10000);
+        assert.ok(host.back(at, at + 0x10000));
+    } },
+    // It has no home, so its pages are shut to flat code: each a new one.
+    'taken past the run': { at: RUN + DATA, frames: 14_000, change: (host, at)=>{
+        assert.ok(host.back(at, at + 0x10000));
+    } },
+};
+for (const [name, { at, frames, change }] of Object.entries(onTheirWay))
+{
+    test(`an executor that looks where the run's frames lie, some ${name}, leaves the run to flat`
+        + ' code', async()=>{
+        const run = await createMemory({ memory: { hot: RUN, limit: 2 * RUN, window: RUN },
+            threads: 8 });
+        /** @type {any} */
+        const config = { memorySize: RUN, space: 2 ** 31, trapPort: 0x1234, entryVector: 0x7000,
+            initialStack: 0x300000, executors: 2, cork: { hashSlots: 1 << 16,
+                sliceMs: Infinity, clock: 'virtual', worker: false } };
+        await loadHostEngine({ ...config, engine, run });
+        const kept = new SharedArrayBuffer(0x10000);
+        const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
+            pageFile: keptIn(kept) });
+        const stop = new SharedArrayBuffer(8);
+        const words = new Int32Array(stop, 0);
+        words[1] = at / 0x10000;
+        const worker = new Worker(new URL('./page-races.fixture.js', import.meta.url));
+        /** @returns {Promise<any>} */
+        const heard = ()=>new Promise((resolve, reject)=>{
+            worker.once('message', resolve);
+            worker.once('error', reject);
+        });
+        try
+        {
+            assert.equal(host.corkDiagnostics().oneRun, true, 'the space has its run');
+            assert.ok(host.back(CODE, CODE + 0x10000)
+                && (frames > 1 || host.back(at, at + 0x10000)));
+            const ready = heard();
+            await run.attach(worker, { extra: { stop, kept, tier: 'none', looks: true,
+                code: CODE,
+                engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href,
+                config: { ...config, executor: 1, ...host.makeRoomFor(1) } } });
+            assert.equal(await ready, 'ready');
+            // A frame of another's page: from here on some may lie away from their homes.
+            assert.ok(host.back(SHARED, SHARED + 0x20000));
+            const own = host.shareFrames(SHARED, 0x10000);
+            assert.ok(host.shareFrames(SHARED + 0x10000, 0x10000, own) !== null);
+            const end = heard();
+            const until = Date.now() + 4000;
+            const goesOn = (/** @type {number} */ k)=>Date.now() < until
+                && (frames === 1 || k < frames);
+            for (let k = 0; goesOn(k); k++)
+            {
+                const now = at + k % frames * 0x10000;
+                Atomics.store(words, 1, now / 0x10000);
+                change(host, now);
+            }
+            Atomics.store(words, 0, 1);
+            const { framesMapped, slices } = await end;
+            assert.ok(name !== 'going out and coming home'
+                || host.frames().figures().pagesOut > 1000, 'it went out');
+            assert.ok(slices > 100_000, `it looked ${slices} times`);
+            assert.equal(framesMapped, false, 'each was found, or told as on its way');
+            assert.equal(host.corkDiagnostics().framesMapped, false);
+        }
+        finally
+        {
+            await worker.terminate();
+            run.close();
+        }
+    });
+}
+
+test('an executor opened late finds the run whatever state its frames stand in', async()=>{
+    const run = await createMemory({ memory: { hot: RUN, limit: 2 * RUN, window: RUN },
+        threads: 8 });
+    /** @type {any} */
+    const config = { memorySize: RUN, space: 2 ** 31, trapPort: 0x1234, entryVector: 0x7000,
+        initialStack: 0x300000, executors: 2, engine, run, cork: { hashSlots: 1 << 16,
+            sliceMs: Infinity, clock: 'virtual', worker: false } };
+    await loadHostEngine(config);
+    const host = createCorkHost({ ...config, memoryBudget: testAccount(),
+        pageFile: keptIn(new SharedArrayBuffer(0x10000)) });
+    const frame = (/** @type {number} */ k)=>DATA + k * 0x10000;
+    assert.ok(host.back(DATA, frame(8)) && host.back(RUN + DATA, RUN + frame(2))
+        && host.back(SHARED, SHARED + 0x10000));
+    host.writePhysical(DATA, new Uint8Array(8 * 0x10000).fill(7));
+    // Lent from another, given up, closed whole and in part, out on the disk, emptied, and held.
+    const own = host.shareFrames(SHARED, 0x10000);
+    assert.ok(host.shareFrames(frame(0), 0x10000, own) !== null);
+    host.unback(frame(1), frame(2));
+    host.pageAccess(frame(2), 0x10000, false);
+    host.pageAccess(frame(3), 4096, false);
+    assert.equal(host.frames().evictNow(frame(4), 0x10000), 1);
+    host.frames().settle();
+    host.frames().discard(frame(5), 0x10000);
+    assert.equal(host.holdPages(frame(6), 0x10000, true), true);
+    host.unback(RUN + DATA, RUN + frame(1));
+    const late = createCorkHost({ ...config, memoryBudget: testAccount(), executor: 1,
+        ...host.makeRoomFor(1) });
+    for (const one of [late, host])
+    {
+        const { oneRun, framesMapped, runLeft } = one.corkDiagnostics();
+        assert.deepEqual({ oneRun, framesMapped, runLeft },
+            { oneRun: true, framesMapped: false, runLeft: null });
+    }
+    run.close();
+});

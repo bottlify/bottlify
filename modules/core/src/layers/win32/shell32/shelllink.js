@@ -23,9 +23,8 @@
  * here that must not be surprised.
  */
 
-import { encodeAnsi } from '../kernel32/locale.js';
-import { fileAttributes, msToFileTime } from '../kernel32/filetime.js';
-import { WIN32_FIND_DATAA } from '../kernel32/files.js';
+import { typesAt } from '../common/text.js';
+import { findDataBytes } from '../common/find-data.js';
 import {
     BLOCK_SIGNATURES, CLSID_SHELL_LINK, LINK_FLAGS, SW_SHOWNORMAL, darwinBlock, decodeShellLink,
     writeShellLink,
@@ -34,6 +33,8 @@ import { listBytes, pathOfList } from './namespace.js';
 import { IPERSIST_FILE, describe } from '../common/com-interface.js';
 import { keepBlock, keepBytes } from '../common/kept.js';
 import { utf16z } from '../common/utf16.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /** CLSID_ShellLink, and the interfaces the object answers to. */
 export { CLSID_SHELL_LINK };
@@ -62,45 +63,33 @@ const E_PATH_NOT_FOUND = 0x80070003 | 0;
  */
 const MAX_LINK_STRING = 2048;
 
-/** WIN32_FIND_DATAW: the A layout up to cFileName, whose 260 characters are wide. */
-const FIND_DATA_W_SIZE = 592;
-
 /** How many items an id list from the guest is walked for, against a stray pointer. */
 const MAX_LIST_ITEMS = 64;
 
 /**
- * IShellLink's methods after IUnknown's three, in either spelling, in the header's order:
+ * IShellLink's methods after IUnknown's three, in either width, in the header's order:
  * SetPath is the last, and a relative path has a setter and no getter.
- *
- * @param {boolean} wide
  */
-const shellLink = wide=>{
-    const [LPSTR, LPCSTR, FIND_DATA] = wide ? ['LPWSTR', 'LPCWSTR', 'WIN32_FIND_DATAW']
-        : ['LPSTR', 'LPCSTR', 'WIN32_FIND_DATAA'];
-    return [
-        `HRESULT GetPath(${LPSTR} pszFile, int cch, ${FIND_DATA} *pfd, DWORD fFlags)`,
-        'HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl)',
-        'HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl)',
-        `HRESULT GetDescription(${LPSTR} pszName, int cch)`,
-        `HRESULT SetDescription(${LPCSTR} pszName)`,
-        `HRESULT GetWorkingDirectory(${LPSTR} pszDir, int cch)`,
-        `HRESULT SetWorkingDirectory(${LPCSTR} pszDir)`,
-        `HRESULT GetArguments(${LPSTR} pszArgs, int cch)`,
-        `HRESULT SetArguments(${LPCSTR} pszArgs)`,
-        'HRESULT GetHotkey(WORD *pwHotkey)',
-        'HRESULT SetHotkey(WORD wHotkey)',
-        'HRESULT GetShowCmd(int *piShowCmd)',
-        'HRESULT SetShowCmd(int iShowCmd)',
-        `HRESULT GetIconLocation(${LPSTR} pszIconPath, int cch, int *piIcon)`,
-        `HRESULT SetIconLocation(${LPCSTR} pszIconPath, int iIcon)`,
-        `HRESULT SetRelativePath(${LPCSTR} pszPathRel, DWORD dwReserved)`,
-        'HRESULT Resolve(HWND hwnd, DWORD fFlags)',
-        `HRESULT SetPath(${LPCSTR} pszFile)`,
-    ];
-};
-
-const SHELL_LINK_A = shellLink(false);
-const SHELL_LINK_W = shellLink(true);
+const [SHELL_LINK_A, SHELL_LINK_W] = /** @type {const} */ (['A', 'W']).map(letter=>[
+    'HRESULT GetPath(LPTSTR pszFile, int cch, WIN32_FIND_DATAA/W *pfd, DWORD fFlags)',
+    'HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl)',
+    'HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl)',
+    'HRESULT GetDescription(LPTSTR pszName, int cch)',
+    'HRESULT SetDescription(LPCTSTR pszName)',
+    'HRESULT GetWorkingDirectory(LPTSTR pszDir, int cch)',
+    'HRESULT SetWorkingDirectory(LPCTSTR pszDir)',
+    'HRESULT GetArguments(LPTSTR pszArgs, int cch)',
+    'HRESULT SetArguments(LPCTSTR pszArgs)',
+    'HRESULT GetHotkey(WORD *pwHotkey)',
+    'HRESULT SetHotkey(WORD wHotkey)',
+    'HRESULT GetShowCmd(int *piShowCmd)',
+    'HRESULT SetShowCmd(int iShowCmd)',
+    'HRESULT GetIconLocation(LPTSTR pszIconPath, int cch, int *piIcon)',
+    'HRESULT SetIconLocation(LPCTSTR pszIconPath, int iIcon)',
+    'HRESULT SetRelativePath(LPCTSTR pszPathRel, DWORD dwReserved)',
+    'HRESULT Resolve(HWND hwnd, DWORD fFlags)',
+    'HRESULT SetPath(LPCTSTR pszFile)',
+].map(sig=>typesAt(sig, letter)));
 
 /** IShellLinkDataList's methods after IUnknown's three. */
 const SHELL_LINK_DATA_LIST = Object.freeze([
@@ -188,87 +177,6 @@ function newLinkState(){
  *           Where a method that stands in for work this build does not do says
  *           so, once per distinct difference.
  */
-
-/**
- * @param {ShellLinkHost} host
- * @returns {{ read: (address: number) => string }} the ANSI reader
- */
-const ansiReader = host=>({ read: address=>host.guest.cstr(address, MAX_LINK_STRING) });
-/**
- * @param {ShellLinkHost} host
- * @returns {{ read: (address: number) => string }} the wide reader
- */
-const wideReader = host=>({ read: address=>host.guest.wstr(address, MAX_LINK_STRING * 2) });
-
-/**
- * Writes `text` into a guest buffer as ANSI or wide, truncated to `cch`
- * characters including the terminator, the way the shell's own getters fill a
- * caller's buffer.
- *
- * @param {ShellLinkHost} host
- * @param {number} buffer
- * @param {number} cch
- * @param {string} text
- * @param {boolean} wide
- */
-function writeStringBuffer(host, buffer, cch, text, wide){
-    const { guest } = host;
-    if (buffer === 0 || cch <= 0)
-    {
-        return;
-    }
-    const kept = text.slice(0, cch - 1);
-    if (wide)
-    {
-        guest.writeWide(buffer, kept);
-        return;
-    }
-    guest.setBytes(buffer, encodeAnsi(`${kept}\0`));
-}
-
-/**
- * Fills a WIN32_FIND_DATA the caller passed to GetPath: the target's name --
- * the last component, as a directory listing gives it -- and what the volume
- * knows of it. A target that is not there, or no target, leaves the rest
- * zero, as Windows leaves it.
- *
- * @param {ShellLinkHost} host
- * @param {number} findData
- * @param {string} path
- * @param {boolean} wide
- */
-function writeFindData(host, findData, path, wide){
-    const { guest } = host;
-    const bytes = new Uint8Array(wide ? FIND_DATA_W_SIZE : WIN32_FIND_DATAA.SIZE);
-    const view = new DataView(bytes.buffer);
-    const entry = path === '' ? null : host.files?.stat(path) ?? null;
-    if (entry && entry.exists !== false)
-    {
-        view.setUint32(WIN32_FIND_DATAA.dwFileAttributes, fileAttributes(entry), true);
-        // One time for all three, as the file calls report them: the volume
-        // records when a name was last written and nothing else.
-        const time = entry.modified === undefined ? 0n : msToFileTime(entry.modified);
-        view.setBigUint64(WIN32_FIND_DATAA.ftCreationTime, time, true);
-        view.setBigUint64(WIN32_FIND_DATAA.ftLastAccessTime, time, true);
-        view.setBigUint64(WIN32_FIND_DATAA.ftLastWriteTime, time, true);
-        const size = entry.isDirectory ? 0 : entry.size ?? 0;
-        view.setUint32(WIN32_FIND_DATAA.nFileSizeHigh, Math.floor(size / 0x100000000), true);
-        view.setUint32(WIN32_FIND_DATAA.nFileSizeLow, size >>> 0, true);
-    }
-    const name = (path.replace(/\\+$/, '').split('\\').pop() ?? '').slice(0, 259);
-    if (wide)
-    {
-        for (let at = 0; at < name.length; at++)
-        {
-            view.setUint16(WIN32_FIND_DATAA.cFileName + at * 2, name.charCodeAt(at), true);
-        }
-    }
-    else
-    {
-        bytes.set(encodeAnsi(name), WIN32_FIND_DATAA.cFileName);
-    }
-    guest.setBytes(findData, bytes);
-}
 
 /**
  * The length of an id list in guest memory, its terminating zero word
@@ -401,14 +309,19 @@ function createShellLink(host){
         return PROGRAM_EXTENSIONS.map(extension=>`${path}${extension}`).find(there) ?? path;
     };
 
-    /**
-     * The string setters and getters, built once per spelling. `read` decodes
-     * the guest buffer; `wide` says how to write one back.
-     *
-     * @param {{ read: (address: number) => string }} reader
-     * @param {boolean} wide
-     */
-    const stringMethods = (reader, wide)=>{
+    /** The string setters and getters. @param {Text} text */
+    const stringMethods = text=>{
+        /**
+         * A string into a caller's buffer.
+         *
+         * @param {number} at @param {number} cch @param {string} value
+         */
+        const handOut = (at, cch, value)=>{
+            if (at !== 0)
+            {
+                text.write(at, value, cch);
+            }
+        };
         /**
          * A null string clears the field, as Windows answers a null
          * description with an empty one.
@@ -416,13 +329,13 @@ function createShellLink(host){
          * @param {StringKey} key @returns {LinkMethod}
          */
         const setter = key=>(state, args)=>{
-            state[key] = args[0] === 0 ? '' : reader.read(args[0]);
+            state[key] = args[0] === 0 ? '' : text.read(args[0], MAX_LINK_STRING);
             state.dirty = true;
             return S_OK;
         };
         /** @param {StringKey} key @returns {LinkMethod} */
         const getter = key=>(state, args)=>{
-            writeStringBuffer(host, args[0], args[1] | 0, state[key], wide);
+            handOut(args[0], args[1] | 0, state[key]);
             return S_OK;
         };
         /** @type {Record<string, LinkMethod>} */
@@ -446,7 +359,7 @@ function createShellLink(host){
                 {
                     return E_INVALIDARG;
                 }
-                const target = reader.read(address);
+                const target = text.read(address, MAX_LINK_STRING);
                 const darwin = DARWIN_TARGET.exec(target);
                 if (darwin)
                 {
@@ -475,10 +388,12 @@ function createShellLink(host){
              */
             GetPath: (state, [buffer, cch, findData])=>{
                 const path = state.path !== '' ? state.path : state.relativePath;
-                writeStringBuffer(host, buffer, cch | 0, path, wide);
+                handOut(buffer, cch | 0, path);
                 if (findData !== 0)
                 {
-                    writeFindData(host, findData, path, wide);
+                    const entry = path === '' ? null : host.files?.stat(path) ?? null;
+                    guest.setBytes(findData, findDataBytes(path,
+                        entry && entry.exists !== false ? entry : null, text));
                 }
                 return path === '' ? S_FALSE : S_OK;
             },
@@ -492,7 +407,7 @@ function createShellLink(host){
              * back verbatim.
              */
             SetRelativePath: (state, [address])=>{
-                state.relativePath = reader.read(address);
+                state.relativePath = text.read(address, MAX_LINK_STRING);
                 state.dirty = true;
                 diverge('IShellLink::SetRelativePath',
                     'the relative path is kept unresolved against the link\'s directory');
@@ -501,7 +416,7 @@ function createShellLink(host){
 
             /** HRESULT GetIconLocation(LPSTR pszPath, int cch, int *piIcon) */
             GetIconLocation: (state, [buffer, cch, iconIndex])=>{
-                writeStringBuffer(host, buffer, cch | 0, state.iconLocation, wide);
+                handOut(buffer, cch | 0, state.iconLocation);
                 if (iconIndex !== 0)
                 {
                     guest.set32(iconIndex, state.iconIndex);
@@ -511,7 +426,7 @@ function createShellLink(host){
 
             /** HRESULT SetIconLocation(LPCSTR pszPath, int iIcon) */
             SetIconLocation: (state, [address, iconIndex])=>{
-                state.iconLocation = address === 0 ? '' : reader.read(address);
+                state.iconLocation = address === 0 ? '' : text.read(address, MAX_LINK_STRING);
                 state.iconIndex = iconIndex | 0;
                 state.dirty = true;
                 return S_OK;
@@ -892,8 +807,8 @@ function createShellLink(host){
         },
     };
 
-    const ansi = { ...common, ...stringMethods(ansiReader(host), false) };
-    const wide = { ...common, ...stringMethods(wideReader(host), true) };
+    const ansi = { ...common, ...stringMethods(guest.A) };
+    const wide = { ...common, ...stringMethods(guest.W) };
 
     return ()=>{
         const state = newLinkState();

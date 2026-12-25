@@ -18,12 +18,17 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
 } from './run-waits.js';
+import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
+import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
 export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
     { reason: 'stopped' });
+/** What it rejects with once its time is over. @param {number | null} timeoutMs */
+export const runLate = timeoutMs=>Object.assign(
+    new Error(`program did not finish within ${timeoutMs} ms`), { reason: 'runaway' });
 
 /**
  * A promise settled once, awaited for a microtask's turn: awaiting a value
@@ -52,7 +57,7 @@ const DIVERGENCES_KEPT = 128;
 
 /**
  * @param {Record<string, any>} deps  the process's parts it reads, by the names `app.js`
- *     gives them; `blocks`, `fetched`, `fetching`, `mainModule`, `mountedBlocks` and
+ *     gives them; `blocks`, `fetched`, `fetching`, `mainModule` and
  *     `paused` asked for, since they are set as the process runs
  * @returns {any}  the AppController
  */
@@ -62,13 +67,14 @@ export function processController(deps){
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
-        lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
+        lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
+        nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
         showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
-    const { blocks, fetched, fetching, mainModule, mountedBlocks, paused } = deps;
+    const { blocks, fetched, fetching, mainModule, paused } = deps;
     /** The run cache's channels answered between turns (`run-cache.js` answerAsked). */
     const cacheAsked = options.cache?.answerAsked ?? null;
     /** The graphics layer's rings played between turns, where the build has the layer. */
@@ -82,8 +88,110 @@ export function processController(deps){
      * @template T @param {() => T} fn @returns {T}
      */
     const outside = fn=>(filesystem.unredirected ? filesystem.unredirected(fn) : fn());
+    const rounds = idleRounds();
     /** Whether `stop` was asked of the run under way. */
     const stopAsked = { value: false };
+    /**
+     * Every layer's table, or one layer's, and `whole` with what takes a walk (`core.js`). The
+     * zones' sums last (`memory-zones.js`), over what this thread holds.
+     *
+     * One layer asked for builds that table alone, the zones excepted, which sum every other: a
+     * launcher reading a layer's counters every second while a program loaded built every
+     * layer's, a twenty-fifth of the thread the program ran on.
+     *
+     * @param {string | undefined} layer @param {boolean} whole
+     */
+    const tablesOf = (layer, whole)=>{
+        const only = layer === undefined || layer === 'zones' ? null : layer;
+        const asked = (/** @type {string} */ name)=>only === null || only === name;
+        const tables = [
+            ...core.diagnostics(only, whole),
+            // The run's windows, where this thread keeps them (`manager.js`).
+            ...options.system?.windows?.manager && asked('windows') ? [{ name: 'windows',
+                status: 'ready', metrics: options.system.windows.manager.diagnostics() }]
+                : [],
+            ...asked('js') ? [{
+                name: 'js',
+                version: '0.1.0',
+                status: 'ready',
+                metrics: jsSampler?.snapshot()
+                ?? { measured: false, reason: 'off: the sampleJs option' },
+            }] : [],
+            ...asked('app') ? [{
+                name: 'app',
+                version: '0.1.0',
+                status: 'ready',
+                metrics: {
+                    ...events.diagnostics(),
+                    bundle: {
+                        ...bundleReads, distinct: blocksSeen.size,
+                        ahead: blocks()?.ahead() ?? 0,
+                        refetched: blocks()?.refetched().blocks ?? 0,
+                        refetchedBytes: blocks()?.refetched().bytes ?? 0,
+                        ranges: blocks()?.ranges().requests ?? 0,
+                        rangeBytes: blocks()?.ranges().bytes ?? 0,
+                        // zstd blocks decoded for guest reads, and the time it took:
+                        // a bundle mounted on this thread's; one a process in a
+                        // worker reads across its link decodes on the system's.
+                        decoded: blocks()?.decoded?.().blocks ?? 0,
+                        decodedBytes: blocks()?.decoded?.().bytes ?? 0,
+                        decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
+                        // Compressed blocks a thread of their own unpacked, how often
+                        // it was opened, and lost (`unpacker.js`).
+                        unpacked: blocks()?.unpacked?.() ?? null,
+                        // What was read of the session laid under C:, where
+                        // there is one (`session-source.js`); the pieces it
+                        // keeps are the run's cache's (`spaces.session`).
+                        ...blocks()?.sessionReads ? { session: blocks().sessionReads() } : {},
+                    },
+                    film: { ...film },
+                    // Which of the program's own code the machine is spent on
+                    // is not here: the kernel publishes its page counts and the
+                    // memory layer its regions, and whoever reads them sums and
+                    // sorts on their own thread. A table computed on this one
+                    // is a reader's work done by the program.
+                    unimplementedCalls: Object.fromEntries(missingCalls),
+                    // What was said as a divergence, the first of them: a
+                    // consumer that listened for none has no other record of
+                    // what this build accepted and did not do, and the journal
+                    // has long since let go of a line said once.
+                    divergences: [...reportDivergence.divergences].slice(0, DIVERGENCES_KEPT),
+                    // And every loss -- a draw, a frame, data that did not
+                    // happen -- with how many times it came: an error the
+                    // journal let go of is still here.
+                    losses: Object.fromEntries([...reportDivergence.losses]
+                        .slice(0, DIVERGENCES_KEPT)),
+                    // The system exports a 64-bit process has no x86-64 of.
+                    leftOutAt64,
+                    // The guest-to-guest calls a watch was put in front of, by label.
+                    watches: [...watches.keys()],
+                    // How many calls a site kernel issued through `frame.gl`,
+                    // read beside the bridge's own per-hook rows: these calls
+                    // never cross the bridge, so they are not in `hooks` at all.
+                    kernelGlCalls: glCounters.calls,
+                    // How many processes run at once (`concurrency.js`).
+                    concurrency: options.concurrency ?? 1,
+                    // What a pacing that counts said of the run: in the workers
+                    // mode, the page's messages read between turns, the yields
+                    // to the event loop, and the sleeps on the doorbell.
+                    pacing: /** @type {any} */ (pacing).counts?.() ?? null,
+                    // The run loop's rounds that ran nothing, by why (`idle-rounds.js`).
+                    idleRounds: rounds.report(),
+                    idleRow: rounds.longest(),
+                    // What the program holds of its RAM. The run's cache, the bundle's
+                    // blocks in it, is a kind of the run's account, counted there once.
+                    bytesHeld: { guest: guestHeld() },
+                },
+            }] : []];
+        // The buffers of a megabyte or more (`system/buffers.js`), this
+        // thread's and the graphics worker's, which its devices' answers carry.
+        if (asked('buffers'))
+        {
+            const graphics = tables.find(table=>table.name === 'graphics');
+            tables.push(buffersTable(graphics?.metrics?.worker?.buffers ?? undefined));
+        }
+        return only === null ? withZones(tables) : tables;
+    };
     return {
         /** Where the program was mapped and where it starts. */
         image,
@@ -113,11 +221,26 @@ export function processController(deps){
         async run({ maxTurns = Infinity, timeoutMs = null } = {}){
             stopAsked.value = false;
             let worked = 0;
-            const startedAt = performance.now();
+            /** When the run began and the sound was last pumped, and the clock as read: cells, as a
+             * fraction in a variable of this function is an object each time it moves. */
+            const times = new Float64Array([performance.now(), -Infinity, 0]);
+            const [BEGAN, PUMPED, AT] = [0, 1, 2];
+            const readClock = pacing.now === undefined || pacing.now === hostNow ? ()=>{
+                times[AT] = HOST_MS[0];
+            } : ()=>{
+                times[AT] = pacing.now();
+            };
             // Read at the top of a turn, where a bounded wait has just
             // returned: a machine sleeping between looks overruns by one
             // look at most.
-            const expired = ()=>timeoutMs !== null && performance.now() - startedAt >= timeoutMs;
+            const expired = ()=>{
+                if (timeoutMs === null)
+                {
+                    return false;
+                }
+                readHost();
+                return HOST_MS[0] - times[BEGAN] >= timeoutMs;
+            };
             // How many turns in a row have retired nothing. This is what tells
             // a machine waiting on its own next instruction from one waiting on
             // the host, which are the same shape from here and want opposite
@@ -132,8 +255,9 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            /** When the sound was last pumped (`SOUND_PUMP_MS`). */
-            let pumpedAt = -Infinity;
+            const noteLook = ()=>{
+                idlers.looked[0] = clock.virtualTime();
+            };
             // What a turn hands the pacing, kept for the run and filled in
             // place: a record, an array and closures a turn were garbage at
             // thousands of turns a second.
@@ -143,9 +267,12 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false };
+            const idle = { ...pending, others: false, ready: false, runnable: false };
             const guest = { instructions: 0 };
-            const looking = lookingForAnswer(bridge);
+            /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
+             * @type {number} */
+            let wake;
+            const answered = answerSoon(bridge, wasDisposed);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -198,15 +325,19 @@ export function processController(deps){
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
                     // sound is pumped so that a cursor read there is current.
+                    // The machine's clock is read by this, as a slice begins and as it ends,
+                    // and no more (`HOST_MS`): each read is an object, and a turn asked nine
+                    // times. Not here: an async function makes one of what it holds.
                     creditClock();
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
                     // 270 bytes a turn, and what else waits on a promise has the next
-                    // yield, a few milliseconds off. A phase of its own, as what the
-                    // resumed call does is this turn's cost.
+                    // yield, a few milliseconds off; those parked on an empty queue are
+                    // let look below. A phase of its own, as what the resumed call does
+                    // is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    if (bridge.suspended() > idlers.parked)
                     {
                         await SETTLED;
                     }
@@ -214,7 +345,8 @@ export function processController(deps){
 
                     // A suspended call waiting on the guest can resume below. Only
                     // one waiting on the host needs a trip to the event loop.
-                    const queued = idlers.value.length;
+                    const queued = idlers.parked;
+                    idlers.asking = queued;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
                     // one: counted, a server compiling under such a call went to
@@ -231,10 +363,10 @@ export function processController(deps){
                     const sound = soundOutput();
                     if (sound)
                     {
-                        const at = pacing.now?.() ?? performance.now();
-                        if (at - pumpedAt >= SOUND_PUMP_MS)
+                        readClock();
+                        if (times[AT] - times[PUMPED] >= SOUND_PUMP_MS)
                         {
-                            pumpedAt = at;
+                            times[PUMPED] = times[AT];
                             journal.begin('pump', journal.PhaseKind.HOST);
                             sound.pump();
                             journal.end('pump');
@@ -304,15 +436,11 @@ export function processController(deps){
                     // arrive -- a message loop with an empty queue -- gets to look
                     // again. Taken as a batch: a waiter that goes back to waiting
                     // must not be released twice by its own turn.
-                    if (idlers.value.length > 0)
+                    if (idlers.parked > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
-                        const waiting = idlers.value;
-                        idlers.value = [];
-                        for (const release of waiting)
-                        {
-                            release();
-                        }
+                        noteLook();
+                        idlers.look();
                         await SETTLED;
                         journal.end('idlers');
                     }
@@ -341,6 +469,11 @@ export function processController(deps){
                     idle.suspended = onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
+                    // What came by now - an answer in the yield, a message a caller found -
+                    // rang before the wait: its thread is ready, and nothing would end the
+                    // wait but the look. Not twice running for one that then ran nothing.
+                    idle.runnable = kernel.threadReady();
+                    idle.ready = spun > 0 && !idle.ready && idle.runnable;
                     const wait = idleWait(idle);
                     if (wait)
                     {
@@ -354,9 +487,8 @@ export function processController(deps){
                         // the difference between finding out and looking to see.
                         // Looking cost several thousand clamped timeouts a run.
                         const due = wait.timer && fetching() === 0
-                            ? win32.queue?.()?.nextTimerDue?.() ?? null
-                            : null;
-                        if (due !== null && clock.skipTo(due) > 0)
+                            ? nextTimerDue() : null;
+                        if (due !== null && clock.skipTo(due))
                         {
                             journal.end(wait.phase);
                             continue;
@@ -377,22 +509,27 @@ export function processController(deps){
                         // processor, and sleeping through it costs the whole
                         // of the look interval for every call the guest makes.
                         wakes.length = 0;
+                        wake = ROUND.WOKEN;
                         if (fetched() && wait.timer)
                         {
+                            wake = ROUND.FETCH;
                             wakes.push(fetched());
                         }
                         if (wait.timer && bridge.suspended() > 0)
                         {
+                            wake = ROUND.CALL;
                             wakes.push(bridge.answered());
                         }
                         if (wait.timer && othersRung !== null)
                         {
+                            wake = ROUND.OTHERS;
                             wakes.push(cpu.executorBell().waitAsync(othersRung, IDLE_LOOK_MS));
                         }
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        await pacing.wait(until);
+                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
+                            wait.timer));
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -505,11 +642,10 @@ export function processController(deps){
                     if (step.ran?.awaitingHost)
                     {
                         const { ran } = step;
-                        let ticks = 0;
-                        while (looking(ran, ticks))
+                        const ticks = await answered(ran);
+                        if (wasDisposed())
                         {
-                            await SETTLED;
-                            ticks++;
+                            continue;
                         }
                         kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
@@ -519,7 +655,9 @@ export function processController(deps){
                     // counted as a spin, every one went round the event loop and,
                     // with a thread in GetMessage, slept on a timer while the
                     // others waited for their traps to be answered.
-                    spun = step.instructions === 0 && !step.elsewhere ? spun + 1 : 0;
+                    const empty = step.instructions === 0 && step.worked === 0 && !step.elsewhere;
+                    spun = empty ? spun + 1 : 0;
+                    rounds.turned(empty, step.ran !== null);
                     othersRung = step.elsewhere && step.rung !== undefined ? step.rung : null;
 
                     // The guest ran for real, so its clock moves. Nothing else in
@@ -536,7 +674,8 @@ export function processController(deps){
                     // its own work took, and on a machine this slow that really is
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
-                    creditClock();
+                    // Its mirrors in the guest's memory hear of it as the next turn begins.
+                    creditClock(undefined, !step.ran, false);
 
                     if (step.ran)
                     {
@@ -554,7 +693,7 @@ export function processController(deps){
                         // where only such threads exist means the machine is
                         // waiting on us, and the wait above is where that is
                         // paid for.
-                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.value.length > 0)
+                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.parked > 0)
                         {
                             continue;
                         }
@@ -576,15 +715,19 @@ export function processController(deps){
                         {
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
                             wakes.length = 0;
-                            until.timer = false;
                             until.sleep = true;
                             until.deadlineMs = nextDeadlineMs();
-                            await pacing.wait(until);
+                            // A window timer nobody reads the messages for is no deadline:
+                            // only a look, later, sees that somebody does.
+                            until.timer = until.deadlineMs === null;
+                            rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
+                                ROUND.WOKEN));
                             journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
-                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, journal.measured());
+                                journal.note(noteName('idle-deadline',
+                                    kernel.nextDeadlineOn?.() ?? 'timer', false),
+                                journal.measured());
                             }
                             continue;
                         }
@@ -607,7 +750,7 @@ export function processController(deps){
                             until.timer = true;
                             until.sleep = true;
                             until.deadlineMs = null;
-                            await pacing.wait(until);
+                            rounds.waited(reasonOf(await pacing.wait(until), null, ROUND.WOKEN));
                             journal.end('idle-host-wait');
                             journal.note(nested ? 'idle-host-wait inside a call'
                                 : 'idle-host-wait other process', journal.measured());
@@ -652,9 +795,8 @@ export function processController(deps){
             {
                 throw runStopped();
             }
-            throw fail('runaway', new Error(worked < maxTurns
-                ? `program did not finish within ${timeoutMs} ms`
-                : `program did not finish within ${maxTurns} turns`));
+            throw fail('runaway', worked < maxTurns ? runLate(timeoutMs)
+                : new Error(`program did not finish within ${maxTurns} turns`));
         },
 
         /** The program's first thread. */
@@ -909,11 +1051,25 @@ export function processController(deps){
          */
         debug: {
             /**
+             * Every layer's table, or one layer's, with all of it (`diagnostics` has the counts
+             * alone): for a tool that takes what it costs, tens of milliseconds of the
+             * program's thread in a game.
+             *
+             * @param {string} [layer]
+             */
+            tables: layer=>tablesOf(layer, true),
+            /**
              * A copy: the tool keeps what it read after the program runs on.
              *
              * @param {number} address @param {number} length
              */
             read: (address, length)=>memory.readBytes(address >>> 0, length),
+            /**
+             * Lets go every translated module of a paused program, which comes back from the
+             * store as it runs on: what they cost is what a collection then gives back.
+             * Answers how many went.
+             */
+            letGoModules: ()=>core.api('cpu').letGoModules(),
             /**
              * A program of the volume started beside this one, as its
              * CreateProcess would start it: the child's process id, or null.
@@ -929,6 +1085,13 @@ export function processController(deps){
              * @param {number} [count]
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
+            /**
+             * What plays the Direct3D 8 and 9 command rings and where the time goes:
+             * `true` counts from now on, `false` stops; answers the lines so far.
+             *
+             * @param {boolean} [on]
+             */
+            ringPlay: on=>core.api('graphics').ringPlay?.(on) ?? [],
             /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
@@ -1354,102 +1517,9 @@ export function processController(deps){
         readImage: (path, worker = false)=>outside(()=>readProgramImage(filesystem, blocks(),
             path, machine, worker, options.cache?.reader, options.run)),
 
-        // The zones' sums last (`memory-zones.js`), over what this thread holds.
-        // One layer asked for builds that table alone, the zones excepted, which
-        // sum every other: a launcher reading a layer's counters every second
-        // while a program loaded built every layer's, a twenty-fifth of the
-        // thread the program ran on.
-        diagnostics: (/** @type {string | undefined} */ layer)=>{
-            const only = layer === undefined || layer === 'zones' ? null : layer;
-            const asked = (/** @type {string} */ name)=>only === null || only === name;
-            const tables = [
-                ...core.diagnostics(only),
-                // The run's windows, where this thread keeps them (`manager.js`).
-                ...options.system?.windows?.manager && asked('windows') ? [{ name: 'windows',
-                    status: 'ready', metrics: options.system.windows.manager.diagnostics() }]
-                    : [],
-                ...asked('js') ? [{
-                    name: 'js',
-                    version: '0.1.0',
-                    status: 'ready',
-                    metrics: jsSampler?.snapshot()
-                    ?? { measured: false, reason: 'off: the sampleJs option' },
-                }] : [],
-                ...asked('app') ? [{
-                    name: 'app',
-                    version: '0.1.0',
-                    status: 'ready',
-                    metrics: {
-                        ...events.diagnostics(),
-                        bundle: {
-                            ...bundleReads, distinct: blocksSeen.size,
-                            ahead: blocks()?.ahead() ?? 0,
-                            refetched: blocks()?.refetched().blocks ?? 0,
-                            refetchedBytes: blocks()?.refetched().bytes ?? 0,
-                            ranges: blocks()?.ranges().requests ?? 0,
-                            rangeBytes: blocks()?.ranges().bytes ?? 0,
-                            // zstd blocks decoded for guest reads, and the time it took:
-                            // a bundle mounted on this thread's; one a process in a
-                            // worker reads across its link decodes on the system's.
-                            decoded: blocks()?.decoded?.().blocks ?? 0,
-                            decodedBytes: blocks()?.decoded?.().bytes ?? 0,
-                            decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
-                            // What was read of the session laid under C:, where
-                            // there is one (`session-source.js`); the pieces it
-                            // keeps are the run's cache's (`spaces.session`).
-                            ...blocks()?.sessionReads ? { session: blocks().sessionReads() } : {},
-                        },
-                        film: { ...film },
-                        // Which of the program's own code the machine is spent on
-                        // is not here: the kernel publishes its page counts and the
-                        // memory layer its regions, and whoever reads them sums and
-                        // sorts on their own thread. A table computed on this one
-                        // is a reader's work done by the program.
-                        unimplementedCalls: Object.fromEntries(missingCalls),
-                        // What was said as a divergence, the first of them: a
-                        // consumer that listened for none has no other record of
-                        // what this build accepted and did not do, and the journal
-                        // has long since let go of a line said once.
-                        divergences: [...reportDivergence.divergences].slice(0, DIVERGENCES_KEPT),
-                        // And every loss -- a draw, a frame, data that did not
-                        // happen -- with how many times it came: an error the
-                        // journal let go of is still here.
-                        losses: Object.fromEntries([...reportDivergence.losses]
-                            .slice(0, DIVERGENCES_KEPT)),
-                        // The system exports a 64-bit process has no x86-64 of.
-                        leftOutAt64,
-                        // The guest-to-guest calls a watch was put in front of, by label.
-                        watches: [...watches.keys()],
-                        // How many calls a site kernel issued through `frame.gl`,
-                        // read beside the bridge's own per-hook rows: these calls
-                        // never cross the bridge, so they are not in `hooks` at all.
-                        kernelGlCalls: glCounters.calls,
-                        // How many processes run at once (`concurrency.js`).
-                        concurrency: options.concurrency ?? 1,
-                        // What a pacing that counts said of the run: in the workers
-                        // mode, the page's messages read between turns, the yields
-                        // to the event loop, and the sleeps on the doorbell.
-                        pacing: /** @type {any} */ (pacing).counts?.() ?? null,
-                        // What the program holds of its RAM, and the bundle's pools
-                        // where this process mounted it (a bundle the run's system
-                        // mounted is the system's to report). The run's cache is a
-                        // kind of the run's account, counted there once.
-                        bytesHeld: {
-                            guest: guestHeld(),
-                            heaps: mountedBlocks() ? blocks()?.held?.() ?? {} : {},
-                        },
-                    },
-                }] : []];
-            // The buffers of a megabyte or more (`system/buffers.js`), this
-            // thread's and the graphics worker's, which its devices' answers carry.
-            if (asked('buffers'))
-            {
-                const graphics = tables.find(table=>table.name === 'graphics');
-                const across = graphics?.metrics?.worker?.buffers;
-                tables.push(buffersTable(Array.isArray(across) ? across : []));
-            }
-            return only === null ? withZones(tables) : tables;
-        },
+        // What the layers count: asked while a program plays, so nothing that grows is walked
+        // for it (`ModuleDiagnostics`); a report has the rest.
+        diagnostics: (/** @type {string | undefined} */ layer)=>tablesOf(layer, false),
 
         /**
          * Where the machine is standing, right now, asked from outside.
@@ -1473,7 +1543,8 @@ export function processController(deps){
          * the guest's code around the addresses it spent itself at -- the bytes
          * a question about the translator's code for them is answered from.
          * A request, not for polling: it reads guest memory and describes
-         * every layer.
+         * every layer. What it reads of the program is what is in memory (the cpu
+         * layer's `look`): one that stands still may stand for want of a page.
          *
          * The devices drawing in the graphics worker answer what they are
          * asked a message later, so they are asked once and waited for --
@@ -1481,7 +1552,10 @@ export function processController(deps){
          * at once, the first report of a run would say nothing of them.
          */
         async report(){
-            this.diagnostics();
+            /** @template T @param {() => T} work @returns {T} */
+            const look = work=>(cpu.look ? cpu.look(work) : work());
+            // Whole, as the look asks the devices drawing in the worker.
+            look(()=>tablesOf(undefined, true));
             // A sender owns its deadline so it can also retire the waiter on
             // timeout. Racing its promise here left that waiter on a silent ring.
             if (core.modules.some((/** @type {{ name: string }} */ module)=>
@@ -1489,7 +1563,7 @@ export function processController(deps){
             {
                 await core.api('graphics').answered(deadlineOf(REPORT_WAIT_MS));
             }
-            const diagnostics = this.diagnostics();
+            const diagnostics = look(()=>tablesOf(undefined, true));
             const cpuTable = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
             /** @type {{ address: number, instructions: number }[]} */
             const top = cpuTable?.metrics?.samples?.top ?? [];
@@ -1508,11 +1582,12 @@ export function processController(deps){
             {
                 try
                 {
-                    hotCode.push({ address: page, base64: toBase64(memory.window(page, 0x1000)) });
+                    hotCode.push({ address: page,
+                        base64: look(()=>toBase64(memory.window(page, 0x1000))) });
                 }
                 catch {
-                    // A page nothing is mapped at: the sample was in code the
-                    // program has since let go of.
+                    // A page nothing is mapped at, the sample in code the program has
+                    // since let go of, or one that is not in memory.
                 }
             }
             const log = core.api('log');
@@ -1539,7 +1614,7 @@ export function processController(deps){
             }
             jsSampler?.stop();
             filmAudio?.close();
-            return core.dispose().then(async()=>{
+            return core.dispose().finally(async()=>{
                 // The machine is gone once its store's last records are
                 // written and the file let go of.
                 if (ownsTranslationStore)

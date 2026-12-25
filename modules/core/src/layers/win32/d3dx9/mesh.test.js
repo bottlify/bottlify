@@ -12,6 +12,7 @@ import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { NoRoom } from '@bottlify/cellar';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const VERTICES = 0x100;
@@ -285,7 +286,7 @@ test('normal and strip indices survive Unlock in the run and return on every exi
     guest.snapshot = (at, length, into)=>{
         if (at === r.objects.get(mesh).indexData)
         {
-            assert.equal(into?.buffer, run.memory.buffer);
+            assert.ok(into && liesIn(into, run.memory));
             reads++;
         }
         return snapshot(at, length, into);

@@ -5,7 +5,7 @@
  */
 
 /**
- * Two of the renderer's shaders as a fake device runs them (`fake-device.js`
+ * Two of the renderer's shaders as a fake device runs them (`fake-device.fixture.js`
  * `options.programs`), by their modules' labels: the clear (`wgsl.js`
  * generateClear), which fills the scissor with its colour through the
  * pipeline's write mask, and the blit (generateBlit), where each target texel

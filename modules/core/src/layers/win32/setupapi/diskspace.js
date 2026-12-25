@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { signed } from '../../../system/signature.js';
 
 /**
  * Disk space lists: what a set of copies and deletes would take on each
@@ -101,7 +100,7 @@ export function createDiskSpaceFunctions(host){
 
     /** @param {boolean} wide */
     const create = wide=>({
-        argBytes: 12,
+        sig: 'HDSKSPC SetupCreateDiskSpaceList(PVOID Reserved1, DWORD Reserved2, UINT Flags)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [reserved1, reserved2, flags])=>{
             void wide;
@@ -115,7 +114,8 @@ export function createDiskSpaceFunctions(host){
 
     /** @param {boolean} wide */
     const duplicate = wide=>({
-        argBytes: 16,
+        sig: 'HDSKSPC SetupDuplicateDiskSpaceList(HDSKSPC DiskSpace, PVOID Reserved1, '
+            + 'DWORD Reserved2, UINT Flags)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, reserved1, reserved2, flags])=>{
             void wide;
@@ -137,8 +137,8 @@ export function createDiskSpaceFunctions(host){
 
     /** @param {boolean} wide */
     const add = wide=>({
-        argBytes: 28,
-        quadwords: [2],
+        sig: 'BOOL SetupAddToDiskSpaceList(HDSKSPC DiskSpace, PCSTR TargetFilespec, '
+            + 'LONGLONG FileSize, UINT Operation, PVOID Reserved1, UINT Reserved2)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, filePointer, sizeLow, sizeHigh, operation])=>{
             const list = listOf(handle);
@@ -181,7 +181,8 @@ export function createDiskSpaceFunctions(host){
 
     /** @param {boolean} wide */
     const query = wide=>({
-        argBytes: 20,
+        sig: 'BOOL SetupQuerySpaceRequiredOnDrive(HDSKSPC DiskSpace, PCSTR DriveSpec, '
+            + 'LONGLONG *SpaceRequired, PVOID Reserved1, UINT Reserved2)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, drivePointer, space])=>{
             // The A form asks for a drive before the list, the W form the other way.
@@ -215,7 +216,8 @@ export function createDiskSpaceFunctions(host){
 
     /** @param {boolean} wide */
     const drives = wide=>({
-        argBytes: 16,
+        sig: 'BOOL SetupQueryDrivesInDiskSpaceList(HDSKSPC DiskSpace, PSTR ReturnBuffer, '
+            + 'DWORD ReturnBufferSize, PDWORD RequiredSize)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, buffer, size, requiredOut])=>{
             const list = listOf(handle);
@@ -263,24 +265,12 @@ export function createDiskSpaceFunctions(host){
     });
 
     return {
-        SetupCreateDiskSpaceListA: signed(
-            'HDSKSPC SetupCreateDiskSpaceListA(PVOID Reserved1, '
-                + 'DWORD Reserved2, UINT Flags)',
-            create(false)),
-        SetupCreateDiskSpaceListW: signed(
-            'HDSKSPC SetupCreateDiskSpaceListW(PVOID Reserved1, '
-                + 'DWORD Reserved2, UINT Flags)',
-            create(true)),
+        SetupCreateDiskSpaceListA: create(false),
+        SetupCreateDiskSpaceListW: create(true),
 
         /** The reserved arguments checked first */
-        SetupDuplicateDiskSpaceListA: signed(
-            'HDSKSPC SetupDuplicateDiskSpaceListA(HDSKSPC DiskSpace, '
-                + 'PVOID Reserved1, DWORD Reserved2, UINT Flags)',
-            duplicate(false)),
-        SetupDuplicateDiskSpaceListW: signed(
-            'HDSKSPC SetupDuplicateDiskSpaceListW(HDSKSPC DiskSpace, '
-                + 'PVOID Reserved1, DWORD Reserved2, UINT Flags)',
-            duplicate(true)),
+        SetupDuplicateDiskSpaceListA: duplicate(false),
+        SetupDuplicateDiskSpaceListW: duplicate(true),
 
         SetupDestroyDiskSpaceList: {
             sig: 'BOOL SetupDestroyDiskSpaceList(HDSKSPC DiskSpace)',
@@ -299,41 +289,21 @@ export function createDiskSpaceFunctions(host){
          * A copy or a delete of a file, by its path: a directory, a UNC or a
          * device path is ERROR_INVALID_PARAMETER, an empty one ERROR_INVALID_NAME.
          */
-        SetupAddToDiskSpaceListA: signed(
-            'BOOL SetupAddToDiskSpaceListA(HDSKSPC DiskSpace, '
-                + 'PCSTR TargetFilespec, LONGLONG FileSize, UINT Operation, PVOID Reserved1, '
-                + 'UINT Reserved2)',
-            add(false)),
-        SetupAddToDiskSpaceListW: signed(
-            'BOOL SetupAddToDiskSpaceListW(HDSKSPC DiskSpace, '
-                + 'PCSTR TargetFilespec, LONGLONG FileSize, UINT Operation, PVOID Reserved1, '
-                + 'UINT Reserved2)',
-            add(true)),
+        SetupAddToDiskSpaceListA: add(false),
+        SetupAddToDiskSpaceListW: add(true),
 
         /**
          * A drive as `X:` the list has a file on; anything else is
          * ERROR_INVALID_DRIVE.
          */
-        SetupQuerySpaceRequiredOnDriveA: signed(
-            'BOOL SetupQuerySpaceRequiredOnDriveA(HDSKSPC DiskSpace, '
-                + 'PCSTR DriveSpec, LONGLONG *SpaceRequired, PVOID Reserved1, UINT Reserved2)',
-            query(false)),
-        SetupQuerySpaceRequiredOnDriveW: signed(
-            'BOOL SetupQuerySpaceRequiredOnDriveW(HDSKSPC DiskSpace, '
-                + 'PCSTR DriveSpec, LONGLONG *SpaceRequired, PVOID Reserved1, UINT Reserved2)',
-            query(true)),
+        SetupQuerySpaceRequiredOnDriveA: query(false),
+        SetupQuerySpaceRequiredOnDriveW: query(true),
 
         /**
          * The drives the list has files on, lower case and in order, each
          * terminated and an empty string after the last.
          */
-        SetupQueryDrivesInDiskSpaceListA: signed(
-            'BOOL SetupQueryDrivesInDiskSpaceListA(HDSKSPC DiskSpace, '
-                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
-            drives(false)),
-        SetupQueryDrivesInDiskSpaceListW: signed(
-            'BOOL SetupQueryDrivesInDiskSpaceListW(HDSKSPC DiskSpace, '
-                + 'PSTR ReturnBuffer, DWORD ReturnBufferSize, PDWORD RequiredSize)',
-            drives(true)),
+        SetupQueryDrivesInDiskSpaceListA: drives(false),
+        SetupQueryDrivesInDiskSpaceListW: drives(true),
     };
 }

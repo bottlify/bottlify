@@ -4,24 +4,27 @@
  * See LICENSE for details
  */
 
-import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { bufferReaching, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 
 /** @typedef {import('@bottlify/cellar').Table} Table */
 /** @typedef {{ rows: SlotRows, table: Table }} Page */
 /** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} Run */
 
 /**
- * Local columns in the run's memory. The owner returns the placement at
+ * Columns in the run's memory, one thread's alone unless `shape` says `local: false`.
+ * The owner returns the placement at
  * `table.memory.at` when the last row is gone. Standalone callers have no run.
  * @param {Run | undefined} run
- * @param {{ columns: string[], rows: number, slots?: boolean }} shape
+ * @param {{ columns: string[], rows: number, slots?: boolean, local?: boolean }} shape
  * @param {number} [extra]  Space for fractional columns.
+ * @param {number} [at]  its placement, where the caller made it
  */
-export function localTable(run, shape, extra = 0){
-    const at = run?.place(tableBytes(shape) + extra);
+export function localTable(run, shape, extra = 0,
+    at = run?.place(tableBytes(shape) + extra, { name: 'rows' }))
+{
     try
     {
-        return openTable(createTableMemory({ ...shape, local: true, memory: run?.memory, at }));
+        return openTable(createTableMemory({ local: true, ...shape, memory: run?.memory, at }));
     }
     catch (e){
         if (at !== undefined)
@@ -134,7 +137,8 @@ export class SlotRecord {
             const row = table.slot(this.#lease);
             const at = (table.memory.at ?? 0) + tableBytes(rows.shape) + 8 * rows.fractions * row;
             this.#fractions = rows.run
-                ? new Float64Array(table.memory.buffer, at, rows.fractions)
+                ? new Float64Array(bufferReaching(rows.run.memory,
+                    at + 8 * rows.fractions), at, rows.fractions)
                 : new Float64Array(rows.fractions);
         }
     }
@@ -206,8 +210,11 @@ function encoded(encoding, value){
         ? ABSENT : Number(value ?? 0);
 }
 
-/** @param {number} column @param {Encoding} encoding */
-const field = (column, encoding)=>({
+/**
+ * @param {number} column @param {Encoding} encoding
+ * @param {((record: any, value: any) => void) | undefined} [told]  of each write, once made
+ */
+const field = (column, encoding, told)=>({
     enumerable: true,
     /** @this {any} */
     get(){
@@ -229,6 +236,7 @@ const field = (column, encoding)=>({
     /** @this {any} @param {any} value */
     set(value){
         this[LEASE].write(column, encoded(encoding, value));
+        told?.(this, value);
     },
 });
 
@@ -237,14 +245,16 @@ const field = (column, encoding)=>({
  * record's id. Optional and nullable DWORD fields reserve -2^53 for absence.
  * @param {Record<string, Encoding>} fields
  * @param {string[]} [fractions]  Local double columns in slot order.
+ * @param {Record<string, (record: any, value: any) => void>} [told]  By field, who is told of
+ *     each write to it, whoever writes.
  */
-export function slotLayout(fields, fractions = []){
+export function slotLayout(fields, fractions = [], told = {}){
     const columns = Object.keys(fields);
     /** @type {PropertyDescriptorMap} */
     const properties = { id: field(1, 'number') };
     for (let i = 0; i < columns.length; i++)
     {
-        properties[columns[i]] = field(i + 2, fields[columns[i]]);
+        properties[columns[i]] = field(i + 2, fields[columns[i]], told[columns[i]]);
     }
     /** @type {Record<string, number>} */
     const index = {};

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createDataLibraries } from './internal/data-libraries.js';
 import { bindDelayImports, mappedDelayImports } from './internal/delayload.js';
 import { bindImports, buildImage, mapImage, mappedImports } from './internal/image.js';
 import { synthesiseModule } from './internal/synth.js';
@@ -178,6 +179,7 @@ export function createLoaderModule(){
     let loaded = [];
     /** @type {{ bound: string[], refused: string[], pending: string[] }} */
     let hookResults = { bound: [], refused: [], pending: [] };
+    let asData = createDataLibraries(()=>performance.now());
 
     return {
         name: 'loader',
@@ -361,6 +363,10 @@ export function createLoaderModule(){
                     return unresolved;
                 },
 
+                /** A library mapped as data, counted until what is answered is called. */
+                asData: (/** @type {string} */ name, /** @type {number} */ bytes)=>
+                    asData.mapped(name, bytes),
+
                 /**
                  * The libraries a mapped image imports from, the delay-loaded ones
                  * too: what has to be there before it is bound, which cannot wait.
@@ -538,6 +544,8 @@ export function createLoaderModule(){
                 status: 'ready',
                 metrics: {
                     images: loaded.length,
+                    // Those loaded for their resources alone, which are no modules.
+                    asData: asData.figures(),
                     // Where each image lies, as [name, base]: what reads a block
                     // profile back to its code (tools/translator/cork-calls.mjs).
                     bases: loaded.map(record=>[record.name ?? '', record.base]),
@@ -554,6 +562,7 @@ export function createLoaderModule(){
         async dispose(){
             loaded = [];
             hookResults = { bound: [], refused: [], pending: [] };
+            asData = createDataLibraries(()=>performance.now());
         },
     };
 }

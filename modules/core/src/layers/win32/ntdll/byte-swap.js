@@ -14,7 +14,8 @@
  * them there).
  */
 
-import { signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
+
 
 /** The code of each, by name. */
 export const BYTE_SWAP_CODE = Object.freeze({
@@ -39,21 +40,22 @@ export const BYTE_SWAP_CODE = Object.freeze({
  * @param {ByteSwapHost} host
  */
 export function createByteSwapFunctions(host){
-    /** @param {'RtlUshortByteSwap' | 'RtlUlongByteSwap'} name */
-    const inRegister = name=>({
-        argBytes: 0,
-        code: ()=>BYTE_SWAP_CODE[name],
-        handler: ()=>{
-            throw new Error(`${name} swaps ECX, which only its code reads`);
-        },
-    });
+    /** @param {string} sig */
+    const inRegister = sig=>{
+        const name = /** @type {'RtlUshortByteSwap' | 'RtlUlongByteSwap'} */ (partsOf(sig).name);
+        return {
+            sig,
+            // Its one argument is in ECX, so nothing is popped.
+            argBytes: 0,
+            code: ()=>BYTE_SWAP_CODE[name],
+            handler: ()=>{
+                throw new Error(`${name} swaps ECX, which only its code reads`);
+            },
+        };
+    };
     return {
-        RtlUshortByteSwap: signed(
-            'USHORT FASTCALL RtlUshortByteSwap(USHORT Source)',
-            inRegister('RtlUshortByteSwap')),
-        RtlUlongByteSwap: signed(
-            'ULONG FASTCALL RtlUlongByteSwap(ULONG Source)',
-            inRegister('RtlUlongByteSwap')),
+        RtlUshortByteSwap: inRegister('USHORT FASTCALL RtlUshortByteSwap(USHORT Source)'),
+        RtlUlongByteSwap: inRegister('ULONG FASTCALL RtlUlongByteSwap(ULONG Source)'),
         RtlUlonglongByteSwap: {
             sig: 'ULONGLONG FASTCALL RtlUlonglongByteSwap(ULONGLONG Source)',
             code: ()=>BYTE_SWAP_CODE.RtlUlonglongByteSwap,

@@ -16,9 +16,10 @@
  * files are transferred under their own request id. The file layout goes on the
  * link with the rest of the report. All later requests go on that
  * link: a request (`engine.request`, answered with a result or a failure),
- * input and visibility (`engine.input`, `engine.visibility`, never waited
- * for), and what the engine tells the page (`page.event`; `frame` is always
- * told, because the page's cursor and viewport depend on it).
+ * input, visibility and the page's going for good (`engine.input`,
+ * `engine.visibility`, never waited for), and what the engine
+ * tells the page (`page.event`; `frame` is always told, because the page's
+ * cursor and viewport depend on it).
  */
 
 /**
@@ -51,8 +52,9 @@
  *     storage?: 'opfs' | 'local' | { files: { path: string, bytes: Uint8Array }[] } | null,
  *     device?: { skipTexture?: string | null, probeTexture?: string | null,
  *         keepImages?: number[], digestTexels?: boolean, fog?: boolean, mips?: boolean,
+ *         verifyBlock?: boolean,
  *         dumpDraws?: boolean, dumpEvery?: number,
- *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' },
+ *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' | 'canvas' },
  *     watch?: { libraries: Record<string, number[] | null>, strings: number[] },
  *     hooks?: HookSpec[],
  *     collectOnExit?: boolean,
@@ -160,6 +162,7 @@
  * @property {'page-link'} type
  * @property {import('@bottlify/cellar').LinkEnd} end
  * @property {ReturnType<typeof import('@bottlify/cellar').createLinkMemory>} keeper
+ * @property {number} leaving  where the page says that it goes for good (`system/leaving.js`)
  */
 
 /**

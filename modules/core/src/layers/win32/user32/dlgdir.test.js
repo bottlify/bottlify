@@ -15,6 +15,7 @@ import { createWindowFunctions } from './windows.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 /**
  * A volume of a few files: C: with a games directory, and a D: with nothing
@@ -119,7 +120,7 @@ function dialogOver(){
     const files = volume();
     const handles = new Map();
     let next = 4;
-    const fns = /** @type {any} */ (createWindowFunctions({
+    const fns = /** @type {any} */ (createWindowFunctions({ directory: testDirectory(),
         guest: guestOver(bytes),
         handles: {
             open: (type, object)=>{

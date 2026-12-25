@@ -21,7 +21,9 @@
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
+import { STRRET, STRRET_CAPACITY, STRRET_CSTR } from '../common/strret.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { utf16z } from '../common/utf16.js';
 import { wholeAddress } from '../common/pointers.js';
 
 export const IID_ISHELLFOLDER = '{000214E6-0000-0000-C000-000000000046}';
@@ -50,41 +52,35 @@ const E_NOTIMPL = 0x80004001 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 
-const SHCONTF_FOLDERS = 0x20;
-const SHCONTF_NONFOLDERS = 0x40;
+export const SHCONTF_FOLDERS = 0x20;
+export const SHCONTF_NONFOLDERS = 0x40;
 
 const SFGAO_FILESYSANCESTOR = 0x10000000;
-const SFGAO_FOLDER = 0x20000000;
+export const SFGAO_FOLDER = 0x20000000;
 const SFGAO_FILESYSTEM = 0x40000000;
 const SFGAO_HASSUBFOLDER = 0x80000000;
 
 const SHGDN_FORPARSING = 0x8000;
 const SHGDN_FORADDRESSBAR = 0x4000;
 
-/** STRRET: the type word, then the text in place. */
-const STRRET_CSTR = 2;
-const STRRET_TEXT = 4;
-const STRRET_CAPACITY = 260;
-
 const MAX_PATH = 260;
 
 /**
- * Text in the ANSI page, with its terminator: how an item keeps its text, and
- * how a STRRET_CSTR hands it back, so a path a program gave comes back whole.
+ * Text in the ANSI page, with its terminator: how a STRRET_CSTR hands it back.
  *
  * @param {string} text @returns {Uint8Array}
  */
 const sz = text=>encodeAnsi(`${text}\0`);
 
 /**
- * The bytes of a list of one item whose data is the text, then the empty item
- * that ends every list: `cb` is a WORD counting itself.
+ * The bytes of a list of one item whose data is the text in UTF-16, which a path of any letters
+ * comes back whole from, then the empty item that ends every list: `cb` is a WORD counting itself.
  *
  * @param {string} text
  * @returns {Uint8Array}
  */
 export function listBytes(text){
-    const data = sz(text);
+    const data = utf16z(text);
     const item = 2 + data.length;
     const bytes = new Uint8Array(item + 2);
     bytes[0] = item & 0xff;
@@ -115,7 +111,7 @@ export function itemsOf(guest, list){
         {
             break;
         }
-        texts.push(guest.text(at + 2, false, item - 2));
+        texts.push(guest.W.read(at + 2, (item - 2) >> 1));
         at += item;
     }
     return texts;
@@ -229,9 +225,11 @@ const MY_DOCUMENTS = '::{450D8FBA-AD25-11D0-98A8-0800361B1103}';
  */
 
 /**
- * @param {NamespaceDeps} deps
+ * What is where in the namespace, by the text an item carries.
+ *
+ * @param {NamespaceVolume} volume @param {() => string | null} [documents]  `NamespaceDeps`'.
  */
-export function createShellNamespace({ publish, allocate, guest, volume, documents }){
+export function createNamespaceItems(volume, documents){
     /** @param {string} path @param {string} name */
     const join = (path, name)=>(path.endsWith('\\') ? path + name : `${path}\\${name}`);
 
@@ -341,6 +339,15 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
             }));
         return [...folders, ...files];
     };
+
+    return { itemFor, parsingName, childrenOf, join };
+}
+
+/**
+ * @param {NamespaceDeps} deps
+ */
+export function createShellNamespace({ publish, allocate, guest, volume, documents }){
+    const { itemFor, parsingName, childrenOf } = createNamespaceItems(volume, documents);
 
     /** @param {string} text @returns {number} where the list was put, or zero */
     const listFor = text=>{
@@ -553,7 +560,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                     && !(((flags >>> 0) & SHGDN_FORADDRESSBAR) !== 0 && item.text.startsWith('::'));
                 const text = parsing ? item.text : item.name;
                 guest.set32(out, STRRET_CSTR);
-                guest.setBytes(out + STRRET_TEXT,
+                guest.setBytes(out + STRRET.at(guest.pointerSize).cStr,
                     sz(text.slice(0, STRRET_CAPACITY - 1)));
                 return S_OK;
             } },

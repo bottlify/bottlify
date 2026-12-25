@@ -11,6 +11,7 @@ import { readImageNow, CapturedProgram } from './image-resources.js';
 import { trackedRun } from '../system/byte-range.fixture.js';
 import { NoRoom } from '@bottlify/cellar';
 import { classServers } from './servers.js';
+import { liesIn } from '../system/buffer-now.js';
 
 test('a process in a worker of its own starts with the run\'s Steam account, not its network', ()=>{
     // A Steam game run first in a worker of its own (concurrency 2) was told no
@@ -107,7 +108,7 @@ test('same-thread child and COM starts return their run range on loader failure'
         async build({ executable }){
             await Promise.resolve();
             assert.equal(run.count(), 1);
-            assert.equal(executable.buffer, run.memory.buffer);
+            assert.ok(liesIn(executable, run.memory));
             assert.deepEqual(executable, Uint8Array.of(1, 2, 3));
             starts++;
             throw new NoRoom('test', 3, 'held');
@@ -136,4 +137,39 @@ test('the worker receives only the decoder URL when no instance was requested', 
     const media = { wasmUrl: 'https://example.test/video-decoder.wasm' };
     const crossed = portableOptions(/** @type {any} */ ({ media }));
     assert.deepEqual(crossed.media, media);
+});
+
+test('a program ended by its fault is thrown for it once what it started is over, whatever of its'
+    + ' own end fails', async()=>{
+    const fault = Object.assign(new Error('page fault'), { reason: 'guest-fault' });
+    /** @type {(value?: unknown) => void} */
+    let end = ()=>{};
+    const game = new Promise(resolve=>{
+        end = resolve;
+    });
+    const besides = new Set([game]);
+    game.finally(()=>besides.delete(game));
+    /** @type {any[]} */
+    const told = [];
+    const current = { run: async()=>{
+        throw fault;
+    } };
+    const { runProcesses } = processesBeside({ besides, servers: new Set(), standing: new Set(),
+        names: new Map(), endServices(){}, options: {},
+        mainLine: { current, main: true },
+        events: { emit: (/** @type {string} */ name, /** @type {any} */ event)=>
+            told.push([name, event.reason, event.error.message]) },
+        classTable: { ended: async()=>{
+            throw new Error('its link is closed');
+        } } });
+    let thrown = null;
+    const over = runProcesses({}).catch((/** @type {any} */ e)=>{
+        thrown = e;
+    });
+    await new Promise(resolve=>setTimeout(resolve, 5));
+    assert.equal(thrown, null, 'the game it started goes on');
+    assert.deepEqual(told, [['error', 'teardown', 'its link is closed']]);
+    end();
+    await over;
+    assert.equal(thrown, fault);
 });

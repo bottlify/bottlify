@@ -302,7 +302,7 @@ async function run(executable, quantum){
     try
     {
         const code = await app.run({ timeoutMs: 60_000 });
-        const bridge = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
         return {
             code,
             /** @type {Record<string, number>} */

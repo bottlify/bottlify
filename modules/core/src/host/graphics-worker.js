@@ -14,7 +14,7 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * @property {number} [timeoutMs]
  * @property {string} [frames]
  * @property {boolean} [software]
- * @property {boolean} [capture]
+ * @property {import('../layers/graphics/remote/worker.js').CaptureAsked | null} [capture]
  * @property {boolean | number} [watchBuffers]
  * @property {(url: URL | string) => any} [make]
  */
@@ -79,6 +79,44 @@ export async function openGraphicsWorker(run, options = {}){
     {
         timer?.clear();
     }
+}
+
+/**
+ * Whether a GPU loses `mapAsync` where a canvas has a context, as SwiftShader does: its frames are
+ * sent back and shown on the engine's thread.
+ *
+ * @param {{ vendor?: string, architecture?: string, description?: string } | null} [adapter]
+ */
+export const losesReadback = adapter=>/swiftshader/i.test(
+    `${adapter?.vendor} ${adapter?.architecture} ${adapter?.description}`);
+
+/** What a worker has to let go of a run whose processes are over. Chosen, generously. */
+const LEAVE_MS = 5000;
+
+/**
+ * Takes a worker out of a run that is over, its GPU device destroyed. One that does not come out
+ * is ended with it, and with the canvas it may have: said, and null.
+ *
+ * @param {import('@bottlify/cellar').MemoryHandle} run @param {any} worker
+ */
+export async function leaveRun(run, worker){
+    const open = await run.leave(worker, { withinMs: LEAVE_MS }).catch(e=>
+        (e instanceof Error ? e.message : String(e)));
+    if (open === null)
+    {
+        return worker;
+    }
+    console.error('the graphics worker did not leave its run, and is ended with it:'
+        + ` ${open}`);
+    try
+    {
+        await run.end(worker);
+    }
+    catch {
+        // It died before, and the run let go of it then.
+        await worker.terminate();
+    }
+    return null;
 }
 
 /**

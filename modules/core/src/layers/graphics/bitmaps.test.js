@@ -19,7 +19,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
 import { graphicsModule } from './module.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { createGdiFunctions } from '../win32/gdi32/functions.js';
 import { BITMAPINFOHEADER } from '../win32/gdi32/structs.js';
 import { graphicsWin32 } from './win32.fixture.js';
@@ -27,6 +27,9 @@ import { testLog } from '../log/testing.fixture.js';
 import { guestOver } from '../win32/common/guest.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testHold } from '../cache/testing.fixture.js';
+import { bringDrawingApis } from './api-code.fixture.js';
+
+await bringDrawingApis();
 
 const SRCCOPY = 0x00cc0020;
 const WHITENESS = 0x00ff0062;
@@ -82,6 +85,8 @@ async function assemble({ canvas = false } = {}){
                     writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
                         ram.set(bytes, address),
                     window: (/** @type {number} */ address, /** @type {number} */ length)=>
+                        ram.subarray(address, address + length),
+                    contiguous: (/** @type {number} */ address, /** @type {number} */ length)=>
                         ram.subarray(address, address + length),
                     readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
                 });
@@ -164,7 +169,7 @@ test('a compatible bitmap is a double buffer: drawn into, blitted out, read back
         view.setUint16(INFO + BITMAPINFOHEADER.biPlanes, 1, true);
         view.setUint16(INFO + BITMAPINFOHEADER.biBitCount, 32, true);
         assert.equal(fns.GetDIBits.handler([reader, buffer, 0, 2, ROWS, INFO, 0]), 2);
-        assert.equal(view.getUint32(ROWS, true), 0x00ffffff);
+        assert.equal(view.getUint32(ROWS, true), 0xffffffff, 'WHITENESS sets every bit');
         assert.equal(view.getUint32(ROWS + 16 + 4, true), 0x00ff0000, 'BGRX, red at (1,1)');
         assert.equal(fns.GetBitmapBits.handler([buffer, 0, 0]), 4 * 4 * 2);
     }

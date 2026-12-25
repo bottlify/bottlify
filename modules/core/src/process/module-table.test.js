@@ -75,7 +75,7 @@ test('a module no bare name finds is still there by its base, and the program by
     const main = record('app', 0x00400000, { path: 'C:\\App\\app.exe' });
     table.add(face, null);
     assert.equal(table.find('comctl32'), null);
-    assert.equal(table.atBase(0x30000000 + 2 ** 32), face, 'a base taken as a dword');
+    assert.equal(table.atBase(0x30000000 + 2 ** 32), null, 'not cut to a dword');
     assert.equal(table.find(null), null);
     table.setMain(main, 'app.exe');
     assert.equal(table.find(null), main);
@@ -101,8 +101,15 @@ test('a module marked loaded brings in what it imports, each told once, and list
     assert.deepEqual(told, ['user32.dll', 'kernel32.dll', 'ntdll.dll', 'gdi32.dll']);
     table.markLoaded(table.named('kernel32'));
     assert.equal(told.length, 4, 'a loaded module is not told again');
-    assert.deepEqual(table.loaded().map(module=>module.name),
-        ['ntdll.dll', 'kernel32.dll', 'gdi32.dll', 'user32.dll']);
+    const names = ()=>table.loaded().map(module=>module.name);
+    assert.deepEqual(names(), told, 'in the order of loading, not of coming');
+    table.setMain(record('app.exe', 0x00400000), 'app.exe');
+    const kernel = /** @type {any} */ (table.named('kernel32'));
+    kernel.loaded = false;
+    assert.deepEqual(names(), ['app.exe', 'user32.dll', 'ntdll.dll', 'gdi32.dll'],
+        'the program first');
+    table.markLoaded(kernel);
+    assert.equal(names().at(-1), 'kernel32.dll', 'loaded again, at the tail');
     assert.equal(table.named('ole32')?.loaded, false);
 });
 
@@ -112,9 +119,9 @@ test('module handles with equal low dwords stay distinct during a resource looku
     const high = record('high.dll', 0x1_81000000);
     table.add(low, 'low');
     table.add(high, 'high');
-    assert.equal(table.atWholeBase(low.base | 0), low);
-    assert.equal(table.atWholeBase(high.base), high);
+    assert.equal(table.atBase(low.base | 0), low);
+    assert.equal(table.atBase(high.base), high);
     table.remove(high);
-    assert.equal(table.atWholeBase(high.base), null);
-    assert.equal(table.atWholeBase(low.base), low);
+    assert.equal(table.atBase(high.base), null);
+    assert.equal(table.atBase(low.base), low);
 });

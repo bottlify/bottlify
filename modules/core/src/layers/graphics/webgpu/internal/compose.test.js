@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { createPresenter } from './presenter.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 
@@ -191,25 +191,31 @@ test('the base is the foreground window\'s process, else the topmost visible win
     assert.equal(baseOf(windows, layers, null), 1);
 });
 
+/** Two processes on one screen, the first's window showing. */
+const twoProcesses = ()=>{
+    const gpu = createFakeDevice();
+    const rect = { left: 0, top: 0, right: 4, bottom: 4 };
+    const windows = [{ processId: 1, rect, visible: true },
+        { processId: 2, rect, visible: false }];
+    const presenter = createPresenter({
+        scratches: testScratch,
+        device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
+        now: ()=>0, windows: ()=>windows, foreground: ()=>null,
+    });
+    /** @param {number} source @param {number} value */
+    const present = (source, value)=>{
+        const texture = gpu.device.createTexture({ size: { width: 4, height: 4 },
+            format: 'bgra8unorm', usage: 0x01 | 0x02 | 0x04 });
+        texture.bytes.fill(value);
+        presenter.show({ surface: { texture, width: 4, height: 4, format: 'bgra8unorm' },
+            frameIndex: 0, source });
+    };
+    return { gpu, windows, presenter, present };
+};
+
 test('a frame of a process with no window showing is kept, not shown over the one that has',
     ()=>{
-        const gpu = createFakeDevice();
-        const rect = { left: 0, top: 0, right: 4, bottom: 4 };
-        const windows = [{ processId: 1, rect, visible: true },
-            { processId: 2, rect, visible: false }];
-        const presenter = createPresenter({
-            scratches: testScratch,
-            device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
-            now: ()=>0, windows: ()=>windows, foreground: ()=>null,
-        });
-        /** @param {number} source @param {number} value */
-        const present = (source, value)=>{
-            const texture = gpu.device.createTexture({ size: { width: 4, height: 4 },
-                format: 'bgra8unorm', usage: 0x01 | 0x02 | 0x04 });
-            texture.bytes.fill(value);
-            presenter.show({ surface: { texture, width: 4, height: 4, format: 'bgra8unorm' },
-                frameIndex: 0, source });
-        };
+        const { gpu, windows, presenter, present } = twoProcesses();
         present(1, 0x11);
         present(2, 0x22);
         assert.equal(gpu.screen.getCurrentTexture().bytes[0], 0x11, 'the showing process\'s');
@@ -221,25 +227,58 @@ test('a frame of a process with no window showing is kept, not shown over the on
             'none showing: the newest frame, as before');
     });
 
+test('a picture sent back is not shown over what its process showed after it', ()=>{
+    const { gpu, presenter, present } = twoProcesses();
+    present(1, 0x11);
+    const before = performance.timeOrigin + performance.now();
+    present(1, 0x22);
+    const { device } = gpu;
+    let uploads = 0;
+    /** Sent back by the graphics worker, presented by the program at that time. @param {number} [at] */
+    const back = at=>presenter.uploadLayer(device, 1, { source: 1, at }, (/** @type {any} */ was)=>{
+        uploads++;
+        return was;
+    });
+    const { unshown } = presenter.diagnostics();
+    assert.equal(back(before - 1), null, 'it stays as it is');
+    assert.deepEqual([uploads, presenter.diagnostics().unshown], [0, unshown + 1]);
+    back(performance.timeOrigin + performance.now());
+    back();
+    assert.equal(uploads, 2, 'a later one, and one that does not say');
+    assert.equal(back(before - 1), null);
+});
+
 test('one visible process needs no per-frame window list', async t=>{
     const rect = { left: 0, top: 0, right: 4, bottom: 4 };
     const windows = [{ processId: 1, visible: true, rect }, { processId: 2, visible: false, rect }];
     let copies = 0;
     let shown = 0;
+    let reads = 0;
     const encoder = { copyTextureToTexture: ()=>copies++, finish: ()=>null };
+    const device = { createTexture: ()=>({}), createCommandEncoder: ()=>encoder };
     const presenter = createPresenter({
-        scratches: testScratch,
-        device: { createTexture: ()=>({}), createCommandEncoder: ()=>encoder },
-        queue: { submit: ()=>{} }, windows: ()=>windows, presentTo: ()=>shown++,
+        scratches: testScratch, device, queue: { submit: ()=>{} },
+        windows: ()=>{
+            reads++;
+            return windows;
+        },
+        presentTo: ()=>shown++,
     });
     t.after(()=>presenter.dispose());
     const surface = { width: 4, height: 4, format: 'bgra8unorm', texture: {} };
     const frame = { source: 1, frameIndex: 0, surface };
+    presenter.show(frame);
+    assert.equal(copies, 1);
+    // Measure window selection on a worker picture already in its layer. On
+    // a local picture the WebGPU copy descriptor and submission array count
+    // towards the reading whenever V8 does not inline the fake device.
+    assert.equal(presenter.uploadLayer(device, frame.source, frame, ()=>surface), surface);
     const made = await bytesPerCall(()=>{
         frame.frameIndex++;
         presenter.show(frame);
     });
-    assert.equal(copies, frame.frameIndex);
-    assert.equal(shown, copies);
+    assert.equal(copies, 1);
+    assert.equal(reads, frame.frameIndex + 1);
+    assert.equal(shown, reads);
     assert.ok(made < 32, `${made} bytes a single-process frame`);
 });

@@ -53,6 +53,14 @@ test('a file the work calls nothing of is an error, not nothing made', async()=>
         /bytesMadeIn/);
 });
 
+test('a function named to be counted that did not run is an error, and counts alone if it did',
+    async()=>{
+        await assert.rejects(bytesMadeIn('number-list.js', lists, { named: ['noSuch'] }),
+            /noSuch did not run/);
+        assert.ok(await bytesMadeIn('number-list.js', lists, { named: ['NumberList'] })
+            > LISTS * 32);
+    });
+
 test('where functions are compiled into their callers the measure throws', ()=>{
     // The flags it sets kept from V8: what a run of ours would be were they renamed.
     const url = new URL('./allocation-by-file.fixture.js', import.meta.url).href;

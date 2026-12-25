@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SYNCHRONIZE, allows, duplicateAccess, grantedAccess, mappedAccess } from './access.js';
+import {
+    SYNCHRONIZE, allows, duplicateAccess, everyRight, grantedAccess, mappedAccess,
+} from './access.js';
 
 test('a mutex opened by name refuses no rights and rights it does not have', ()=>{
     // Wine's kernel32 sync.c test_mutex: OpenMutex of each single bit, and
@@ -49,6 +51,8 @@ test('a thread\'s rights: generic ones mapped, and a query right carries its lim
     const read = grantedAccess('thread', 0x80000000);
     assert.deepEqual(read, { granted: 0x20848 }, 'GENERIC_READ: the context and the information');
     assert.ok('granted' in read && !allows(read.granted, SYNCHRONIZE));
+    assert.deepEqual(grantedAccess('thread', 0x40000000), { granted: 0x20437 },
+        'GENERIC_WRITE, with the unnamed 0x4 security.c test_thread_security finds in it');
 });
 
 test('a section\'s generic rights are its FILE_MAP_* rights; a duplicate may ask for none', ()=>{
@@ -102,4 +106,17 @@ test('a file\'s duplicate cannot be granted a right its source lacks; generic ri
     }
     assert.deepEqual(duplicateAccess('event', 0x1f0003, 0x00100000, false), { granted: null },
         'an event\'s duplicate is not bounded by its source');
+});
+
+test('a handle granted every right says its own kind\'s, not every object\'s', ()=>{
+    // winnt.h's *_ALL_ACCESS, as Wine's security.c reads them back by NtQueryObject.
+    for (const [kind, rights] of /** @type {[string, number][]} */ ([
+        ['mutex', 0x1f0001], ['event', 0x1f0003], ['semaphore', 0x1f0003], ['timer', 0x1f0003],
+        ['keyedevent', 0xf0003], ['mapping', 0xf001f], ['file', 0x1f01ff], ['pipe', 0x1f01ff],
+        ['pipe-read', 0x1f01ff], ['mailslot', 0x1f01ff], ['process', 0x1fffff],
+        ['thread', 0x1fffff], ['process-thread', 0x1fffff], ['token', 0xf01ff],
+        ['iocp', 0x1f0003], ['job', 0x1f001f], ['no kind known', 0x1fffff]]))
+    {
+        assert.equal(everyRight(kind), rights, kind);
+    }
 });

@@ -989,10 +989,27 @@ function win7Functions(host, gdi32, isWindow){
         },
 
         /** The questions about a theme handle: this library never made one. */
-        DrawThemeTextEx: { argBytes: 36, handler: ()=>E_HANDLE },
-        GetThemeBitmap: { argBytes: 24, handler: ()=>E_HANDLE },
-        GetThemeStream: { argBytes: 28, handler: ()=>E_HANDLE },
-        GetThemeTransitionDuration: { argBytes: 24, handler: ()=>E_HANDLE },
+        DrawThemeTextEx: {
+            sig: 'HRESULT DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId, '
+                + 'LPCWSTR pszText, int cchText, DWORD dwTextFlags, LPRECT pRect, '
+                + 'const DTTOPTS *pOptions)',
+            handler: ()=>E_HANDLE,
+        },
+        GetThemeBitmap: {
+            sig: 'HRESULT GetThemeBitmap(HTHEME hTheme, int iPartId, int iStateId, int iPropId, '
+                + 'ULONG dwFlags, HBITMAP *phBitmap)',
+            handler: ()=>E_HANDLE,
+        },
+        GetThemeStream: {
+            sig: 'HRESULT GetThemeStream(HTHEME hTheme, int iPartId, int iStateId, int iPropId, '
+                + 'VOID **ppvStream, DWORD *pcbStream, HINSTANCE hInst)',
+            handler: ()=>E_HANDLE,
+        },
+        GetThemeTransitionDuration: {
+            sig: 'HRESULT GetThemeTransitionDuration(HTHEME hTheme, int iPartId, '
+                + 'int iStateIdFrom, int iStateIdTo, int iPropId, DWORD *pdwDuration)',
+            handler: ()=>E_HANDLE,
+        },
 
         SetWindowThemeAttribute: {
             sig: 'HRESULT SetWindowThemeAttribute(HWND, WINDOWTHEMEATTRIBUTETYPE, PVOID, DWORD)',

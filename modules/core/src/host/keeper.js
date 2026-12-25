@@ -24,6 +24,10 @@
  * current block first, so a tail written since the last look -- the lines a
  * crash popup is built from -- is answered at once.
  *
+ * Where processes run in workers of their own, each hands over its own tables
+ * (`process`) and takes them back before it goes; the block is the journal of them all and the
+ * tables of the program on the engine's thread. The derived views are of the one that presents.
+ *
  * It is deliberately not a transport for the writer: a record never crosses as
  * a message on the way in. `attach` hands over memory, and the keeper reads it
  * where the engine wrote it. The page's reads come on a Cellar link the engine
@@ -31,9 +35,10 @@
  * follows on that link in order with reads, including the first one.
  */
 
-import { openLink } from '@bottlify/cellar';
+import { WrongLayout, openLink } from '@bottlify/cellar';
 import { linkSide } from '../system/run-link.js';
-import { createLogReader } from '../layers/log/reader.js';
+import { createLogReader, sumZones } from '../layers/log/reader.js';
+import { journalPlaces } from './journal-places.js';
 import { linkable } from './page-link.js';
 
 /**
@@ -45,50 +50,15 @@ const FOLLOW_BOUND_MS = 1000;
 export const MIRROR_LIMIT = 4000;
 /** How many records the keeper holds when nobody named a capacity. */
 export const MIRROR_CAPACITY = 4096;
+/**
+ * The most characters of records one answer carries: at three bytes each they are one record of
+ * the link, which a bottle with no page free has no room to gather a longer one in.
+ */
+const ANSWER_CHARS = 80_000;
+/** What a record takes beside its text and category, more than any. */
+const RECORD_CHARS = 100;
 /** Most rounds one poll may take before it waits again. */
 const POLL_ROUNDS = 16;
-
-/**
- * The journal, dictionary and counters are already in the run. Send each
- * place by offset and restore its backing from the receiving end of the link.
- * Keep a dictionary's WebAssembly.Memory so it still works after growth.
- *
- * @param {any} value
- * @param {import('@bottlify/cellar').LinkEnd['memory']} [memory] omitted when sending
- * @returns {any}
- */
-export function journalPlaces(value, memory){
-    if (Array.isArray(value))
-    {
-        return value.map(item=>journalPlaces(item, memory));
-    }
-    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value))
-    {
-        return value;
-    }
-    /** @type {Record<string, unknown>} */
-    const out = {};
-    for (const [key, item] of Object.entries(value))
-    {
-        if ((key === 'buffer' || key === 'memory') && typeof value.at === 'number')
-        {
-            if (!memory)
-            {
-                out[key] = item instanceof WebAssembly.Memory ? 'wasm' : 'shared';
-            }
-            else
-            {
-                out[key] = item === 'shared' && memory instanceof WebAssembly.Memory
-                    ? memory.buffer : memory;
-            }
-        }
-        else
-        {
-            out[key] = journalPlaces(item, memory);
-        }
-    }
-    return out;
-}
 
 /**
  * @typedef {Object} KeeperPort
@@ -105,6 +75,23 @@ export function journalPlaces(value, memory){
  * @property {number} [limit]      Records one round may carry.
  */
 
+/** @param {import('../layers/log/internal/journal.js').FormattedRecord} record */
+const charsOf = record=>record.text.length + record.category.length + RECORD_CHARS;
+
+/**
+ * A count of records as asked. An answer to what is no number was the whole history.
+ *
+ * @param {unknown} asked @param {number} otherwise
+ */
+function countOf(asked, otherwise){
+    const count = asked ?? otherwise;
+    if (typeof count !== 'number' || Number.isNaN(count))
+    {
+        throw new TypeError(`the journal is read by a number of records, not ${typeof asked}`);
+    }
+    return Math.max(0, count);
+}
+
 /**
  * A worker receives the run's link end over its port. A local keeper joins
  * directly. Both receive every block through the same link as the reads.
@@ -120,6 +107,10 @@ export function serveKeeper(port, options = {}){
     /** The reader over the current block, or null before one is attached. */
     /** @type {ReturnType<typeof createLogReader> | null} */
     let reader = null;
+    /** The tables of each process in a worker of its own, by its id, the last started last.
+     * @type {Map<number,
+     *     ReturnType<typeof createLogReader>>} */
+    const processes = new Map();
     /** The next sequence the poll cursor reads from. */
     let cursor = 0;
     /** Records the engine lapped before a poll reached them, in total. */
@@ -183,6 +174,26 @@ export function serveKeeper(port, options = {}){
     };
 
     /**
+     * The tables of the run's program: of the block's, whose program runs on the engine's
+     * thread, and of the processes in workers, the one that presents - the most frames in
+     * its table, the later of two alike.
+     */
+    const program = ()=>{
+        let presenting = reader;
+        let most = reader?.table('log', 'frames')?.used() ?? 0;
+        for (const each of processes.values())
+        {
+            const frames = each.table('log', 'frames')?.used() ?? 0;
+            if (frames >= most)
+            {
+                most = frames;
+                presenting = each;
+            }
+        }
+        return presenting;
+    };
+
+    /**
      * A read the page asked for, answered from the keeper's history for the
      * journal and from the current block for the derived views. `recent` and
      * `drain` poll first: a read is often the last look (a crash tail), so it
@@ -197,36 +208,51 @@ export function serveKeeper(port, options = {}){
         {
             case 'recent':
             {
-                poll();
-                const count = Math.max(0, Number(args[0] ?? 100));
+                // The newest records older than `before`, as many as one answer carries: who
+                // asks for more asks again from the first of these (`remote.js` `log.recent`).
+                const before = Number(args[1] ?? Infinity);
+                before === Infinity && poll();
+                const count = countOf(args[0], 100);
+                const held = history.filter(record=>record.sequence < before);
                 // The mirror holds what a live view scrolls; a tail longer
                 // than it (a capture of a few frames of a call area) is read
                 // off the shared block itself, whose ring the engine sized.
-                if (count > history.length && reader)
+                const from = count > held.length && reader
+                    ? reader.recent(count + (before === Infinity ? 0 : cursor - before))
+                        .filter(record=>record.sequence < before) : held;
+                let at = from.length;
+                for (let chars = 0; at > 0 && from.length - at < count; at--)
                 {
-                    return reader.recent(count);
+                    chars += charsOf(from[at - 1]);
+                    if (chars > ANSWER_CHARS && at < from.length)
+                    {
+                        break;
+                    }
                 }
-                return history.slice(Math.max(0, history.length - count));
+                return from.slice(at);
             }
             case 'drain':
                 poll();
-                return drain(Number(args[0] ?? 0), Number(args[1] ?? 1000));
+                return drain(countOf(args[0], 0), countOf(args[1], 1000));
             case 'lost':
                 return lost;
             case 'frames':
-                return reader ? reader.frames(Number(args[0] ?? 240)) : [];
+                return program()?.frames(Number(args[0] ?? 240)) ?? [];
             case 'profile':
-                return reader ? reader.profile(Number(args[0] ?? 5)) : {
+                return program()?.profile(Number(args[0] ?? 5)) ?? {
                     frames: 0, hostShare: 0, averageFrameMs: 0,
                     phases: [], worstFrames: [], recentFrames: [],
                 };
             case 'counters':
-                return reader ? reader.counters(/** @type {string} */ (args[0])) : {};
+                return program()?.counters(/** @type {string} */ (args[0])) ?? {};
+            case 'rejected':
+                return reader?.counters('log').rejected ?? 0;
             case 'zones':
-                return reader ? reader.zones() : null;
+                return reader ? sumZones([reader, ...processes.values()]
+                    .map(each=>each.zones())) : null;
             case 'table':
             {
-                const table = reader?.table(/** @type {string} */ (args[0]),
+                const table = program()?.table(/** @type {string} */ (args[0]),
                     /** @type {string} */ (args[1]));
                 return table
                     ? { columns: table.columns, rows: table.all(),
@@ -234,22 +260,61 @@ export function serveKeeper(port, options = {}){
                     : null;
             }
             case 'word':
-                return reader ? reader.word(Number(args[0])) : `#${args[0]}`;
+                return program()?.word(Number(args[0])) ?? `#${args[0]}`;
             case 'threads':
-                return reader ? reader.threads() : [];
+                return program()?.threads() ?? [];
             case 'guestByModule':
-                return reader ? reader.guestByModule() : {};
+                return program()?.guestByModule() ?? {};
             case 'live':
-                return reader ? reader.live() : null;
+                return program()?.live() ?? null;
             default:
                 throw new Error(`no such read: ${name}`);
         }
     };
 
     /**
+     * The same, where a process may go as its tables are read: its memory is
+     * another's then, its tables' heads say so, and the read is made again
+     * without it.
+     *
+     * @param {string} name @param {unknown[]} args @returns {unknown}
+     */
+    const answerStanding = (name, args)=>{
+        for (;;)
+        {
+            try
+            {
+                return answer(name, args);
+            }
+            catch (e){
+                if (!(e instanceof WrongLayout) || !dropGone())
+                {
+                    throw e;
+                }
+            }
+        }
+    };
+    /** Lets go of each process whose tables are no longer there: whether one was. */
+    const dropGone = ()=>{
+        const before = processes.size;
+        for (const [id, each] of processes)
+        {
+            try
+            {
+                each.live();
+                each.zones();
+            }
+            catch {
+                processes.delete(id);
+            }
+        }
+        return processes.size < before;
+    };
+
+    /**
      * The same answer the engine-side drain gave, from the keeper's history:
      * everything from `since`, where to resume, and how much between the two
-     * was written over before this read.
+     * was written over before this read. As many as one answer carries (`ANSWER_CHARS`).
      *
      * @param {number} since
      * @param {number} count
@@ -257,12 +322,19 @@ export function serveKeeper(port, options = {}){
     const drain = (since, count)=>{
         /** @type {import('../layers/log/internal/journal.js').FormattedRecord[]} */
         const taken = [];
+        let chars = 0;
         for (const record of history)
         {
-            if (record.sequence >= since && taken.length < count)
+            if (record.sequence < since)
             {
-                taken.push(record);
+                continue;
             }
+            chars += charsOf(record);
+            if (taken.length >= count || chars > ANSWER_CHARS && taken.length > 0)
+            {
+                break;
+            }
+            taken.push(record);
         }
         const oldest = history.length > 0 ? history[0].sequence : cursor;
         const from = taken.length > 0 ? taken[0].sequence : Math.max(since, oldest);
@@ -276,11 +348,27 @@ export function serveKeeper(port, options = {}){
     /** @param {import('@bottlify/cellar').LinkEnd} end */
     const join = end=>{
         link?.close();
+        processes.clear();
         const handlers = { keeper: {
             /** @param {string} name @param {unknown[]} args */
-            request: (name, args)=>linkable(answer(name, args ?? [])),
+            request: (name, args)=>linkable(answerStanding(name, args ?? [])),
             poll,
-            /** @param {unknown} places @param {number} sequenceBase */
+            /**
+             * The tables of a process in a worker of its own, null as it goes.
+             *
+             * @param {number} id @param {unknown} places
+             */
+            process(id, places){
+                processes.delete(id);
+                if (places)
+                {
+                    processes.set(id, createLogReader({
+                        memory: journalPlaces(places, end.memory) }));
+                }
+            },
+            /**
+             * @param {unknown} places @param {number} sequenceBase
+             */
             attach(places, sequenceBase){
                 // Drain the old journal once more before switching readers.
                 poll();
@@ -344,6 +432,10 @@ export function serveKeeper(port, options = {}){
                 port.onmessage = null;
             }
             link?.close();
+            // Of the run's memory, both: a keeper on the page's own thread is held as long
+            // as the page holds its app, and the run's memory would be with it.
+            link = null;
+            reader = null;
         },
         poll,
     };

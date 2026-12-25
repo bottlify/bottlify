@@ -14,7 +14,7 @@
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
 import { createMixer } from './mixer.js';
-import { BASE, tableViews } from './mix.js';
+import { ARENA_UNIT, BASE, tableViews } from './mix.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
 const here = await joined();
@@ -31,7 +31,10 @@ for (let i = 0; i < voices; i++)
         voice.writeMade(0, 64 << 10, (_from, bytes, into, at)=>into.fill(0x10, at, at + bytes));
         voice.play(true);
         const { engine } = views.slots[voice.slot];
-        placed.push({ at: views.arenaStart + copyOf(engine).look()[BASE], slot: voice.slot });
+        placed.push({ at: copyOf(engine).look()[BASE] * ARENA_UNIT, slot: voice.slot });
     }
 }
 parentPort?.postMessage({ id: here.identity.id, placed });
+// Held here until it is ended: with nothing to wait for it would leave by itself, its voices the
+// maker's before the test had looked at whose they are.
+setInterval(()=>{}, 1000);

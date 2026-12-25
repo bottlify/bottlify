@@ -4,14 +4,14 @@
  * See LICENSE for details
  */
 
+import { serveWhileWaiting } from '@bottlify/cellar';
 import { CapturedProgram } from './image-resources.js';
 import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
-import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
-import { figuresOf } from './figures.js';
+import { countersAt, figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
@@ -26,8 +26,10 @@ import { storeHandlers } from '../layers/cpu/internal/store-link.js';
 import { eventFrom } from '../system/events-across.js';
 import { crossingFiles, handedFiles, inheritedOpen } from '../system/inherited-files.js';
 import { placeGraphicsClient } from '../layers/graphics/remote/client-link.js';
-import { processDisplay } from '../layers/graphics/remote/connect.js';
+import { processDisplay } from '../layers/graphics/remote/pictures.js';
+import { surfacesThere } from '../layers/graphics/remote/screen-there.js';
 import { openProcessWorker } from '../host/process-worker.js';
+import { outlivedBy } from './outlived.js';
 import { receiveResult } from './result.js';
 import { teardown } from '../teardown.js';
 import { diagnosticsSummary } from '../events.js';
@@ -101,13 +103,13 @@ export function processesBeside(deps){
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
-        presenter, replayLogLevels, retire, rootAcross, rootLibraries,
+        presenter, replayLogLevels, retire,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
         serving, standing, standingAcross, standingBeside, starting, system,
         translationPool, translationStore, runCache,
     } = deps;
     const {
-        audioMemory, current, imagePath, logSequence, own, runOptionsNow,
+        audioMemory, current, logSequence, own, runOptionsNow,
     } = deps;
 
     /**
@@ -124,7 +126,7 @@ export function processesBeside(deps){
             // The first process by its id is the page's own line's, not the
             // facade's: that speaks for the child started last, and a run whose
             // program waits on its children read the child's tables twice.
-            const firstProcess = ()=>(rootAcross ? speaking : mainLine.current);
+            const firstProcess = ()=>mainLine.current;
             facade.debug = { ...speaking.debug,
                 windows: ()=>runWindows() ?? speaking.debug.windows(),
                 desktop: ()=>runDesktop(()=>speaking.debug.desktop()),
@@ -143,62 +145,20 @@ export function processesBeside(deps){
                 diagnosticsOf: id=>{
                     if (id === (options.processId ?? FIRST_PROCESS_ID))
                     {
-                        return firstProcess().diagnostics();
+                        return firstProcess().debug.tables();
                     }
                     const child = [...standingAcross, ...standingBeside].find(each=>each.id === id);
-                    return child ? child.diagnostics()
+                    return child ? child.diagnostics(true)
                         : Promise.reject(new Error(`no process ${id} stands`));
                 },
                 /**
-                 * The last `count` frames a process by its id presented, the
-                 * first's, one running beside it or one in a worker of its own
-                 * (asked across its link): where a launcher started the game,
-                 * the frames are the game's.
+                 * The counters of a process in a worker of its own, read where they
+                 * lie: it is not asked. Null for any other, and before it has them.
                  *
-                 * @param {number} id @param {number} count
+                 * @param {number} id
                  */
-                framesOf: (id, count)=>{
-                    const child = [...standingAcross, ...standingBeside].find(each=>each.id === id);
-                    if (child)
-                    {
-                        return child.frames(count);
-                    }
-                    if (id === (options.processId ?? FIRST_PROCESS_ID))
-                    {
-                        return firstProcess().log.frames(count);
-                    }
-                    throw new Error(`no process ${id} stands`);
-                },
-                /**
-                 * The frames (`read` 'frames', `arg` how many) or the profile
-                 * ('profile', `arg` how many worst) of the process that presents:
-                 * of the run's processes standing, the one with the most frames
-                 * among its last 240, the later one where two have as many. Where a
-                 * launcher started the game, the game's. Null where none has a
-                 * frame to read.
-                 *
-                 * @param {'frames' | 'profile'} read @param {number} [arg]
-                 */
-                presentingLog: async(read, arg)=>{
-                    const first = { frames: (/** @type {number} */ count)=>
-                        firstProcess().log.frames(count),
-                    profile: (/** @type {number} */ worst)=>firstProcess().log.profile(worst) };
-                    /** @type {{ frames: (count: number) => any, profile: (worst: number) => any }
-                     *     | null} */
-                    let presenting = null;
-                    let most = 0;
-                    for (const one of [first, ...standingAcross, ...standingBeside])
-                    {
-                        const frames = await Promise.resolve()
-                            .then(()=>one.frames(PRESENTING_FRAMES)).catch(()=>null);
-                        if (Array.isArray(frames) && frames.length > 0 && frames.length >= most)
-                        {
-                            most = frames.length;
-                            presenting = one;
-                        }
-                    }
-                    return presenting ? presenting[read](/** @type {number} */ (arg)) : null;
-                },
+                countersOf: async id=>[...standingAcross].find(each=>each.id === id)
+                    ?.counters() ?? null,
                 /**
                  * Bytes of a process's memory by its id, the first's, one
                  * running beside it or one in a worker of its own (asked across
@@ -264,24 +224,10 @@ export function processesBeside(deps){
      */
     const listedAcross = request=>({ kind: 'process', id: request.id,
         threadId: request.threadId ?? request.id + 1, imagePath: request.imagePath ?? '',
-        commandLine: request.commandLine ?? '', suspended: false, started: true,
-        completed: false, exitCode: STILL_ACTIVE,
+        commandLine: request.commandLine ?? '', parentId: request.parentId ?? 0,
+        suspended: false, started: true, completed: false, exitCode: STILL_ACTIVE,
         exited: processEvents.createEvent({ runOwned: true, manualReset: true, signalled: false,
             name: `process ${request.id}` }) });
-
-    // A run made with a signed-in Steam account has its client running, as a
-    // game finds one. With every program in a worker of its own the registry
-    // and the directory of processes are the system half's, made here before
-    // any program: the client is listed and announced here, once, over what a
-    // saved session left (a pid of a client long gone). On the run's thread
-    // the first program's win32 does it, the hive being its own.
-    if (rootAcross && options.win32?.steam)
-    {
-        const { processId } = newProcessIds();
-        system.processDirectory?.set(processId,
-            listedAcross({ id: processId, imagePath: `${STEAM_PATH}\\steam.exe` }));
-        announceSteamClient(system.registry, { pid: processId, account: options.win32.steam });
-    }
 
     /**
      * Runs a child in a worker of its own: its machine there, the run's
@@ -290,7 +236,7 @@ export function processesBeside(deps){
      *
      * @param {{ readImage: (path: string) => Promise<Uint8Array
      *     | CapturedProgram | import('../system/laid-image.js').BodiesPlace | null>,
-     *     sound: () => any, server?: boolean, borrowed?: boolean }} from
+     *     sound: () => any, server?: boolean }} from
      *     Where its image is read and the sound output it shares. A COM server's
      *     exit code does not become the run's. Borrowed image buffers stay here.
      * @param {any} request @param {WorkerImage} image
@@ -322,10 +268,10 @@ export function processesBeside(deps){
         {
             directory.set(request.id, listed);
         }
-        const { dispose: forgetObjects, shareNames, ...objects } = objectHandlers({
-            table: system.namedObjects,
+        const { dispose: forgetObjects, join: joinNames, ...objects } = objectHandlers({
+            table: system.namedObjects, run: options.run,
             processes: system.processDirectory,
-            wake: (token, result)=>link.call('kernel', 'wake', [token, result]) });
+            wake: (threadId, token)=>void tellOpen(link, 'kernel', 'wake', [threadId, token]) });
         /**
          * Its worker, once open: what the pool lends a process there through.
          *
@@ -338,6 +284,10 @@ export function processesBeside(deps){
         const windowsAcross = new Set();
         // Its owners of the run's cache, numbered here and let go of with it.
         const cacheAcross = runCache.across();
+        /** What it holds of the run's memory, should it be killed. */
+        const outlived = outlivedBy(options.run, runCache.pageFile,
+            detail=>events.emit('loss', { api: 'process',
+                detail: `process ${request.id}: ${detail}` }));
         /** Settled once its worker has built its machine, or has ended without. */
         const built = settled();
         /**
@@ -359,16 +309,28 @@ export function processesBeside(deps){
             // The run's cache, whose keeper only this thread runs.
             ...cacheAcross.handlers,
             process: {
+                space: outlived.space,
+                thread: outlived.thread,
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
                 built: ()=>{
                     image.built();
                     built.settle();
                 },
+                /** Where its figures lie, null once they do not. @param {unknown} places */
+                tables: places=>{
+                    held.tables = places;
+                    events.emit('process-tables', { id: request.id, places });
+                },
             },
             // Everything else that happens to it, for the page subscribed here.
             events: {
                 emit: (/** @type {string} */ name, /** @type {any} */ payload)=>{
+                    if (name === 'cursor')
+                    {
+                        system.cursors.report(request.id, eventFrom(payload));
+                        return;
+                    }
                     events.emit(name, eventFrom(payload));
                 },
             },
@@ -425,6 +387,7 @@ export function processesBeside(deps){
             { api: 'process', detail: `process ${request.id}: ${detail}` }) });
         /** Its link served until it closes, once attached. @type {Promise<void> | null} */
         let answering = null;
+        let unserve = ()=>{};
         /**
          * What the teardown lets go, as far as the start got: a start that
          * failed half-way - its worker refused - leaves nothing standing either.
@@ -432,7 +395,7 @@ export function processesBeside(deps){
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
          *     shown: ReturnType<typeof processDisplay> | null,
          *     client?: Awaited<ReturnType<typeof placeGraphicsClient>>,
-         *     asked: any, holder?: number, attached: boolean }}
+         *     asked: any, holder?: number, attached: boolean, tables?: unknown }}
          */
         const held = { worker: null, shown: null, asked: null, attached: false };
         /** The code it exited with, once it has. @type {number | null} */
@@ -450,10 +413,13 @@ export function processesBeside(deps){
             // And the pictures of its own surfaces -- a DirectDraw primary, the
             // desktop its windows are drawn on -- which come in as the graphics
             // worker's frames do and are shown by the run's presenter.
-            if (presenter && options.device?.device)
+            if (presenter && (options.device?.shows || options.device?.device))
             {
-                held.shown = processDisplay(options.run, options.device.device,
-                    frame=>presenter.show({ ...frame, source: request.id }));
+                held.shown = options.device.shows
+                    ? await surfacesThere(options.run, options.device.link, request.id)
+                    : processDisplay(options.run, options.device.device,
+                        frame=>presenter.show(frame), request.id, presenter.uploadLayer,
+                        presenter);
                 side.handlers.surfaces = held.shown.handlers;
             }
             // Its sound goes onto the run's table and its arena, where the table
@@ -470,6 +436,14 @@ export function processesBeside(deps){
             /** @param {string} method @param {any[]} args */
             const report = (method, args)=>(link ? link.call('report', method, args)
                 : Promise.resolve(null));
+            /**
+             * A process's tables with this side's of its link, which only this thread has: how
+             * long a send of the engine's stood for room is no layer's to say.
+             *
+             * @param {any[] | null | undefined} tables
+             */
+            const withLink = tables=>tables && link ? [...tables, { name: 'engine-link',
+                status: 'ready', metrics: link.figures() }] : tables;
             let inputDropped = false;
             const asked = { image: request.imagePath, id: request.id,
                 get link(){
@@ -496,9 +470,9 @@ export function processesBeside(deps){
                     return true;
                 },
                 ready: built.promise,
-                diagnostics: ()=>report('diagnostics', []),
-                frames: (/** @type {number} */ count)=>report('frames', [count]),
-                profile: (/** @type {number} */ worst)=>report('profile', [worst]),
+                diagnostics: async(/** @type {boolean} */ whole)=>
+                    withLink(await report('diagnostics', [whole])),
+                counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
                 standing: (/** @type {number} */ journal)=>report('standing', [journal]) };
@@ -512,7 +486,7 @@ export function processesBeside(deps){
                     if (!('code' in data))
                     {
                         reject(Object.assign(new Error(data.message), {
-                            diagnostics: data.diagnostics,
+                            diagnostics: withLink(data.diagnostics),
                             ...data.reason ? { reason: data.reason } : {},
                             code: data.memoryRefused ? 'MACHINE_MEMORY' : undefined,
                         }));
@@ -529,7 +503,7 @@ export function processesBeside(deps){
                         events.emit('process-journal', { image: request.imagePath,
                             id: request.id, entries: data.journal });
                     }
-                    resolve({ code: data.code, diagnostics: data.diagnostics,
+                    resolve({ code: data.code, diagnostics: withLink(data.diagnostics),
                         systemLibraries: data.systemLibraries });
                 });
                 side.handlers.process.result = received.result;
@@ -581,8 +555,9 @@ export function processesBeside(deps){
                     // The run's foreground window, focus and captured window,
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
-                    objectNames: shareNames(options.run),
-                    cache: { shared: joined.shared },
+                    objectNames: joinNames(),
+                    processes: system.processDirectory?.join() ?? null,
+                    cache: { shared: joined.shared, pageFile: joined.pageFile },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: sharedRecords(translationStore, joined) ?? null,
                     options: {
@@ -631,6 +606,11 @@ export function processesBeside(deps){
             link = side.open(link);
             held.attached = true;
             answering = link.serve();
+            // It may hold a frame busy that this thread waits for the page of: every wait here
+            // answers what it asks of the page file and the cache.
+            unserve = serveWhileWaiting(()=>{
+                link.closed() || link.pump(WORDS_ONLY);
+            }, { bell: link.bell.memory });
             // Private bytes are sent. A run range waits for process.built.
             image.executable = undefined;
             image.transfer = undefined;
@@ -669,12 +649,18 @@ export function processesBeside(deps){
                 // Listed no longer before it stops answering: a report asked of
                 // the first process standing never meets a worker going down.
                 ()=>standingAcross.delete(held.asked),
+                // Gone without a word, its tables lie in nobody's memory now.
+                ()=>events.emit('process-tables', { id: request.id, places: null }),
                 ()=>built.settle(),
+                // No word of its memory is written from here on: its frames go with it.
+                ()=>windowsAcross.forEach(id=>system.windows?.unmirror(id)),
                 // A root may still have the last batch of its process in use.
                 ()=>held.client?.forget(),
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
+                // Its memory, where it had not ended its space itself.
+                ()=>outlived.end(),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{
                     if (held.holder !== undefined)
@@ -686,8 +672,8 @@ export function processesBeside(deps){
                 ()=>{
                     if (listed)
                     {
-                        listed.completed = true;
                         listed.exitCode = (ended ?? -1) >>> 0;
+                        listed.completed = true;
                         processEvents.setEvent(listed.exited);
                     }
                 },
@@ -709,8 +695,10 @@ export function processesBeside(deps){
                         system.windows?.detach(id);
                     }
                 },
+                ()=>system.cursors.ended(request.id),
                 ()=>com.gone(),
                 async()=>{
+                    unserve();
                     link?.close();
                     await answering;
                 },
@@ -747,7 +735,7 @@ export function processesBeside(deps){
     };
 
     /** The code the last of the run's processes beside another exited with. */
-    let lastBesideCode = 0;
+    let lastBesideCode = /** @type {number | null} */ (null);
     /**
      * Tells the pacing the run shares how many machines take turns on this
      * thread: one of several may not block the thread to wait, which would
@@ -763,10 +751,8 @@ export function processesBeside(deps){
      *
      * @param {Parameters<typeof runAcross>[0]} from @param {any} request
      * @param {((code: number, ended: { systemLibraries?: string[] }) => void) | null}
-     *     exited  its parent's; null for the run's own program, which resumes
-     *     nothing
-     * @param {(ended: { code: number, diagnostics?: any, systemLibraries?: string[],
-     *     failure?: any }) => void} [over]
+     *     exited  its parent's; null for a server, whose end resumes nothing
+     * @param {(ended: { code: number, diagnostics?: any }) => void} [over]
      *     told as it ends, whoever it was
      */
     const startAcross = (from, request, exited, over)=>{
@@ -797,7 +783,7 @@ export function processesBeside(deps){
             {
                 // Only a private file read for this launch belongs to us.
                 // The caller can still own the root or an explicit image.
-                const owned = !from.borrowed && request.image == null;
+                const owned = request.image == null;
                 let image = request.image
                     ?? await from.readImage(request.imagePath).catch(e=>{
                         if (memoryRefused(e))
@@ -864,7 +850,7 @@ export function processesBeside(deps){
     };
 
     /**
-     * A class's server a process in a worker of its own asked COM for,
+     * A class's server a process of the run asked COM for,
      * started in a worker of its own while the run has room for one, with
      * `-Embedding` as COM starts one; null when there is no room, and the
      * process starts it beside itself.
@@ -1007,7 +993,8 @@ export function processesBeside(deps){
      * @param {any} parent @param {any} request
      */
     const startBeside = (parent, request)=>{
-        if (inWorker())
+        // A child it debugs stays beside it, where its events reach it.
+        if (inWorker() && !request.debugged)
         {
             startAcross({
                 readImage: path=>parent.readImage(path, true),
@@ -1019,7 +1006,6 @@ export function processesBeside(deps){
         // the run start its child, which counts the workers; it plays into
         // the run's output where this process does.
         const processesAcross = options.system?.processes;
-        // A child it debugs stays beside it, where its events reach it.
         if (processesAcross && !request.debugged)
         {
             // Known before it is asked for: the run may ask for the position of
@@ -1187,9 +1173,8 @@ export function processesBeside(deps){
                 child.terminate(reach.code);
             }
             const listed = { id: request.id, image: request.imagePath, beside: /** @type {true} */ (true),
-                diagnostics: ()=>line.current.diagnostics(),
-                frames: (/** @type {number} */ count)=>line.current.log.frames(count),
-                profile: (/** @type {number} */ worst)=>line.current.log.profile(worst),
+                diagnostics: (/** @type {boolean} */ whole)=>
+                    (whole ? line.current.debug.tables() : line.current.diagnostics()),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     line.current.debug.read(address, length),
                 hook: (/** @type {number} */ address, /** @type {any} */ how)=>
@@ -1303,85 +1288,69 @@ export function processesBeside(deps){
      * @returns {Promise<number>} the last program's exit code
      */
     const runProcesses = async(runOptions, line = mainLine, nested = false)=>{
-        const code = await line.current.run(runOptions);
-        // Run out: nothing it holds wakes another process now.
-        standing.delete(line.current);
+        /**
+         * The process over: its references go back, and its servers end with it; what they
+         * write before they stop is its to keep. A launcher that started its game and went
+         * is not the end of the run: the game is.
+         *
+         * @returns {Promise<number | null>}  the code of the last process that ended after it,
+         *     a server's not among them; null for none
+         */
+        const over = async()=>{
+            // Run out: nothing it holds wakes another process now.
+            standing.delete(line.current);
+            if (!line.main || nested)
+            {
+                return null;
+            }
+            // One that ended before it, or a server it leaves, is not what the run ends with.
+            lastBesideCode = null;
+            // A step that fails keeps neither the next from its turn nor the program's own
+            // fault from whoever ran it.
+            await teardown([
+                ()=>classTable.ended(names.get(line.current)),
+                endServices,
+                async()=>{
+                    while (servers.size > 0)
+                    {
+                        await Promise.allSettled([...servers]);
+                    }
+                },
+                async()=>{
+                    while (besides.size > 0)
+                    {
+                        await Promise.allSettled([...besides]);
+                    }
+                },
+            ], e=>events.emit('error', { reason: 'teardown', error: e }));
+            return lastBesideCode;
+        };
+        /** @type {number} */
+        let code;
+        try
+        {
+            code = await line.current.run(runOptions);
+        }
+        catch (e){
+            // A program that ended by its own fault is as gone as one that exited; one the
+            // run stopped, or that ran out its time, goes with the run.
+            if (/** @type {any} */ (e)?.reason === 'guest-fault')
+            {
+                await over();
+            }
+            throw e;
+        }
+        // What it left running is the run's program after it.
+        code = await over() ?? code;
         if (line.main && !nested)
         {
-            // Its servers end with it: its references go back, and what they
-            // write before they stop is its to keep.
-            const ending = line.current;
-            await classTable.ended(names.get(ending));
-            endServices();
-            while (servers.size > 0)
-            {
-                await Promise.allSettled([...servers]);
-            }
-            // A launcher that started its game and went is not the end of the
-            // run: the game is, and its code is the run's.
-            if (besides.size > 0)
-            {
-                while (besides.size > 0)
-                {
-                    await Promise.allSettled([...besides]);
-                }
-                noticeExit(lastBesideCode);
-                return lastBesideCode;
-            }
             noticeExit(code);
         }
         return code;
     };
 
-    /**
-     * Runs the run's program in a worker of its own, and every process it
-     * starts, until the last of them is gone; the code is the last one's, as
-     * a launcher that started its game and went leaves the game's. Rejects with what ended
-     * the program itself, as one run on this thread does; a child ended so ends alone.
-     */
-    const runRoot = async()=>{
-        rootLibraries.value = [];
-        /** @type {any} */
-        let failure = null;
-        startAcross({
-            // Handed over once, to the worker that builds the process from
-            // it: the engine's thread keeps no file of the program, whose
-            // image lies in that worker's memory (decision A13). A second ask
-            // finds none and the process is told not to have started.
-            borrowed: true,
-            readImage: async()=>{
-                const file = options.executable;
-                options.executable = undefined;
-                return file ?? null;
-            },
-            sound: ()=>sharedSound(current()),
-        }, {
-            imagePath: imagePath(),
-            commandLine: options.commandLine,
-            // The id it has in its worker, where none was handed in, as a
-            // process built here has: its windows and its frames are told
-            // apart by it.
-            id: options.processId ?? FIRST_PROCESS_ID,
-        }, null, ended=>{
-            rootLibraries.value = ended.systemLibraries ?? [];
-            failure = ended.failure ?? null;
-            current().ended(ended.diagnostics);
-            endServices();
-        });
-        while (besides.size > 0)
-        {
-            await Promise.allSettled([...besides]);
-        }
-        if (failure !== null)
-        {
-            throw failure;
-        }
-        noticeExit(lastBesideCode);
-        return lastBesideCode;
-    };
-
     return {
-        askBeside, noteMachines, reachable, runProcesses, runRoot, stand, startBeside,
+        askBeside, noteMachines, reachable, runProcesses, serverAcross, stand, startBeside,
         terminateBeside,
 
     };
@@ -1403,9 +1372,13 @@ function settled(){
     return { promise, settle };
 }
 
-/** The last frames a process is weighed by for which presents (`presentingLog`): the profiler's ring. */
-const PRESENTING_FRAMES = 240;
-
+/**
+ * A process's calls in place alone (`Link.pump`), which are its asks of the run's keeper: a page
+ * put out or read back, a body reserved, raised or dropped, names of an owner. None of them waits
+ * for that process, or for any: the keeper takes pages at once or refuses, and leaves a range its
+ * index lacks asked for. Every other request of it, which might, is a record, and is not run.
+ */
+const WORDS_ONLY = { words: true };
 /** What a process Windows found no memory for ends with (STATUS_NO_MEMORY). */
 const STATUS_NO_MEMORY = 0xc0000017;
 
@@ -1426,7 +1399,7 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
  * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
  */
 const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
-    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe'];
+    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe', 'verifyBlock'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

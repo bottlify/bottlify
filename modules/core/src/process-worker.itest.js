@@ -12,6 +12,8 @@
  * it wrote, the registry value it set, a wait for any of a set.
  */
 
+import { createLogReader } from './layers/log/reader.js';
+import { journalPlaces } from './host/journal-places.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
@@ -19,15 +21,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createApp } from './app.js';
+import { endsWithoutLoss } from './loss.fixture.js';
 import { READ_AHEAD_BYTES } from './process/bundle-mount.js';
-import { ARENA_BYTES } from './layers/audio/output/mix.js';
+import { RESERVED_MOST } from './system/reserved.js';
 import { writeBundle } from './bundle-node.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { directSoundTone } from '../../../tools/fixtures/tone-program.mjs';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value */
@@ -122,7 +125,7 @@ test('a child in a worker of its own leaves its parent its file, its registry va
                 files: [{ path: 'C:\\App\\spawn_child.exe', bytes: new Uint8Array(child) }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
@@ -138,9 +141,9 @@ test('a child in a worker of its own leaves its parent its file, its registry va
         const starts = attach.mock.calls.map((/** @type {any} */ call)=>call.arguments[1])
             .filter((/** @type {any} */ options)=>options.extra?.options?.executable
                 || options.extra?.imageRange);
-        assert.equal(starts.length, 3);
+        assert.equal(starts.length, 2, 'the children: the program is here');
         assert.equal(executable.length, parent.length, 'the caller still owns the root image');
-        for (const { extra, transfer } of starts.slice(1))
+        for (const { extra, transfer } of starts)
         {
             assert.equal(extra.options.executable, undefined, 'no second file in JS');
             assert.equal(transfer, undefined, 'only a range in the run crosses');
@@ -156,9 +159,8 @@ test('a child in a worker of its own leaves its parent its file, its registry va
             'each child\'s output reached the run, before the parent went on');
         assert.equal(code, 0);
         assert.deepEqual(started.map(event=>[event.image, event.worker]),
-            [['C:\\App\\spawn.exe', true], ['C:\\App\\spawn_child.exe', true],
-                ['C:\\App\\spawn_child.exe', true]],
-            'the program and both its children ran in workers of their own');
+            [['C:\\App\\spawn_child.exe', true], ['C:\\App\\spawn_child.exe', true]],
+            'both its children ran in workers of their own');
         assert.equal(libraries.length, 3, 'what each child\'s machine said reached the run\'s bus');
         assert.ok(libraries.every(event=>Array.isArray(event.loaded)));
     });
@@ -191,7 +193,7 @@ test('a same-thread child starts from the bundle without fetching its full archi
                 return new Uint8Array(buffer);
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         assert.equal(await app.run({ timeoutMs: 90_000 }), 42);
         t.diagnostic(`child bundle supplied ${fetched} bytes`);
         assert.ok(fetched > 0 && fetched < archive, `the bundle supplied ${fetched} bytes`);
@@ -247,7 +249,7 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
                 return new Uint8Array(buffer);
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {any[]} */
         const started = [];
         app.on('process-started', (/** @type {any} */ event)=>started.push(event.worker));
@@ -278,7 +280,7 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
         });
         assert.equal(await app.run({ timeoutMs: 90_000 }), 0x2a,
             'the child read its byte out of the bundle');
-        assert.deepEqual(started, [true, true], 'the program and its child, each in a worker');
+        assert.deepEqual(started, [true], 'the child in a worker, the program here');
         const start = attach.mock.calls.map((/** @type {any} */ c)=>c.arguments[1].extra)
             .find((/** @type {any} */ data)=>/a[.]exe$/i.test(data?.options?.imagePath));
         assert.equal(start.options.executable === undefined, true,
@@ -321,7 +323,7 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
                 files: [{ path: 'C:\\a.exe', bytes: texturedFrames(FRAMES) }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {string[]} */
         const divergences = [];
         app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
@@ -348,7 +350,7 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         {
             clearInterval(watching);
         }
-        assert.deepEqual(started, [true, true], 'the program and its child, each in a worker');
+        assert.deepEqual(started, [true], 'the child in a worker, the program here');
         assert.deepEqual(divergences, []);
         assert.ok([...owners.out].filter(prefix=>!runs.includes(prefix)
             && prefix.startsWith('scratch/')).length >= 2,
@@ -369,12 +371,11 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         assert.deepEqual(losses, []);
         // Read back, its frames come on the run's link to the worker, not by message.
         assert.deepEqual(fromWorker.filter(message=>message.type === 'frame'), []);
-        const frames = app.presenter().presented().history
-            .filter((/** @type {any} */ record)=>!record.failed);
-        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker,'
-            + ' and the run showed what came back');
-        assert.deepEqual([frames[0].w, frames[0].h], [64, 32],
-            'at the size of the child\'s back buffer');
+        // Slow to its first frame, the child has its window shown before it, the desktop's size.
+        const frames = app.presenter().presented().history.filter((/** @type {any} */ record)=>
+            !record.failed && record.w === 64 && record.h === 32);
+        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker, at'
+            + ' its back buffer\'s size, and the run showed what came back');
     });
 
 test('a tool reads the frames and the memory of a program in a worker of its own from that worker',
@@ -390,32 +391,31 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         const { thread, openWorker } = graphicsThread({ frames: 'pixels' });
         t.after(()=>thread.terminate());
         const app = await createApp({
-            executable: texturedFrames(400),
-            imagePath: 'C:\\a.exe',
+            executable: waitingParent(),
+            imagePath: 'C:\\parent.exe',
             concurrency: 2,
+            storage: { load: async()=>({
+                files: [{ path: 'C:\\a.exe', bytes: texturedFrames(400) }] }) },
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                 canvas: gpu.canvas, adapter: { vendor: 'fake', architecture: '',
                     description: 'a stand-in' }, openWorker },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         let most = 0;
         let header = '';
-        // The run's own readers of frames ask the process that presents: here the
-        // one in its worker, never the system's none.
-        let presented = 0;
+        // Its figures lie in the run's memory, where its worker said they do.
+        /** @type {ReturnType<typeof createLogReader> | null} */
+        let reader = null;
+        app.on('process-tables', (/** @type {any} */ { places })=>{
+            const { memory } = app.log.memory().journal.dictionary;
+            reader = places && createLogReader({ memory: journalPlaces(places, memory) });
+        });
         let profiled = 0;
         const looking = setInterval(async()=>{
-            const read = await Promise.resolve(app.debug.presentingLog('frames', 50))
-                .catch(()=>null);
-            presented = Math.max(presented, Array.isArray(read) ? read.length : 0);
-            const profile = await Promise.resolve(app.debug.presentingLog('profile', 3))
-                .catch(()=>null);
-            profiled = Math.max(profiled, profile?.frames ?? 0);
+            most = Math.max(most, reader?.frames(50).length ?? 0);
+            profiled = Math.max(profiled, reader?.profile(3).frames ?? 0);
             for (const one of await app.debug.processes())
             {
-                const frames = await Promise.resolve(app.debug.framesOf(one.id, 50))
-                    .catch(()=>null);
-                most = Math.max(most, Array.isArray(frames) ? frames.length : 0);
                 const bytes = await Promise.resolve(app.debug.readOf(one.id, 0x400000, 2))
                     .catch(()=>null);
                 // A read at the moment the process ends finds nothing: what
@@ -430,8 +430,8 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
         clearInterval(looking);
         assert.ok(most > 0, 'its frames were read while it ran');
-        assert.ok(presented > 0 && profiled > 0,
-            `the presenting process's frames (${presented}) and profile (${profiled}) were read`);
+        assert.ok(profiled > 0, 'and its profile');
+        assert.equal(reader, null, 'and they were taken back as it went');
         assert.equal(header, 'MZ', 'its image was read while it ran');
     });
 
@@ -479,7 +479,7 @@ test('a child in a worker of its own is sent the page\'s input while it stands',
             concurrency: 2,
             storage: { load: async()=>({ files: [{ path: 'C:\\a.exe', bytes: child }] }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {ReturnType<typeof setInterval> | null} */
         let pressing = null;
         app.on('process-started', (/** @type {any} */ event)=>{
@@ -507,10 +507,10 @@ test('a child in a worker of its own mixes on the run\'s table and its whole are
         concurrency: 2,
         storage: { load: async()=>({ files: [{ path: 'C:\\a.exe', bytes: directSoundTone() }] }) },
     });
-    t.after(()=>app.dispose());
+    endsWithoutLoss(t, app);
     // The arena is the run's sound output's, which this thread keeps.
     const output = ()=>app.diagnostics().find((/** @type {any} */ layer)=>
-        layer.name === 'system-audio').metrics;
+        layer.name === 'audio').metrics;
     const arenaFree = ()=>output().arenaFree;
     /** @type {number[]} */
     const freeAtStart = [];
@@ -519,13 +519,13 @@ test('a child in a worker of its own mixes on the run\'s table and its whole are
     app.on('process-started', ()=>freeAtStart.push(arenaFree()));
     app.on('process-resumed', (/** @type {any} */ event)=>childLayers.push(event.diagnostics));
     assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
-    assert.deepEqual(freeAtStart, [ARENA_BYTES, ARENA_BYTES],
-        'nothing of the arena set aside for the program or its child as they start');
+    assert.deepEqual(freeAtStart, [RESERVED_MOST],
+        'nothing of the arena set aside for the child as it starts');
     const child = childLayers[0]?.find((/** @type {any} */ layer)=>layer.name === 'audio')?.metrics;
     assert.ok(child?.buffers >= 1, 'the child made its sound buffer');
     assert.equal(child?.arenaAt, output().arenaAt, 'its mixer on the run\'s arena');
-    assert.equal(child?.arenaFree, ARENA_BYTES, 'the whole of it');
-    assert.equal(arenaFree(), ARENA_BYTES, 'every span free once both were gone');
+    assert.equal(child?.arenaFree, RESERVED_MOST, 'the whole of it');
+    assert.equal(arenaFree(), RESERVED_MOST, 'every span free once both were gone');
 });
 
 for (const where of ['in its own place', 'in a worker of its own'])
@@ -546,7 +546,7 @@ for (const where of ['in its own place', 'in a worker of its own'])
                     files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
                 }) },
             });
-            t.after(()=>app.dispose());
+            endsWithoutLoss(t, app);
             let red = false;
             const looking = setInterval(()=>{
                 red ||= sawRed(gpu);
@@ -572,7 +572,7 @@ test('a child in a worker of its own is among the processes standing, with its o
                 files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
             }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {any[]} */
         let standing = [];
         /** @type {ReturnType<typeof setInterval> | null} */
@@ -597,49 +597,6 @@ test('a child in a worker of its own is among the processes standing, with its o
         assert.ok(child.find((/** @type {any} */ layer)=>layer.name === 'win32'),
             'its layers, as it reports them');
     });
-
-test('where processes run at once, the run\'s own program runs in a worker of its own: this'
-    + ' thread keeps the system, and asks the program for what only it has',
-{ timeout: 120000 }, async t=>{
-    const exe = await readFile(new URL('../test/fixtures/hello.exe', import.meta.url));
-    const app = await createApp({
-        executable: new Uint8Array(exe),
-        imagePath: 'C:\\hello.exe',
-        concurrency: 2,
-        storage: { load: async()=>({ files: [{ path: 'C:\\note.txt',
-            bytes: new TextEncoder().encode('kept') }] }) },
-    });
-    t.after(()=>app.dispose());
-    /** @type {string[]} */
-    const output = [];
-    app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>output.push(text));
-    /** @type {any[]} */
-    const started = [];
-    app.on('process-started', (/** @type {any} */ event)=>{
-        started.push(event);
-    });
-    const running = app.run({ timeoutMs: 90_000 });
-    assert.equal(await running, 0);
-    assert.equal(output.join(''), 'Hello from Bottlify\r\n');
-    assert.deepEqual(started.map(event=>[event.image, event.worker]), [['C:\\hello.exe', true]],
-        'the program started in a worker of its own');
-    assert.deepEqual(await app.files.read('C:\\note.txt'), new TextEncoder().encode('kept'),
-        'the session\'s files are on the run\'s volume, here');
-    assert.ok(app.registry().root, 'the registry is the run\'s, here');
-    const tables = app.diagnostics();
-    /** @param {string} name */
-    const table = name=>tables.find((/** @type {any} */ layer)=>layer.name === name);
-    assert.ok(table('cpu')?.metrics.instructions > 0,
-        'the run\'s processor table is the program\'s, as it ended in its worker');
-    // The program's journal -- its phases and frames -- and its sound are what
-    // a reader wants under their names, as where it runs on the engine thread;
-    // this thread's journal and sound output are beside them.
-    assert.ok(Array.isArray(table('log')?.metrics.topPhases)
-        && table('log').metrics.topPhases.some((/** @type {string} */ phase)=>
-            phase.startsWith('guest ')), 'the program\'s phases are the run\'s log');
-    assert.ok(table('system-log'), 'this thread\'s journal is beside it');
-    assert.ok(table('audio') && table('system-audio'), 'and so is each one\'s sound');
-});
 
 for (const concurrency of /** @type {const} */ ([1, 2]))
 {
@@ -684,7 +641,7 @@ for (const concurrency of /** @type {const} */ ([1, 2]))
                     return new Uint8Array(buffer);
                 }) },
             });
-            t.after(()=>app.dispose());
+            endsWithoutLoss(t, app);
             assert.equal(await app.run({ timeoutMs: 90_000 }), 7,
                 'the program called the export of the bundled library');
             t.diagnostic(`library bundle supplied ${fetched} bytes`);
@@ -692,7 +649,7 @@ for (const concurrency of /** @type {const} */ ([1, 2]))
         });
 }
 
-test('a launcher in a worker of its own that starts its game and exits leaves the game running',
+test('a launcher that starts its game and exits leaves the game running in a worker of its own',
     { timeout: 120000 }, async t=>{
     // CreateProcessA(NULL, "C:\\game.exe", ...); ExitProcess(0)
         const launcher = buildExe({
@@ -723,13 +680,13 @@ test('a launcher in a worker of its own that starts its game and exits leaves th
             concurrency: 2,
             storage: { load: async()=>({ files: [{ path: 'C:\\game.exe', bytes: game }] }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         /** @type {[string, boolean][]} */
         const started = [];
         app.on('process-started', (/** @type {any} */ event)=>
             started.push([event.image, event.worker === true]));
         assert.equal(await app.run({ timeoutMs: 90_000 }), 9, 'the run\'s code is the game\'s');
-        assert.deepEqual(started, [['C:\\launcher.exe', true], ['C:\\game.exe', true]]);
+        assert.deepEqual(started, [['C:\\game.exe', true]]);
     });
 
 test('a report asked while the game of an exited launcher runs answers the game',
@@ -765,7 +722,7 @@ test('a report asked while the game of an exited launcher runs answers the game'
             watchFileReads: true,
             storage: { load: async()=>({ files: [{ path: gamePath, bytes: game }] }) },
         });
-        t.after(()=>app.dispose());
+        endsWithoutLoss(t, app);
         const started = new Set();
         app.on('process-started', (/** @type {any} */ event)=>started.add(event.image));
         const running = app.run({ timeoutMs: 90_000 });
@@ -787,7 +744,7 @@ test('a report asked while the game of an exited launcher runs answers the game'
         assert.equal(await running, 9);
     });
 
-test('a program in a worker of its own that is stopped leaves the run its tables as they stood',
+test('a program that is stopped leaves the run its tables as they stood, with room for another',
     { timeout: 120000 }, async t=>{
         // jmp $: it never ends by itself.
         const program = buildExe({
@@ -799,13 +756,8 @@ test('a program in a worker of its own that is stopped leaves the run its tables
             imagePath: 'C:\\spin.exe',
             concurrency: 2,
         });
-        t.after(()=>app.dispose());
-        /** @type {any[]} */
-        const errors = [];
-        app.on('error', (/** @type {any} */ payload)=>errors.push(payload));
-        // The limit is what stops it, counted from the worker's own first turn.
+        endsWithoutLoss(t, app);
         await assert.rejects(app.run({ timeoutMs: 3000 }), { reason: 'runaway' });
-        assert.ok(errors.some(payload=>payload.reason === 'process'), 'the stop was said');
         const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         assert.ok(cpu?.metrics.instructions > 0, 'what it ran is still read');
     });
@@ -834,15 +786,83 @@ test('a program in a worker of its own whose tables run past what its link gathe
     });
     const app = await createApp({ executable: program, imagePath: 'C:\\wide.exe',
         concurrency: 2, cork: { moduleUrl: wideEngine } });
-    t.after(()=>app.dispose());
+    endsWithoutLoss(t, app);
     const running = app.run({ timeoutMs: 90_000 });
     let wide = 0;
     for (let turn = 0; turn < 200 && wide === 0; turn++)
     {
         await new Promise(resolve=>setTimeout(resolve, 20));
-        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        const cpu = (await app.debug.tables()).find((/** @type {any} */ layer)=>layer.name === 'cpu');
         wide = JSON.stringify(cpu ?? null).match(/"exitsWide":\[/g)?.length ?? 0;
     }
     assert.ok(wide > 0, 'its tables came whole while it ran');
     assert.equal(await running, 7, 'and it ran to its end');
 });
+
+/**
+ * A parent that waits for its child in a worker of its own, which is killed as it stands or told
+ * to end: the pages free once both are gone, and what was lost.
+ *
+ * @param {any} t @param {number} cores @param {boolean} kills
+ */
+const childGone = async(t, cores, kills)=>{
+    /** @type {any} */
+    let run;
+    /** @type {any} */
+    let child = null;
+    /** @type {string[]} */
+    const losses = [];
+    const app = await createApp({
+        executable: waitingParent(),
+        imagePath: 'C:\\parent.exe',
+        concurrency: 2,
+        memorySize: 256 << 20,
+        cpu: { cores },
+        onRunMemory: (/** @type {any} */ memory)=>{
+            run = memory;
+            const { attach } = memory;
+            memory.attach = (/** @type {any} */ worker, /** @type {any} */ how)=>{
+                child = how.extra?.imagePlace === undefined && !how.extra?.imageRange ? child
+                    : worker;
+                return attach(worker, how);
+            };
+        },
+        storage: { load: async()=>({
+            files: [{ path: 'C:\\a.exe', bytes: paintsThenWaits() }],
+        }) },
+    });
+    endsWithoutLoss(t, app);
+    app.on('loss', (/** @type {any} */ event)=>losses.push(event.detail));
+    let stood = false;
+    const asking = setInterval(async()=>{
+        const now = await app.standing();
+        if (stood)
+        {
+            kills || app.input.send({ kind: 'key', code: 'KeyA', down: true });
+        }
+        else if (now.length === 2 && now[1].diagnostics)
+        {
+            stood = true;
+            assert.equal(run.pages.figures().spaces, 2);
+            kills && child.terminate();
+        }
+    }, 100);
+    t.after(()=>clearInterval(asking));
+    await app.run({ timeoutMs: 60_000 }).catch(()=>{});
+    assert.ok(stood, 'the child stood');
+    const { spaces, held, committed } = run.pages.figures();
+    return { figures: [spaces, held, committed], free: run.pages.free(), losses };
+};
+
+for (const cores of [1, 3])
+{
+    test(`a child in a worker of its own that is killed leaves the run as much memory as one that`
+        + ` ends, on ${cores} executor(s)`, { timeout: 120000 }, async t=>{
+        const ended = await childGone(t, cores, false);
+        const killed = await childGone(t, cores, true);
+        assert.deepEqual(killed.figures, ended.figures);
+        assert.equal(ended.figures[0], 1, 'the program\'s own space stands until its machine goes');
+        assert.ok(killed.free >= ended.free - 8, `${killed.free} pages free, ${ended.free}`);
+        assert.deepEqual(killed.losses.filter(one=>/memory stays/.test(one)), []);
+    });
+}

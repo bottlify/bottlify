@@ -26,7 +26,7 @@ import { blockLayouts } from '../kernel32/teb.js';
 import { STATUS } from './status.js';
 import { verifyVersion, windowsVersion } from '../kernel32/versions.js';
 import { RTL_THREAD_ERROR_MODES } from '../kernel32/error-mode.js';
-import { allows } from '../kernel32/access.js';
+import { allows, everyRight } from '../kernel32/access.js';
 import { PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION }
     from '../kernel32/process-target.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -126,6 +126,7 @@ const STATUS_PORT_NOT_SET = 0xc0000353;
 /** The debug classes: answered from the debugger's record. */
 const DEBUG_CLASSES = new Set([PROCESS_DEBUG_PORT, PROCESS_DEBUG_OBJECT_HANDLE,
     PROCESS_DEBUG_FLAGS]);
+const PROCESS_AFFINITY_MASK = 21;
 const PROCESS_EXECUTE_FLAGS = 0x22;
 /** The image's path, a UNICODE_STRING and the characters after it: native, Win32. */
 const PROCESS_IMAGE_FILE_NAME = 27;
@@ -261,9 +262,6 @@ function writeObjectType(port, entry, name, at){
     }
 }
 
-/** STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL: every right any object has. */
-const ALL_ACCESS = 0x001fffff;
-
 /** NtCurrentProcess() and NtCurrentThread(), which name without a table entry. */
 const CURRENT_PROCESS = 0xffffffff;
 /** The first argument was refused. */
@@ -382,7 +380,8 @@ const NORMAL_BASE_PRIORITY = 8;
  * (`exact`) or given as much as fits (`partial`) - a structure Windows copies
  * a prefix of.
  *
- * @typedef {{ read: () => Uint8Array, exact?: boolean, partial?: boolean, head?: number }}
+ * @typedef {{ read: () => Uint8Array, exact?: boolean, partial?: boolean, head?: number,
+ *     each?: number }}
  *     SystemClass  `head`: the bytes a buffer short of the whole is given, as Windows 7
  *     answers a short one (SYSTEM_CACHE_INFORMATION's three ULONGs); shorter than that,
  *     the head's length is the one told.
@@ -456,7 +455,7 @@ function systemHandleInformation(visit, owner, addressOf, extended, guest, buffe
             guest.set16(at + ENTRY.HANDLE, handle);
             guest.set8(at + ENTRY.TYPE, type);
         }
-        guest.set32(at + ENTRY.ACCESS, access ?? ALL_ACCESS);
+        guest.set32(at + ENTRY.ACCESS, access ?? everyRight(kind));
         at += SIZE;
     });
     return STATUS.SUCCESS;
@@ -525,10 +524,10 @@ function writeProcesses(guest, base, processes, length){
 }
 
 /**
- * Builds the query half of the table: name -> { argBytes, handler }.
+ * Builds the query half of the table: name -> { sig, handler }.
  *
- * All of these are stdcall, which is the bridge's default, so none of them says
- * so. `argBytes` is the size of the argument list the guest compiled against.
+ * All of these are stdcall, which is the bridge's default, so none of them
+ * says so.
  *
  * @param {QueryHost} host
  */
@@ -1000,7 +999,10 @@ export function createQueryFunctions(host){
                     const whole = other.read();
                     const given = length >>> 0;
                     const short = other.head !== undefined && given < whole.length;
-                    const bytes = short ? whole.subarray(0, other.head) : whole;
+                    // Records of `each` bytes: as many as there is room for.
+                    const room = other.each ? Math.max(1, Math.floor(given / other.each)) : 0;
+                    const bytes = short ? whole.subarray(0, other.head)
+                        : other.each ? whole.subarray(0, room * other.each) : whole;
                     const fits = other.partial ? given <= bytes.length
                         : other.exact ? given === bytes.length : given >= bytes.length;
                     if (!fits)
@@ -1214,7 +1216,6 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * DWORD RtlGetThreadErrorMode(void) and
          * The running thread's error mode, in RTL_SEM_* bits, from its block,
          * where SetThreadErrorMode keeps it too.
          */
@@ -1245,22 +1246,33 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * The execute flags are permanent, so changing them is refused as
-         * Windows refuses a permanent policy. Every other class is taken and
-         * kept nowhere, and says so.
+         * The affinity is SetProcessAffinityMask's. The execute flags are
+         * permanent, so changing them is refused as Windows refuses a permanent
+         * policy. Every other class is taken and kept nowhere, and says so.
          */
         NtSetInformationProcess: {
             sig: 'NTSTATUS NtSetInformationProcess(HANDLE ProcessHandle, '
                 + 'PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, '
                 + 'ULONG ProcessInformationLength)',
             /** @param {number[]} args */
-            handler: ([, infoClass])=>{
-                if (wholeAddress(infoClass) === PROCESS_EXECUTE_FLAGS)
+            handler: ([, infoClass, information, length])=>{
+                const wanted = wholeAddress(infoClass);
+                if (wanted === PROCESS_EXECUTE_FLAGS)
                 {
                     return STATUS.ACCESS_DENIED;
                 }
+                if (wanted === PROCESS_AFFINITY_MASK)
+                {
+                    if (length !== pointerBytes)
+                    {
+                        return STATUS.INFO_LENGTH_MISMATCH;
+                    }
+                    return processors.setProcessMask(guest.ptr(information))
+                        ? processors.answer('NtSetInformationProcess', STATUS.SUCCESS)
+                        : STATUS.INVALID_PARAMETER;
+                }
                 host.divergence?.('NtSetInformationProcess',
-                    `information class ${wholeAddress(infoClass)} is taken and ignored`);
+                    `information class ${wanted} is taken and ignored`);
                 return STATUS.SUCCESS;
             },
         },
@@ -1313,10 +1325,10 @@ export function createQueryFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
+                const kind = named === CURRENT_PROCESS ? 'process'
+                    : named === CURRENT_THREAD ? 'thread' : host.handleType?.(named) ?? '';
                 if ((infoClass >>> 0) === OBJECT_TYPE_INFORMATION)
                 {
-                    const kind = named === CURRENT_PROCESS ? 'process'
-                        : named === CURRENT_THREAD ? 'thread' : host.handleType?.(named) ?? '';
                     const name = KERNEL_TYPE_OF[kind];
                     if (!name)
                     {
@@ -1354,7 +1366,7 @@ export function createQueryFunctions(host){
                 const view = new DataView(struct.buffer);
                 const granted = named === CURRENT_PROCESS || named === CURRENT_THREAD ? null
                     : host.handleAccess?.(named) ?? null;
-                view.setUint32(OBJECT_BASIC.GRANTED_ACCESS, granted ?? ALL_ACCESS, true);
+                view.setUint32(OBJECT_BASIC.GRANTED_ACCESS, granted ?? everyRight(kind), true);
                 view.setUint32(OBJECT_BASIC.HANDLE_COUNT, 1, true);
                 view.setUint32(OBJECT_BASIC.POINTER_COUNT, 1, true);
                 guest.setBytes(wholeAddress(buffer), struct);

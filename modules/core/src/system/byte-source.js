@@ -13,18 +13,34 @@ import { guestFields, verifyGuestRange, writeRange } from './port.js';
  * the destination is ready. Deferred calls must own the bytes they record.
  */
 export class GuestSpan {
-    /** @param {import('./port.js').Port} guest @param {number} address @param {number} length */
-    constructor(guest, address, length){
+    /**
+     * @param {import('./port.js').Port} guest @param {number} address @param {number} length
+     * @param {Uint8Array | null} [within]  a view its bytes lie in for as long as it is read,
+     *     which is then read by place: an address past 2^30 is a number made at each use
+     * @param {number} [place]  where in it they begin
+     */
+    constructor(guest, address, length, within = null, place = 0){
         this.guest = guest;
         this.address = address;
         this.length = length;
+        this.within = within;
+        this.place = place;
+    }
+
+    /**
+     * What a source's end is asked by, this or a view: V8 13.6 can take the `length` of a view
+     * of the whole memory for a negative number from 2 GiB on (`tools/lib/view-lengths.mjs`).
+     */
+    get byteLength(){
+        return this.length;
     }
 
     /** @param {number} [from] @param {number} [end] */
     subarray(from = 0, end = this.length){
         const low = from < 0 ? Math.max(this.length + from, 0) : Math.min(from, this.length);
         const high = end < 0 ? this.length + end : Math.min(end, this.length);
-        return new GuestSpan(this.guest, this.address + low, Math.max(0, high - low));
+        return new GuestSpan(this.guest, this.address + low, Math.max(0, high - low),
+            this.within, this.place + low);
     }
 }
 
@@ -104,22 +120,29 @@ export function sourceFields(source){
  * @param {Uint8Array} into @param {number} at @param {ByteSource} source
  * @param {number} [from] @param {number} [length]
  */
-export function putBytes(into, at, source, from = 0, length = source.length - from){
+export function putBytes(into, at, source, from = 0, length = source.byteLength - from){
+    if (source instanceof GuestSpan && source.within !== null)
+    {
+        // By its place: the part of the view it lies in.
+        length = Math.max(0, Math.min(length, source.byteLength - from));
+        from += source.place;
+        source = source.within;
+    }
     if (source instanceof GuestSpan)
     {
-        const size = Math.min(length, source.length - from);
+        const size = Math.min(length, source.byteLength - from);
         if (size > 0)
         {
             source.guest.snapshot(source.address + from, size, into, at);
         }
     }
-    else if (from === 0 && length >= source.length)
+    else if (from === 0 && length >= source.byteLength)
     {
         writeRange(into, at, source);
     }
     else
     {
-        const size = Math.min(length, source.length - from);
+        const size = Math.min(length, source.byteLength - from);
         // A short part byte by byte: a view of it made to copy it was most of the cost.
         if (size <= SHORT_COPY)
         {

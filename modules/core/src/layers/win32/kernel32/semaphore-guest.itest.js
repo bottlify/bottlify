@@ -5,7 +5,7 @@
  */
 
 /**
- * Semaphores released and taken in the guest (`semaphore-guest.js`, the
+ * Semaphores released and taken in the guest (`sync-guest.js`, the
  * kernel's `sync-words.js`) against the host's own: the gate of the
  * second path.
  *
@@ -203,7 +203,7 @@ async function run(executable, crossed, options = {}){
     try
     {
         const code = (await app.run({ timeoutMs: 150_000 })) >>> 0;
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const bridge = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'bridge');
         const calls = (bridge?.metrics?.byFunction ?? [])
             .map((/** @type {string} */ line)=>line.split(' '))

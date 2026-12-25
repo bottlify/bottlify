@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createClock, createHostClock } from './time.js';
 
 /** A host clock we control, so intervals are exact rather than approximate. */
@@ -144,13 +145,13 @@ test('a wait nobody has to sit through is skipped, but never past real time', ()
     const clock = createClock({ now: ()=>host });
 
     host += 40;
-    assert.equal(clock.skipTo(25), 25, 'a deadline the host has already passed');
+    assert.equal(clock.skipTo(25), true, 'a deadline the host has already passed');
     assert.equal(clock.virtualTime(), 25);
 
-    assert.equal(clock.skipTo(500), 15, 'and only as far as the host has got');
+    assert.equal(clock.skipTo(500), true, 'and only as far as the host has got');
     assert.equal(clock.virtualTime(), 40);
 
-    assert.equal(clock.skipTo(500), 0, 'with nothing left, the machine has to wait');
+    assert.equal(clock.skipTo(500), false, 'with nothing left, the machine has to wait');
     assert.equal(clock.diagnostics().overtaken, 1, 'and says it refused');
     assert.equal(clock.diagnostics().skippedMs, 40);
 });
@@ -198,3 +199,40 @@ test('the guest\'s date is the host\'s again after a sleep not counted, or a dat
         alone.advance(500);
         assert.equal(alone.wallClock(), host.counter + 500, 'with no date to hold to');
     });
+
+test('a turn credited from the machine\'s clock hands no fraction from call to call', async()=>{
+    // Each fraction handed over is a number made where the call is not inlined; it was 51 bytes.
+    const TURNS = 10_000;
+    const { now, date } = createHostClock(()=>null);
+    const clock = createClock({ now, date });
+    const heard = new Float64Array(1);
+    clock.whenMoved(times=>{
+        heard[0] = times[0];
+    });
+    const credit = clock.creditFrom(now, 250);
+    const made = await bytesMadeIn('internal/time.js', ()=>{
+        for (let turn = 0; turn < TURNS; turn++)
+        {
+            credit();
+        }
+    }, { windows: 4 });
+    assert.ok(made / TURNS < 24, `${made / TURNS} bytes a turn`);
+    assert.ok(heard[0] > 0);
+});
+
+test('a credit not told is heard of by the mirrors with the next one, moved further or not', ()=>{
+    let at = 1000;
+    const clock = createClock({ now: ()=>at });
+    /** @type {number[]} */
+    const heard = [];
+    clock.whenMoved(times=>void heard.push(times[0]));
+    const credit = clock.creditFrom(()=>at, 250);
+    at += 2;
+    credit(undefined, true, false);
+    assert.equal(clock.virtualTime(), 2, 'the clock itself has moved');
+    assert.deepEqual(heard, []);
+    credit();
+    assert.deepEqual(heard, [2]);
+    credit();
+    assert.deepEqual(heard, [2], 'and nothing is owed any more');
+});

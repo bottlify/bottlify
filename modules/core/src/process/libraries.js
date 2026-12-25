@@ -18,6 +18,7 @@ import { imageLayout } from '../layers/loader/internal/image.js';
 import { bodiesFile } from '../system/laid-image.js';
 import { mangledCall } from '../layers/loader/internal/mangling.js';
 import { Level } from '../layers/log/internal/journal.js';
+import { pathKey } from './module-table.js';
 
 /**
  * One event's payload as a line.
@@ -118,7 +119,8 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  * once per label, on the first call, which is all a person needs to see that
  * the import exists and is missing; every later call is counted for
  * `diagnostics` and written to the journal, which is a ring in shared memory
- * that never waits and can afford a record a call.
+ * that never waits and can afford a record a call. One of the engine's own libraries
+ * is a hole of this build, and that first call is a loss too.
  *
  * @param {Object} deps
  * @param {(name: string, spec: Object) => number} deps.register
@@ -128,6 +130,7 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  * @param {{ write: (level: number, category: string, template: string,
  *     ...args: any[]) => void } | Record<string, any>} deps.journal
  *        The log's api; its `write` is what keeps a record of a call.
+ * @param {(api: string, detail: string) => void} deps.loss
  * @param {(dll: string, name: string | null) => { own: boolean,
  *     returns: boolean, argBytes?: number, sig?: string }} deps.classify
  *        What the library and the decoration say about the call.
@@ -137,7 +140,7 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  * @returns {{ bind: (dll: string, name: string | null, ordinal: number | null)
  *     => number, calls: Map<string, number> }}
  */
-export function createMissingImports({ register, events, journal, classify, fault }){
+export function createMissingImports({ register, events, journal, loss, classify, fault }){
     /** @type {Map<string, number>} */
     const addresses = new Map();
     // How often a program actually called an import nothing claims. Binding one
@@ -165,6 +168,11 @@ export function createMissingImports({ register, events, journal, classify, faul
             if (count === 1)
             {
                 events.emit('unimplemented', payload);
+                if (origin === 'system')
+                {
+                    loss(label, `not implemented; ${returns ? 'the call answered 0'
+                        : 'the run ends'}`);
+                }
             }
             if (returns)
             {
@@ -362,6 +370,12 @@ export const ISOLATIONAWARE_MANIFEST = 2;
 /** Where Windows looks for a bare library name after the program's own directory. */
 export const SYSTEM_LIBRARY_DIRECTORIES = ['C:\\WINDOWS\\system32\\', 'C:\\WINDOWS\\'];
 
+/** A directory as another spelling of it compares. @param {string} directory */
+const plain = directory=>pathKey(directory).replace(/\\$/, '');
+/** The system's directories, a 32-bit process's on a 64-bit Windows among them. */
+const SYSTEM_DIRECTORIES = new Set([...SYSTEM_LIBRARY_DIRECTORIES, 'C:\\WINDOWS\\SysWOW64']
+    .map(plain));
+
 /**
  * Every place a LoadLibrary at run time looks, in order: beside the
  * executable first, then the system directories -- which is where an
@@ -371,7 +385,8 @@ export const SYSTEM_LIBRARY_DIRECTORIES = ['C:\\WINDOWS\\system32\\', 'C:\\WINDO
  * name that fixes its place (`fixedLibraryPath`) is looked for nowhere else; a
  * relative one with a directory in it is searched for as a bare one is.
  *
- * `ours` drops the system directories: for a name the engine's own table
+ * `ours` drops the system directories, whichever road names them - PATH, the current
+ * directory, a flag: for a name the engine's own table
  * already answers, the system's copy is the engine's, and a runtime an
  * installer put there is not loaded beside it. Two of one library in a process
  * -- the installed D3DX compiling an effect our D3DX is then asked to read --
@@ -397,22 +412,53 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
     }
     /** @param {string} directory */
     const inside = directory=>`${directory.replace(/[\\/]+$/, '')}\\${name}`;
+    const own = imagePath.slice(0, imagePath.lastIndexOf('\\') + 1);
+    /** @param {string} directory */
+    const allowed = directory=>!how.ours || plain(directory) === plain(own)
+        || !SYSTEM_DIRECTORIES.has(plain(directory));
     if (how.only)
     {
-        return how.only.map(inside);
+        return how.only.filter(allowed).map(inside);
     }
-    const first = `${imagePath.slice(0, imagePath.lastIndexOf('\\') + 1)}${name}`;
-    const places = [how.from ? inside(how.from) : first,
-        ...how.ours ? [] : SYSTEM_LIBRARY_DIRECTORIES.map(directory=>directory + name)];
-    for (const directory of [currentDirectory, ...how.path ?? []])
+    /** @type {string[]} */
+    const places = [];
+    for (const directory of [how.from ?? own, ...SYSTEM_LIBRARY_DIRECTORIES, currentDirectory,
+        ...how.path ?? []])
     {
-        const place = directory ? inside(directory) : null;
+        const place = directory && allowed(directory) ? inside(directory) : null;
         if (place && !places.some(known=>known.toLowerCase() === place.toLowerCase()))
         {
             places.push(place);
         }
     }
     return places;
+}
+
+/**
+ * Whose each pair of runtimes is, asked once as a process starts: the bottle's where it has the
+ * C runtime's file, the engine's where not. A C++ library throws and allocates through the C
+ * runtime under it, so a process has one C runtime of a pair, never two. A file a setup puts in
+ * place while a process runs counts from the next process on.
+ *
+ * @param {readonly import('../layers/win32/module.js').RuntimePair[]} pairs
+ * @param {(name: string) => boolean} carried  Whether the bottle has a file of the name.
+ * @returns {{ files: string[], passed: string[] }}  `passed`: a file there is, not used.
+ */
+export function runtimesOf(pairs, carried){
+    /** @type {{ files: string[], passed: string[] }} */
+    const whose = { files: [], passed: [] };
+    for (const { c, cxx, kept = false, apart = false } of pairs)
+    {
+        if (!kept && carried(c))
+        {
+            whose.files.push(c, cxx);
+        }
+        else if (carried(cxx))
+        {
+            whose[apart ? 'files' : 'passed'].push(cxx);
+        }
+    }
+    return whose;
 }
 
 /**
@@ -706,24 +752,7 @@ export async function openImageFile(filesystem, blocks, path, refused){
         }
     };
     /** @param {number} offset @param {Uint8Array} out */
-    const readInto = (offset, out)=>{
-        for (let tries = 0; ; tries++)
-        {
-            try
-            {
-                return readAt(offset, out);
-            }
-            catch (e){
-                const miss = /** @type {any} */ (e);
-                if (miss?.code !== 'BLOCK_MISS' || typeof blocks?.fetchNow !== 'function'
-                    || tries === PRESENT_TRIES)
-                {
-                    throw miss;
-                }
-                blocks.fetchNow(miss.blocks);
-            }
-        }
-    };
+    const readInto = (offset, out)=>readPresent(blocks, ()=>readAt(offset, out));
     return { lies, bytes: { length: size, readInto, at(offset, length){
         const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
         readInto(offset, out);
@@ -733,6 +762,85 @@ export async function openImageFile(filesystem, blocks, path, refused){
 
 /** How many times an image's blocks are fetched before it is mapped by writing it instead. */
 const PRESENT_TRIES = 4;
+
+/**
+ * `read`, the blocks it lacks fetched as it stands where the bundle's fetch runs on
+ * another thread (`fetchNow`); else its miss is thrown.
+ *
+ * @template T
+ * @param {any} blocks @param {() => T} read @returns {T}
+ */
+function readPresent(blocks, read){
+    for (let tries = 0; ; tries++)
+    {
+        try
+        {
+            return read();
+        }
+        catch (e){
+            const miss = /** @type {any} */ (e);
+            if (miss?.code !== 'BLOCK_MISS' || typeof blocks?.fetchNow !== 'function'
+                || tries === PRESENT_TRIES)
+            {
+                throw miss;
+            }
+            blocks.fetchNow(miss.blocks);
+        }
+    }
+}
+
+/**
+ * A film's file for the decoder, held open while its clip is, as a filter graph holds
+ * it. Null for a name that opens nothing.
+ *
+ * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
+ * @param {string} path @param {(error: unknown) => void} lost
+ * @returns {import('../layers/media/internal/film-reading.js').FilmFile | null}
+ */
+export function openFilm(filesystem, blocks, path, lost){
+    let handle;
+    try
+    {
+        handle = filesystem.open(path, { shareDelete: true });
+    }
+    catch {
+        return null;
+    }
+    let size;
+    try
+    {
+        size = filesystem.size(handle);
+    }
+    catch (e){
+        filesystem.close(handle);
+        throw e;
+    }
+    const waits = blocks && typeof blocks.fetchNow !== 'function';
+    return {
+        size,
+        read: (offset, into)=>readPresent(blocks, ()=>{
+            filesystem.seek(handle, offset);
+            return fillFileRange(filesystem, handle, into);
+        }),
+        ...(waits ? {
+            missing(offset, length){
+                try
+                {
+                    filesystem.seek(handle, offset);
+                    filesystem.readInto(handle, length, ()=>{});
+                    return null;
+                }
+                catch (e){
+                    return /** @type {any} */ (e)?.code === 'BLOCK_MISS'
+                        ? /** @type {any} */ (e).blocks : null;
+                }
+            },
+            fetch: needed=>blocks.fetch(needed),
+        } : {}),
+        lost,
+        close: ()=>filesystem.close(handle),
+    };
+}
 
 /**
  * Where an image's file lies in the run's cache, its frames read from there as they

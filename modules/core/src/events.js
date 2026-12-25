@@ -117,6 +117,29 @@ export function createEvents(){
     const unheard = new Map();
     /** Names that have had at least one subscriber, ever. @type {Set<string>} */
     const heard = new Set();
+    /** Whether an answer to `error` that is none was said. */
+    let oddSaid = false;
+
+    /**
+     * Whether a handler's return decides an event. To `error` only an error does, thrown in place
+     * of the failure: an async handler's promise or an arrow's value is no answer, and keeps
+     * neither the reason from the caller nor the event from the next handler.
+     *
+     * @param {string} name @param {any} answer
+     */
+    const decides = (name, answer)=>{
+        if (name !== 'error' || answer instanceof Error || answer === undefined)
+        {
+            return answer !== undefined;
+        }
+        if (!oddSaid)
+        {
+            oddSaid = true;
+            self.emit('divergence', { api: 'error', detail: 'a handler of `error` answered with'
+                + ' what is no Error: the failure stands, and nobody waits for the handler' });
+        }
+        return false;
+    };
 
     /** @param {string} name */
     const listeners = name=>{
@@ -129,7 +152,7 @@ export function createEvents(){
         return list;
     };
 
-    return {
+    const self = {
         /**
          * @param {string} name
          * @param {EventHandler} handler
@@ -147,7 +170,7 @@ export function createEvents(){
                     handler(payload);
                 }
             }
-            return ()=>this.off(name, handler);
+            return ()=>self.off(name, handler);
         },
 
         /**
@@ -189,7 +212,7 @@ export function createEvents(){
         /**
          * @param {string} name
          * @param {any} payload
-         * @returns {any} what the first handler to answer decided, or undefined
+         * @returns {any} what the first handler to answer decided (`decides`), or undefined
          */
         emit(name, payload){
             counts[name] = (counts[name] ?? 0) + 1;
@@ -216,7 +239,7 @@ export function createEvents(){
             for (const handler of [...listeners(name)])
             {
                 const answer = handler(payload);
-                if (answer !== undefined)
+                if (decides(name, answer))
                 {
                     return answer;
                 }
@@ -250,4 +273,5 @@ export function createEvents(){
             emitted: { ...counts },
         }),
     };
+    return self;
 }

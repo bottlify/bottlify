@@ -14,6 +14,7 @@ import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { answerKey, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { freshSpace, testCache } from '../../cache/testing.fixture.js';
+import { Walked } from '../../../system/walked.js';
 
 const here = (/** @type {string} */ path)=>new URL(path, import.meta.url).href;
 
@@ -24,7 +25,7 @@ test('a process in another thread stands on the run\'s volume: it reads and writ
     + ' one does, and the sharing both agreed to holds across them', { timeout: 30000 }, async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set() };
+        watchers: new Walked() };
     const layer = createFilesystemModule();
     const here_ = await layer.create({ volume: run }, await logHost());
     here_.createDirectory('C:\\Save');
@@ -106,7 +107,7 @@ test('what a process reads of a drive from afar it keeps until the drive changes
     + ' again after', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     const file = here_.open('C:\\data.bin', { write: true,
@@ -165,6 +166,25 @@ test('a revision change cannot reuse a chunk another process is still writing', 
     assert.ok(old.done(true));
 });
 
+test('room for a write from afar is made again while others are first to it, not for ever', ()=>{
+    for (const { lost, made, answer } of [{ lost: 3, made: Infinity, answer: true },
+        { lost: 3, made: 2, answer: false }, { lost: Infinity, made: Infinity, answer: false }])
+    {
+        let asked = 0;
+        let runs = 0;
+        const drive = remoteVolume((method, [, operation, args] = [])=>{
+            if (method === 'drives')
+            {
+                return [{ letter: 'C' }];
+            }
+            assert.deepEqual([operation, args], ['makeRoom', [false]], 'held where it was made');
+            return ++asked > lost;
+        }).drives.get('C');
+        assert.equal(drive.makeRoom(()=>++runs <= made), answer);
+        assert.ok(runs <= 16, `${runs} times`);
+    }
+});
+
 test('a long read from afar is answered in records a link gathers with no room asked, and a'
     + ' write there is no room to carry is a full disk', async()=>{
     const data = Uint8Array.from({ length: (1 << 20) + 700 }, (_, at)=>at % 251);
@@ -197,7 +217,7 @@ test('the chunks a process reads from afar are the run cache\'s: another process
     // Each process kept 8 MiB of chunks in a heap of its own, beside the run's cache.
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     const file = here_.open('C:\\data.bin', { write: true,
@@ -241,7 +261,7 @@ test('what a process was answered of a drive from afar lies in the run\'s cache:
     // Each process kept its answers in a Map of its own, beside the run's cache.
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     here_.createDirectory('C:\\Data');
@@ -295,7 +315,7 @@ test('what a process was answered of a drive from afar lies in the run\'s cache:
 test('the chunks a process put outlive it for the others, and go with their word', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        watchers: new Walked(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
     const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
         volume: run }, await logHost());
     const file = here_.open('C:\\data.bin', { write: true,
@@ -331,7 +351,7 @@ test('a process on the run\'s volume from afar links a file as one standing on i
     + ' under both names, for both of them', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set() };
+        watchers: new Walked() };
     const layer = createFilesystemModule();
     const local = await layer.create({ volume: run }, await logHost());
     const handlers = volumeHandlers(run);
@@ -355,7 +375,7 @@ test('a process on the run\'s volume from afar makes a junction the run\'s volum
     // to WinSxS; under concurrency that process stands on the volume from afar.
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set() };
+        watchers: new Walked() };
     const layer = createFilesystemModule();
     const local = await layer.create({ volume: run }, await logHost());
     const handlers = volumeHandlers(run);

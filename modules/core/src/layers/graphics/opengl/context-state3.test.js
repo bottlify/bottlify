@@ -15,7 +15,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from './run.fixture.js';
 

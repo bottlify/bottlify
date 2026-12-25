@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeBundle } from '../lib/btl.mjs';
 import { ensureEntry, servePlayer } from './play.mjs';
+import { hotBytesOf } from './play/modes.js';
 
 const MAKE_BTL = fileURLToPath(new URL('../bundles/make-btl.mjs', import.meta.url));
 
@@ -31,6 +32,12 @@ async function bottles(){
         entry: 'Bin\\Demo.exe' }));
     return { dir, bundles: join(dir, 'bundles'), bottle, image };
 }
+
+test('the most a space of the cache holds is written in MiB, and nothing else is taken', ()=>{
+    assert.deepEqual(hotBytesOf({ blocks: 16, texels: 0.5 }), { blocks: 16777216, texels: 524288 });
+    assert.throws(()=>hotBytesOf(/** @type {any} */ ({ blocks: '16 MiB' })), /blocks/);
+    assert.throws(()=>hotBytesOf({ texels: 0 }), /texels/);
+});
 
 test('the program\'s image comes out of the bundle beside it, once', async()=>{
     const { dir, bottle, image } = await bottles();

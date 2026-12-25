@@ -6,8 +6,11 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agreed, anew, judge, medianOf, nodesOwn, seesWhatItMade, settled, shrink }
-    from './check-garbage.mjs';
+import {
+    agreed, anew, decide, doubted, judge, medianOf, refuseOutside, seesWhatItMade,
+    settled, shrink, whose,
+} from './check-garbage.mjs';
+import { ofKnown } from './garbage-windows.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -99,11 +102,25 @@ test('the list is written by the median of several runs, not by one low reading'
     assert.equal(shrink(once, listed).engine.sites['gone a.js'], 80);
 });
 
-test('a list made anew has what most of the runs have, at its median', ()=>{
+test('a list made anew has what most of the runs have, at the largest, and apart what few do', ()=>{
     const runs = [40, 60, 0, 50, 55].map((bytes, at)=>({ engine: thread({ [RUN]: bytes,
         ...at < 3 ? { 'seldom b.js': 9 } : {} }, 10 + at) }));
-    assert.deepEqual(anew(runs), { engine: { sites: { [RUN]: 55 }, numbers: 12 } });
-    assert.deepEqual(judge(medianOf(runs), anew(runs)), []);
+    const listed = anew(runs);
+    assert.deepEqual(listed, { engine: { sites: { [RUN]: 60 }, sometimes: { 'seldom b.js': 9 },
+        numbers: 14 } });
+    for (const run of runs)
+    {
+        assert.deepEqual(judge(run, listed), [], 'every run it was made of passes');
+        assert.deepEqual(doubted(run, listed), []);
+    }
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 60, 'seldom b.js': 90 }) }, listed),
+        ['engine: seldom b.js:2034 allocates 90 bytes a step, 9 listed']);
+    // One run's burst is no site's measure: the next as wild has to be seen twice.
+    const burst = [180, 175, 3520, 181, 170].map(bytes=>({ engine: thread({ [RUN]: bytes }) }));
+    assert.equal(anew(burst).engine.sites[RUN], 180);
+    // Written after runs that have none of it, it goes; what some still have stays.
+    assert.deepEqual(shrink(medianOf(runs), listed), listed);
+    assert.equal(shrink(medianOf(runs.slice(3)), listed).engine.sometimes, undefined);
 });
 
 test('a step\'s garbage is in every window, a lump in one', ()=>{
@@ -112,26 +129,37 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
             ({ site: `${site}:7`, bytes, samples })) });
     const found = settled([window({ step: [1000, 20], lump: [90000, 80] }),
         window({ step: [1100, 20] }), window({ step: [900, 19], late: [10, 1] })]);
-    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, steady: true });
+    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, samples: 59, everywhere: true,
+        often: true, steady: true });
     assert.equal(found.get('lump')?.steady, false);
     assert.equal(found.get('late')?.steady, false);
 });
 
-test('only a death in node\'s own timers is run again', ()=>{
-    const head = "TypeError: Cannot read properties of undefined (reading 'expiry')\n";
-    const own = '    at compareTimersLists (node:internal/timers:508:35)\n';
-    assert.equal(nodesOwn({ stderr: head + own }), true);
-    assert.equal(nodesOwn({ stderr: `${head + own}    at tick (file:///core/src/a.js:1:2)\n` }),
-        false);
-    assert.equal(nodesOwn({ stderr: `TypeError: x is not a function\n${own}` }), false);
-    assert.equal(nodesOwn({}), false);
-});
+/** A profile of `[size, count]` samples under the maker's name. @param {number[][]} samples */
+const madeBy = samples=>{
+    const frame = (/** @type {string} */ functionName, /** @type {string} */ url)=>
+        ({ functionName, url, lineNumber: 35, columnNumber: 0 });
+    return { head: { id: 1, callFrame: frame('(root)', ''), selfSize: 0, children: [{ id: 2,
+        callFrame: frame('knownGarbage', 'file:///x/tools/lib/garbage-scene.mjs'), selfSize: 1,
+        children: [] }] },
+    samples: samples.flatMap(([size, count])=>Array.from({ length: count },
+        (_, ordinal)=>({ nodeId: 2, size, ordinal }))) };
+};
 
 test('a window that does not find what was made in it on purpose measured nothing', ()=>{
-    assert.equal(seesWhatItMade(56_000, 1000), true);
-    assert.equal(seesWhatItMade(40_000, 1000), true, 'sampled, it is near');
-    assert.equal(seesWhatItMade(1300, 1000), false, 'its maker was inlined into its caller');
+    const sees = (/** @type {number[][]} */ samples, word = 8)=>
+        seesWhatItMade(ofKnown([madeBy(samples)], word).objects, 4096);
+    assert.equal(sees([[1120, 205]]), true, '56 bytes each, one in twenty sampled');
+    assert.equal(sees([[1080, 273]]), true, 'a memento after each: 72');
+    // Of a run that said it could not measure: 380 296 bytes for 229 376.
+    assert.equal(sees([[1080, 297], [26048, 1], [12288, 1], [9544, 1], [9096, 1], [1360, 1]]),
+        true, 'code V8 finished meanwhile is none of them');
+    assert.equal(sees([[1120, 5]]), false, 'its maker was inlined into its caller');
+    assert.equal(sees([[26048, 9]]), false, 'none of them, whatever the bytes');
+    assert.equal(sees([]), false);
     assert.equal(seesWhatItMade(0, 0), false, 'nothing was made');
+    assert.match(ofKnown([madeBy([[1120, 2], [9544, 1]])], 8).sizes,
+        /^1 of 9544 bytes, 2 of 1120 bytes$/);
 });
 
 test('a listed site is gone only where no window of either run has it', ()=>{
@@ -141,4 +169,126 @@ test('a listed site is gone only where no window of either run has it', ()=>{
     assert.deepEqual(judge(some, listed), []);
     assert.deepEqual(judge(agreed(none, some), listed), []);
     assert.equal(judge(agreed(none, none), listed).length, 1);
+});
+
+test('a list that names a folder of this machine is not written', ()=>{
+    const listed = (/** @type {string} */ site)=>({ gl: { engine: { sites: { [site]: 5 },
+        numbers: 0 } } });
+    refuseOutside(listed('wait cellar/src/bell.js'));
+    refuseOutside(listed('(no JS caller)'));
+    assert.throws(()=>refuseOutside(listed('wait ../../cel2/src/bell.js')), /this machine/);
+});
+
+test('what a wait makes, and a thread\'s numbers, are held by the waits a step has', ()=>{
+    const WAIT = 'idleAsync modules/core/src/system/run-link.js';
+    const listed = { engine: { sites: { [WAIT]: 80, [RUN]: 80 }, numbers: 1000, waits: 2,
+        numbersWaits: 2 } };
+    const run = (/** @type {Record<string, number>} */ sites, /** @type {number} */ numbers,
+        /** @type {number} */ waits)=>({ engine: { ...thread(sites, numbers), waits,
+        numbersWaits: waits } });
+    assert.deepEqual(judge(run({ [WAIT]: 300, [RUN]: 80 }, 1900, 4), listed), []);
+    assert.equal(judge(run({ [WAIT]: 370, [RUN]: 80 }, 1900, 2), listed).length, 2,
+        'as many waits as listed: the garbage of each has grown');
+    assert.equal(judge(run({ [WAIT]: 80, [RUN]: 370 }, 1000, 4), listed).length, 1,
+        'no other site is allowed more');
+    assert.equal(judge(run({ [WAIT]: 370, [RUN]: 80 }, 1000, 1), listed).length, 1,
+        'fewer waits take nothing off what is allowed, nor add to it');
+    const OTHER = 'serveLoop cellar/src/link.js';
+    assert.deepEqual(judge(run({ [OTHER]: 150, [RUN]: 80 }, 1000, 2), listed), [],
+        'which of a wait\'s sites makes it is how it was woken');
+    assert.equal(judge(run({ [WAIT]: 80, [OTHER]: 150, [RUN]: 80 }, 1000, 2), listed).length, 1,
+        'and together they are held');
+    const both = agreed(run({ [WAIT]: 400 }, 0, 5), run({ [WAIT]: 90 }, 0, 2));
+    assert.equal(both.engine.waits, 2);
+    assert.equal(anew([run({ [WAIT]: 80 }, 0, 3)]).engine.waits, 3);
+});
+
+/** A site as windows of so many samples show it. @param {number[]} samples */
+const windowsOf = samples=>settled(samples.map(count=>({ steps: 100,
+    sites: count === 0 ? [] : [{ site: `${RUN}:7`, bytes: count * 1000, samples: count }] })));
+/** @param {number[]} samples */
+const sampledIn = samples=>({ engine: { numbers: 0, grain: 0.1, sites: windowsOf(samples) } });
+const NONE = { engine: { sites: {}, numbers: 0 } };
+
+test('an unlisted site in most windows with too few samples in one is in doubt, not passed', ()=>{
+    assert.deepEqual(judge(sampledIn([5, 3, 8]), NONE), []);
+    assert.deepEqual(doubted(sampledIn([5, 3, 8]), NONE).map(({ site })=>site), [RUN]);
+    assert.equal(doubted(sampledIn([5, 0, 8]), NONE).length, 1, 'by chance a window has none');
+    assert.deepEqual(doubted(sampledIn([0, 0, 8]), NONE), [], 'a lump: no step\'s');
+    assert.deepEqual(doubted(sampledIn([5, 4, 8]), NONE), [], 'accused, not in doubt');
+    assert.deepEqual(doubted(sampledIn([5, 3, 8]),
+        { engine: { sites: { [RUN]: 5 }, numbers: 0 } }), [], 'listed');
+    // One run accused it and the next had it in fewer samples: this passed.
+    const both = agreed(sampledIn([5, 4, 8]), sampledIn([6, 2, 7]));
+    assert.deepEqual(judge(both, NONE), []);
+    assert.equal(doubted(both, NONE).length, 1);
+});
+
+test('longer windows accuse a site in doubt or clear it; one they cannot is said', async()=>{
+    const doubts = doubted(sampledIn([5, 3, 8]), NONE);
+    /** @param {number[][]} runs  the samples of each longer run's windows */
+    const by = async runs=>{
+        /** @type {number[]} */
+        const asked = [];
+        const found = await decide(doubts, async longer=>{
+            asked.push(longer);
+            return { engine: windowsOf(runs[asked.length - 1]) };
+        });
+        return { asked, found };
+    };
+    assert.deepEqual(await by([[20, 24, 19], [22, 21, 20]]), { asked: [4, 4],
+        found: [`engine: ${RUN}:7 allocates 200 bytes a step and is not listed`] });
+    assert.deepEqual(await by([[9, 0, 0]]), { asked: [4], found: [] });
+    assert.deepEqual(await by([[20, 24, 19], [0, 0, 0]]), { asked: [4, 4], found: [] },
+        'made in one run and not in the next');
+    assert.deepEqual(await by([[27, 0, 0]]), { asked: [4], found: [] }, 'it stops as V8 warms up');
+    // Within chance of one sample for each ordinary window: the longest say.
+    assert.deepEqual(await by([[4, 5, 4], [19, 18, 16], [5, 4, 4]]), { asked: [4, 16, 4],
+        found: [`engine: ${RUN}:7 allocates 180 bytes a step and is not listed`] });
+    assert.deepEqual(await by([[4, 5, 4], [13, 14, 16]]), { asked: [4, 16], found: [] });
+    // In every window and steady there, but too rare for the list to be sure to have had it.
+    assert.deepEqual(await by([[2, 1, 2]]), { asked: [4], found: [] });
+    assert.deepEqual(await by([[3, 3, 3], [8, 7, 9]]), { asked: [4, 16], found: [] });
+    assert.match((await decide(doubts, async()=>({}))).join(), /not decided/, 'its thread is gone');
+    assert.deepEqual(await decide([], ()=>assert.fail('nothing in doubt, nothing measured')), []);
+});
+
+test('four runs that agree have seen four runs\' samples, not eight', ()=>{
+    // gl-high: 26.5 bytes listed, none in runs of 1.5 bytes a sample: some 70 samples missed in
+    // four, too few to say it is gone. It was said, once numbers had called for the fourth.
+    const run = ()=>({ engine: { ...thread({}), grain: 1.5 } });
+    const four = agreed(agreed(agreed(run(), run()), run()), run());
+    assert.ok(Math.abs(four.engine.grain - 1.5 / 4) < 1e-9, `${four.engine.grain}`);
+    assert.deepEqual(judge(four, { engine: { sites: { [RUN]: 26.5 }, numbers: 0 } }), []);
+    assert.equal(judge(four, { engine: { sites: { [RUN]: 40 }, numbers: 0 } }).length, 1);
+});
+
+test('numbers are held by the waits of the pass that read them, not of the one that names '
+    + 'objects', ()=>{
+    // Read so in `gl-high`: 1.1 waits a step where objects are named, 3 as V8 compiles.
+    const run = (/** @type {number} */ numbers, /** @type {number} */ numbersWaits)=>({
+        engine: { ...thread({ [RUN]: 80 }, numbers), waits: 1.1, numbersWaits } });
+    const listed = anew([run(18_600, 3), run(18_600, 3), run(18_600, 3)]);
+    assert.deepEqual([listed.engine.waits, listed.engine.numbersWaits], [1.1, 3]);
+    assert.deepEqual(judge(run(18_600, 3), listed), []);
+    assert.equal(judge(run(30_000, 3), listed).length, 1, 'as many waits, more numbers');
+    assert.deepEqual(judge(run(30_000, 5), listed), [], 'more waits, their numbers');
+    assert.deepEqual(shrink(run(18_600, 3), listed), listed, 'a list lowered keeps both');
+});
+
+test('an accusation names the boxed numbers\' sites, and whose a browser\'s are', ()=>{
+    const boxes = (/** @type {Record<string, number>} */ sites)=>thread(sites).sites;
+    const line = `engine: ${RUN}:7 allocates 64 bytes a step and is not listed`;
+    const none = 'engine: none b.js:7 allocates 9 bytes a step and is not listed';
+    const numbers = 'engine: 300 bytes of boxed numbers a step, 20 listed';
+    const thing = 'audio: a thread that is not listed';
+    const measured = { engine: { ...thread({}), boxes: boxes({ 'few c.js': 40, [RUN]: 260 }) } };
+    const node = { engine: { ...thread({ [RUN]: 12, 'none b.js': 0 }),
+        boxes: boxes({ 'few c.js': 3 }) } };
+    assert.deepEqual(whose([line, none, numbers, thing], measured, node), [
+        `${line}; IN NODE TOO, 12 bytes a step`, `${none}; CHROME'S ALONE`, numbers,
+        `    ${RUN}:2034 260; CHROME'S ALONE`,
+        '    few c.js:2034 40; IN NODE TOO, 3 bytes a step', thing]);
+    assert.deepEqual(whose([line, numbers], measured, null),
+        [line, numbers, `    ${RUN}:2034 260`, '    few c.js:2034 40']);
 });

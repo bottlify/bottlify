@@ -214,7 +214,7 @@ async function run(){
     try
     {
         assert.equal(await app.run({ timeoutMs: 60000 }), 0, 'the program exits 0');
-        const bridge = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
         const text = output.join('');
         const bytes = new Uint8Array(text.length >> 1);
         for (let i = 0; i < bytes.length; i++)

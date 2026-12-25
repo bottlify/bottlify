@@ -12,6 +12,7 @@ import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const O_RDONLY = 0x0000;
 const O_WRONLY = 0x0001;
@@ -1377,7 +1378,7 @@ test('a stream consumes its Cellar window directly and a pending fill cannot out
         const fd = fns._open.handler([memory.put('C:\\game\\a.txt'), O_RDONLY | O_BINARY, 0]);
         const descriptor = /** @type {any} */ (descriptors.get(fd));
         const first = await descriptors.pull(descriptor, 64, true);
-        assert.equal(first.buffer, run.memory.buffer);
+        assert.ok(liesIn(first, run.memory));
         assert.equal(run.count(), 1);
         const second = await descriptors.pull(descriptor, 64, true);
         assert.equal(String.fromCharCode(...second), 'second line\n');

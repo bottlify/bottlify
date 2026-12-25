@@ -118,7 +118,7 @@ test('whole-frame mappings survive child exit and release their last binding',
         });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60000 }), 0x1235);
-        const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
+        const win32 = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'win32');
         const shared = win32?.metrics?.mappings?.shared;
         assert.equal(shared?.direct, 0);
         assert.equal(shared?.retiring, 0);
@@ -126,7 +126,7 @@ test('whole-frame mappings survive child exit and release their last binding',
         assert.equal(shared?.reservedBytes, 0);
         assert.equal(shared?.storedBytes, 0);
         assert.equal(shared?.sections, 0);
-        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        const cpu = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         if (cpu?.metrics?.frames?.shared !== undefined)
         {
             assert.equal(shared.joins, 2);
@@ -149,7 +149,7 @@ test('a small bottle synchronizes a partial child view without a frame binding',
         });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60000 }), 0x1235);
-        const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
+        const win32 = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'win32');
         const shared = win32?.metrics?.mappings?.shared;
         assert.equal(shared?.joins, 0);
         assert.equal(shared?.retiring, 0);
@@ -169,7 +169,7 @@ test('offset views share their complete common frame and compare only the tail',
     });
     t.after(()=>app.dispose());
     assert.equal(await app.run({ timeoutMs: 60000 }), 0x1235);
-    const win32 = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'win32');
+    const win32 = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'win32');
     const shared = win32?.metrics?.mappings?.shared;
     assert.equal(shared.joins, 1);
     assert.ok(shared.compared > 0 && shared.compared < frame);
@@ -220,7 +220,7 @@ for (const flatSpace of [false, true])
         }) });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }) >>> 0, turns * (turns + 1) % 2 ** 32);
-        const { cork } = /** @type {any} */ (app.diagnostics()).find(
+        const { cork } = /** @type {any} */ (app.debug.tables()).find(
             (/** @type {any} */ layer)=>layer.name === 'cpu').metrics;
         assert.equal(cork.framesMapped, !flatSpace, 'the form it runs in');
     });

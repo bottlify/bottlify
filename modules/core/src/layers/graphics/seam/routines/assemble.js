@@ -235,59 +235,72 @@ export const restoreOf = regs=>/** @type {Wide} */ ({ restore: regs });
  * @param {Part[]} parts @param {Width} width
  * @returns {(number[] | { label: string } | { jcc: number, to: string, near?: boolean })[]}
  */
-export const laidParts = (parts, width)=>resolveParts(parts, width).map(part=>(
-    Array.isArray(part) ? width.lay(part) : part));
+export const laidParts = (parts, width)=>{
+    const laid = [];
+    for (let i = 0; i < parts.length; i++)
+    {
+        const part = parts[i];
+        if ('high' in part)
+        {
+            for (const one of width.highZero(part.high, part.to, part.pushed))
+            {
+                laid.push(Array.isArray(one) ? width.lay(one) : one);
+            }
+        }
+        else
+        {
+            laid.push('label' in part || 'jcc' in part ? part : width.lay(bytesOf(part, width)));
+        }
+    }
+    return laid;
+};
 
 /**
- * A routine's parts with each `Wide` one laid out for `width`.
+ * A part that is bytes, with a `Wide` one laid out for `width`.
  *
- * @param {Part[]} parts @param {Width} width
- * @returns {(number[] | { label: string } | { jcc: number, to: string, near?: boolean })[]}
+ * @param {Exclude<Part, { label: string } | { jcc: number } | { high: number }>} part
+ * @param {Width} width @returns {number[]}
  */
-const resolveParts = (parts, width)=>parts.flatMap(part=>{
-    if (Array.isArray(part) || 'label' in part || 'jcc' in part)
+const bytesOf = (part, width)=>{
+    if (Array.isArray(part))
     {
-        return [part];
+        return part;
     }
     if ('argOp' in part)
     {
-        return [[...width.argOp(part.argOp, part.reg, part.index, part.pushed), ...part.tail]];
-    }
-    if ('high' in part)
-    {
-        return width.highZero(part.high, part.to, part.pushed);
+        return [...width.argOp(part.argOp, part.reg, part.index, part.pushed), ...part.tail];
     }
     if ('block' in part)
     {
-        return [width.blockOf(...part.block)];
+        return width.blockOf(...part.block);
     }
     if ('count' in part)
     {
         const [dst, src] = part.count;
-        return [[0x8b, 0x40 | dst << 3 | src, 2 * width.word]];
+        return [0x8b, 0x40 | dst << 3 | src, 2 * width.word];
     }
     if ('pointer' in part)
     {
-        return [width.pointer(...part.pointer)];
+        return width.pointer(...part.pointer);
     }
     if ('testPointer' in part)
     {
-        return [width.testPointer(part.testPointer)];
+        return width.testPointer(part.testPointer);
     }
     if ('movePointer' in part)
     {
-        return [width.movePointer(...part.movePointer)];
+        return width.movePointer(...part.movePointer);
     }
     if ('save' in part)
     {
-        return [width.save(part.save)];
+        return width.save(part.save);
     }
     if ('restore' in part)
     {
-        return [width.restore(part.restore)];
+        return width.restore(part.restore);
     }
-    return [width.ret(part.ret)];
-});
+    return width.ret(part.ret);
+};
 
 /**
  * What every routine starts with: the object's block into ECX, and the two
@@ -480,7 +493,10 @@ export const routine = (at, trap, parts, exits = {}, width = I386)=>{
         const from = body.length - reload.length - (names.length - i) * 5;
         body.set(jump(at + from, exits[name]), from);
     });
-    return new Uint8Array([...body, ...jump(at + body.length, trap)]);
+    const code = new Uint8Array(body.length + 5);
+    code.set(body);
+    code.set(jump(at + body.length, trap), body.length);
+    return code;
 };
 
 /**

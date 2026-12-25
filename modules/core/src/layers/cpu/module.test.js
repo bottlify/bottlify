@@ -107,7 +107,8 @@ test('an executor that does not answer says since when and what it does, and one
     await new Promise(resolve=>setTimeout(resolve, 30));
     const [, ms] = /^not answered yet: asked (\d+) ms ago, a slice out on it$/.exec(
         String(executorRow(instance, remote).answer)) ?? [];
-    assert.ok(Number(ms) >= 20, `since the first asked: ${ms} ms`);
+    assert.ok(Number(ms) >= 20, `since it was asked: ${ms} ms`);
+    assert.equal(answers.length, 1, 'not asked again before it answered');
     assert.deepEqual(closedRow(instance, remote), { index: 2, closed: true, instructions: 40,
         said: null, answer: 'closed, no thread on it any more; never answered a report' });
     assert.match(closedRow(instance, remote, 'its worker went (memory)').answer,

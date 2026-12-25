@@ -57,8 +57,10 @@ const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value
  * answer noted and every word peeked - and exits with 0.
  *
  * @param {32 | 64} bits @param {Step[]} steps @param {string} [journal]
+ * @param {{ imageBase?: number, carried?: number }} [options]  where it asks to lie, below
+ *     2 GiB, and how many bytes it carries that nothing reads
  */
-export function programOf(bits, steps, journal = JOURNAL){
+export function programOf(bits, steps, journal = JOURNAL, { imageBase, carried = 0 } = {}){
     const wide = bits === 64;
     const pointer = bits / 8;
     /** @type {Step[]} */
@@ -72,7 +74,8 @@ export function programOf(bits, steps, journal = JOURNAL){
         { call: 'ExitProcess', with: [0] }];
     /** @type {Record<string, number[]>} */
     const data = { done: [0, 0, 0, 0],
-        journal: new Array(4 * CAUGHT * (steps.length + 1)).fill(0) };
+        journal: new Array(4 * CAUGHT * (steps.length + 1)).fill(0),
+        ...carried > 0 ? { carried: new Array(carried).fill(0x5a) } : {} };
     /** Each function called, by its library. @type {Map<string, string>} */
     const calls = new Map();
     /** @type {Map<string, string>} */
@@ -112,7 +115,7 @@ export function programOf(bits, steps, journal = JOURNAL){
         (imports[dll] ??= []).push(name);
     }
     return buildExe({
-        bits, data, codeSize: 256 + all.length * 200, imports,
+        bits, data, imageBase, codeSize: 256 + all.length * 200, imports,
         code: ({ iat, at, code })=>{
             /** @type {number[]} */
             const out = wide ? [0x48, 0x83, 0xec, 0x68] : [];

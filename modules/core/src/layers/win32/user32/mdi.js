@@ -113,8 +113,8 @@ const inTurn = steps=>steps.reduce((before, step)=>then(before, ()=>step()), 0);
 
 /**
  * @param {{
- *     host: { guest: import('../common/guest.js').Guest,
- *             keyState?: (key: number) => number },
+ *     host: { guest: import('../common/guest.js').Guest },
+ *     keyDown: (key: number, thread?: unknown) => boolean,
  *     call: (name: string, args: number[]) => any,
  *     position: (args: number[], thread: unknown) => Answer,
  *     send: (hwnd: number, message: number, wParam: number, lParam: number,
@@ -130,8 +130,8 @@ const inTurn = steps=>steps.reduce((before, step)=>then(before, ()=>step()), 0);
  *     `position` SetWindowPos's arguments placed as it places them.
  */
 export function createMdi(options){
-    const { host, call, position, send, create, show, focus, destroy, defWindowProc, sizeOf }
-        = options;
+    const { host, keyDown, call, position, send, create, show, focus, destroy, defWindowProc,
+        sizeOf } = options;
     const { guest } = host;
     const { CREATESTRUCTA, MDICREATESTRUCT: request, CLIENTCREATESTRUCT: clientInfo, MSG }
         = userLayouts(guest.pointerSize);
@@ -527,7 +527,7 @@ export function createMdi(options){
         }
         const message = guest.u32(wholeAddress(msg) + MSG.message);
         const key = guest.u32(wholeAddress(msg) + MSG.wParam);
-        const control = ((host.keyState?.(VK_CONTROL) ?? 0) & 0x8000) !== 0;
+        const control = keyDown(VK_CONTROL, thread);
         if ((message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN) || !control
             || (key !== VK_F4 && key !== VK_F6))
         {

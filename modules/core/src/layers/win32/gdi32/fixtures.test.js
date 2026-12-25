@@ -11,7 +11,7 @@
 
 import { createGdiFunctions } from './functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
-import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
+import { createSurface, surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
 
@@ -22,11 +22,19 @@ import { testHold } from '../../cache/testing.fixture.js';
  *
  * @param {number} width @param {number} height
  * @param {{ answer?: (entry: number, args: number[]) => number,
- *     canWrite?: (address: number, length: number) => boolean }} [options]
+ *     canWrite?: (address: number, length: number) => boolean,
+ *     bits?: { allocate: (size: number) => number,
+ *         window: (address: number, length: number) => Uint8Array,
+ *         surfaceFor: (bitmap: any) => any },
+ *     hold?: import('./functions.js').GdiHost['hold'],
+ *     divergence?: (api: string, detail: string, kind?: string) => void }} [options]
  *        What the program's callback answers, zero by default; which of its
- *        buffers can be written, every one by default.
+ *        buffers can be written, every one by default; where the sections' bits lie, in
+ *        `bytes` by default.
  */
-export function painted(width, height, { answer = ()=>0, canWrite } = {}){
+export function painted(width, height, { answer = ()=>0, canWrite, bits, divergence,
+    hold = testHold } = {})
+{
     const bytes = new Uint8Array(0x80000);
     const view = new DataView(bytes.buffer);
     let next = 0x40000;
@@ -35,12 +43,22 @@ export function painted(width, height, { answer = ()=>0, canWrite } = {}){
     const called = [];
     /** @type {number[]} */
     const errors = [];
-    const gdi = createGdiFunctions({ hold: testHold,
-        guest: guestOver(bytes),
+    const over = guestOver(bytes);
+    // A new section's bits are cleared where they lie.
+    /** @type {ReturnType<typeof createGdiDrawing> | null} */
+    let drawing = null;
+    const guest = bits ? { ...over, fill: (/** @type {number} */ address, /** @type {number} */ value,
+        /** @type {number} */ length)=>void bits.window(address, length).fill(value) } : over;
+    const gdi = createGdiFunctions({ hold,
+        guest,
         handles: { open: ()=>(handles += 4), close: ()=>undefined },
         surfaces: {
             /** @param {number} size */
             allocate(size){
+                if (bits)
+                {
+                    return bits.allocate(size);
+                }
                 const address = next;
                 next += (size + 0xff) & ~0xff;
                 return address;
@@ -48,9 +66,11 @@ export function painted(width, height, { answer = ()=>0, canWrite } = {}){
             free: ()=>undefined,
         },
         graphics: {
-            createDrawing: options=>createGdiDrawing(options),
-            surfaceFor: (dc, bitmap)=>(bitmap.pixels ? surfaceForDdb(bitmap)
-                : surfaceForDibSection(bitmap, bytes, 0)),
+            createDrawing: options=>(drawing = createGdiDrawing(options)),
+            surfaceFor: (dc, bitmap)=>(dc.kind === 'window'
+                ? createSurface({ width: dc.bounds.right, height: dc.bounds.bottom })
+                : bitmap.pixels ? surfaceForDdb(bitmap) : bits ? bits.surfaceFor(bitmap)
+                    : surfaceForDibSection(bitmap, bytes, 0)),
         },
         call: async(entry, args)=>{
             called.push([entry, ...args]);
@@ -58,6 +78,7 @@ export function painted(width, height, { answer = ()=>0, canWrite } = {}){
         },
         setLastError: code=>errors.push(code),
         canWrite,
+        divergence,
     });
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (gdi.table));
@@ -103,7 +124,9 @@ export function painted(width, height, { answer = ()=>0, canWrite } = {}){
             },
         };
     };
-    return { bytes, view, gdi, fns, called, errors, section, ...section(width, height) };
+    return { bytes, view, gdi, fns, called, errors, section, ...section(width, height),
+        /** How many contexts the drawing engine keeps pixels for. */
+        drawnInto: ()=>drawing?.count() ?? 0 };
 }
 
 /**

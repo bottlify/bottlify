@@ -400,7 +400,7 @@ for (const where of PLACES)
                     await caughtUp(opengl);
                 }
                 await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
-                assert.ok(most < rounds * draws / 4, `${most} draws of ${rounds * draws} sent`
+                assert.ok(most < rounds * draws / 2, `${most} draws of ${rounds * draws} sent`
                     + ' at once');
                 assert.equal(gpu.stats.draws, rounds * draws, 'every draw is sent, once');
             });

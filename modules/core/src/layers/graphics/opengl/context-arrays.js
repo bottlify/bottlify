@@ -18,19 +18,22 @@
  */
 
 import { ByteWindow, checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { Mark } from '../internal/mark.js';
 import { GL } from './constants.js';
 import {
-    INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
+    ArrayRecord, INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
 } from './arrays.js';
 import { EMPTY_STORE, createBufferObject, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
-import { GL_ARRAY_BIT } from '../seam/block.js';
+import { GL_ARRAY_BIT, GL_BLOCK, GL_POINTERS } from '../seam/block.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
 import { markRing } from './commands.js';
+import { indexKind } from './kept-ranges.js';
 import { canonicalAttribName } from './arb-program.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
@@ -211,6 +214,37 @@ const GENERIC_OF = Object.freeze({ vertex: 0, normal: 2, color: 3, secondary: 4,
 /** The conventional arrays a generic attribute aliases, but the vertex array (`drawSources`). */
 const SOURCE_ARRAYS = /** @type {const} */ (['normal', 'color', 'secondary', 'fogCoord']);
 
+/** The calls that read a buffer object's bytes on the side that keeps none (`storesAsked`). */
+const OF_ONE_BUFFER = /^gl(Map(Named)?Buffer|Get(Named)?BufferSubData)/;
+const OF_PIXELS = new RegExp('^gl((Compressed)?(Multi)?Tex(ture)?(Sub)?Image|DrawPixels|Bitmap$'
+    + '|PolygonStipple|PixelMap|Color(Sub)?Table|Convolution|Separable'
+    + '|GetPolygonStipple|GetPixelMap)');
+export const READS_STORES = new RegExp(`${OF_ONE_BUFFER.source}|${OF_PIXELS.source}`
+    + '|^gl(Multi)?Draw(Arrays|Elements|Range)');
+
+/** What `storesAsked` answers. @type {number[]} */
+const STORES = [];
+
+/** The indices `keepRing` names, filled again by each. */
+const RING_KEPT = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
+    copy: undefined, from: 0 });
+
+/** Zeros, for a map of a store nothing was written into. */
+const ZEROS = new Uint8Array(4096);
+/**
+ * @param {NonNullable<import('./kernel.js').ContextMemory['fillMap']>} write
+ * @param {number} address @param {number} length
+ */
+const fillZeros = (write, address, length)=>{
+    for (let at = 0; at < length; at += ZEROS.length)
+    {
+        write(address + at, ZEROS, 0, Math.min(ZEROS.length, length - at));
+    }
+};
+
+/** The last shape numbered, of any context's draws (`drawnShape`): 0 is none. */
+let shapesDrawn = 0;
+
 /** @type {Instancing} */
 const ONE_INSTANCE = Object.freeze({ instances: 1, baseInstance: 0 });
 
@@ -366,15 +400,6 @@ const ARRAY_OF_CAP = new Map(Object.entries(ARRAYS).reverse()
     .map(([name, spec])=>[spec.enable, name]));
 
 /**
- * @param {number} size
- * @param {number} type
- * @returns {import('./arrays.js').ArrayPointer}
- */
-function createPointer(size, type){
-    return { size, type, stride: 0, pointer: 0, buffer: 0, normalised: 0, divisor: 0 };
-}
-
-/**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
  */
@@ -382,18 +407,27 @@ function createPointer(size, type){
 export function installArrayCalls(context, kernel){
     const { enter, setError, record, setState, setValue, lose } = kernel;
 
-    /** @type {Record<string, import('./arrays.js').ArrayPointer>} */
+    /** Raised by every change of an array but of where it lies (`ArrayRecord`). */
+    const shapes = kernel.side.arrayShapes ??= new Mark();
+    /** @type {Record<string, ArrayRecord>} */
     const pointers = {
-        vertex: createPointer(4, GL.FLOAT),
-        normal: createPointer(3, GL.FLOAT),
-        color: createPointer(4, GL.FLOAT),
-        index: createPointer(1, GL.FLOAT),
-        edgeFlag: createPointer(1, GL.UNSIGNED_BYTE),
-        secondary: createPointer(3, GL.FLOAT),
-        fogCoord: createPointer(1, GL.FLOAT),
+        vertex: new ArrayRecord(shapes, 4, GL.FLOAT),
+        normal: new ArrayRecord(shapes, 3, GL.FLOAT),
+        color: new ArrayRecord(shapes, 4, GL.FLOAT),
+        index: new ArrayRecord(shapes, 1, GL.FLOAT),
+        edgeFlag: new ArrayRecord(shapes, 1, GL.UNSIGNED_BYTE),
+        secondary: new ArrayRecord(shapes, 3, GL.FLOAT),
+        fogCoord: new ArrayRecord(shapes, 1, GL.FLOAT),
     };
-    const texCoordPointers = Array.from({ length: TEXTURE_COORDS }, ()=>createPointer(4, GL.FLOAT));
-    const texCoordEnabled = new Array(TEXTURE_COORDS).fill(0);
+    /** The coordinate arrays, each with its unit's enable. */
+    const texCoordPointers = Array.from({ length: TEXTURE_COORDS },
+        ()=>new ArrayRecord(shapes, 4, GL.FLOAT));
+    // The other named arrays' enables are the context's state, and count the same.
+    for (const name of ['vertex', ...SOURCE_ARRAYS, 'edgeFlag', 'index'])
+    {
+        kernel.states.counted(record(ARRAYS[name].enable), shapes);
+    }
+    const arrayBuffer = record(GL.ARRAY_BUFFER_BINDING);
     // The kinds whose conventional pointer normalises what it reads; a generic
     // write through the aliasing table overwrites the flag either way.
     pointers.normal.normalised = 1;
@@ -401,13 +435,13 @@ export function installArrayCalls(context, kernel){
     pointers.secondary.normalised = 1;
     let clientActive = 0;
     /** What `drawSources` answers, made once: a draw the ring carries reads it. */
-    const sources = new Uint32Array(5);
+    const sources = new Uint32Array(9);
     /** @type {{ first: number, count: number, epoch: number } | null} */
     let locked = null;
     /** How many locks the arrays have had: the epoch the next one is. */
     let lockEpoch = 0;
 
-    /** @param {string} name @returns {import('./arrays.js').ArrayPointer} */
+    /** @param {string} name @returns {ArrayRecord} */
     const pointerOf = name=>(name === 'texCoord' ? texCoordPointers[clientActive] : pointers[name]);
 
     /**
@@ -445,8 +479,9 @@ export function installArrayCalls(context, kernel){
         }
         if (name === 'texCoord')
         {
-            mirrorOne(GL.TEXTURE_COORD_ARRAY, texCoordEnabled[clientActive]);
+            mirrorOne(GL.TEXTURE_COORD_ARRAY, pointer.enabled);
         }
+        pointer.mirrored = true;
     };
 
     /**
@@ -478,6 +513,10 @@ export function installArrayCalls(context, kernel){
      * @param {number} size
      */
     const putData = (into, at, data, size)=>{
+        if (into === EMPTY_STORE)
+        {
+            return;
+        }
         const part = data instanceof ByteWindow ? data : null;
         putBytes(into, at, part ? part.source : /** @type {ByteSource} */ (data),
             part ? part.from : 0, part ? Math.min(size, part.length) : size);
@@ -540,16 +579,33 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        const pointer = pointerOf(name);
+        keepPointer(name, clientActive, size, type, stride, address,
+            arrayBuffer.values[0]);
+    }
+
+    /**
+     * An array's pointer as it is, with nothing refused.
+     *
+     * @param {string} name @param {number} unit  a coordinate array's @param {number} size
+     * @param {number} type @param {number} stride @param {number} address
+     * @param {number} buffer  the buffer object it is an offset into, 0 for none
+     */
+    function keepPointer(name, unit, size, type, stride, address, buffer){
+        const spec = ARRAYS[name];
+        const pointer = name === 'texCoord' ? texCoordPointers[unit] : pointers[name];
         pointer.size = spec.sizes ? size : pointer.size;
         pointer.type = type;
         pointer.stride = stride;
         pointer.pointer = address;
-        pointer.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
+        pointer.buffer = buffer;
         pointer.normalised = spec.normalised ? 1 : 0;
-        mirror(name);
+        // Most calls move an array alone, which the flat queries do not say.
+        if (!pointer.mirrored && (name !== 'texCoord' || unit === clientActive))
+        {
+            mirror(name);
+        }
         // The generic attribute this array is: its binding point follows (4.3).
-        const generic = GENERIC_OF[name] ?? (name === 'texCoord' ? 8 + clientActive : null);
+        const generic = GENERIC_OF[name] ?? (name === 'texCoord' ? 8 + unit : null);
         if (generic !== null)
         {
             kernel.side.attribBinding?.fromPointer(generic);
@@ -582,7 +638,7 @@ export function installArrayCalls(context, kernel){
         }
         if (array === 'texCoord')
         {
-            texCoordEnabled[clientActive] = value;
+            texCoordPointers[clientActive].enabled = value;
         }
         setValue(cap, value);
     }
@@ -650,7 +706,7 @@ export function installArrayCalls(context, kernel){
         }
         for (let unit = 0; unit < TEXTURE_COORDS; unit++)
         {
-            if (texCoordEnabled[unit] === 0)
+            if (texCoordPointers[unit].enabled === 0)
             {
                 continue;
             }
@@ -672,6 +728,12 @@ export function installArrayCalls(context, kernel){
      * @type {import('./gpu-layout.js').ArrayRequest[]}
      */
     const drawn = DRAW_ARRAYS.map(({ name })=>({ name, pointer: null, normalised: false }));
+    /** The arrays' version `drawn` was filled at, and whether under a program. */
+    let drawnAt = -1;
+    let drawnProgrammed = false;
+    /** The number of what it holds, no other list's (`DrawRequest`'s `shape`). */
+    let drawnShape = 0;
+    const vertexProgram = record(GL.VERTEX_PROGRAM_ARB);
 
     /**
      * The enabled arrays as a renderer takes them, the vertex array first.
@@ -684,8 +746,15 @@ export function installArrayCalls(context, kernel){
      * @returns {import('./gpu-layout.js').ArrayRequest[]}  `drawn`, the vertex array's on
      */
     function enabledArrays(){
-        const programs = record(GL.VERTEX_PROGRAM_ARB).values[0] !== 0
-            || kernel.side.glslExecutable?.() ? kernel.side.programs ?? null : null;
+        const programs = vertexProgram.values[0] !== 0 || kernel.side.glslExecutable?.()
+            ? kernel.side.programs ?? null : null;
+        if (drawnAt === shapes.version && drawnProgrammed === (programs !== null))
+        {
+            return drawn;
+        }
+        drawnAt = shapes.version;
+        drawnProgrammed = programs !== null;
+        drawnShape = shapesDrawn = shapesDrawn + 1 | 0 || 1;
         for (let k = 0; k < DRAW_ARRAYS.length; k++)
         {
             const { conventional, unit, generic } = DRAW_ARRAYS[k];
@@ -694,7 +763,7 @@ export function installArrayCalls(context, kernel){
                 : unit >= 0 ? texCoordPointers[unit] : null;
             const enabled = conventional !== null
                 ? record(ARRAYS[conventional].enable).values[0] !== 0
-                : unit >= 0 && texCoordEnabled[unit] !== 0;
+                : unit >= 0 && texCoordPointers[unit].enabled !== 0;
             const named = programs && generic >= 0 ? programs.genericArray(generic) : null;
             // The vertex array is read when it is on or no generic one takes its place.
             if (pointer && (enabled || (k === 0 && !named)))
@@ -804,6 +873,7 @@ export function installArrayCalls(context, kernel){
         request.count = count;
         request.indices = indices;
         request.arrays = arrays;
+        request.shape = drawnShape;
         request.baseVertex = indexed?.baseVertex ?? 0;
         request.instances = instancing.instances;
         request.baseInstance = instancing.baseInstance;
@@ -852,7 +922,7 @@ export function installArrayCalls(context, kernel){
      *
      * @type {import('./gpu.js').DrawRequest & { indices: any }}
      */
-    const drawRequest = { mode: 0, first: 0, count: 0, indices: null, arrays: drawn,
+    const drawRequest = { mode: 0, first: 0, count: 0, indices: null, arrays: drawn, shape: 0,
         baseVertex: 0, instances: 1, baseInstance: 0, drawID: 0, captured: undefined,
         lock: null, read: readGuest, keep: null, bufferObject };
     /**
@@ -1001,7 +1071,7 @@ export function installArrayCalls(context, kernel){
      * a conventional write lands where the generic queries read.
      *
      * @param {number} index
-     * @returns {import('./arrays.js').ArrayPointer | null}
+     * @returns {ArrayRecord | null}
      */
     const aliasRecord = index=>{
         if (index >= 8 && index < 8 + TEXTURE_COORDS)
@@ -1017,7 +1087,7 @@ export function installArrayCalls(context, kernel){
         if (index >= 8 && index < 8 + TEXTURE_COORDS)
         {
             const unit = index - 8;
-            texCoordEnabled[unit] = value;
+            texCoordPointers[unit].enabled = value;
             if (unit === clientActive)
             {
                 setValue(GL.TEXTURE_COORD_ARRAY, value);
@@ -1029,7 +1099,7 @@ export function installArrayCalls(context, kernel){
 
     /** @param {number} index @returns {number} */
     const aliasEnabled = index=>index >= 8 && index < 8 + TEXTURE_COORDS
-        ? texCoordEnabled[index - 8]
+        ? texCoordPointers[index - 8].enabled
         : record(ARRAYS[/** @type {string} */ (conventionalName(index))].enable).values[0];
 
     /**
@@ -1039,6 +1109,7 @@ export function installArrayCalls(context, kernel){
      * @param {number} size
      */
     const noteWritten = (buffer, offset, size)=>{
+        buffer.blank = false;
         widenWritten(buffer, offset, offset + size);
         buffer.version++;
     };
@@ -1134,8 +1205,8 @@ export function installArrayCalls(context, kernel){
      */
     function storeIntoBuffer(buffer, offset, bytes){
         // Bytes a packer wrote where they lie in the store are there already.
-        if (bytes.buffer !== buffer.data.buffer
-            || bytes.byteOffset !== buffer.data.byteOffset + offset)
+        if (!buffer.away && (bytes.buffer !== buffer.data.buffer
+            || bytes.byteOffset !== buffer.data.byteOffset + offset))
         {
             buffer.data.set(bytes, offset);
         }
@@ -1146,13 +1217,12 @@ export function installArrayCalls(context, kernel){
 
     /**
      * The array pointers as they are now, for a vertex array object or the
-     * client attribute stack to keep: each a record of numbers, copied
-     * field by field.
+     * client attribute stack to keep.
      *
-     * @param {Record<string, import('./arrays.js').ArrayPointer>} from
+     * @param {Record<string, ArrayRecord>} from
      */
     const pointersNow = from=>Object.fromEntries(
-        Object.entries(from).map(([name, pointer])=>[name, { ...pointer }]));
+        Object.entries(from).map(([name, pointer])=>[name, pointer.saved()]));
 
     /**
      * Whether a map of `bits` is refused for the store's flags (4.4): what
@@ -1195,7 +1265,19 @@ export function installArrayCalls(context, kernel){
         {
             // Even a map of buffer.size may cover only part of the room.
             const write = memory.fillMap ?? memory.guest.setBytes;
-            write(address, buffer.data, offset, length);
+            if (buffer.away && !(buffer.blank && !buffer.captured && !buffer.device))
+            {
+                lose(`${call} mapped a buffer whose bytes are the worker's before they were`
+                    + ' asked for: the program reads zeros');
+            }
+            if (buffer.away)
+            {
+                fillZeros(write, address, length);
+            }
+            else
+            {
+                write(address, buffer.data, offset, length);
+            }
         }
         buffer.mapped = address;
         buffer.mapBlock = block;
@@ -1222,8 +1304,7 @@ export function installArrayCalls(context, kernel){
         {
             return;
         }
-        memory.guest.snapshot(buffer.mapped + offset - buffer.mapOffset, length,
-            buffer.data, offset);
+        takeIn(buffer, buffer.mapped + offset - buffer.mapOffset, length, offset);
         noteWritten(buffer, offset, length);
     };
 
@@ -1240,6 +1321,13 @@ export function installArrayCalls(context, kernel){
             : (data?.length ?? 0) >= size;
         // A program may orphan a store between uploads. Give back an
         // oversized room when both definitions fit in less than half of it.
+        if (kernel.storesElsewhere && !buffer.asked)
+        {
+            letGoOfStore(buffer);
+            buffer.away = true;
+            return true;
+        }
+        buffer.away = false;
         const again = buffer.held?.again?.(size, buffer.size, whole);
         if (again)
         {
@@ -1255,6 +1343,12 @@ export function installArrayCalls(context, kernel){
         let held;
         try
         {
+            const other = buffer.held?.refit?.(size, whole);
+            if (other)
+            {
+                buffer.data = other;
+                return true;
+            }
             held = kernel.holdBuffer(size, whole);
         }
         catch (e){
@@ -1276,6 +1370,25 @@ export function installArrayCalls(context, kernel){
         return true;
     };
 
+    /**
+     * The program's bytes into a store; where the store is the worker's (`away`), only read,
+     * which lends them to it.
+     *
+     * @param {import('./objects.js').BufferObject} buffer @param {number} address
+     * @param {number} length @param {number} at  in the store
+     */
+    const takeIn = (buffer, address, length, at)=>{
+        const guest = kernel.memory()?.guest;
+        if (guest && buffer.away)
+        {
+            verifyGuestRange(guest, address, length);
+        }
+        else
+        {
+            guest?.snapshot(address, length, buffer.data, at);
+        }
+    };
+
     /** @param {import('./objects.js').BufferObject} buffer */
     const letGoOfStore = buffer=>{
         if (buffer.held)
@@ -1285,6 +1398,22 @@ export function installArrayCalls(context, kernel){
         }
         buffer.data = EMPTY_STORE;
     };
+
+    /**
+     * What a buffer object nothing refers to holds: its map, its copy on the device, its store.
+     *
+     * @param {import('./objects.js').BufferObject} buffer
+     */
+    const giveBackBuffer = buffer=>{
+        if (buffer.mapped !== 0)
+        {
+            unmap(buffer);
+        }
+        kernel.bufferDeleted?.(buffer);
+        letGoOfStore(buffer);
+    };
+    kernel.side.giveBackBuffer = giveBackBuffer;
+    kernel.side.takesMode = takesMode;
 
     /** The map ended: its memory given back and its state the unmapped one. */
     /** @param {import('./objects.js').BufferObject} buffer */
@@ -1318,8 +1447,7 @@ export function installArrayCalls(context, kernel){
                 values: new Map(VERTEX_ARRAY_OBJECT_QUERIES.map(query=>
                     [query, [...record(query).values]])),
                 pointers: pointersNow(pointers),
-                texCoordPointers: texCoordPointers.map(pointer=>({ ...pointer })),
-                texCoordEnabled: [...texCoordEnabled],
+                texCoordPointers: texCoordPointers.map(pointer=>pointer.saved()),
                 programs: kernel.side.saveClientPrograms(GL.CLIENT_VERTEX_ARRAY_BIT),
             };
         },
@@ -1342,9 +1470,6 @@ export function installArrayCalls(context, kernel){
             texCoordPointers.forEach((pointer, i)=>{
                 Object.assign(pointer, state.texCoordPointers[i]);
             });
-            state.texCoordEnabled.forEach((/** @type {number} */ v, /** @type {number} */ i)=>{
-                texCoordEnabled[i] = v;
-            });
             for (const name of Object.keys(ARRAYS))
             {
                 mirror(name);
@@ -1360,8 +1485,7 @@ export function installArrayCalls(context, kernel){
             }
             return {
                 pointers: pointersNow(pointers),
-                texCoordPointers: texCoordPointers.map(pointer=>({ ...pointer })),
-                texCoordEnabled: [...texCoordEnabled],
+                texCoordPointers: texCoordPointers.map(pointer=>pointer.saved()),
                 clientActive,
                 locked,
             };
@@ -1379,9 +1503,6 @@ export function installArrayCalls(context, kernel){
             }
             texCoordPointers.forEach((pointer, i)=>{
                 Object.assign(pointer, saved.texCoordPointers[i]);
-            });
-            saved.texCoordEnabled.forEach((/** @type {number} */ v, /** @type {number} */ i)=>{
-                texCoordEnabled[i] = v;
             });
             clientActive = saved.clientActive;
             locked = saved.locked;
@@ -1493,6 +1614,11 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
         if (!hasVertexSource() || drawFromArrays(mode, first, count, null, instancing))
         {
             return;
@@ -1534,6 +1660,11 @@ export function installArrayCalls(context, kernel){
         if (kernel.inPrimitive() || !takesMode(mode))
         {
             setError(GL.INVALID_OPERATION);
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
             return;
         }
         const captured = found.captured;
@@ -1583,6 +1714,11 @@ export function installArrayCalls(context, kernel){
         if (kernel.inPrimitive() || !takesMode(mode))
         {
             setError(GL.INVALID_OPERATION);
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
             return;
         }
         if (restarting(name, mode, count, type, indices, from, baseVertex, instancing))
@@ -1791,15 +1927,99 @@ export function installArrayCalls(context, kernel){
     }
 
     /**
+     * The buffer objects whose bytes this side does not keep and a call made now would read:
+     * those its caller asks the worker for first. A call that reads one not named here says so
+     * (`lose`).
+     *
+     * @param {string} name @param {number} first  the call's first argument, a target or a name
+     * @param {number} access  its fourth, a range map's bits
+     * @returns {readonly number[]}  filled again by the next call
+     */
+    function storesAsked(name, first, access){
+        STORES.length = 0;
+        if (OF_ONE_BUFFER.test(name))
+        {
+            const target = BINDING_QUERIES.get(first >>> 0);
+            const buffer = name.includes('Named') ? first >>> 0
+                : target === undefined ? 0 : record(target).values[0];
+            const object = kernel.shareGroup().buffers.objects.get(buffer);
+            const discards = name.endsWith('Range') && (access & (GL.MAP_INVALIDATE_RANGE_BIT
+                | GL.MAP_INVALIDATE_BUFFER_BIT)) !== 0;
+            if (!name.startsWith('glMap') || !(discards || (object?.blank && !object.captured
+                && !object.device)))
+            {
+                askStore(buffer);
+            }
+            return STORES;
+        }
+        if (OF_PIXELS.test(name))
+        {
+            askStore(record(name.startsWith('glGet') ? GL.PIXEL_PACK_BUFFER_BINDING
+                : GL.PIXEL_UNPACK_BUFFER_BINDING).values[0]);
+            return STORES;
+        }
+        // Which of the program's vertices the indices reach, whose bytes are lent. What a list
+        // or a primitive takes out of stores is taken where it is drawn.
+        const words = drawSources();
+        if ((words[3] & words[4]) !== 0)
+        {
+            askStore(words[1]);
+        }
+        if (name.includes('Indirect'))
+        {
+            askStore(record(GL.DRAW_INDIRECT_BUFFER_BINDING).values[0]);
+            askStore(name.endsWith('Count') ? record(GL.PARAMETER_BUFFER_BINDING).values[0] : 0);
+        }
+        return STORES;
+    }
+
+    /** Lists a buffer object in `STORES` where its bytes are not here. @param {number} name */
+    function askStore(name){
+        const object = name === 0 ? undefined : kernel.shareGroup().buffers.objects.get(name);
+        // What the device may have written is asked for each time.
+        if (object && (object.away || (kernel.storesElsewhere
+            && (object.captured || object.device))) && !STORES.includes(object.name))
+        {
+            STORES.push(object.name);
+        }
+    }
+
+    /**
      * What a draw's routine checks in the context's block (`GL_BLOCK`): the array
      * and element buffer bindings, the client-active unit, and by `GL_ARRAY_BIT` the
-     * arrays enabled and those whose pointer is the program's memory. The words are
+     * arrays enabled and those whose pointer is the program's memory; the program in use,
+     * the framebuffers bound, and whether a primitive is open. The words are
      * the context's own, rewritten on each call; the exports read them as the
      * context's `drawSources`, a property, which a recorded context does not send.
      *
      * @returns {Uint32Array}
      */
     function drawSources(){
+        readSources();
+        sources[0] = arrayBuffer.values[0];
+        sources[1] = elementBuffer.values[0];
+        sources[2] = clientActive;
+        sources[5] = currentProgram.values[0];
+        sources[6] = drawFramebuffer.values[0];
+        sources[7] = readFramebuffer.values[0];
+        sources[8] = kernel.inPrimitive() ? 1 : 0;
+        return sources;
+    }
+    Object.defineProperty(context, 'drawSources', { get: drawSources });
+    const elementBuffer = record(GL.ELEMENT_ARRAY_BUFFER_BINDING);
+    const currentProgram = record(GL.CURRENT_PROGRAM);
+    const drawFramebuffer = record(GL.FRAMEBUFFER_BINDING);
+    const readFramebuffer = record(GL.READ_FRAMEBUFFER_BINDING);
+    /** The arrays' version its words of them were read at. */
+    let sourcesAt = -1;
+
+    /** Its words of the arrays, enabled and client, read again only once one changed. */
+    function readSources(){
+        if (sourcesAt === shapes.version)
+        {
+            return;
+        }
+        sourcesAt = shapes.version;
         let enabled = enabledBit(GENERIC_OF.vertex, record(GL.VERTEX_ARRAY).values[0]);
         let client = clientBit(GENERIC_OF.vertex, pointers.vertex);
         for (let k = 0; k < SOURCE_ARRAYS.length; k++)
@@ -1810,7 +2030,7 @@ export function installArrayCalls(context, kernel){
         }
         for (let unit = 0; unit < TEXTURE_COORDS; unit++)
         {
-            enabled |= enabledBit(GL_ARRAY_BIT.TEXTURE + unit, texCoordEnabled[unit]);
+            enabled |= enabledBit(GL_ARRAY_BIT.TEXTURE + unit, texCoordPointers[unit].enabled);
             client |= clientBit(GL_ARRAY_BIT.TEXTURE + unit, texCoordPointers[unit]);
         }
         const generic = kernel.side.programs?.attribArrays ?? NO_GENERIC;
@@ -1826,14 +2046,133 @@ export function installArrayCalls(context, kernel){
         client |= clientBit(GL_ARRAY_BIT.EDGE_FLAG, pointers.edgeFlag);
         enabled |= enabledBit(GL_ARRAY_BIT.INDEX, record(GL.INDEX_ARRAY).values[0]);
         client |= clientBit(GL_ARRAY_BIT.INDEX, pointers.index);
-        sources[0] = record(GL.ARRAY_BUFFER_BINDING).values[0];
-        sources[1] = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
-        sources[2] = clientActive;
         sources[3] = enabled;
         sources[4] = client;
-        return sources;
     }
-    Object.defineProperty(context, 'drawSources', { get: drawSources });
+
+    /** The conventional array of a pointer call's kind. */
+    const POINTER_NAMES = /** @type {Record<number, string>} */ ({
+        [GL_POINTERS.KIND.VERTEX]: 'vertex', [GL_POINTERS.KIND.NORMAL]: 'normal',
+        [GL_POINTERS.KIND.COLOR]: 'color', [GL_POINTERS.KIND.TEXTURE]: 'texCoord' });
+    /** @param {number} bit  of `GL_ARRAY_BIT` @param {number} on */
+    const enableArray = (bit, on)=>{
+        if (bit >= GL_ARRAY_BIT.GENERICS)
+        {
+            setValue(bit === GL_ARRAY_BIT.INDEX ? GL.INDEX_ARRAY : GL.EDGE_FLAG_ARRAY, on);
+        }
+        else if (aliasRecord(bit))
+        {
+            aliasSetEnable(bit, on);
+        }
+        else
+        {
+            kernel.side.programs.attribArrays[bit].enabled = on;
+        }
+    };
+    /**
+     * The buffer bindings, the client unit and the arrays as a block has them (`takeBound`).
+     *
+     * @param {Int32Array} words @param {number} first  that of `GL_BLOCK.ARRAY_BUFFER`
+     * @param {Int32Array} taken
+     */
+    kernel.side.takeArrays = (words, first, taken)=>{
+        const enabledNow = drawSources()[3];
+        const differ = enabledNow ^ words[first + 3];
+        setValue(GL.ARRAY_BUFFER_BINDING, words[first] >>> 0);
+        setValue(GL.ELEMENT_ARRAY_BUFFER_BINDING, words[first + 1] >>> 0);
+        if (clientActive !== words[first + 2])
+        {
+            clientActive = words[first + 2];
+            setValue(GL.CLIENT_ACTIVE_TEXTURE, GL.TEXTURE0 + clientActive);
+            mirror('texCoord');
+        }
+        const from = first + (GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4;
+        for (let bit = 0; bit < GL_POINTERS.COUNT; bit++)
+        {
+            if (((differ >>> bit) & 1) !== 0)
+            {
+                enableArray(bit, (words[first + 3] >>> bit) & 1);
+            }
+            const at = from + bit * GL_POINTERS.WORDS;
+            let same = true;
+            for (let k = 0; k < GL_POINTERS.WORDS; k++)
+            {
+                const word = words[at + k];
+                same &&= taken[bit * GL_POINTERS.WORDS + k] === word;
+                taken[bit * GL_POINTERS.WORDS + k] = word;
+            }
+            if (!same && words[at] !== 0)
+            {
+                takePointer(bit, words, at);
+            }
+        }
+    };
+    /** @param {number} bit @param {Int32Array} words @param {number} at  its words */
+    const takePointer = (bit, words, at)=>{
+        const kind = words[at];
+        const args = at + GL_POINTERS.ARGUMENTS;
+        const buffer = words[at + GL_POINTERS.BUFFER] >>> 0;
+        if (kind === GL_POINTERS.KIND.GENERIC)
+        {
+            kernel.side.programs.putAttribPointer(bit, words[args + 1], words[args + 2] >>> 0,
+                (words[args + 3] & 0xff) !== 0 ? 1 : 0, words[args + 4], words[args + 5] >>> 0,
+                buffer);
+            return;
+        }
+        // glNormalPointer alone takes no size.
+        const sized = kind === GL_POINTERS.KIND.NORMAL ? 0 : 1;
+        keepPointer(POINTER_NAMES[kind], bit - GL_ARRAY_BIT.TEXTURE, sized ? words[args] : 3,
+            words[args + sized] >>> 0, words[args + sized + 1], words[args + sized + 2] >>> 0,
+            buffer);
+    };
+
+    Object.assign(context, {
+        storesAsked,
+
+        /**
+         * A buffer object's bytes, for the side that keeps none: answered by the one that draws.
+         *
+         * @param {number} name @returns {Uint8Array | Promise<Uint8Array> | null}
+         */
+        bufferStore(name){
+            const buffer = kernel.shareGroup().buffers.objects.get(name);
+            const device = buffer?.captured ? kernel.side.readDeviceBuffer?.(buffer) : null;
+            const own = ()=>buffer?.data.subarray(0, buffer.size) ?? null;
+            return device ? device.then((/** @type {Uint8Array | null} */ bytes)=>bytes ?? own())
+                : own();
+        },
+
+        /**
+         * Which writes a buffer object has had: `takeStore`'s, asked as its bytes are.
+         *
+         * @param {number} name
+         */
+        storeVersion: name=>kernel.shareGroup().buffers.objects.get(name)?.version ?? 0,
+
+        /**
+         * The answer to `bufferStore`, kept from here on: the program asks of this buffer.
+         * Written meanwhile through another context, it is asked for again.
+         *
+         * @param {number} name @param {Uint8Array | null} bytes @param {number} version
+         */
+        takeStore(name, bytes, version){
+            const buffer = kernel.shareGroup().buffers.objects.get(name);
+            if (!buffer || !bytes || buffer.version !== version || bytes.length !== buffer.size)
+            {
+                return;
+            }
+            buffer.asked = true;
+            buffer.captured = false;
+            if (storeFor(buffer, buffer.size, 'a question of a buffer', bytes))
+            {
+                putData(buffer.data, 0, bytes, buffer.size);
+            }
+            else
+            {
+                buffer.away = true;
+            }
+        },
+    });
 
     Object.assign(context, {
         /**
@@ -1989,7 +2328,7 @@ export function installArrayCalls(context, kernel){
             const set = (/** @type {number} */ cap, /** @type {boolean} */ on)=>{
                 if (cap === GL.TEXTURE_COORD_ARRAY)
                 {
-                    texCoordEnabled[clientActive] = on ? 1 : 0;
+                    texCoordPointers[clientActive].enabled = on ? 1 : 0;
                 }
                 setValue(cap, on ? 1 : 0);
             };
@@ -2050,8 +2389,8 @@ export function installArrayCalls(context, kernel){
             {
                 context.glFogCoordfEXT(vertex.fogCoord);
             }
-            texCoordEnabled.forEach((on, unit)=>{
-                if (on)
+            texCoordPointers.forEach(({ enabled }, unit)=>{
+                if (enabled)
                 {
                     context.glMultiTexCoord4fARB(GL.TEXTURE0 + unit, ...vertex.texCoords[unit]);
                 }
@@ -2079,6 +2418,21 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
+         * Whether a draw the command ring carried is a twin's alone. Its routine took it as
+         * reading no array of the program's memory, and its indices lie in the record or a
+         * bound buffer, so on a side that draws nothing it leaves only an error. One that
+         * may, or that finds a buffer the program writes through its map, is made here too.
+         *
+         * @param {number} mode @param {number} count
+         * @param {number} [type]  its indices', where it has them
+         */
+        passedOn(mode, count, type = GL.UNSIGNED_SHORT){
+            return kernel.twinDraws() && count >= 0 && PRIMITIVE_MODES.has(mode)
+                && INDEX_TYPES.has(type) && persistentMaps().size === 0 && takesMode(mode)
+                && kernel.side.drawComplete();
+        },
+
+        /**
          * A draw the command ring carried: its routine took it as reading no array
          * of the program's memory, by what the routines kept of the state. One that
          * reads one here is said: it reads the memory now, not when it was made.
@@ -2086,8 +2440,8 @@ export function installArrayCalls(context, kernel){
          * @param {string} name
          */
         ringArrays(name){
-            const words = drawSources();
-            if ((words[3] & words[4]) !== 0)
+            readSources();
+            if ((sources[3] & sources[4]) !== 0)
             {
                 kernel.diverge(lateArrays.get(name) ?? lateArraysOf(name));
             }
@@ -2130,6 +2484,30 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
+         * Takes the indices of a ring's draw into the kept ranges, on both sides at the record's
+         * turn: a draw may be left before it reaches its renderer, or be the twin's alone.
+         *
+         * @param {number} count @param {number} type @param {number} address
+         * @param {ByteSource | undefined} copy  the run, where the draw hands its copy, and
+         *     where in it @param {number} from
+         * @returns {import('./kept-ranges.js').KeptRange | null}
+         */
+        keepRing(count, type, address, copy, from){
+            if (!kernel.keep || !kernel.gpuBacked())
+            {
+                return null;
+            }
+            RING_KEPT.at = address;
+            RING_KEPT.copy = copy;
+            RING_KEPT.from = from;
+            const range = kernel.keep(indexKind(type), address, count * componentBytes(type),
+                RING_KEPT);
+            RING_KEPT.copy = undefined;
+            kernel.takeKept?.(range, type, count);
+            return range;
+        },
+
+        /**
          * Whether a ring's elements draw marked by `markRing` names its indices by the
          * program's address at its turn in the run: it reads no client array, no element
          * buffer is bound, and its indices go to the device as they lie under this state.
@@ -2137,9 +2515,10 @@ export function installArrayCalls(context, kernel){
          * @param {number} mode @param {number} type @param {number} address
          */
         ringByAddress(mode, type, address){
-            const words = drawSources();
-            return (words[3] & words[4]) === 0
-                && record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] === 0
+            // What its routine took it for: no client array, no element buffer. A list with
+            // restarts is drawn in parts.
+            return record(GL.PRIMITIVE_RESTART).values[0] === 0
+                && record(GL.PRIMITIVE_RESTART_FIXED_INDEX).values[0] === 0
                 && indicesAsTheyLie(mode, type, address,
                     record(GL.SHADE_MODEL).values[0] === GL.FLAT,
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
@@ -2459,6 +2838,11 @@ export function installArrayCalls(context, kernel){
                 group.buffers.define(name, createBufferObject(name));
                 group.used = true;
             }
+            if (target === GL.QUERY_BUFFER && name !== 0)
+            {
+                // Made to be read by the program: its answers are written on both sides.
+                group.buffers.objects.get(name).asked = true;
+            }
             setValue(query, name);
         },
 
@@ -2476,12 +2860,7 @@ export function installArrayCalls(context, kernel){
                 {
                     continue;
                 }
-                if (object.mapped !== 0)
-                {
-                    unmap(object);
-                }
-                kernel.bufferDeleted?.(object);
-                letGoOfStore(object);
+                giveBackBuffer(object);
                 group.buffers.remove(name);
                 for (const query of BINDING_QUERIES.values())
                 {
@@ -2552,6 +2931,7 @@ export function installArrayCalls(context, kernel){
             buffer.storageFlags = MUTABLE_STORAGE;
             buffer.size = size;
             buffer.captured = false;
+            buffer.blank = data === null || data === 0;
             buffer.usage = usage;
             if (size > 0)
             {
@@ -2571,7 +2951,7 @@ export function installArrayCalls(context, kernel){
                 const memory = kernel.memory();
                 if (memory)
                 {
-                    memory.guest.snapshot(data, size, buffer.data);
+                    takeIn(buffer, data, size, 0);
                 }
             }
         },
@@ -2608,6 +2988,8 @@ export function installArrayCalls(context, kernel){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
+            // Looked at by each draw, against what this side holds (`refreshMapped`).
+            buffer.asked ||= (flags & GL.MAP_PERSISTENT_BIT) !== 0;
             if (!storeFor(buffer, size, 'glBufferStorage', data))
             {
                 return;
@@ -2616,17 +2998,18 @@ export function installArrayCalls(context, kernel){
             buffer.storageFlags = flags;
             buffer.size = size;
             buffer.captured = false;
+            buffer.blank = data === null || data === 0;
             buffer.usage = GL.DYNAMIC_DRAW;
             widenWritten(buffer, 0, size, true);
             buffer.version++;
             const memory = kernel.memory();
             if (data !== null && typeof data !== 'number')
             {
-                putBytes(buffer.data, 0, data, 0, size);
+                putData(buffer.data, 0, data, size);
             }
             else if (data && memory)
             {
-                memory.guest.snapshot(data, size, buffer.data);
+                takeIn(buffer, data, size, 0);
             }
         },
 
@@ -2667,7 +3050,7 @@ export function installArrayCalls(context, kernel){
                 }
                 else
                 {
-                    guest?.snapshot(data, size, buffer.data, offset);
+                    takeIn(buffer, data, size, offset);
                 }
                 noteWritten(buffer, offset, size);
                 mirrorToMap(buffer, offset, size);
@@ -2737,10 +3120,11 @@ export function installArrayCalls(context, kernel){
                 return;
             }
             refreshMapped();
-            for (let at = start; at < start + length; at += element)
+            for (let at = start; at < start + length && !buffer.away; at += element)
             {
                 buffer.data.set(value, at);
             }
+            buffer.blank = false;
             mirrorToMap(buffer, start, length);
             if (length > 0)
             {
@@ -2816,6 +3200,12 @@ export function installArrayCalls(context, kernel){
                 });
             }
             readsCaptured('glGetBufferSubDataARB', buffer);
+            if (buffer.away)
+            {
+                lose('glGetBufferSubData read a buffer whose bytes are the worker\'s before they'
+                    + ' were asked for: the program reads zeros');
+                return new Uint8Array(size);
+            }
             // The store's bytes themselves: the caller writes them into guest
             // memory as soon as it has them, and keeps nothing.
             return buffer.data.subarray(offset, offset + size);
@@ -2984,8 +3374,17 @@ export function installArrayCalls(context, kernel){
             refreshMapped();
             if (size > 0)
             {
-                destination.data.set(source.data.subarray(readOffset, readOffset + size),
-                    writeOffset);
+                if (source.away || destination.away)
+                {
+                    // The worker's has both; what this side held of the one is no longer it.
+                    letGoOfStore(destination);
+                    destination.away = true;
+                }
+                else
+                {
+                    destination.data.set(source.data.subarray(readOffset, readOffset + size),
+                        writeOffset);
+                }
                 noteWritten(destination, writeOffset, size);
                 mirrorToMap(destination, writeOffset, size);
             }

@@ -24,6 +24,8 @@ import { libraryPlaces } from './library-layout.js';
  * @property {(address: number, length: number) => void} atomicCode
  *     the kernel's: code that runs unbroken
  * @property {boolean} long        a 64-bit process
+ * @property {(library: string, name: string) => boolean} [offers]  whether this Windows has the
+ *           export; absent, every one is there
  * @property {Record<string, Record<number, string>>} ordinalsOf
  *     the numbers each library's exports are imported by
  * @property {number} start        where the first module goes
@@ -73,14 +75,14 @@ export function createSystemModules(host){
      * An export that is code of its own, with the traps it jumps to registered
      * and the jumps to them for the loader to fill in.
      *
-     * @param {any} fn @param {string} qualified  `DLL!Name`.
+     * @param {any} fn @param {string} library @param {string} exported
      */
-    const codeExport = (fn, qualified)=>{
+    const codeExport = (fn, library, exported)=>{
         /** @type {{ at: number, target: number }[]} */
         const jumps = [];
         const code = fn.code({
-            /** @param {any} trap */
-            register: trap=>bridge.register(qualified, trap),
+            /** @param {any} trap @param {string} [label]  Its name in the journal. */
+            register: (trap, label = exported)=>bridge.register(label, trap, library),
             /** @param {number} at @param {number} target */
             jump: (at, target)=>void jumps.push({ at, target }),
         });
@@ -109,7 +111,7 @@ export function createSystemModules(host){
                 /** @param {string} label @param {any} trap */
                 register: (label, trap)=>bridge.register(label, trap),
             }) : 0)
-            || bridge.register(`${library}!${exported}`, fn);
+            || bridge.register(exported, fn, library);
         const own = systemCall ? cpu.stubAt(target) : null;
         return own ? { code: own } : { target };
     };
@@ -149,6 +151,7 @@ export function createSystemModules(host){
         }).map(([exported, fn])=>({
             name: exported,
             ordinal: declared.get(exported),
+            ...host.offers?.(name, exported) === false ? { unlisted: true } : {},
             // An export is a function that is code of its own, a variable the
             // program reads through its address, a trap into the host, or
             // guest code that decides for itself when to trap: the builder
@@ -162,7 +165,7 @@ export function createSystemModules(host){
             // is a trap into its host handler where it did not.
             // A long export's pointers are its own: its code lays them out apart.
             ...long && fn.long || fn.code && !(long && fn.handler)
-                ? codeExport(long && fn.long ? longOf(fn) : fn, `${name}!${exported}`)
+                ? codeExport(long && fn.long ? longOf(fn) : fn, name, exported)
                 : fn.data ? {
                     data: fn.data(), pointers: fn.pointers, entry: fn.entry,
                 } : trapExport(name, exported, fn),
@@ -186,6 +189,20 @@ export function createSystemModules(host){
             }
         }
     };
+
+    /**
+     * Where the exports lie that are code of their own and are asked for by an address: all of
+     * a 64-bit module's, whose frame an unwinder reads off them (`routine-frames.js`), and any
+     * with stretches whose faults are its own.
+     *
+     * @param {any[]} exports @param {(exported: string) => number | null} addressOf
+     * @returns {import('../layers/win32/kernel32/routine-faults.js').Routine[]}
+     */
+    const routinesOf = (exports, addressOf)=>exports.filter(entry=>'code' in entry
+        && (long || entry.code.faults)).map(entry=>{
+        const from = Number(addressOf(entry.name));
+        return { from, to: from + entry.code.length, faults: entry.code.faults };
+    });
 
     /**
      * Runs `make` with its routines taken from a place's pages and the stubs
@@ -267,6 +284,8 @@ export function createSystemModules(host){
         const installed = host.clientFiles?.[name];
         const { base, size } = placeOf(name, host.start + own.granules[0] * GRANULE,
             (own.granules[1] - own.granules[0]) * GRANULE, installed);
+        /** @type {import('../layers/win32/kernel32/routine-faults.js').Routine[]} */
+        const routines = [];
         const held = loader.hold({ name, base, size, long, region, exportsAt: ()=>{
             const table = tableOf();
             const { made: exports, taken } = inPlace(region, own, ()=>
@@ -274,11 +293,12 @@ export function createSystemModules(host){
             return { exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined,
                 headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
                 written: (/** @type {any} */ module)=>{
-                    unbroken(table, exports, module.addressOf);
+                    unbroken(table, exports, module.ownAddressOf);
+                    routines.push(...routinesOf(exports, module.ownAddressOf));
                     places.took?.(region, { ...taken, granules: Math.ceil(module.size / GRANULE) });
                 } };
         } });
-        return recordOf(name, base, size, held);
+        return recordOf(name, base, size, held, routines);
     };
 
     /**
@@ -286,8 +306,9 @@ export function createSystemModules(host){
      *
      * @param {string} name @param {number} base @param {number} size
      * @param {{ place: () => any }} held
+     * @param {import('../layers/win32/kernel32/routine-faults.js').Routine[]} routines  as placed
      */
-    const recordOf = (name, base, size, held)=>{
+    const recordOf = (name, base, size, held, routines)=>{
         /** What the loader made of it. @type {any} */
         let module = null;
         /** @type {Map<number, string> | null} */
@@ -310,6 +331,7 @@ export function createSystemModules(host){
             return names.get(address) ?? null;
         });
         const record = {
+            routines,
             name,
             base,
             /** What its image takes; until it is made, the span held for it. */
@@ -320,6 +342,14 @@ export function createSystemModules(host){
             // module's bytes are there from the moment any is.
             /** @param {string} exported @returns {number | null} */
             addressOf: exported=>placed().addressOf(exported) ?? null,
+            /** Whether a function came with a later Windows than this. @param {string} exported */
+            isLater: exported=>host.offers?.(name, exported) === false,
+            /** Where a function is, one this Windows does not export too: for our own libraries. */
+            ownAddressOf: (/** @type {string} */ exported)=>placed().ownAddressOf(exported) ?? null,
+            /** What it exports by name (`tools/checks/check-export-releases.mjs`). */
+            exportNames: ()=>placed().entries().flatMap(
+                (/** @type {[string, number]} */ [exported])=>
+                    (placed().addressOf(exported) === null ? [] : [exported])),
             /** @param {number} ordinal @returns {number | null} */
             addressOfOrdinal: ordinal=>placed().addressOfOrdinal(ordinal) ?? null,
             /** Its DllMain, known once it is made: before that nobody runs it. */

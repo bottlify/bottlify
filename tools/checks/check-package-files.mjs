@@ -36,6 +36,16 @@ const walk = file=>{
         walk(resolved);
     }
 };
+// What a consumer imports by name is where it starts, listed or not.
+for (const target of Object.values(manifest.exports))
+{
+    const file = String(target).replace(/^\.\//, '');
+    if (file.startsWith('src/') && !listed.has(file))
+    {
+        missing.set(file, 'the package\'s "exports"');
+    }
+    walk(file);
+}
 for (const file of listed)
 {
     walk(file);
@@ -44,7 +54,7 @@ if (missing.size > 0)
 {
     for (const [file, by] of missing)
     {
-        console.error(`check-package-files: ${file} is imported by ${by} and not in`
+        console.error(`check-package-files: ${file} is named by ${by} and not in`
             + ' modules/core/package.json "files"');
     }
     process.exit(1);

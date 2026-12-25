@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { blt, bltFast } from './ddraw/blit.js';
 import { createUniformPool } from './webgpu/internal/bindings.js';
 import { createPresenter } from './webgpu/internal/presenter.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 
 const surface = {
     buffer: 0, pitch: 16, width: 4, height: 4, bytesPerPixel: 4, format: 0,

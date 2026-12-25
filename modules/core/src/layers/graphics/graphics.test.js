@@ -17,7 +17,7 @@ import { clientUncovered, graphicsModule, swapChainShows, uncoveredRegion,
     windowsAbove }
     from './module.js';
 import { createPresenter } from './webgpu/internal/presenter.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 import { createLogModule } from '../log/module.js';
 import { createLogReader } from '../log/reader.js';
@@ -28,6 +28,9 @@ import { testCache, testScratch } from '../cache/testing.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
+import { bringDrawingApis } from './api-code.fixture.js';
+
+await bringDrawingApis();
 
 /** A host that hands over only what the module declares it requires. */
 async function hostWith(/** @type {any} */ memory){
@@ -281,11 +284,9 @@ async function drawDxtTexture({ blocks, compressedTextures, createOptions }){
 
 test('compressedTextures off decodes a DXT texture to bgra8unorm, whatever the adapter offers',
     async()=>{
-        // A change that is faster on paper and jams the GPU process on some
-        // hardware is not a fix until it is measured and asked for -- so the
-        // adapter's own feature bit alone must not turn BC blocks on; the
-        // configuration has to ask too (module.js, `compressedTextures`). But
-        // whether the format exists is a different question from how it
+        // The way out for a GPU that takes blocks badly: the adapter's own feature
+        // bit does not turn them on past the configuration (module.js,
+        // `compressedTextures`). But whether the format exists is a different question from how it
         // uploads: a DXT texture is legal on every device of the era, and a
         // device that keeps the flag off decodes it instead of refusing it.
         const { gpu, formatResult } = await drawDxtTexture(
@@ -320,6 +321,17 @@ test('the adapter\'s block-compression capability and the configuration together
     assert.equal(decoded.descriptor.format, 'bgra8unorm',
         'asked for, but the adapter cannot sample blocks: the surface decodes');
     await graphicsModule.dispose();
+});
+
+test('a DXT texture stays blocks where the adapter takes them, asked or not', async()=>{
+    for (const [blocks, format] of /** @type {const} */ ([[true, 'bc1-rgba-unorm'],
+        [false, 'bgra8unorm']]))
+    {
+        const { gpu } = await drawDxtTexture({ blocks });
+        assert.equal(gpu.of('createTexture').find((/** @type {any} */ c)=>
+            c.descriptor.label === 'texture').descriptor.format, format);
+        await graphicsModule.dispose();
+    }
 });
 
 test('a per-call compressedTextures override cannot turn BC on for a device without the feature',
@@ -435,7 +447,8 @@ test('diagnostics report what a program asked for, not what was on offer', async
     assert.equal(diagnostics.status, 'ready');
     assert.deepEqual(metrics.created, ['ddraw', 'd3d9', 'ddraw'],
         'in order, and repeats kept: which API a program settled on is the question');
-    assert.equal(metrics.backend, null, 'nothing was drawn, so there is no backend');
+    assert.equal(/** @type {any} */ (diagnostics).whole().backend, null,
+        'nothing was drawn, so there is no backend');
 
     await graphicsModule.dispose();
     assert.equal(graphicsModule.diagnostics().status, 'created');
@@ -750,8 +763,12 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
         const module = createGraphicsModule();
         const memory = ramMemory();
         memoryOfGone = new WeakRef(memory);
-        await module.create({ device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } },
-            await hostWith(memory));
+        const gone = await module.create({ device: { device: gpu.device, queue: gpu.queue,
+            presentTo: ()=>{} } }, await hostWith(memory));
+        // One that draws: its backend asks things of the device too.
+        assert.equal(gone.create('d3d9').CreateDevice({ swapEffect: 1, backBufferCount: 1,
+            backBufferWidth: 4, backBufferHeight: 4, backBufferFormat: D3DFMT.X8R8G8B8 },
+        {}), D3D_OK);
         await module.dispose();
     })();
     const staying = createGraphicsModule();
@@ -760,7 +777,9 @@ test('a machine gone from the run\'s GPU device leaves nothing of itself on the 
     }, await hostWith(ramMemory()));
     await new Promise(done=>setImmediate(done));
     gc();
-    assert.equal(memoryOfGone.deref(), undefined, 'the gone machine\'s memory is nobody\'s');
+    // By its presence: a message that shows the memory is the memory's size.
+    assert.equal(memoryOfGone.deref() === undefined, true,
+        'the gone machine\'s memory is nobody\'s');
     /** @type {{ device?: any }} */
     const out = {};
     assert.equal(api.create('d3d9').CreateDevice({
@@ -784,8 +803,10 @@ test('GDI drawing binds a memory context to the bytes of its bitmap in guest mem
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
         window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
     }));
     const gdi = api.gdiDrawing();
+    assert.equal(api.gdiDrawing(), gdi, 'one, not made at each call');
     const bitmap = { width: 4, height: 2, bitCount: 32, bits: 0x100, topDown: true };
     const surface = gdi.surfaceFor({ kind: 'memory' }, bitmap);
     assert.ok(surface);
@@ -820,11 +841,19 @@ test('GDI drawing binds a memory context to the bytes of its bitmap in guest mem
  * @param {Uint8Array} ram
  * @param {{ hwnd: number, rect: any, shown?: boolean }[]} tops  bottom to top
  */
-async function composingHost(ram, tops){
+async function composingHost(ram, tops, apart = false){
     const host = await hostWith({
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
-        window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        window: (/** @type {number} */ at, /** @type {number} */ n)=>(apart ? ram.slice(at, at + n)
+            : ram.subarray(at, at + n)),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>(apart ? null
+            : ram.subarray(at, at + n)),
+        readInto: (/** @type {number} */ at, /** @type {number} */ n,
+            /** @type {Uint8Array} */ into, to = 0)=>into.set(ram.subarray(at, at + n), to),
+        writeFrom: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes,
+            /** @type {number} */ from, /** @type {number} */ n)=>
+            ram.set(bytes.subarray(from, from + n), at),
     });
     let next = 0x1000;
     const win32 = host.requireApi('win32');
@@ -935,97 +964,115 @@ test('a window\'s surface follows its size, keeping what it showed at its corner
     await graphicsModule.dispose();
 });
 
-test('a primary is its window\'s client area windowed, and the screen with the windows above it'
-    + ' in exclusive mode', async()=>{
+for (const lies of ['in one piece', 'in frames apart'])
+{
+    test(`a primary is its window's client area windowed, and the screen with the windows above it`
+    + ` in exclusive mode, the memory ${lies}`, async()=>{
     // Windowed, the picture goes into its window's surface and the screen is
     // composed with it: a dialog over the window stays over the picture. In
     // exclusive mode, the picture is the screen and goes out as it is with
     // nothing over it.
-    const ram = new Uint8Array(0x8000);
-    const screen = { left: 0, top: 0, right: 8, bottom: 4 };
-    const game = { hwnd: '0x10', rect: screen, client: screen, visible: true, child: false,
-        parent: null };
-    const dialog = { hwnd: '0x20', rect: { left: 2, top: 1, right: 5, bottom: 3 },
-        client: { left: 3, top: 2, right: 4, bottom: 3 }, visible: true, child: false,
-        parent: '0x10' };
-    const tops = [{ hwnd: 0x10, rect: screen, shown: true },
-        { hwnd: 0x20, rect: dialog.rect, shown: true }];
-    const host = await composingHost(ram, tops);
-    let windows = [game, dialog];
-    host.requireApi('win32').windows = ()=>windows;
-    /** @type {(() => void)[]} */
-    const armed = [];
-    const api = await graphicsModule.create({
-        screen: { width: 8, height: 4, bitsPerPixel: 32 },
-        now: ()=>0,
-        /** @param {() => void} tick */
-        schedule: tick=>armed.push(tick),
-    }, host);
-    const gdi = api.gdiDrawing();
-    const bitmap = { width: 8, height: 4, bitCount: 32 };
-    // The dialog's pixels, as the window manager painted them.
-    const face = gdi.surfaceFor({ kind: 'window', window: 0x20, bounds: dialog.rect }, bitmap);
-    assert.ok(face);
-    for (let y = 0; y < 2; y++)
-    {
-        for (let x = 0; x < 3; x++)
+        const ram = new Uint8Array(0x8000);
+        const screen = { left: 0, top: 0, right: 8, bottom: 4 };
+        const game = { hwnd: '0x10', rect: screen, client: screen, visible: true, child: false,
+            parent: null };
+        const dialog = { hwnd: '0x20', rect: { left: 2, top: 1, right: 5, bottom: 3 },
+            client: { left: 3, top: 2, right: 4, bottom: 3 }, visible: true, child: false,
+            parent: '0x10' };
+        const tops = [{ hwnd: 0x10, rect: screen, shown: true },
+            { hwnd: 0x20, rect: dialog.rect, shown: true }];
+        const host = await composingHost(ram, tops, lies === 'in frames apart');
+        // A picture asked for whole is a copy of it where its frames lie apart.
+        const lent = host.requireApi('memory');
+        const windowOf = lent.window;
+        /** @type {number[]} */
+        const whole = [];
+        lent.window = (/** @type {number} */ at, /** @type {number} */ n)=>{
+            whole.push(n);
+            return windowOf(at, n);
+        };
+        let windows = [game, dialog];
+        host.requireApi('win32').windows = ()=>windows;
+        /** @type {(() => void)[]} */
+        const armed = [];
+        const api = await graphicsModule.create({
+            screen: { width: 8, height: 4, bitsPerPixel: 32 },
+            now: ()=>0,
+            /** @param {() => void} tick */
+            schedule: tick=>armed.push(tick),
+        }, host);
+        const gdi = api.gdiDrawing();
+        const bitmap = { width: 8, height: 4, bitCount: 32 };
+        // The dialog's pixels, as the window manager painted them.
+        const face = gdi.surfaceFor({ kind: 'window', window: 0x20, bounds: dialog.rect }, bitmap);
+        assert.ok(face);
+        for (let y = 0; y < 2; y++)
         {
-            face.write(x, y, 0x00c0c0c0);
+            for (let x = 0; x < 3; x++)
+            {
+                face.write(x, y, 0x00c0c0c0);
+            }
         }
-    }
-    // A 16-bit primary of the screen's size, solid red.
-    const primary = { buffer: 0x6000, width: 8, height: 4, pitch: 16, bitCount: 16,
-        palette: null };
-    for (let at = 0; at < 8 * 4; at++)
-    {
-        ram[0x6000 + at * 2] = 0x00;
-        ram[0x6000 + at * 2 + 1] = 0xf8;
-    }
-    const shown = ()=>{
-        const metrics = /** @type {any} */ (graphicsModule.diagnostics().metrics);
-        return metrics.presenter;
-    };
-    const seamPresent = api.present;
+        // A 16-bit primary of the screen's size, solid red.
+        const primary = { buffer: 0x6000, width: 8, height: 4, pitch: 16, bitCount: 16,
+            palette: null };
+        for (let at = 0; at < 8 * 4; at++)
+        {
+            ram[0x6000 + at * 2] = 0x00;
+            ram[0x6000 + at * 2 + 1] = 0xf8;
+        }
+        const shown = ()=>{
+            const metrics = /** @type {any} */ (graphicsModule.diagnostics().metrics);
+            return metrics.presenter;
+        };
+        /** @param {any} surface @param {number} window @param {boolean} exclusive */
+        const seamPresent = (surface, window, exclusive)=>{
+            whole.length = 0;
+            api.present(surface, window, exclusive);
+            armed.splice(0).forEach(tick=>tick());
+            assert.deepEqual(whole, [], 'no picture asked for whole');
+        };
 
-    seamPresent(primary, 0x10, false);
-    assert.notEqual(shown().lastBuffer, 0x6000, 'the screen was shown, not the primary');
-    let composed = gdi.desktop();
-    assert.equal(composed?.read(0, 0), 0x00ff0000, 'the primary in its window');
-    assert.equal(composed?.read(7, 3), 0x00ff0000);
-    assert.equal(composed?.read(2, 1), 0x00c0c0c0, 'the dialog stayed on top');
-    assert.equal(composed?.read(4, 2), 0x00c0c0c0);
-    assert.equal(composed?.read(5, 2), 0x00ff0000, 'right up to its edge');
+        seamPresent(primary, 0x10, false);
+        assert.notEqual(shown().lastBuffer, 0x6000, 'the screen was shown, not the primary');
+        let composed = gdi.desktop();
+        assert.equal(composed?.read(0, 0), 0x00ff0000, 'the primary in its window');
+        assert.equal(composed?.read(7, 3), 0x00ff0000);
+        assert.equal(composed?.read(2, 1), 0x00c0c0c0, 'the dialog stayed on top');
+        assert.equal(composed?.read(4, 2), 0x00c0c0c0);
+        assert.equal(composed?.read(5, 2), 0x00ff0000, 'right up to its edge');
 
-    // A windowed primary is the part of the screen its window's client covers.
-    windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } }];
-    tops.pop();
-    const under = gdi.surfaceFor({ kind: 'window', window: 0x10, bounds: screen }, bitmap);
-    under?.write(0, 0, 0x00000000);
-    seamPresent(primary, 0, false);
-    composed = gdi.desktop();
-    assert.equal(composed?.read(0, 0), 0x00000000, 'outside the client area: the window\'s own');
-    assert.equal(composed?.read(1, 1), 0x00ff0000, 'inside: the primary');
+        // A windowed primary is the part of the screen its window's client covers.
+        windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } }];
+        tops.pop();
+        const under = gdi.surfaceFor({ kind: 'window', window: 0x10, bounds: screen }, bitmap);
+        under?.write(0, 0, 0x00000000);
+        seamPresent(primary, 0, false);
+        composed = gdi.desktop();
+        assert.equal(composed?.read(0, 0), 0x00000000,
+            'outside the client area: the window\'s own');
+        assert.equal(composed?.read(1, 1), 0x00ff0000, 'inside: the primary');
 
-    // Exclusive mode is the screen whatever the window's client area, and a
-    // hidden dialog covers nothing.
-    windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } },
-        { ...dialog, visible: false }];
-    seamPresent(primary, 0x10, true);
-    assert.equal(shown().lastBuffer, 0x6000, 'shown as it is');
+        // Exclusive mode is the screen whatever the window's client area, and a
+        // hidden dialog covers nothing.
+        windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } },
+            { ...dialog, visible: false }];
+        seamPresent(primary, 0x10, true);
+        assert.equal(shown().lastBuffer, 0x6000, 'shown as it is');
 
-    // The last flip came while a shown window was over it: the screen is
-    // composed, the picture under the window. The window then hides and a
-    // paint pass follows: the screen is the flip again.
-    windows = [game, { ...dialog, parent: null }];
-    tops.push({ hwnd: 0x20, rect: dialog.rect, shown: true });
-    seamPresent(primary, 0x10, true);
-    armed.splice(0).forEach(tick=>tick());
-    assert.notEqual(shown().lastBuffer, 0x6000, 'the dialog over the flip');
-    windows = [game, { ...dialog, visible: false }];
-    gdi.presentDesktop();
-    assert.equal(shown().lastBuffer, 0x6000, 'the flip, without the hidden dialog');
-    await graphicsModule.dispose();
-});
+        // The last flip came while a shown window was over it: the screen is
+        // composed, the picture under the window. The window then hides and a
+        // paint pass follows: the screen is the flip again.
+        windows = [game, { ...dialog, parent: null }];
+        tops.push({ hwnd: 0x20, rect: dialog.rect, shown: true });
+        seamPresent(primary, 0x10, true);
+        assert.notEqual(shown().lastBuffer, 0x6000, 'the dialog over the flip');
+        windows = [game, { ...dialog, visible: false }];
+        gdi.presentDesktop();
+        assert.equal(shown().lastBuffer, 0x6000, 'the flip, without the hidden dialog');
+        await graphicsModule.dispose();
+    });
+}
 
 test('a window\'s surface survives guest memory growing under it', async()=>{
     // A view of guest memory is a view of one buffer, and growing
@@ -1036,7 +1083,8 @@ test('a window\'s surface survives guest memory growing under it', async()=>{
     let ram = new Uint8Array(memory.buffer);
     const tops = [{ hwnd: 0x10, rect: { left: 0, top: 0, right: 8, bottom: 4 }, shown: true }];
     const host = await composingHost(ram, tops);
-    host.requireApi('memory').window = (/** @type {number} */ at, /** @type {number} */ n)=>
+    const lent = host.requireApi('memory');
+    lent.window = lent.contiguous = (/** @type {number} */ at, /** @type {number} */ n)=>
         ram.subarray(at, at + n);
     const api = await graphicsModule.create(
         { screen: { width: 8, height: 4, bitsPerPixel: 32 } }, host);
@@ -1084,6 +1132,7 @@ test('dispose releases this machine\'s backend and leaves the run\'s presenter u
             readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
             writeBytes: ()=>{},
             window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+            contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
         });
         const api = await graphicsModule.create({ presenter, device }, host);
         assert.equal(presenter.diagnostics().disposed, false);
@@ -1092,7 +1141,7 @@ test('dispose releases this machine\'s backend and leaves the run\'s presenter u
         // The presenter coalesces onto a microtask; let it flush and build the
         // backend, which is what the machine's dispose has to release.
         await new Promise(resolve=>setImmediate(resolve));
-        const before = /** @type {any} */ (graphicsModule.diagnostics().metrics);
+        const before = /** @type {any} */ (graphicsModule.diagnostics()).whole();
         assert.ok(before.backend, 'the machine built its backend');
         assert.ok(presenter.diagnostics().presents >= 1, 'the frame went through the presenter');
 
@@ -1124,6 +1173,7 @@ test('a child\'s machine that goes leaves its parent drawing from its own memory
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
         window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
     });
     const parentRam = new Uint8Array(0x100);
     parentRam.set([0x56, 0x34, 0x12, 0xff]);
@@ -1290,24 +1340,6 @@ test('a hidden cooperative window leaves the picture to the program\'s topmost s
     const shownDialog = { ...dialog, visible: true };
     assert.deepEqual(uncoveredRegion([shownDialog, button, game], 0x16, true, screen), [],
         'a shown cooperative window under the game window is covered as before');
-});
-
-test('the card\'s memory is the choice\'s era, and a configured figure overrides it', async()=>{
-    const MB = 1024 * 1024;
-    /** @param {any} config */
-    const reported = async config=>{
-        const api = await graphicsModule.create(config, await hostWith(fakeMemory()));
-        const figures = { module: api.videoMemory() };
-        await graphicsModule.dispose();
-        return figures;
-    };
-    assert.equal((await reported({ choice: 'directx7' })).module, 64 * MB);
-    assert.equal((await reported({ choice: 'directx8' })).module, 128 * MB);
-    assert.equal((await reported({ choice: 'directx9' })).module, 256 * MB);
-    assert.equal((await reported({ choice: 'directx10' })).module, 1024 * MB);
-    assert.equal((await reported({})).module, 256 * MB, 'no choice is a DirectX 9 card');
-    const configured = await reported({ choice: 'directx10', videoMemory: 512 });
-    assert.equal(configured.module, 512 * MB, 'the configuration names the figure');
 });
 
 test('a swap chain\'s window that has the screen shows its frame with the windows over it laid'

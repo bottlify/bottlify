@@ -15,11 +15,11 @@ const FIGURES = Object.freeze({ bufferWrites: 'writes', bufferBytes: 'written',
  * What every dynamic buffer of a backend uploaded, summed: writes to the queue, bytes, and the
  * renames a DISCARD asked for or a hazard forced.
  *
- * @param {{ diagnostics: () => { buffers: any[] } } | null | undefined} backend
+ * @param {{ buffers: any[] } | null | undefined} backend  its `diagnostics`
  * @returns {BufferTotals}
  */
 export function bufferTotals(backend){
-    const buffers = backend?.diagnostics().buffers ?? [];
+    const buffers = backend?.buffers ?? [];
     const totals = Object.fromEntries(Object.entries(FIGURES).map(([name, key])=>
         [name, buffers.reduce((sum, one)=>sum + (one[key] ?? 0), 0)]));
     return /** @type {BufferTotals} */ ({ ...totals, dynamicBuffers: buffers.length });
@@ -29,7 +29,7 @@ export function bufferTotals(backend){
  * The totals a report prints: the graphics worker's where it draws, whose buffers this thread
  * has none of, or that it has not said them - a zero would say nothing was uploaded.
  *
- * @param {any} backend  this thread's
+ * @param {{ buffers: any[] } | null} backend  this thread's `diagnostics`
  * @param {{ gpuMemory?: { uploads?: BufferTotals | null } | null } | null} worker
  *     what the worker's roots said last, or null where none is drawn there
  * @returns {Record<keyof BufferTotals, number | string>}

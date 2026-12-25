@@ -43,7 +43,7 @@ async function run(options, name = 'far64'){
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
             output.push(text));
         const code = await app.run({ timeoutMs: 250000 });
-        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        const cpu = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         return { code, lines: output.join('').split('\r\n').filter(Boolean),
             guest: cpu?.metrics?.guestMemory };
     }

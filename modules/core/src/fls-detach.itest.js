@@ -97,6 +97,7 @@ function program(){
 test('a library told of a thread\'s end reads its fibre-local value as NULL, and success',
     { timeout: 60000 }, async t=>{
         const app = await createApp({
+            windows: 'win7',
             executable: program(),
             imagePath: 'C:\\App\\fls.exe',
             storage: { load: async()=>({ files: [

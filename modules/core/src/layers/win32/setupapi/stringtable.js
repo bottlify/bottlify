@@ -5,7 +5,6 @@
  */
 
 import { fnv1aString } from '../../../system/hash.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * setupapi's string tables: a set of strings, each found by its id, with a
@@ -234,130 +233,114 @@ export function createStringTableFunctions(host){
     };
 
     /**
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[]) => number} handler
      */
-    const stdcall = (argBytes, handler)=>({ argBytes, handler });
+    const stdcall = (sig, handler)=>({ sig, handler });
 
     /** @type {Record<string, { argBytes?: number,
         * sig?: string, handler: (args: number[]) => number,
         returns?: string }>} */
     const calls = {
-        StringTableInitialize: signed(
-            'HSTRING_TABLE StringTableInitialize(void)',
-            stdcall(0, ()=>create(0))),
+        StringTableInitialize: stdcall('HSTRING_TABLE StringTableInitialize(void)', ()=>create(0)),
 
-        StringTableInitializeEx: signed(
-            'HSTRING_TABLE StringTableInitializeEx(DWORD MaxExtraDataSize, '
-                + 'DWORD Reserved)',
-            stdcall(8, ([extraSize])=>create(extraSize >>> 0))),
+        StringTableInitializeEx: stdcall('HSTRING_TABLE StringTableInitializeEx('
+            + 'DWORD MaxExtraDataSize, DWORD Reserved)', ([extraSize])=>create(extraSize >>> 0)),
 
-        StringTableDestroy: signed(
-            'VOID StringTableDestroy(HSTRING_TABLE hStringTable)',
-            stdcall(4, ([table])=>{
+        StringTableDestroy: stdcall('VOID StringTableDestroy(HSTRING_TABLE hStringTable)',
+            ([table])=>{
                 if (tables.delete(table >>> 0))
                 {
                     host.free(guest.u32(table + TABLE.DATA));
                     host.free(table >>> 0);
                 }
                 return 0;
-            })),
+            }),
 
         /** Every string, the same ids */
-        StringTableDuplicate: signed(
-            'HSTRING_TABLE StringTableDuplicate(HSTRING_TABLE hStringTable)',
-            stdcall(4, ([table])=>{
-                if (!tables.has(table >>> 0))
-                {
-                    return 0;
-                }
-                const allocated = guest.u32(table + TABLE.ALLOCATED);
-                const copy = create(guest.u32(table + TABLE.EXTRA), allocated);
-                if (copy)
-                {
-                    guest.copy(guest.u32(copy + TABLE.DATA), guest.u32(table + TABLE.DATA),
-                        guest.u32(table + TABLE.NEXT));
-                    guest.set32(copy + TABLE.NEXT, guest.u32(table + TABLE.NEXT));
-                }
-                return copy;
-            })),
+        StringTableDuplicate: stdcall('HSTRING_TABLE StringTableDuplicate('
+            + 'HSTRING_TABLE hStringTable)', ([table])=>{
+            if (!tables.has(table >>> 0))
+            {
+                return 0;
+            }
+            const allocated = guest.u32(table + TABLE.ALLOCATED);
+            const copy = create(guest.u32(table + TABLE.EXTRA), allocated);
+            if (copy)
+            {
+                guest.copy(guest.u32(copy + TABLE.DATA), guest.u32(table + TABLE.DATA),
+                    guest.u32(table + TABLE.NEXT));
+                guest.set32(copy + TABLE.NEXT, guest.u32(table + TABLE.NEXT));
+            }
+            return copy;
+        }),
 
-        StringTableAddString: signed(
-            'DWORD StringTableAddString(HSTRING_TABLE, '
-                + 'LPWSTR String, DWORD dwFlags)',
-            stdcall(12, ([table, text, flags])=>add(table, text, flags, 0, 0))),
+        StringTableAddString: stdcall('DWORD StringTableAddString(HSTRING_TABLE, LPWSTR String, '
+            + 'DWORD dwFlags)', ([table, text, flags])=>add(table, text, flags, 0, 0)),
 
-        StringTableAddStringEx: signed(
-            'DWORD StringTableAddStringEx(HSTRING_TABLE, '
-                + 'LPWSTR String, DWORD dwFlags, LPVOID lpExtraData, DWORD dwExtraDataSize)',
-            stdcall(20, ([table, text, flags, extra, size])=>
-                add(table, text, flags, extra, size))),
+        StringTableAddStringEx: stdcall('DWORD StringTableAddStringEx(HSTRING_TABLE, '
+            + 'LPWSTR String, DWORD dwFlags, LPVOID lpExtraData, '
+            + 'DWORD dwExtraDataSize)', ([table, text, flags, extra, size])=>
+            add(table, text, flags, extra, size)),
 
         /** -1 for none */
-        StringTableLookUpString: signed(
-            'DWORD StringTableLookUpString(HSTRING_TABLE, '
-                + 'LPWSTR String, DWORD dwFlags)',
-            stdcall(12, ([table, text, flags])=>{
-                if (!tables.has(table >>> 0) || !text)
-                {
-                    return 0xffffffff;
-                }
-                return find(table >>> 0, inputText(text), flags) || 0xffffffff;
-            })),
+        StringTableLookUpString: stdcall('DWORD StringTableLookUpString(HSTRING_TABLE, '
+            + 'LPWSTR String, DWORD dwFlags)', ([table, text, flags])=>{
+            if (!tables.has(table >>> 0) || !text)
+            {
+                return 0xffffffff;
+            }
+            return find(table >>> 0, inputText(text), flags) || 0xffffffff;
+        }),
 
         /**
          * The id, and the extra data copied out -- as much as the size given
          * and the table's carry.
          */
-        StringTableLookUpStringEx: signed(
-            'DWORD StringTableLookUpStringEx(HSTRING_TABLE, '
-                + 'LPWSTR String, DWORD dwFlags, LPVOID lpExtraData, DWORD dwReserved)',
-            stdcall(20, ([table, text, flags, extra, size])=>{
-                if (!tables.has(table >>> 0) || !text)
-                {
-                    return 0xffffffff;
-                }
-                const entry = find(table >>> 0, inputText(text), flags);
-                if (!entry)
-                {
-                    return 0xffffffff;
-                }
-                extraOut(table, guest.u32(table + TABLE.DATA) + entry + 4, extra, size);
-                return entry;
-            })),
+        StringTableLookUpStringEx: stdcall('DWORD StringTableLookUpStringEx(HSTRING_TABLE, '
+            + 'LPWSTR String, DWORD dwFlags, LPVOID lpExtraData, '
+            + 'DWORD dwReserved)', ([table, text, flags, extra, size])=>{
+            if (!tables.has(table >>> 0) || !text)
+            {
+                return 0xffffffff;
+            }
+            const entry = find(table >>> 0, inputText(text), flags);
+            if (!entry)
+            {
+                return 0xffffffff;
+            }
+            extraOut(table, guest.u32(table + TABLE.DATA) + entry + 4, extra, size);
+            return entry;
+        }),
 
         /** In the table's own data */
-        StringTableStringFromId: { sig: 'LPWSTR StringTableStringFromId(HSTRING_TABLE, DWORD dwId)',
-            ...stdcall(8, ([table, id])=>{
-                return entryAt(table, id >>> 0);
-            }) },
+        StringTableStringFromId: stdcall('LPWSTR StringTableStringFromId(HSTRING_TABLE, '
+            + 'DWORD dwId)', ([table, id])=>{
+            return entryAt(table, id >>> 0);
+        }),
 
         /** More than the table carries is a failure. */
-        StringTableGetExtraData: signed(
-            'BOOL StringTableGetExtraData(HSTRING_TABLE, '
-                + 'DWORD dwId, LPVOID lpExtraData, DWORD dwExtraDataSize)',
-            stdcall(16, ([table, id, extra, size])=>{
-                const entry = entryAt(table, id >>> 0);
-                if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA))
-                {
-                    return 0;
-                }
-                extraOut(table >>> 0, entry, extra, size);
-                return 1;
-            })),
+        StringTableGetExtraData: stdcall('BOOL StringTableGetExtraData(HSTRING_TABLE, DWORD dwId, '
+            + 'LPVOID lpExtraData, DWORD dwExtraDataSize)', ([table, id, extra, size])=>{
+            const entry = entryAt(table, id >>> 0);
+            if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA))
+            {
+                return 0;
+            }
+            extraOut(table >>> 0, entry, extra, size);
+            return 1;
+        }),
 
-        StringTableSetExtraData: signed(
-            'BOOL StringTableSetExtraData(HSTRING_TABLE, '
-                + 'DWORD dwId, LPVOID lpExtraData, DWORD dwExtraDataSize)',
-            stdcall(16, ([table, id, extra, size])=>{
-                const entry = entryAt(table, id >>> 0);
-                if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA) || !extra)
-                {
-                    return 0;
-                }
-                guest.copy(extraAt(table >>> 0, entry), extra, size >>> 0);
-                return 1;
-            })),
+        StringTableSetExtraData: stdcall('BOOL StringTableSetExtraData(HSTRING_TABLE, DWORD dwId, '
+            + 'LPVOID lpExtraData, DWORD dwExtraDataSize)', ([table, id, extra, size])=>{
+            const entry = entryAt(table, id >>> 0);
+            if (!entry || (size >>> 0) > guest.u32(table + TABLE.EXTRA) || !extra)
+            {
+                return 0;
+            }
+            guest.copy(extraAt(table >>> 0, entry), extra, size >>> 0);
+            return 1;
+        }),
     };
 
     return Object.fromEntries(Object.entries(calls).flatMap(([name, call])=>[

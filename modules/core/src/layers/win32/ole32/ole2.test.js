@@ -19,7 +19,7 @@ import { createDefaultHandlers } from './defhandler.js';
 import {
     E_INVALIDARG, IID_IUNKNOWN, REGDB_E_CLASSNOTREG, S_FALSE, S_OK, oleProcess,
 } from './ole2.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 const E_NOINTERFACE = 0x80004002 | 0;
 const REGDB_E_KEYMISSING = 0x80040152 | 0;
@@ -1041,7 +1041,7 @@ test('in a 64-bit process an out pointer is cleared whole, a METAFILEPICT has hM
     for (const [name, outAt] of /** @type {[string, number][]} */ ([['OleCreateFromFile', 7],
         ['OleCreateLink', 6]]))
     {
-        assert.deepEqual(fns[name].addresses, [outAt], name);
+        assert.ok(shapeOf(fns[name]).addresses?.includes(outAt), name);
         const out = p.out(0xdddddddd);
         p.put(out + 4, 0xdddddddd);
         const args = new Array(argBytesOf(fns[name]) / 4).fill(0x1000);

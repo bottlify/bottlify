@@ -8,7 +8,8 @@
  * What `translator-bench.mjs` needs that the repository does not hold, made in DIR from pinned
  * sources on a clean x86-64 Linux: `DIR/qemu`, a user-mode QEMU that takes plugins, with its
  * plugin header; `DIR/programs`, SQLite's speedtest1 and Lua for Windows at both widths, with
- * the bench's own Lua script beside them, and a 64-bit program that lives in large
+ * the bench's own Lua script beside them, both in two threads of one program
+ * (`programs/two-threads.c`), and a 64-bit program that lives in large
  * reservations (`programs/pieces.c`). A part that is there already is left as it is.
  *
  *     sudo apt-get install -y build-essential ninja-build pkg-config python3-venv \
@@ -23,7 +24,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
     from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SOURCES = /** @type {const} */ ({
@@ -92,6 +93,11 @@ const makePrograms = (out, work)=>{
             '-DSQLITE_ENABLE_RTREE', `-I${sqlite}`, speedtest, join(sqlite, 'sqlite3.c'),
             '-o', join(out, `sqlite${bits}.exe`)]);
         run(compiler, [...common, ...luaFiles, '-o', join(out, `lua${bits}.exe`)]);
+        run(compiler, [...common, '-DSQLITE_THREADSAFE=2', '-DSQLITE_OMIT_LOAD_EXTENSION',
+            `-I${sqlite}`, `-I${lua}`,
+            fileURLToPath(new URL('programs/two-threads.c', import.meta.url)),
+            join(sqlite, 'sqlite3.c'), ...luaFiles.filter(name=>!name.endsWith(`${sep}lua.c`)),
+            '-o', join(out, `threads${bits}.exe`)]);
     }
     run(COMPILERS[64], ['-O2', '-static', '-s', '-o', join(out, 'pieces64.exe'),
         fileURLToPath(new URL('programs/pieces.c', import.meta.url))]);

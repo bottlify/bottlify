@@ -35,19 +35,13 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { createDeviceRing } from './d3d10-ring.js';
+import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
-
-/**
- * The routines a 64-bit process leaves to the trap: ClearDepthStencilView's
- * depth is a FLOAT by value, the fourth argument, which the x64 convention
- * passes in XMM3 where the routine reads R9.
- */
-const NARROW = new Set(['ClearDepthStencilView']);
+import { heldToSlots } from '../d3d10/slot-calls.js';
 import { ID3D10DEVICE_SLOTS } from '../d3d10/slots.js';
 import { createEffectSeam } from './d3d10-effect.js';
 import { readGuid } from '../../../system/guid.js';
-import { describeAdapter } from './adapter.js';
 import { createFields } from './structs.js';
 import { SHADER_KIND } from '../d3d10/dxbc.js';
 import {
@@ -76,6 +70,12 @@ import { wholeAddress } from '../../../system/address.js';
 import { slotsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { labelAt } from '../internal/guest-text.js';
+import { videoCard } from '../../win32/devices.js';
+
+/** @import { Mapped, MapAnswer } from './structs.js' */
+
+/** Every flag IDXGIFactory::MakeWindowAssociation takes. */
+const DXGI_MWA_VALID = 7;
 
 /**
  * A method here may answer nothing: the setters of this API are `void`, and
@@ -124,7 +124,7 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView'].map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource'].map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
@@ -271,8 +271,6 @@ const DXGI_OUTPUT_DESC_64 = Object.freeze({ ...DXGI_OUTPUT_DESC, SIZE: 0x60 });
 const PREEMPTION_DMA_BUFFER = 0;
 const PREEMPTION_DISPATCH = 1;
 
-/** What the adapter claims to have, in bytes: enough that no program budgets down. */
-const REPORTED_VIDEO_MEMORY = 1 << 30;
 
 // --- slot tables, after IUnknown's three ---
 
@@ -854,10 +852,8 @@ export const ID3D10DEVICE1_SLOTS = [
  * @property {() => { width: number, height: number, displayWidth?: number,
  *                     displayHeight?: number }} [screen]
  *     The desktop user32 reports, which DXGI's one output shows.
- * @property {() => import('./adapter.js').AdapterIdentity | null} [identity]
- * @property {() => number | null} [videoMemory]  The card's memory in bytes, as the
- *           graphics layer reports it to every API; null keeps this seam's own figure.
- *     The hardware behind the GPU, which DXGI's adapter reports as Direct3D 9's does.
+ * @property {import('./adapter.js').VideoCard} [card]
+ *     The card DXGI's adapter reports, as Direct3D 9's does.
  * @property {import('../d3d10/dxgi.js').FactoryOptions['resolution']} [resolution]
  *     Told the mode a fullscreen swap chain takes the screen at, as Direct3D 9 tells it.
  * @property {import('./ddraw.js').SurfaceDcServices} [gdi]
@@ -868,7 +864,7 @@ export const ID3D10DEVICE1_SLOTS = [
  *     [callGuest]   Into the program, for the ID3DInclude a compile is given.
  * @property {() => any} [currentThread]  The thread a compile's include calls run on.
  * @property {() => void} [presented]  Told of every frame a swap chain presents.
- * @property {(window: number, fullscreen: boolean) => void} [shownIn]  Hears each frame a
+ * @property {import('./present-window.js').ShownIn} [shownIn]  Hears each frame a
  *     swap chain shows, with its window: the seam's one record across the APIs.
  * @property {{ create: (options: { manualReset: boolean, signalled: boolean }) => number,
  *     set: (handle: number) => void }} [events]  Kernel events by handle: a swap chain's
@@ -893,11 +889,35 @@ export function updateSpan(packed, depth, rowPitch, depthPitch){
     return depthPitch * (depth - 1) + rowPitch * (packed.rows - 1) + packed.rowPitch;
 }
 
+/** What a report calls a mapped resource, its usage and the map, by their numbers. */
+const RESOURCE_NAMES = ['', 'buffer', '1D', '2D', '3D'];
+const USAGE_NAMES = ['default', 'immutable', 'dynamic', 'staging'];
+const MAP_NAMES = ['', 'READ', 'WRITE', 'READ_WRITE', 'WRITE_DISCARD', 'WRITE_NO_OVERWRITE'];
+
+/** What a device makes, says of itself or of what it made, and what a program keeps on either. */
+const APART = new Set(['GetPrivateData', 'SetPrivateData', 'SetPrivateDataInterface', 'GetDevice',
+    'GetDesc', 'GetDesc1', 'GetType', 'GetResource', 'GetDataSize', 'GetFeatureLevel',
+    'GetCreationFlags', 'CheckFormatSupport', 'CheckMultisampleQualityLevels', 'CheckCounterInfo',
+    'CheckCounter', 'CheckFeatureSupport']);
+const MADE = new RegExp('^Create(Buffer|Texture|\\w+View|\\w+Shader|InputLayout|\\w+State|Query'
+    + '|Predicate|Counter|ClassLinkage)');
+/** A pipeline of the context's own, which holds what the rings have bound. */
+const HELD_STATE = 'CreateDeviceContextState';
+
+/**
+ * Whether a method, by its name, neither reads nor changes anything a ring's records do - the
+ * bindings, the bytes of buffers and textures, the counts -, so that a call of it before they are
+ * made is the same call. A count is lowered after them wherever it is (`settleGuestRefs`).
+ *
+ * @param {string} name
+ */
+export const apartFromRings = name=>APART.has(name) || (MADE.test(name) && name !== HELD_STATE);
+
 /**
  * @param {Deps} deps
  */
 export function createDirect3D10Seam({ publisher, memory, allocate, free, root: makeRoot,
-    divergence, factoryOptions: given, screen, identity, videoMemory, resolution, gdi,
+    divergence, factoryOptions: given, screen, card = videoCard(), resolution, gdi,
     ringAllocate, allocateCode, traps = new Set(), ringBytes, floatResult, events,
     sharedHandles, callGuest, currentThread, shownIn, presented: framePresented, pointerSize = 4 })
 {
@@ -936,22 +956,61 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * may name the object.
      */
     const syncRings = ()=>{
+        let spent = 0;
         for (const ring of rings)
         {
-            ring.sync();
+            spent += ring.sync();
         }
+        return spent;
     };
     /**
-     * Each method of a map, after the rings are played.
+     * Of each call the host makes, by name: how many, and the milliseconds of them that were the
+     * guest's calls before it, played on its way in, and none of its own.
+     *
+     * @type {Map<string, { calls: number, playedMs: number }>}
+     */
+    const playedFor = new Map();
+    /** The maps the host made: how many and of how many bytes, by what was mapped and how, a
+     * digit each. @type {Map<number, { maps: number, bytes: number }>} */
+    const hostMaps = new Map();
+    /** @param {any} resource @param {number} mapType @param {number} bytes */
+    const countMap = (resource, mapType, bytes)=>{
+        if (import.meta.BOTTLIFY_DIAGNOSTICS === false)
+        {
+            return;
+        }
+        const kind = resource.dimension * 100 + resource.desc.Usage * 10 + mapType;
+        let held = hostMaps.get(kind);
+        if (!held)
+        {
+            held = { maps: 0, bytes: 0 };
+            hostMaps.set(kind, held);
+        }
+        held.maps++;
+        held.bytes += bytes;
+    };
+    /**
+     * Each method of a map, after the rings are played where it meets what they do
+     * (`apartFromRings`), and none past the pipeline's slots.
      *
      * @template {Record<string, any>} T @param {T} implemented @returns {T}
      */
     const synced = implemented=>/** @type {T} */ (Object.fromEntries(Object.entries(implemented)
-        .map(([name, method])=>[name, typeof method !== 'function' ? method
-            : (/** @type {any} */ target, /** @type {number[]} */ args)=>{
-                syncRings();
+        .map(([name, method])=>{
+            if (typeof method !== 'function' || apartFromRings(name))
+            {
+                return [name, method];
+            }
+            const held = playedFor.get(name) ?? { calls: 0, playedMs: 0 };
+            playedFor.set(name, held);
+            /** @param {any} target @param {number[]} args */
+            const made = (target, args)=>{
+                held.calls++;
+                held.playedMs += syncRings();
                 return method(target, args);
-            }])));
+            };
+            return [name, heldToSlots(name, made, detail=>divergence?.('Direct3D', detail))];
+        })));
     /**
      * An interface whose methods the host makes after the rings are played.
      *
@@ -1044,14 +1103,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         : {};
     /** The device's methods that run in the guest, where a device has a ring. */
     const ringGuests = ringAllocate
-        ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name)
-            && !(long && NARROW.has(name))).map(name=>[name, guestOf(name)]))
+        ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name))
+            .map(name=>[name, guestOf(name)]))
         : {};
     /** Direct3D 11's immediate context's, into its device's ring. */
     const contextGuests = ringAllocate
         ? Object.fromEntries(Object.entries(CONTEXT_RING)
-            .filter(([name, routine])=>!traps.has(`Context.${name}`)
-                && !(long && NARROW.has(routine))).map(([name, routine])=>[name,
+            .filter(([name])=>!traps.has(`Context.${name}`)).map(([name, routine])=>[name,
                 guestOf(routine)]))
         : {};
     /**
@@ -1068,6 +1126,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         const ring = createDeviceRing({
             allocate: ringAllocate,
+            free,
             memory,
             device,
             objectAt: pointer=>publisher.objectAt(pointer),
@@ -1079,13 +1138,18 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             rings.add(ring);
             ringsOf.set(device, ring);
             device.guestState = ()=>ring.address();
+            device.whenGone = ()=>{
+                ring.close();
+                rings.delete(ring);
+                publisher.unpublish(device);
+            };
         }
     };
     /** @type {import('../d3d10/dxgi.js').FactoryOptions} */
     const factoryOptions = {
         ...(screen ? { display: ()=>screen() } : {}),
         ...(resolution ? { resolution } : {}),
-        ...(identity ? { vendorId: ()=>describeAdapter(identity()).vendorId } : {}),
+        card,
         ...(events ? { createEvent: events.create } : {}),
         ...given,
     };
@@ -1572,9 +1636,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         wideField(out + ADAPTER_DESC.Description, held.desc.Description, 128);
         const memories = {
-            DedicatedVideoMemory: videoMemory?.() ?? REPORTED_VIDEO_MEMORY,
+            DedicatedVideoMemory: card.memory,
             DedicatedSystemMemory: 0,
-            SharedSystemMemory: videoMemory?.() ?? REPORTED_VIDEO_MEMORY,
+            SharedSystemMemory: card.memory,
         };
         fields.writeStruct(out, ADAPTER_DESC, {
             VendorId: held.desc.VendorId,
@@ -1664,7 +1728,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 return E_INVALIDARG;
             }
             const answer = adapter.QueryVideoMemoryInfo(node >>> 0, group >>> 0,
-                videoMemory?.() ?? REPORTED_VIDEO_MEMORY);
+                card.memory);
             if (answer.hr === S_OK && answer.info)
             {
                 const { budget, usage, reservable, reserved } = answer.info;
@@ -1788,9 +1852,15 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         IsCurrent: factory=>(factory.IsCurrent() ? 1 : 0),
         // Alt-Enter and the window's association are the host's business; the
         // program is told what it asked for was noted.
-        MakeWindowAssociation: ()=>S_OK,
+        /** @param {any} factory @param {number[]} args */
+        MakeWindowAssociation: (factory, [, flags])=>((flags >>> 0) > DXGI_MWA_VALID
+            ? DXGI_ERROR_INVALID_CALL : S_OK),
         /** @param {any} factory @param {number[]} args */
         GetWindowAssociation: (factory, [out])=>{
+            if (out === 0)
+            {
+                return DXGI_ERROR_INVALID_CALL;
+            }
             guest.setPtr(out, 0);
             return S_OK;
         },
@@ -2225,14 +2295,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** The device each swap chain presents for, for `GetDevice`. */
     /** @type {WeakMap<object, any>} */
     const swapChainDevices = new WeakMap();
-    /**
-     * The window the last swap chain that showed a frame presents into, and
-     * whether it is full screen: what the screen shows there is that frame,
-     * not the window's own surface (`presentedWindow`). Null until one has.
-     *
-     * @type {{ window: number, fullscreen: boolean } | null}
-     */
-    let presentedInto = null;
+    const picture = createPresentedWindow(shownIn);
     /**
      * A present's answer, the window it showed in remembered: one that only
      * tests (DXGI_PRESENT_TEST) or failed shows nothing. A present held until
@@ -2254,9 +2317,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (hr >= 0 && (flags & DXGI_PRESENT_TEST) === 0 && swapChain.GetDesc?.(held) >= 0
                 && held.desc)
             {
-                presentedInto = { window: held.desc.outputWindow >>> 0,
-                    fullscreen: !held.desc.windowed };
-                shownIn?.(presentedInto.window, presentedInto.fullscreen);
+                picture.shownIn(held.desc.outputWindow, !held.desc.windowed, swapChain);
             }
         };
         if (answer instanceof Promise)
@@ -2281,91 +2342,155 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const mappings = new WeakMap();
 
     /**
-     * @param {any} resource
-     * @param {number} subresource
-     * @param {number} mapType
-     * @param {number} flags
-     * @param {(mapped: { hr: number, address: number, rowPitch: number, depthPitch: number })
-     *     => number} use  what the call answers once the map is made
+     * A map, the caller parked until the GPU has delivered what the resource waits for, unless
+     * it asked not to wait. The roads that wait are functions apart: a closure here would cost
+     * every map a scope in JavaScriptCore.
+     *
+     * @param {any} resource @param {number} subresource @param {number} mapType
+     * @param {number} flags @param {number} out  where the program is answered
+     * @param {MapAnswer} answer  what the call answers once the map is made
      * @returns {number | Promise<number>}
      */
-    const mapInto = (resource, subresource, mapType, flags, use)=>{
-        /** @type {{ data?: Uint8Array | null, rowPitch?: number, depthPitch?: number,
-         *     pData?: number }} */
+    const mapInto = (resource, subresource, mapType, flags, out, answer)=>{
+        const waiting = (flags & D3D10_MAP_FLAG_DO_NOT_WAIT) === 0
+            ? resource.pendingReadback?.() ?? null
+            : null;
+        return waiting ? mappedAfter(waiting, resource, subresource, mapType, flags, out, answer)
+            : mapNow(resource, subresource, mapType, flags, out, answer);
+    };
+    /**
+     * @param {Promise<void>} waiting @param {any} resource @param {number} subresource
+     * @param {number} mapType @param {number} flags @param {number} out @param {MapAnswer} answer
+     */
+    const mappedAfter = (waiting, resource, subresource, mapType, flags, out, answer)=>
+        waiting.then(()=>mapNow(resource, subresource, mapType, flags, out, answer));
+
+    /**
+     * @param {any} resource @param {number} subresource @param {number} mapType
+     * @param {number} flags @param {number} out @param {MapAnswer} answer
+     * @returns {number | Promise<number>}
+     */
+    const mapNow = (resource, subresource, mapType, flags, out, answer)=>{
+        const buffer = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
+        if (buffer)
+        {
+            countUnattached(resource);
+            ringOf(resource)?.hostMap(resource, mapType);
+        }
+        // Empty, and its own: a device drawn elsewhere is sent what it holds.
+        /** @type {any} */
         const held = {};
         const made = resource.Map(subresource, mapType, flags, held);
+        countMap(resource, mapType, buffer ? resource.desc.ByteWidth
+            : held.depthPitch ?? held.data?.length ?? 0);
         // A device drawn elsewhere answers a read map of a staging resource
         // when its bytes arrive: the map is finished then.
-        return typeof made?.then === 'function'
-            ? made.then((/** @type {number} */ hr)=>use(mappedOf(resource, subresource, hr, held)))
-            : use(mappedOf(resource, subresource, made, held));
+        if (typeof made?.then === 'function')
+        {
+            return answeredAfter(made, resource, subresource, held, out, answer);
+        }
+        return answer(mappedOf(resource, subresource, made, held), out, resource);
+    };
+    /**
+     * @param {Promise<number>} made @param {any} resource @param {number} subresource
+     * @param {any} held @param {number} out @param {MapAnswer} answer
+     */
+    const answeredAfter = (made, resource, subresource, held, out, answer)=>made.then(hr=>
+        answer(mappedOf(resource, subresource, hr, held), out, resource));
+
+    /** What a map gave, read before the next is made. @type {Mapped} */
+    const mapped = { hr: S_OK, address: 0, rowPitch: 0, depthPitch: 0 };
+    /**
+     * @param {number} hr @param {number} address @param {number} rowPitch
+     * @param {number} depthPitch
+     */
+    const mappedAt = (hr, address, rowPitch, depthPitch)=>{
+        mapped.hr = hr;
+        mapped.address = address;
+        mapped.rowPitch = rowPitch;
+        mapped.depthPitch = depthPitch;
+        return mapped;
     };
 
     /**
      * @param {any} resource @param {number} subresource @param {number} hr
      * @param {{ data?: Uint8Array | null, rowPitch?: number, depthPitch?: number,
      *     pData?: number }} held  what the object's map gave
-     * @returns {{ hr: number, address: number, rowPitch: number, depthPitch: number }}
+     * @returns {Mapped}
      */
     const mappedOf = (resource, subresource, hr, held)=>{
         if (hr === S_OK && typeof held.pData === 'number')
         {
             // The bytes are in guest memory already: the address is the map.
-            return { hr, address: held.pData, rowPitch: held.rowPitch ?? 0,
-                depthPitch: held.depthPitch ?? 0 };
+            return mappedAt(hr, held.pData, held.rowPitch ?? 0, held.depthPitch ?? 0);
         }
         if (hr !== S_OK || !held.data)
         {
-            return { hr, address: 0, rowPitch: 0, depthPitch: 0 };
+            return mappedAt(hr, 0, 0, 0);
         }
         if (!allocate)
         {
             resource.Unmap(subresource);
-            return { hr: E_INVALIDARG, address: 0, rowPitch: 0, depthPitch: 0 };
+            return mappedAt(E_INVALIDARG, 0, 0, 0);
         }
-        let held2 = mappings.get(resource);
-        if (!held2)
+        let blocks = mappings.get(resource);
+        if (!blocks)
         {
-            held2 = new Map();
-            mappings.set(resource, held2);
+            blocks = new Map();
+            mappings.set(resource, blocks);
         }
-        let block = held2.get(subresource);
+        let block = blocks.get(subresource);
         if (!block)
         {
             const address = allocate(Math.max(held.data.length, 4));
             if (address === 0)
             {
                 resource.Unmap(subresource);
-                return { hr: E_INVALIDARG, address: 0, rowPitch: 0, depthPitch: 0 };
+                return mappedAt(E_OUTOFMEMORY, 0, 0, 0);
             }
             block = { address, data: held.data };
-            held2.set(subresource, block);
+            blocks.set(subresource, block);
         }
         // The program may read what is there before writing over it.
         memory.writeMemory(block.address, held.data);
-        return {
-            hr: S_OK,
-            address: block.address,
-            rowPitch: held.rowPitch ?? 0,
-            depthPitch: held.depthPitch ?? 0,
-        };
+        return mappedAt(S_OK, block.address, held.rowPitch ?? 0, held.depthPitch ?? 0);
     };
 
-    /**
-     * Runs a map once the GPU has delivered what the resource is waiting for
-     * -- a copy it is making into it -- parking the caller until then. A map
-     * that asked not to wait is answered at once, by the object.
-     *
-     * @param {any} resource
-     * @param {number} flags
-     * @param {() => number | Promise<number>} run
-     * @returns {number | Promise<number>}
-     */
-    const whenMappable = (resource, flags, run)=>{
-        const waiting = (flags & D3D10_MAP_FLAG_DO_NOT_WAIT) === 0
-            ? resource.pendingReadback?.() ?? null
-            : null;
-        return waiting ? waiting.then(run) : run();
+    /** A buffer's and a 1D texture's: the address. @type {MapAnswer} */
+    const addressAnswered = ({ hr, address }, out)=>{
+        if (hr === S_OK && out !== 0)
+        {
+            guest.setPtr(out, address);
+        }
+        return hr;
+    };
+    /** A 2D texture's: the distance between its rows too. @type {MapAnswer} */
+    const rowsAnswered = (made, out)=>{
+        if (made.hr === S_OK && out !== 0)
+        {
+            guest.setPtr(out, made.address);
+            fields.writeU32(out + pointerSize, made.rowPitch);
+        }
+        return made.hr;
+    };
+    /** A 3D texture's: and between its slices. @type {MapAnswer} */
+    const slicesAnswered = (made, out)=>{
+        if (made.hr === S_OK && out !== 0)
+        {
+            guest.setPtr(out, made.address);
+            fields.writeU32(out + pointerSize, made.rowPitch);
+            fields.writeU32(out + pointerSize + 4, made.depthPitch);
+        }
+        return made.hr;
+    };
+    /** DXGI's surface's: the pitch, then the address. @type {MapAnswer} */
+    const rectAnswered = (made, rect)=>{
+        if (made.hr === S_OK)
+        {
+            fields.writeU32(rect, made.rowPitch);
+            guest.setPtr(rect + pointerSize, made.address);
+        }
+        return made.hr;
     };
 
     /** @param {any} resource @param {number} subresource */
@@ -2534,14 +2659,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             {
                 return E_INVALIDARG;
             }
-            return whenMappable(texture, 0, ()=>mapInto(texture, 0, mapType, 0, mapped=>{
-                if (mapped.hr === S_OK)
-                {
-                    fields.writeU32(rect, mapped.rowPitch);
-                    fields.writeU32(rect + 4, mapped.address);
-                }
-                return mapped.hr;
-            }));
+            return mapInto(texture, 0, mapType, 0, rect, rectAnswered);
         },
         /** @param {any} texture */
         Unmap: texture=>{
@@ -2654,20 +2772,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {number[]} args
      * @param {boolean} pitches  Whether the out structure has room for pitches.
      */
-    const mapTexture = (texture, [subresource, mapType, flags, out], pitches)=>
-        whenMappable(texture, flags >>> 0, ()=>mapInto(texture, subresource >>> 0,
-            mapType >>> 0, flags >>> 0, mapped=>{
-                if (mapped.hr !== S_OK || out === 0)
-                {
-                    return mapped.hr;
-                }
-                guest.setPtr(out, mapped.address);
-                if (pitches)
-                {
-                    fields.writeU32(out + pointerSize, mapped.rowPitch);
-                }
-                return S_OK;
-            }));
+    const mapTexture = (texture, [subresource, mapType, flags, out], pitches)=>mapInto(texture,
+        subresource >>> 0, mapType >>> 0, flags >>> 0, out,
+        pitches ? rowsAnswered : addressAnswered);
 
     /** @param {any} texture @param {number[]} args */
     const unmapTexture = (texture, [subresource])=>unmapFrom(texture, subresource >>> 0);
@@ -2676,17 +2783,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const bufferInterfaces = [describe(IID.ID3D10Buffer, ID3D10BUFFER_SLOTS, {
         ...resourceMethods,
         /** @param {any} buffer @param {number[]} args */
-        Map: (buffer, [mapType, flags, out])=>whenMappable(buffer, flags >>> 0, ()=>{
-            countUnattached(buffer);
-            ringOf(buffer)?.hostMap(buffer, mapType >>> 0);
-            return mapInto(buffer, 0, mapType >>> 0, flags >>> 0, mapped=>{
-                if (mapped.hr === S_OK && out !== 0)
-                {
-                    guest.setPtr(out, mapped.address);
-                }
-                return mapped.hr;
-            });
-        }),
+        Map: (buffer, [mapType, flags, out])=>mapInto(buffer, 0, mapType >>> 0, flags >>> 0,
+            out, addressAnswered),
         /** @param {any} buffer */
         Unmap: buffer=>{
             // A map the guest made, unmapped here when its ring had no room.
@@ -2734,17 +2832,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const texture3DInterfaces = [describe(IID.ID3D10Texture3D, ID3D10TEXTURE_SLOTS, {
         ...resourceMethods,
         /** @param {any} texture @param {number[]} args */
-        Map: (texture, [subresource, mapType, flags, out])=>whenMappable(texture, flags >>> 0,
-            ()=>mapInto(texture, subresource >>> 0, mapType >>> 0, flags >>> 0, mapped=>{
-                if (mapped.hr !== S_OK || out === 0)
-                {
-                    return mapped.hr;
-                }
-                guest.setPtr(out, mapped.address);
-                fields.writeU32(out + pointerSize, mapped.rowPitch);
-                fields.writeU32(out + pointerSize + 4, mapped.depthPitch);
-                return S_OK;
-            })),
+        Map: (texture, [subresource, mapType, flags, out])=>mapInto(texture, subresource >>> 0,
+            mapType >>> 0, flags >>> 0, out, slicesAnswered),
         Unmap: unmapTexture,
         /** @param {any} texture @param {number[]} args */
         GetDesc: (texture, [out])=>{
@@ -4182,7 +4271,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         writeQueryDesc: (desc, out)=>{
             fields.writeStruct(out, D3D10_QUERY_DESC, desc);
         },
-        mapInto, unmapFrom, whenMappable, ringOf, countUnattached, attachRing, attachBuffer,
+        mapInto, unmapFrom, ringOf, attachRing, attachBuffer,
         created: device=>{
             created.push(device);
         },
@@ -5202,7 +5291,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
          * it is full screen, or null: full screen, or windowed over the whole
          * screen, its frames are the screen.
          */
-        presentedWindow: ()=>presentedInto,
+        presentedWindow: picture.read,
         deviceInterfaces,
         swapChainInterfaces,
         factoryInterfaces,
@@ -5295,6 +5384,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             rings: [...rings].map(ring=>ring.counters()),
             // Maps of buffers the guest cannot map, by their usage.
             unattachedMaps: { ...unattachedMaps },
+            // What the calls that reached the host spent on those before them (`playedFor`).
+            playedFor: Object.fromEntries([...playedFor].filter(([, { calls }])=>calls > 0)
+                .map(([name, { calls, playedMs }])=>[name, { calls,
+                    playedMs: Math.round(playedMs) }])),
+            hostMaps: Object.fromEntries([...hostMaps].map(([kind, held])=>[
+                `${RESOURCE_NAMES[Math.floor(kind / 100)]} ${
+                    USAGE_NAMES[Math.floor(kind / 10) % 10]} ${MAP_NAMES[kind % 10] ?? '?'}`,
+                held])),
         }),
     };
 }

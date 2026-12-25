@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { libraries, serveStatic } from './server.mjs';
@@ -51,3 +52,35 @@ test('every library core or cork depends on is served, each once', ()=>{
     assert.deepEqual([...new Set(served)].sort(), [...new Set(named)].sort());
     assert.equal(served.length, new Set(served).size, 'no route twice');
 });
+
+test('what a run hands over in pieces is one file, begun empty, whole up to its last piece',
+    async()=>{
+        const root = mkdtempSync(join(tmpdir(), 'server-'));
+        const file = join(root, 'pieces.gz');
+        writeFileSync(file, 'of the run before');
+        const server = await serveStatic({ sandboxDir: root, srcDir: root,
+            receive: [{ path: '/__receive/pieces', file, pieces: true }] });
+        try
+        {
+            assert.equal(readFileSync(file).length, 0);
+            const pieces = [1, 2, 3].map(byte=>new Uint8Array(100000 * byte).fill(byte));
+            for (const [k, piece] of pieces.entries())
+            {
+                const answer = await fetch(`http://127.0.0.1:${server.port}/__receive/pieces`,
+                    { method: 'POST', body: piece });
+                assert.equal(answer.status, 200);
+                assert.deepEqual(gunzipSync(readFileSync(file)),
+                    Buffer.concat(pieces.slice(0, k + 1)), 'written before the answer');
+            }
+            // Its folder gone: a write that fails is not answered as made.
+            rmSync(root, { recursive: true, force: true });
+            const refused = await fetch(`http://127.0.0.1:${server.port}/__receive/pieces`,
+                { method: 'POST', body: pieces[0] });
+            assert.equal(refused.status, 500);
+        }
+        finally
+        {
+            await server.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });

@@ -12,14 +12,17 @@
  * added under `ANY_TOP` and found whatever the top asked.
  */
 
-import { Tables } from './layout.js';
+import { Tables, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS, createPagedWords } from './paged-words.js';
+import { RowList } from './row-list.js';
+import { createAddressSet } from './address-set.js';
 
 /** The top a region indifferent to the x87 stack is registered under. */
 export const ANY_TOP = 8;
 
 /** The route chosen by the emitted code, before the diagnostic probes independently. */
-export const TransferPath = Object.freeze({ linked: 0, slow: 1, tail: 2, empty: 3, predicted: 4 });
+export const TransferPath = Object.freeze({ linked: 0, tail: 1, empty: 2, predicted: 3,
+    back: 4 });
 
 /** The key of an address at an x87 top (`ANY_TOP` included) the entries and the
  * runtime's queue, misses, barren addresses and records are kept by. Every "has an entry"
@@ -27,8 +30,25 @@ export const TransferPath = Object.freeze({ linked: 0, slow: 1, tail: 2, empty: 
  * @param {number} eip @param {number} top */
 export const keyOf = (eip, top)=>eip * 16 + top;
 
-/** The slot an address hashes to: the formula translated code probes with. */
-export const slotOf = (/** @type {number} */ eip, shift = 16)=>Math.imul(eip, 0x9e3779b1) >>> shift;
+/**
+ * The slot an address hashes to: the formula translated code (`hashSlot`) and the interpreter
+ * (`slotOf` in interp-wasm.c) probe with. A block of 8 KB of code has 1024 slots of its own,
+ * three pages, where its entries are spread; the blocks are spread over the hash. So a hash
+ * takes memory by the code a program met, where one spread whole had all of its 12 MB in use.
+ *
+ * @param {number} eip @param {number} [shift]  32 less the bits of a slot's number, 22 at most
+ */
+export const slotOf = (eip, shift = 16)=>Math.imul(eip >>> HASH_BLOCK, HASH_FACTOR) >>> shift
+    & ~HASH_WITHIN | Math.imul(eip, HASH_FACTOR) >>> 22;
+/**
+ * The slot looked at next, after `looks` of them: the one beside it, and past `HASH_NEAR` the
+ * one a block further on. A block with more entries than slots (a game had 1 128 in one) so
+ * spills over into many others, and no search walks a full one to its end.
+ *
+ * @param {number} slot @param {number} looks @param {number} mask  the slots less one
+ */
+export const nextSlot = (slot, looks, mask)=>
+    slot + (looks < HASH_NEAR ? 1 : HASH_WITHIN + 2) & mask;
 
 const EMPTY = 0;
 const REMOVED = 0xffffffff;
@@ -66,7 +86,7 @@ const ROWS_SHIFT = PAGE_SHIFT - ROW_SHIFT;
 /** An index is a row and the generation it was made in, so one kept past its entry is told
  * from the next entry of that row; a small integer of every engine. */
 const INDEX_ROWS = 22;
-const ROW_OF = (1 << INDEX_ROWS) - 1;
+export const ROW_OF = (1 << INDEX_ROWS) - 1;
 const GENERATIONS = 0xff;
 /** Over the generation in LIFE, one more than where the region's facts lie. */
 const FACTS_SHIFT = 8;
@@ -129,15 +149,33 @@ export const factsIn = (rows, row)=>
 export function createEntries({ memory, hashBase = -1, shift = 16, load: share = 0.75,
     zeroed = false, run = undefined } = {})
 {
+    const identity = run?.identity;
     const hashed = memory !== undefined && hashBase >= 0;
     // As many slots as the shift leaves bits for; past `share` of them live,
     // entries stay in the map alone -- an open-addressed probe grows long as
     // the slots fill.
     const slotCount = 2 ** (32 - shift);
     const load = slotCount * Math.min(Math.max(share, 0.1), 0.95);
-    const view = ()=>new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
+    /** @type {DataView | null} */
+    let seenBy = null;
+    /** One view, and another only once a growth took its buffer away: the hash lies where it
+     * lay, whatever the memory grew by. */
+    const view = ()=>{
+        if (seenBy === null || seenBy.buffer.byteLength === 0)
+        {
+            seenBy = new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
+        }
+        return seenBy;
+    };
     const clear = ()=>new Uint8Array(/** @type {WebAssembly.Memory} */ (memory).buffer)
         .fill(0, hashBase, hashBase + slotCount * Tables.HASH_SLOT);
+    /** How many lived as they were released. @type {number | undefined} */
+    let ended;
+    /**
+     * Whether the hash is this runtime's to write. Released, or its thread said gone from the
+     * run, the memory is another's by then, which a thread not yet stopped does not know.
+     */
+    const mine = ()=>ended === undefined && identity?.fenced() !== true;
     let inHash = 0;
     let removed = 0;
     if (hashed && !zeroed)
@@ -153,7 +191,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      */
     const insert = (eip, table, label, top, empty)=>{
         // A sentinel would give two entries the same slot on the next collision.
-        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED)
+        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED || !mine())
         {
             return -1;
         }
@@ -162,7 +200,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         // Every slot at most once: the count of live ones says one is free, but
         // the hash lies in memory a store of the guest's may reach, and a probe
         // over slots it filled would go round for ever, holding the thread.
-        for (let tried = 0; tried < slotCount; tried++)
+        for (let tried = 0; tried < slotCount + HASH_NEAR; tried++)
         {
             const at = hashBase + slot * Tables.HASH_SLOT;
             const key = v.getUint32(at, true);
@@ -180,15 +218,15 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
                 }
                 return slot;
             }
-            slot = (slot + 1) & (slotCount - 1);
+            slot = nextSlot(slot, tried + 1, slotCount - 1);
         }
         throw new Error(`cork: the entry hash at 0x${hashBase.toString(16)} has no slot free`
             + ` with ${inHash} of ${slotCount} live: written by something else`);
     };
     const rows = createPagedWords(run);
     const { pages } = rows;
-    /** By row. @type {(EntryFunction | null)[]} */
-    const fns = [];
+    /** By row. */
+    const fns = new RowList(/** @type {EntryFunction | null} */ (null));
     /** The first free row plus one, 0 where none was let go of. */
     let free = 0;
     /** Rows by key, open-addressed: a row plus one, 0 for none. Never past half full. */
@@ -231,7 +269,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     /** A live entry's row, -1 for an index of none or of one gone. @param {number} index */
     const liveRow = index=>{
         const row = index & ROW_OF;
-        return index >= 0 && row < fns.length && fns[row] !== null
+        return index >= 0 && row < fns.length && fns.get(row) !== null
             && indexOf(row) === index ? row : -1;
     };
     /** @param {number} index */
@@ -252,7 +290,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         old.release();
         for (let row = 0; row < fns.length; row++)
         {
-            if (fns[row] !== null)
+            if (fns.get(row) !== null)
             {
                 placeKey(row);
             }
@@ -282,25 +320,23 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             }
         }
     };
-    /** @type {Set<number>} addresses with an entry compiled for some top */
-    const specialised = new Set();
+    /** Addresses with an entry compiled for some top. */
+    const specialised = createAddressSet(run);
     /**
      * Block starts some region holds but cannot enter itself -- a block the
      * x87 tracker reached with no known state, or one cut for a second top.
      * A miss at one is a candidate for a region of its own, compiled for the
      * top the machine has (`runtime.entryOf`), not a plain uncached address.
-     * @type {Set<number>}
      */
-    const blocked = new Set();
+    const blocked = createAddressSet(run);
     let live = 0;
-    /** How many lived as they were released. @type {number | undefined} */
-    let ended;
     // The last entry found: the interpreter stops at an address it finds an
     // entry for, and the host's slice loop asks for the same one next.
     let lastEip = -1;
     let lastTop = -1;
     let lastEntry = -1;
-    const entered = { fn: /** @type {EntryFunction} */ (()=>0), label: 0 };
+    const entered = { fn: /** @type {EntryFunction} */ (()=>0), label: 0,
+        table: -1 };
     /** @param {number} row */
     const removeRow = row=>{
         const eip = get(row, EIP), slot = get(row, SLOT) | 0;
@@ -322,12 +358,12 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         {
             byPage.delete(eip >>> 12);
         }
-        fns[row] = null;
+        fns.set(row, null);
         set(row, NEXT, free);
         free = row + 1;
         lastEip = -1;
         live--;
-        if (slot < 0)
+        if (slot < 0 || !mine())
         {
             return;
         }
@@ -335,7 +371,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         view().setUint32(at, REMOVED, true);
         // No top an entry has, and no empty code: translated calls test
         // the top and empty code as one halfword for `ANY_TOP`
-        // (`linkedCall`), which a call to address all ones must not
+        // (`addGuestCall`), which a call to address all ones must not
         // find in a removed slot.
         view().setUint16(at + 10, REMOVED_TOP, true);
         inHash--;
@@ -349,7 +385,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             removed = 0;
             for (let kept = 0; kept < fns.length; kept++)
             {
-                if (fns[kept] !== null)
+                if (fns.get(kept) !== null)
                 {
                     const marks = get(kept, MARKS);
                     set(kept, SLOT, insert(get(kept, EIP), get(kept, TABLE) | 0,
@@ -397,7 +433,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
                 }
                 rows.reach(row + 1 << ROW_SHIFT);
             }
-            fns[row] = fn;
+            fns.set(row, fn);
             set(row, EIP, eip);
             set(row, TABLE, table);
             set(row, MARKS, label | top << 16 | empty << 24);
@@ -443,6 +479,18 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             lastEntry = indexOf(row);
             return lastEntry;
         },
+        /** An entry the address has now, whatever top it is for, or -1. @param {number} eip */
+        heldAtSomeTop(eip){
+            for (let top = 0; specialised.has(eip) && top < 8; top++)
+            {
+                const row = rowAt(eip, top, ANY_TOP);
+                if (row >= 0)
+                {
+                    return indexOf(row);
+                }
+            }
+            return -1;
+        },
         /** Whether some entry at the address was compiled for a top. @param {number} eip */
         isSpecialised(eip){
             return specialised.has(eip);
@@ -479,20 +527,20 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         /** The pages of the rows and of their keys, and the keys' mask. */
         tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
         /** @param {number} index */
-        fnOf: index=>/** @type {EntryFunction} */ (fns[rowOf(index)]),
+        fnOf: index=>/** @type {EntryFunction} */ (fns.get(rowOf(index))),
         /** @param {number} index */
         labelOf: index=>get(rowOf(index), MARKS) & 0xffff,
         /** @param {number} index */
         eipOf: index=>get(rowOf(index), EIP),
         /** @param {number} index */
         topOf: index=>topOf(rowOf(index)),
-        /** The host enters it once more: its function and label, in one record written over
-         * by the next. @param {number} index */
+        /** The host enters it once more: its function, label and table index, in one record
+         * written over by the next. @param {number} index */
         enter(index){
             const row = index & ROW_OF;
             const words = pages[row >>> ROWS_SHIFT];
             const at = (row & ROWS_MASK) << ROW_SHIFT;
-            const fn = fns[row];
+            const fn = fns.get(row);
             if (!fn || (words[at | LIFE] & GENERATIONS) - 1 !== index >> INDEX_ROWS)
             {
                 throw new Error(`cork: entry ${index} is not live`);
@@ -500,20 +548,27 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             words[at | HEAT]++;
             entered.fn = fn;
             entered.label = words[at | MARKS] & 0xffff;
+            entered.table = words[at | TABLE] | 0;
             return entered;
         },
-        /** How often the host entered it since the last reading. @param {number} index */
-        takeHeat(index){
-            const row = rowOf(index);
-            const heat = get(row, HEAT);
-            set(row, HEAT, 0);
+        /** How often these entries were entered since last asked, all told. By their places: a load
+         * relinks while this is new to the engine, and an iterator then made an object an entry,
+         * of every region at each look. @param {number[]} indices */
+        takeHeat(indices){
+            let heat = 0;
+            for (let i = 0; i < indices.length; i++)
+            {
+                const row = rowOf(indices[i]);
+                heat += get(row, HEAT);
+                set(row, HEAT, 0);
+            }
             return heat;
         },
         /** @param {number} index @returns {Entry} */
         at(index){
             const row = rowOf(index);
             const eip = get(row, EIP), marks = get(row, MARKS);
-            return { eip, fn: /** @type {EntryFunction} */ (fns[row]), label: marks & 0xffff,
+            return { eip, fn: /** @type {EntryFunction} */ (fns.get(row)), label: marks & 0xffff,
                 page: eip >>> 12, top: marks >>> 16 & 0xff, table: get(row, TABLE) | 0,
                 slot: get(row, SLOT) | 0, empty: marks >>> 24, heat: get(row, HEAT) };
         },
@@ -529,10 +584,10 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             {
                 return;
             }
-            fns[row] = fn;
+            fns.set(row, fn);
             set(row, TABLE, table);
             const slot = get(row, SLOT) | 0;
-            if (slot >= 0)
+            if (slot >= 0 && mine())
             {
                 view().setUint32(hashBase + slot * Tables.HASH_SLOT + 4, table, true);
             }
@@ -544,6 +599,28 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             {
                 removeRow(row);
             }
+        },
+        /** How many slots a search looks at for the entries in the hash: on the mean, at the
+         * most. */
+        looks(){
+            let sum = 0, most = 0, found = 0;
+            for (let row = 0; row < fns.length; row++)
+            {
+                const at = fns.get(row) === null ? -1 : get(row, SLOT) | 0;
+                if (at < 0)
+                {
+                    continue;
+                }
+                let looks = 1;
+                for (let slot = slotOf(get(row, EIP), shift); slot !== at;)
+                {
+                    slot = nextSlot(slot, looks++, slotCount - 1);
+                }
+                sum += looks;
+                most = Math.max(most, looks);
+                found++;
+            }
+            return { mean: found > 0 ? sum / found : 0, most };
         },
         /** How many entries the hash holds, for the diagnostics. */
         hashed(){
@@ -571,17 +648,25 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         release(){
             rows.release();
             keys.release();
+            specialised.release();
+            blocked.release();
             run = undefined;
             ended = live;
-            fns.length = 0;
+            fns.clear();
             byPage.clear();
             free = live = 0;
             lastEip = -1;
         },
         /** The bytes the entries take, in the run's memory and in arrays of their own. */
         bytes(){
-            const [a, b] = [rows.bytes(), keys.bytes()];
-            return { shared: a.shared + b.shared, own: a.own + b.own };
+            const held = { shared: 0, own: 0 };
+            for (const table of [rows, keys, specialised, blocked])
+            {
+                const { shared, own } = table.bytes();
+                held.shared += shared;
+                held.own += own;
+            }
+            return held;
         },
     };
 }

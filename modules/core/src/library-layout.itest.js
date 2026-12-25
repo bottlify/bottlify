@@ -96,10 +96,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             // or a variable - but these, i386 alone: a new export that is i386
             // guest code and nothing else shows here, before a program calls it.
             const crt = ['msvcrt.dll', 'CRTDLL.dll', 'MSVCR71.dll', 'MSVCR80.dll', 'MSVCR90.dll',
-                'ucrtbase.dll'];
-            assert.deepEqual([...leftOutAt64].sort(), bits === 32 ? [] : [
-                ...crt.flatMap(dll=>[`${dll}!_EH_prolog`, `${dll}!_chkesp`]),
-                'ntdll.dll!RtlInterlockedPushListSList',
-            ].sort());
+                'MSVCR120.dll', 'ucrtbase.dll'];
+            assert.deepEqual([...leftOutAt64].sort(), bits === 32 ? []
+                : crt.flatMap(dll=>[`${dll}!_EH_prolog`, `${dll}!_chkesp`]).sort());
         });
 }

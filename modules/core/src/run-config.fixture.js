@@ -13,4 +13,4 @@ import { testRun } from './layers/log/testing.fixture.js';
  * the engine with no run of its own (`assembleModules`): its memory, its cache, its page file.
  */
 export const runConfig = async()=>({ filesystem: { pageFile: await testPageFile() },
-    cache: { reader: roomy.reader }, log: { run: testRun } });
+    cache: { reader: roomy.reader }, log: { run: testRun }, win32: { run: testRun } });

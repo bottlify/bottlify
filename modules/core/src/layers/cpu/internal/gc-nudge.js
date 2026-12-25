@@ -22,6 +22,16 @@ export function runsJavaScriptCore(agent = globalThis.navigator?.userAgent ?? ''
 }
 
 /**
+ * Whether this thread is known to run on V8: Blink's browsers, by the names they carry and those
+ * on iOS do not, and node. An engine not known is not V8.
+ *
+ * @param {string} [agent]
+ */
+export function runsV8(agent = globalThis.navigator?.userAgent ?? ''){
+    return /(Chrome|Chromium|Edg|OPR)\//.test(agent) || /^Node\.js\//.test(agent);
+}
+
+/**
  * How much of the translator's code let go brings a collection forward, and
  * what is made to bring it.
  *

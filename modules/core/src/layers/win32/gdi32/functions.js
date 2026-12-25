@@ -20,29 +20,33 @@
  * numbers a layout loop divides by.
  */
 
-import { verifyGuestRange, transformGuestRecords } from '../../../system/port.js';
+import { onNow } from '../../cache/scratch.js';
+import { verifyGuestRange } from '../../../system/port.js';
 import { createGdiObjects } from './objects.js';
-import { DEFAULT_PALETTE_COLORS, createDrawingFunctions } from './drawing.js';
+import { AC_SRC_ALPHA, DEFAULT_PALETTE_COLORS, createDrawingFunctions } from './drawing.js';
+import { createTargetDraws } from './target-draws.js';
 import { copyPath, pathMoved } from './paths.js';
 import { createMetafileFunctions } from './metafiles.js';
 import { createFontResources } from './font-resources.js';
 import {
     DEFAULT_EM_HEIGHT, DESCENT_RATIO, FACES, FF_MODERN, FF_ROMAN, FF_SWISS, FIXED_PITCH,
     INTERNAL_LEADING_RATIO, VARIABLE_PITCH, faceNamed, fontFamilies,
-    outlineCell, rasterFace, rasterRealization, scaledAdvances, windowsMetrics,
+    outlineCell, rasterFace, rasterRealization, scaledAdvances, unsmoothed, windowsMetrics,
 } from './faces.js';
-import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
-    BITMAP, BITMAPINFOHEADER, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride, dibStride,
-    isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont, readLogPalette,
-    readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
+    BITMAP, BITMAPINFOHEADER, GCP_RESULTS, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride,
+    dibStride, isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont,
+    readLogPalette, readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
-import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
+import { writeRecords } from '../../../system/records.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /** ABC: the three widths of one character, A and C the bearings either side of B. */
 const ABC_SIZE = 12;
@@ -146,6 +150,9 @@ const SCALABLE_MAP_MODES = new Set([MM_ISOTROPIC, MM_ANISOTROPIC]);
 const LAYOUT_RTL = 0x01;
 const GDI_ERROR = 0xffffffff;
 /** GetGlyphOutline's formats this layer answers, and the flags it reads past. */
+/** CopyImage's flag for a DIB section. */
+const LR_CREATEDIBSECTION = 0x2000;
+
 const GGO_METRICS = 0;
 const GGO_BITMAP = 1;
 /** The gray formats, by the levels their bytes run to: 4, 16 and 64. */
@@ -421,6 +428,9 @@ const DIB_RGB_COLORS = 0;
 const DIB_PAL_COLORS = 1;
 const DIB_PAL_INDICES = 2;
 
+/** What frees an object's memory. @param {{ release(): void }} held */
+const freeOf = held=>()=>held.release();
+
 /** Entries an indexed DIB's colour table holds, by depth. */
 const colorTableSize = (/** @type {number} */ bitCount)=>1 << bitCount;
 
@@ -540,16 +550,18 @@ const RASTER_FONTTYPE = 0x0001;
  * @property {import('../common/guest.js').Guest} guest
  * @property {{ open: (type: string, object: any) => number,
  *              close: (handle: number) => any }} handles
- * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} surfaces
+ * @property {{ allocate: (bytes: number, options?: { whole?: boolean }) => number,
+ *     free: (address: number) => void }} surfaces
  *           Where the bits of a DIB section come from. This layer decides how
  *           many bytes a format needs; it never decides where they live.
- * @property {(name: string, length: number) => { bytes: Uint8Array, release: () => void }} hold
+ * @property {(name: string, length: number) => Pick<import('../../cache/scratch.js').Held,
+ *           'bytes' | 'release' | 'renewed'>} hold
  *           Memory an object keeps for its life, held in the run's cache (the cache's `hold`):
  *           a device-dependent bitmap's bits and a pattern brush's copy of them, which the
  *           program has no address for. `NoRoom` where the cache has none.
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  *           What GetDeviceCaps reports for a display DC.
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  *           Where a call that does less than the real one says so.
  * @property {import('./drawing.js').DrawingServices} [graphics]
  *           Where pixels go. Absent in a build that cannot draw, and every
@@ -559,6 +571,8 @@ const RASTER_FONTTYPE = 0x0001;
  *           Absent in a build that cannot, where nothing is enumerated.
  * @property {() => any} [callerThread]
  *           The thread whose call is being answered, which a callback runs on.
+ * @property {<T>(thread: any, fn: () => T) => T} [answering]
+ *           Runs what follows a wait as the call of the thread that waited.
  * @property {(code: number) => void} [setLastError]
  *           The calling thread's last error, for the calls documented to set it.
  * @property {(hdc: number) => void} [windowContextCurrent]
@@ -576,10 +590,9 @@ const RASTER_FONTTYPE = 0x0001;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. All
- * of gdi32 is stdcall, the bridge's default, so none of them says so.
+ * All of gdi32 is stdcall, the bridge's default, so none of them says so.
  *
  * @param {GdiHost} host
  */
@@ -756,10 +769,11 @@ export function createGdiFunctions(host){
      * stands for; answers the one before, CLR_INVALID for a handle that is
      * no DC.
      *
+     * @param {string} sig
      * @param {'Brush' | 'Pen'} kind @param {'dcBrushColor' | 'dcPenColor'} field
      */
-    const setDcColor = (kind, field)=>({
-        argBytes: 8,
+    const setDcColor = (sig, kind, field)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, color])=>{
             const dc = dcOf(handle);
@@ -947,6 +961,8 @@ export function createGdiFunctions(host){
              * @type {import('./paths.js').Path | null}
              */
             path: null,
+            /** Counts what is drawn, where it is a render target's (`target-draws.js`). @type {any} */
+            targetDraws: null,
         };
         dc.hdc = host.handles.open('dc', dc);
         forEachSelection(dc, handle=>objects.retain(handle));
@@ -976,6 +992,7 @@ export function createGdiFunctions(host){
         // program's: nobody else can have a handle to delete it.
         objects.remove(dc.defaultBitmap);
         contexts.delete(dc.hdc);
+        drawing.unbind(dc);
         host.handles.close(dc.hdc);
     };
 
@@ -987,7 +1004,7 @@ export function createGdiFunctions(host){
      * @param {'enhmetafile' | 'metafile'} [kind]  which Close ends it
      */
     const createEnhMetaFile = (reference, filename, api, kind = 'enhmetafile',
-        { frame = 0, description = 0, wide = false } = {})=>
+        { frame = 0, description = 0, text = guest.A } = {})=>
     {
         if ((reference >>> 0) !== 0 && !dcOf(reference))
         {
@@ -1014,7 +1031,7 @@ export function createGdiFunctions(host){
                     return { left: Math.min(left, right), top: Math.min(top, bottom),
                         right: Math.max(left, right), bottom: Math.max(top, bottom) };
                 })(),
-                description: (description >>> 0) === 0 ? '' : descriptionAt(description, wide),
+                description: (description >>> 0) === 0 ? '' : descriptionAt(description, text),
             });
         }
         return dc.hdc;
@@ -1024,18 +1041,11 @@ export function createGdiFunctions(host){
      * CreateEnhMetaFile's description: the application's name and the
      * picture's, each ending in a NUL, the second followed by another.
      *
-     * @param {number} address @param {boolean} wide
+     * @param {number} address @param {Text} text
      */
-    const descriptionAt = (address, wide)=>{
-        let text = '';
-        for (let at = 0, nuls = 0; nuls < 2 && text.length < 1024; at++)
-        {
-            const character = wide ? String.fromCharCode(guest.u16(address + at * 2))
-                : String.fromCharCode(ansiUnit(guest.u8(address + at)));
-            nuls = character === '\0' ? nuls + 1 : 0;
-            text += character;
-        }
-        return text;
+    const descriptionAt = (address, text)=>{
+        const name = text.read(address, 1024);
+        return `${name}\0${text.read(address + (text.length(name) + 1) * text.unit, 1024)}\0\0`;
     };
 
     /** @param {any} dc @returns {any} a copy of everything SaveDC remembers */
@@ -1322,28 +1332,13 @@ export function createGdiFunctions(host){
         return 1;
     };
 
-    /**
-     * A UTF-16 string out of guest memory: `count` code units when `counted`,
-     * as the text calls take them unterminated, else up to a terminator
-     * within that many.
-     *
-     * @param {number} address @param {number} count @param {boolean} [counted]
-     */
-    const wideText = (address, count, counted = false)=>{
-        const at = wholeAddress(address);
-        const length = Math.max(0, count) * 2;
-        if (!counted && length)
-        {
-            verifyGuestRange(guest, at, length);
-        }
-        return guest.text(at, true, length, counted);
+    /** CreateDC and CreateIC: a context of the display, where that is the device named.
+     * @type {import('../common/text.js').PairedHandler} */
+    const displayContext = ([driver, device], text)=>{
+        const [asked, named] = [driver, device].map(one=>
+            text.optional(wholeAddress(one), 32) ?? '');
+        return namesDisplay(asked, named) ? createContext(0, 'display').hdc : 0;
     };
-
-    /** CreateDC's and CreateIC's names: NULL is none. @param {number} address */
-    const ansiName = address=>((address >>> 0) === 0 ? ''
-        : guest.cstr(wholeAddress(address), 32));
-    /** @param {number} address */
-    const wideName = address=>((address >>> 0) === 0 ? '' : wideText(wholeAddress(address), 32));
 
     /**
      * CreatePen and CreatePenIndirect: see CreatePen.
@@ -1384,36 +1379,23 @@ export function createGdiFunctions(host){
      * one too small, or no buffer, is ERROR_INSUFFICIENT_BUFFER with the size
      * needed written back (Wine's icm.c test_GetICMProfileA).
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} text
      */
-    const icmProfile = ([handle, sizeAt, out], wide)=>{
-        if (!dcOf(handle) || (sizeAt >>> 0) === 0)
+    const icmProfile = ([handle, sizeAt, out], text)=>{
+        const at = wholeAddress(sizeAt);
+        if (!dcOf(handle) || at === 0)
         {
             return 0;
         }
         const name = 'C:\\WINDOWS\\system32\\spool\\drivers\\color\\sRGB Color Space Profile.icm';
-        const needed = name.length + 1;
-        const room = guest.u32(sizeAt >>> 0);
-        if ((out >>> 0) === 0 || room < needed)
+        const room = guest.u32(at);
+        guest.set32s(at, [name.length + 1]);
+        if (wholeAddress(out) === 0 || room <= name.length)
         {
-            guest.set32s(sizeAt >>> 0, [needed]);
             host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        const bytes = wide ? new Uint8Array(needed * 2) : new Uint8Array(needed);
-        for (let at = 0; at < name.length; at++)
-        {
-            if (wide)
-            {
-                bytes[at * 2] = name.charCodeAt(at);
-            }
-            else
-            {
-                bytes[at] = name.charCodeAt(at);
-            }
-        }
-        guest.setBytes(wholeAddress(out), bytes);
-        guest.set32s(sizeAt >>> 0, [needed]);
+        text.write(wholeAddress(out), name);
         return 1;
     };
 
@@ -1425,13 +1407,12 @@ export function createGdiFunctions(host){
      * @param {number} handle @param {number} first @param {number} last
      * @param {number} out @param {number} stride
      * @param {(width: number) => number[]} record
-     * @param {number} mask  What of a code is a character: a byte for the A
-     *        spellings, the character it is in the ANSI page, and a code unit
-     *        for the W ones.
+     * @param {Text} text  What a code is a character of.
      */
-    const writeWidths = (handle, first, last, out, stride, record, mask)=>{
+    const writeWidths = (handle, first, last, out, stride, record, text)=>{
         const dc = dcOf(handle);
-        if (!dc || (out >>> 0) === 0 || last < first)
+        const at = wholeAddress(out);
+        if (!dc || at === 0 || last < first)
         {
             return 0;
         }
@@ -1439,43 +1420,44 @@ export function createGdiFunctions(host){
         // refused, not measured: a byte for a single-byte character set, a
         // lead and a trail byte for a double-byte one, a code unit for the W
         // spellings (Wine's test_GetCharABCWidths, range by range).
-        const widest = mask === 0xff && !DBCS_CHARSETS.has(currentFont(dc).charSet & 0xff)
+        const widest = !text.wide && !DBCS_CHARSETS.has(currentFont(dc).charSet & 0xff)
             ? 0xff : 0xffff;
         if (last > widest)
         {
             return 0;
         }
-        if (host.canWrite && !host.canWrite(out >>> 0, (last - first + 1) * stride))
+        if (host.canWrite && !host.canWrite(at, (last - first + 1) * stride))
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;
         }
         for (let code = first; code <= last; code++)
         {
-            const character = mask === 0xff
-                ? decodeAnsi(Uint8Array.of(code & mask)) : String.fromCharCode(code & mask);
-            guest.set32s((out >>> 0) + (code - first) * stride,
-                record(widthOf(dc, character)));
+            guest.set32s(at + (code - first) * stride,
+                record(widthOf(dc, text.char(code))));
         }
         return 1;
     };
 
-    /** GetCharacterPlacement in either width. @param {number[]} args @param {boolean} wide */
-    const characterPlacement = ([handle, string, count, maxExtent, results, flags], wide)=>{
+    /** GetCharacterPlacement in either width. @param {number[]} args @param {Text} form */
+    const characterPlacement = ([handle, string, count, maxExtent, results, flags], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) <= 0 || (string >>> 0) === 0)
+        if (!dc || (count | 0) <= 0 || wholeAddress(string) === 0)
         {
             return 0;
         }
-        const text = wide ? wideText(wholeAddress(string), count | 0, true)
-            : guest.text(wholeAddress(string), false, count | 0, true);
+        const text = form.counted(wholeAddress(string), count | 0);
         const advances = Array.from(text, character=>widthOf(dc, character));
         const width = advances.reduce((sum, advance)=>sum + advance, 0);
-        if ((results >>> 0) !== 0)
+        const into = wholeAddress(results);
+        if (into !== 0)
         {
-            const [, outString, order, dx, caret, kind, glyphs, room] =
-                Array.from({ length: 8 }, (_, index)=>guest.u32((results >>> 0) + index * 4));
-            const placed = Math.min(text.length, room >>> 0 || text.length);
+            const record = GCP_RESULTS.at(guest.pointerSize);
+            const [outString, order, dx, caret, kind, glyphs] = [record.lpOutString,
+                record.lpOrder, record.lpDx, record.lpCaretPos, record.lpClass, record.lpGlyphs]
+                .map(at=>guest.ptr(into + at));
+            const room = guest.u32(into + record.nGlyphs);
+            const placed = Math.min(text.length, room || text.length);
             /** @param {number} at @param {number[]} values @param {number} size */
             const put = (at, values, size)=>{
                 if (at === 0)
@@ -1501,7 +1483,10 @@ export function createGdiFunctions(host){
                 guest.setBytes(at, bytes);
             };
             const codes = Array.from(text, character=>character.charCodeAt(0)).slice(0, placed);
-            put(outString, codes, wide ? 2 : 1);
+            if (outString !== 0)
+            {
+                guest.setBytes(outString, form.encode(text.slice(0, placed)));
+            }
             put(order, codes.map((_, index)=>index), 4);
             put(dx, advances.slice(0, placed), 4);
             put(caret, advances.slice(0, placed)
@@ -1515,9 +1500,36 @@ export function createGdiFunctions(host){
                 fit = advances.findIndex(advance=>(sum += advance) > (maxExtent | 0));
                 fit = fit < 0 ? placed : fit;
             }
-            guest.set32s((results >>> 0) + 28, [placed, fit]);
+            guest.set32s(into + record.nGlyphs, [placed, fit]);
         }
         return (width & 0xffff | currentMetrics(dc).height << 16) >>> 0;
+    };
+
+    /** GetTextFace: the units a name takes with no buffer, the units written with one.
+     * @type {import('../common/text.js').PairedHandler} */
+    const textFace = ([handle, count, out], text)=>{
+        const dc = dcOf(handle);
+        if (!dc)
+        {
+            return 0;
+        }
+        const name = currentFace(dc);
+        return wholeAddress(out) === 0 ? text.length(name) + 1
+            : text.write(wholeAddress(out), name, count | 0);
+    };
+
+    /** GetTextExtentPoint32: the count is authoritative and the string need not be terminated.
+     * @type {import('../common/text.js').PairedHandler} */
+    const textExtent = ([handle, string, count, out], text)=>{
+        const dc = dcOf(handle);
+        if (!dc || (count | 0) < 0)
+        {
+            return 0;
+        }
+        const measured = wholeAddress(string) === 0 ? ''
+            : text.counted(wholeAddress(string), count | 0);
+        writeSize(guest, out, { cx: extentOf(dc, measured), cy: currentMetrics(dc).height });
+        return 1;
     };
 
     /** @param {number} handle @param {string} api */
@@ -1530,31 +1542,34 @@ export function createGdiFunctions(host){
     };
 
     /**
-     * GetTextExtentExPoint in its three forms.
+     * GetTextExtentExPoint in its three forms: an extent for each unit, both of a character
+     * that takes two its own.
      *
-     * @param {number[]} args @param {(string: number, count: number) => string} read
+     * @param {number[]} args @param {Text} form
      */
-    const textExtentEx = ([handle, string, count, maxExtent, fit, dx, size], read)=>{
+    const textExtentEx = ([handle, string, count, maxExtent, fit, dx, size], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) < 0 || ((string >>> 0) === 0 && (count | 0) !== 0))
+        if (!dc || (count | 0) < 0 || (wholeAddress(string) === 0 && (count | 0) !== 0))
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const text = (count | 0) === 0 ? '' : read(wholeAddress(string), count | 0);
-        const extents = Array.from(text, (_, index)=>extentOf(dc, text.slice(0, index + 1)));
-        if ((fit >>> 0) !== 0)
+        const text = form.counted(wholeAddress(string), count | 0);
+        const extents = Array.from(text, (one, index)=>new Array(form.length(one))
+            .fill(extentOf(dc, text.slice(0, index + 1)))).flat();
+        if (wholeAddress(fit) !== 0)
         {
             const limit = maxExtent | 0;
-            guest.set32s(fit >>> 0, [extents.filter(extent=>extent <= limit).length]);
+            guest.set32s(wholeAddress(fit), [extents.filter(extent=>extent <= limit).length]);
         }
-        if ((dx >>> 0) !== 0 && extents.length > 0)
+        if (wholeAddress(dx) !== 0 && extents.length > 0)
         {
-            guest.set32s(dx >>> 0, extents);
+            guest.set32s(wholeAddress(dx), extents);
         }
-        if ((size >>> 0) !== 0)
+        if (wholeAddress(size) !== 0)
         {
-            writeSize(guest, size, { cx: extents.at(-1) ?? 0, cy: currentMetrics(dc).height });
+            writeSize(guest, wholeAddress(size),
+                { cx: extents.at(-1) ?? 0, cy: currentMetrics(dc).height });
         }
         return 1;
     };
@@ -1567,17 +1582,18 @@ export function createGdiFunctions(host){
      */
     const glyphWidths = ([handle, first, count, glyphs, out], stride, record)=>{
         const dc = dcOf(handle);
-        if (!dc || (out >>> 0) === 0)
+        const at = wholeAddress(out);
+        if (!dc || at === 0)
         {
             return 0;
         }
         // A copy: the widths are written while the glyphs are read, and may overlap them.
-        const list = (glyphs >>> 0) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
+        const list = wholeAddress(glyphs) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
             (count >>> 0) * 2);
         for (let index = 0; index < (count >>> 0); index++)
         {
             const glyph = list ? list[index * 2] | list[index * 2 + 1] << 8 : (first >>> 0) + index;
-            guest.set32s((out >>> 0) + index * stride,
+            guest.set32s(at + index * stride,
                 record(widthOf(dc, String.fromCharCode(glyph))));
         }
         return 1;
@@ -1922,41 +1938,23 @@ export function createGdiFunctions(host){
         return family ? { name: family, family: 0, pitch: VARIABLE_PITCH } : null;
     };
     /**
-     * A file name a font resource call is given, in its own width.
+     * A font file added under the name a call gives, in its own width.
      *
-     * @param {number} address @param {boolean} wide
+     * @param {number} address @param {number} flags @param {Text} text
      */
-    const nameAt = (address, wide)=>{
-        if ((address >>> 0) === 0)
-        {
-            return '';
-        }
-        if (!wide)
-        {
-            const text = guest.cstr(wholeAddress(address), MAX_PATH_CHARS);
-            return decodeAnsi(Uint8Array.from(text, character=>character.charCodeAt(0)));
-        }
-        // A unit at a time: a name ends wherever its NUL is, maybe at the
-        // end of its page.
-        let text = '';
-        for (let at = 0; at < MAX_PATH_CHARS; at++)
-        {
-            const unit = guest.u16(wholeAddress(address) + at * 2);
-            if (unit === 0)
-            {
-                break;
-            }
-            text += String.fromCharCode(unit);
-        }
-        return text;
-    };
+    const addFont = (address, flags, text)=>
+        fontResources.add(text.optional(wholeAddress(address), MAX_PATH_CHARS) ?? '', flags);
+
+    /** The same taken away. @param {number} address @param {number} flags @param {Text} text */
+    const removeFont = (address, flags, text)=>
+        fontResources.remove(text.optional(wholeAddress(address), MAX_PATH_CHARS) ?? '', flags);
 
     /** The handles AddFontMemResourceEx gave out and RemoveFontMemResourceEx has not taken back. */
     const memoryFonts = new Set();
     let lastMemoryFont = 0;
 
-    /** GetGlyphIndices in either width. @param {number[]} args @param {boolean} wide */
-    const glyphIndices = ([handle, text, count, out, flags], wide)=>{
+    /** GetGlyphIndices in either width. @param {number[]} args @param {Text} form */
+    const glyphIndices = ([handle, text, count, out, flags], form)=>{
         const dc = dcOf(handle);
         const source = wholeAddress(text);
         const destination = wholeAddress(out);
@@ -1964,29 +1962,29 @@ export function createGdiFunctions(host){
         {
             return GDI_ERROR;
         }
-        host.divergence?.(wide ? 'GetGlyphIndicesW' : 'GetGlyphIndicesA',
+        host.divergence?.('GetGlyphIndices',
             'a glyph index is the character code, not the index in the font');
         const { firstChar, lastChar, defaultChar } = currentMetrics(dc);
-        const units = count | 0;
         const missing = (flags & GGI_MARK_NONEXISTING_GLYPHS) !== 0 ? 0xffff : defaultChar;
-        const width = wide ? 2 : 1;
-        transformGuestRecords(guest, source, destination, units, width, 2, (indices, first)=>{
-            const at = source + first * width;
-            const bytes = wide ? indices.length : indices.length / 2;
-            guest.snapshot(at, bytes, indices);
-            for (let i = indices.length - 2; i >= 0; i -= 2)
+        const characters = form.counted(source, count | 0);
+        // All of it is there before any is written.
+        verifyGuestRange(guest, destination, characters.length * 2, 'write');
+        writeRecords(guest, destination, characters.length * 2, (bytes, offset)=>{
+            for (let at = 0; at < bytes.length; at += 2)
             {
-                const code = wide ? indices[i] | indices[i + 1] << 8 : indices[i / 2];
+                const code = characters.charCodeAt((offset + at) / 2);
                 const value = code >= firstChar && code <= lastChar ? code : missing;
-                indices[i] = value;
-                indices[i + 1] = value >>> 8;
+                bytes[at] = value;
+                bytes[at + 1] = value >>> 8;
             }
         });
-        return count | 0;
+        return characters.length;
     };
 
-    /** GetGlyphOutline in either width. @param {number[]} args @param {string} api */
-    const glyphOutline = ([handle, char, format, metrics, size, buffer, matrix], api)=>{
+    /** GetGlyphOutline in either width. @param {number[]} args @param {Text} text */
+    const glyphOutline = ([handle, code, format, metrics, size, buffer, matrix], text)=>{
+        const api = 'GetGlyphOutline';
+        const character = text.char(code);
         const dc = dcOf(handle);
         if (!dc || (matrix >>> 0) === 0 || (metrics >>> 0) === 0)
         {
@@ -2000,15 +1998,15 @@ export function createGdiFunctions(host){
         const kind = (format >>> 0) & ~(GGO_GLYPH_INDEX | GGO_UNHINTED);
         if (kind === GGO_BITMAP || GGO_GRAY_LEVELS.has(kind))
         {
-            return glyphBitmap(dc, char & 0xffff, kind, metrics >>> 0, size >>> 0, buffer >>> 0,
-                api);
+            return glyphBitmap(dc, character.charCodeAt(0), kind, metrics >>> 0, size >>> 0,
+                buffer >>> 0, api);
         }
         if (kind !== GGO_METRICS)
         {
             host.divergence?.(api, 'the outline of a glyph is not made; only metrics and bitmaps');
             return GDI_ERROR;
         }
-        const width = widthOf(dc, String.fromCharCode(char & 0xffff));
+        const width = widthOf(dc, character);
         const { ascent } = currentMetrics(dc);
         const bytes = new Uint8Array(GLYPHMETRICS_SIZE);
         const view = new DataView(bytes.buffer);
@@ -2034,7 +2032,7 @@ export function createGdiFunctions(host){
      * @param {number} metrics @param {number} size @param {number} buffer @param {string} api
      */
     const glyphBitmap = (dc, code, kind, metrics, size, buffer, api)=>{
-        const font = currentFont(dc);
+        const font = kind === GGO_BITMAP ? unsmoothed(currentFont(dc)) : currentFont(dc);
         // The engine places a glyph against the top of its own cell.
         const ascent = host.graphics?.fontMetrics?.(font)?.ascent ?? currentMetrics(dc).ascent;
         const answer = host.graphics?.glyph?.(code, font, glyph=>glyphBits(glyph, ascent, kind,
@@ -2314,6 +2312,30 @@ export function createGdiFunctions(host){
         Math.floor(((width * bitCount) + 31) / 32) * 4 * Math.abs(height);
 
     /**
+     * A bitmap's pixels made anew as its hold's view is (`Held.renewed`). A context drawing into it
+     * is over the old view: bound again at its next draw.
+     *
+     * @param {ReturnType<GdiHost['hold']>} held @param {{ pixels: Uint8Array }} shape
+     * @param {number} bitmap  its handle
+     */
+    const renewsBitmap = (held, shape, bitmap)=>{
+        held.renewed = buffer=>{
+            shape.pixels = onNow(shape.pixels, buffer);
+            for (const dc of contexts.values())
+            {
+                dc.bitmap === bitmap && drawing.unbind(dc);
+            }
+        };
+    };
+    /** The same of a brush's. @param {ReturnType<GdiHost['hold']>} held
+     * @param {{ pixels?: Uint8Array }} pattern */
+    const renewsPattern = (held, pattern)=>{
+        held.renewed = buffer=>{
+            pattern.pixels &&= onNow(pattern.pixels, buffer);
+        };
+    };
+
+    /**
      * `length` bytes, zeros, an object keeps for its life, in the run's cache; null where
      * the cache has no room, which the caller answers as the failure it is.
      *
@@ -2332,6 +2354,42 @@ export function createGdiFunctions(host){
             throw e;
         }
     };
+
+    /**
+     * A DIB section over zeroed bytes, 0 where 32 bits cannot count them (Wine's test_dib_formats)
+     * or the arena has no room: a section just deleted leaves its pixels in the block the next is
+     * given. A negative height means rows from the top down, which no blitter can guess.
+     *
+     * @param {{ width: number, height: number, bitCount: number, compression: number,
+     *     xPelsPerMeter?: number, yPelsPerMeter?: number }} header  GetObject's answers
+     * @param {number[] | undefined} palette
+     * @param {Record<string, any>} [rest]  attributes of the caller's own
+     */
+    const dibSection = (header, palette, rest = {})=>{
+        const bytes = dibSize(header.width, header.height, header.bitCount);
+        const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes, { whole: true });
+        if (address === 0)
+        {
+            return 0;
+        }
+        guest.fill(address, 0, bytes);
+        return objects.create('bitmap', {
+            width: header.width, height: Math.abs(header.height), planes: 1,
+            bitCount: header.bitCount, topDown: header.height < 0, usage: 0,
+            bits: address, section: address, palette, compression: header.compression,
+            bitfields: [0, 0, 0],
+            pelsPerMeter: [header.xPelsPerMeter ?? 0, header.yPelsPerMeter ?? 0], ...rest,
+        });
+    };
+
+    /**
+     * BI_BITFIELDS' masks, right after the original forty bytes of the header:
+     * inside a V4 or V5 one rather than after it.
+     *
+     * @param {{ compression: number }} header @param {number} info
+     */
+    const bitfieldsOf = (header, info)=>(header.compression === BI_BITFIELDS
+        ? [0, 4, 8].map(at=>guest.u32(info + BITMAPINFOHEADER.SIZE + at)) : [0, 0, 0]);
 
     /**
      * A device-dependent bitmap's attributes, its bits among them: rows
@@ -2366,9 +2424,10 @@ export function createGdiFunctions(host){
                 guest.snapshot(source, pixels.length, pixels);
             }
             const shape = { width, height, planes, bitCount, bits: 0, section: 0,
-                pixels, free: held.release };
+                pixels, free: freeOf(held) };
             bitmap = isStock ? objects.defineStock('bitmap', shape)
                 : objects.create('bitmap', shape);
+            renewsBitmap(held, shape, bitmap);
             return bitmap;
         }
         finally
@@ -2508,8 +2567,9 @@ export function createGdiFunctions(host){
                 }
             }
             pattern.pixels = pixels;
+            renewsPattern(held, pattern);
             brush = objects.create('brush', { style, color: 0, hatch,
-                free: held.release, pattern });
+                free: freeOf(held), pattern });
             return brush;
         }
         finally
@@ -2658,29 +2718,15 @@ export function createGdiFunctions(host){
     };
 
     /**
-     * A string into a fixed-size field of a structure being built, NUL-padded:
-     * bytes for the A spellings, UTF-16 for the W ones.
+     * A font of the LOGFONT at an address, none for NULL.
      *
-     * @param {Uint8Array} bytes @param {number} at @param {string} text @param {boolean} wide
+     * @type {import('../common/text.js').PairedHandler}
      */
-    const putText = (bytes, at, text, wide)=>{
-        for (let index = 0; index < text.length; index++)
-        {
-            const code = text.charCodeAt(index);
-            if (wide)
-            {
-                bytes[at + index * 2] = code & 0xff;
-                bytes[at + index * 2 + 1] = code >>> 8;
-            }
-            else
-            {
-                bytes[at + index] = code & 0xff;
-            }
-        }
-    };
+    const fontOf = ([logfont], text)=>(wholeAddress(logfont) === 0 ? 0
+        : objects.create('font', readLogFont(guest, logfont, text)));
 
     /**
-     * EnumFontFamiliesExA and W: each face the LOGFONT asks for, handed to the
+     * EnumFontFamiliesEx: each face the LOGFONT asks for, handed to the
      * program's callback until it answers zero, and the last answer returned.
      *
      * No name lists every face once, substitutes aside; a name finds that face
@@ -2692,18 +2738,18 @@ export function createGdiFunctions(host){
      * GetTextMetrics' own answer for it. Nothing enumerated answers 1, which
      * is how a program learns a face is not installed.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} text
      * @param {{ charSet: number, faceName: string } | null} [asked]  The request
      *     itself, for the older call that names a family instead of a LOGFONT.
      * @param {number | bigint} [lParam]  The program's own context, whole.
      */
-    const enumerateFaces = ([hdc, logfont, proc], wide, asked, lParam)=>{
+    const enumerateFaces = ([hdc, logfont, proc], text, asked, lParam)=>{
         if (!dcOf(hdc))
         {
             return 0;
         }
-        const request = asked !== undefined ? asked : (logfont >>> 0) === 0 ? null
-            : readLogFont(guest, logfont >>> 0, wide ? guest.W : guest.A);
+        const request = asked !== undefined ? asked : wholeAddress(logfont) === 0 ? null
+            : readLogFont(guest, wholeAddress(logfont), text);
         const charSet = request ? request.charSet : DEFAULT_CHARSET;
         const named = request && request.faceName !== '' ? knownFace(request.faceName) : null;
         const faces = charSet !== DEFAULT_CHARSET && charSet !== ANSI_CHARSET ? []
@@ -2720,10 +2766,10 @@ export function createGdiFunctions(host){
         // Read before the first await: after it the processor is whoever's
         // the scheduler chose.
         const thread = host.callerThread?.();
-        const logSize = LOGFONT.sizeOf(4, wide ? 2 : 1);
-        const unit = wide ? 2 : 1;
+        const logSize = LOGFONT.sizeOf(4, text.unit);
+        const unit = text.unit;
         const enumSize = logSize + (LF_FULLFACESIZE + 2 * LF_FACESIZE) * unit;
-        const metricSize = wide ? NEWTEXTMETRICEXW_SIZE : NEWTEXTMETRICEXA_SIZE;
+        const metricSize = text.wide ? NEWTEXTMETRICEXW_SIZE : NEWTEXTMETRICEXA_SIZE;
         const block = host.surfaces.allocate(enumSize + metricSize);
         return (async()=>{
             let answer = 1;
@@ -2740,15 +2786,14 @@ export function createGdiFunctions(host){
                     const metrics = metricsOf(font);
                     const bytes = new Uint8Array(enumSize);
                     bytes.set(logFontBytes({ ...font, height: metrics.height,
-                        width: metrics.aveCharWidth, weight: metrics.weight },
-                    wide ? guest.W : guest.A));
-                    putText(bytes, logSize, face.substitute ?? face.name, wide);
-                    putText(bytes, logSize + LF_FULLFACESIZE * unit, 'Regular', wide);
-                    putText(bytes, logSize + (LF_FULLFACESIZE + LF_FACESIZE) * unit, 'Western',
-                        wide);
+                        width: metrics.aveCharWidth, weight: metrics.weight }, text));
+                    bytes.set(text.field(face.substitute ?? face.name, LF_FULLFACESIZE), logSize);
+                    bytes.set(text.field('Regular', LF_FACESIZE), logSize + LF_FULLFACESIZE * unit);
+                    bytes.set(text.field('Western', LF_FACESIZE),
+                        logSize + (LF_FULLFACESIZE + LF_FACESIZE) * unit);
                     guest.setBytes(block, bytes);
                     guest.fill(block + enumSize, 0, metricSize);
-                    writeTextMetrics(guest, block + enumSize, metrics, wide ? guest.W : guest.A);
+                    writeTextMetrics(guest, block + enumSize, metrics, text);
                     answer = (await call(proc,
                         [block, block + enumSize, strike ? RASTER_FONTTYPE : ENUMERATED_FONTTYPE,
                             /** @type {number} */ (lParam)], thread)) | 0;
@@ -2766,6 +2811,13 @@ export function createGdiFunctions(host){
         })();
     };
 
+    /** Every face of a family named, in any character set.
+     * @type {import('../common/text.js').PairedHandler} */
+    const familiesNamed = (args, text)=>enumerateFaces([args[0], 0, args[2]], text, {
+        charSet: DEFAULT_CHARSET,
+        faceName: text.optional(wholeAddress(args[1]), MAX_FACE_NAME) ?? '',
+    }, forwarded(args, 3, true));
+
     /**
      * The metafiles: recorded on a DC CreateEnhMetaFile made, played through
      * this table's own entry points, converted. Built before the table and
@@ -2774,7 +2826,7 @@ export function createGdiFunctions(host){
     const metafiles = createMetafileFunctions({
         host, objects, dcOf, transform, heldBytes,
         /** @param {string} name @param {number[]} args */
-        call: (name, args)=>aliased[/** @type {keyof typeof aliased} */ (name)].handler(args),
+        call: (name, args)=>table[/** @type {keyof typeof table} */ (name)].handler(args),
         reference: ()=>({
             device: { cx: screen.width, cy: screen.height },
             millimeters: { cx: Math.round(screen.width * MM_PER_INCH / LOGICAL_DPI),
@@ -2793,7 +2845,8 @@ export function createGdiFunctions(host){
         textExtent: (dc, text)=>({ cx: extentOf(dc, text), cy: currentMetrics(dc).height }),
     });
 
-    const table = {
+    const targetDraws = createTargetDraws();
+    const table = paired(guest, {
         ...drawing.functions,
         ...metafiles.functions,
 
@@ -2837,40 +2890,22 @@ export function createGdiFunctions(host){
          * a window, so it goes back through DeleteDC. The display is the only
          * device there is: a printer or a named device has nothing behind it.
          */
-        CreateDCA: {
-            sig: 'HDC CreateDCA(LPCSTR pwszDriver, LPCSTR pwszDevice, LPCSTR pszPort, '
-                + 'const DEVMODEA *pdm)',
-            /** @param {number[]} args */
-            handler: ([driver, device])=>(namesDisplay(ansiName(driver), ansiName(device))
-                ? createContext(0, 'display').hdc : 0),
-        },
-
-        /** CreateDCA in wide text */
-        CreateDCW: {
-            sig: 'HDC CreateDCW(LPCWSTR, LPCWSTR, LPCWSTR, const DEVMODEW *)',
-            /** @param {number[]} args */
-            handler: ([driver, device])=>(namesDisplay(wideName(driver), wideName(device))
-                ? createContext(0, 'display').hdc : 0),
+        CreateDC: {
+            text: true,
+            sig: 'HDC CreateDC(LPCTSTR pszDriver, LPCTSTR pszDevice, LPCTSTR pszPort, '
+                + 'const DEVMODEA/W *pdm)',
+            handler: displayContext,
         },
 
         /**
          * An information context: a DC a program asks about rather than draws
          * on, so the display's as CreateDCA makes it, and DeleteDC takes it back.
          */
-        CreateICA: {
-            sig: 'HDC CreateICA(LPCSTR pszDriver, LPCSTR pszDevice, LPCSTR pszPort, '
-                + 'const DEVMODEA *pdm)',
-            /** @param {number[]} args */
-            handler: ([driver, device])=>(namesDisplay(ansiName(driver), ansiName(device))
-                ? createContext(0, 'display').hdc : 0),
-        },
-
-        /** CreateICA in wide text */
-        CreateICW: {
-            sig: 'HDC CreateICW(LPCWSTR, LPCWSTR, LPCWSTR, const DEVMODEW *)',
-            /** @param {number[]} args */
-            handler: ([driver, device])=>(namesDisplay(wideName(driver), wideName(device))
-                ? createContext(0, 'display').hdc : 0),
+        CreateIC: {
+            text: true,
+            sig: 'HDC CreateIC(LPCTSTR pszDriver, LPCTSTR pszDevice, LPCTSTR pszPort, '
+                + 'const DEVMODEA/W *pdm)',
+            handler: displayContext,
         },
 
         /**
@@ -3090,19 +3125,12 @@ export function createGdiFunctions(host){
          * and reported, rather than closed into a file that never gets
          * written.
          */
-        CreateEnhMetaFileA: {
-            sig: 'HDC CreateEnhMetaFileA(HDC hdcRef, LPCSTR lpFilename, const RECT *lprc, '
-                + 'LPCSTR lpDesc)',
-            /** @param {number[]} args */
-            handler: ([reference, file, frame, description])=>createEnhMetaFile(reference, file,
-                'CreateEnhMetaFileA', 'enhmetafile', { frame, description }),
-        },
-        CreateEnhMetaFileW: {
-            sig: 'HDC CreateEnhMetaFileW(HDC hdcRef, LPCWSTR lpFilename, const RECT *lprc, '
-                + 'LPCWSTR lpDesc)',
-            /** @param {number[]} args */
-            handler: ([reference, file, frame, description])=>createEnhMetaFile(reference, file,
-                'CreateEnhMetaFileW', 'enhmetafile', { frame, description, wide: true }),
+        CreateEnhMetaFile: {
+            text: true,
+            sig: 'HDC CreateEnhMetaFile(HDC hdcRef, LPCTSTR lpFilename, const RECT *lprc, '
+                + 'LPCTSTR lpDesc)',
+            handler: ([reference, file, frame, description], text)=>createEnhMetaFile(reference,
+                file, 'CreateEnhMetaFile', 'enhmetafile', { frame, description, text }),
         },
 
         CloseEnhMetaFile: {
@@ -3125,15 +3153,10 @@ export function createGdiFunctions(host){
          * The Windows 3 metafile, made as the enhanced one is: in memory only,
          * closing empty.
          */
-        CreateMetaFileA: {
-            sig: 'HDC CreateMetaFileA(LPCSTR pszFile)',
-            /** @param {number[]} args */
-            handler: ([file])=>createEnhMetaFile(0, file, 'CreateMetaFileA', 'metafile'),
-        },
-        CreateMetaFileW: {
-            sig: 'HDC CreateMetaFileW(LPCSTR pszFile)',
-            /** @param {number[]} args */
-            handler: ([file])=>createEnhMetaFile(0, file, 'CreateMetaFileW', 'metafile'),
+        CreateMetaFile: {
+            text: true,
+            sig: 'HDC CreateMetaFile(LPCTSTR pszFile)',
+            handler: ([file])=>createEnhMetaFile(0, file, 'CreateMetaFile', 'metafile'),
         },
 
         CloseMetaFile: {
@@ -3486,13 +3509,13 @@ export function createGdiFunctions(host){
             },
         },
 
-        CreateFontA: {
-            sig: 'HFONT CreateFontA(int cHeight, int cWidth, int cEscapement, int cOrientation, '
+        CreateFont: {
+            text: true,
+            sig: 'HFONT CreateFont(int cHeight, int cWidth, int cEscapement, int cOrientation, '
                 + 'int cWeight, DWORD bItalic, DWORD bUnderline, DWORD bStrikeOut, '
                 + 'DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, '
-                + 'DWORD iPitchAndFamily, LPCSTR pszFaceName)',
-            /** @param {number[]} args */
-            handler: args=>objects.create('font', logFont({
+                + 'DWORD iPitchAndFamily, LPCTSTR pszFaceName)',
+            handler: (args, text)=>objects.create('font', logFont({
                 height: args[0] | 0,
                 width: args[1] | 0,
                 escapement: args[2] | 0,
@@ -3506,18 +3529,14 @@ export function createGdiFunctions(host){
                 clipPrecision: args[10] & 0xff,
                 quality: args[11] & 0xff,
                 pitchAndFamily: args[12] & 0xff,
-                faceName: wholeAddress(args[13]) === 0
-                    ? ''
-                    : guest.cstr(args[13], MAX_FACE_NAME),
+                faceName: text.optional(wholeAddress(args[13]), MAX_FACE_NAME) ?? '',
             })),
         },
 
-        CreateFontIndirectA: {
-            sig: 'HFONT CreateFontIndirectA(const LOGFONTA *lplf)',
-            /** @param {number[]} args */
-            handler: ([logfont])=>(wholeAddress(logfont) === 0
-                ? 0
-                : objects.create('font', readLogFont(guest, logfont, guest.A))),
+        CreateFontIndirect: {
+            text: true,
+            sig: 'HFONT CreateFontIndirect(const LOGFONTA/W *lplf)',
+            handler: fontOf,
         },
 
         /**
@@ -3526,48 +3545,10 @@ export function createGdiFunctions(host){
          * A null pointer is zero with the last error left alone (Wine's
          * test_CreateFontIndirectEx).
          */
-        CreateFontIndirectExA: {
-            sig: 'HFONT CreateFontIndirectExA(const ENUMLOGFONTEXDVA *)',
-            /** @param {number[]} args */
-            handler: args=>table.CreateFontIndirectA.handler(args),
-        },
-        CreateFontIndirectExW: {
-            sig: 'HFONT CreateFontIndirectExW(const ENUMLOGFONTEXDVW *)',
-            /** @param {number[]} args */
-            handler: args=>table.CreateFontIndirectW.handler(args),
-        },
-
-        CreateFontIndirectW: {
-            sig: 'HFONT CreateFontIndirectW(const LOGFONTW *lplf)',
-            /** @param {number[]} args */
-            handler: ([logfont])=>(wholeAddress(logfont) === 0
-                ? 0
-                : objects.create('font', readLogFont(guest, logfont, guest.W))),
-        },
-
-        /** CreateFontA with the face name wide. */
-        CreateFontW: {
-            sig: 'HFONT CreateFontW(int cHeight, int cWidth, int cEscapement, int cOrientation, '
-                + 'int cWeight, DWORD bItalic, DWORD bUnderline, DWORD bStrikeOut, '
-                + 'DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, '
-                + 'DWORD iPitchAndFamily, LPCWSTR pszFaceName)',
-            /** @param {number[]} args */
-            handler: args=>objects.create('font', logFont({
-                height: args[0] | 0,
-                width: args[1] | 0,
-                escapement: args[2] | 0,
-                orientation: args[3] | 0,
-                weight: args[4] | 0,
-                italic: args[5] & 0xff,
-                underline: args[6] & 0xff,
-                strikeOut: args[7] & 0xff,
-                charSet: args[8] & 0xff,
-                outPrecision: args[9] & 0xff,
-                clipPrecision: args[10] & 0xff,
-                quality: args[11] & 0xff,
-                pitchAndFamily: args[12] & 0xff,
-                faceName: (args[13] >>> 0) === 0 ? '' : wideText(args[13], MAX_FACE_NAME),
-            })),
+        CreateFontIndirectEx: {
+            text: true,
+            sig: 'HFONT CreateFontIndirectEx(const ENUMLOGFONTEXDVA/W *)',
+            handler: fontOf,
         },
 
         CreateCompatibleBitmap: {
@@ -3593,7 +3574,8 @@ export function createGdiFunctions(host){
                     // DIB section, in the selected one's format -- its depth,
                     // masks and colours, copied -- with bottom-up rows of its own.
                     const bytes = dibSize(cx | 0, cy | 0, shape.bitCount);
-                    const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+                    const address = bytes > 0xffffffff ? 0
+                        : host.surfaces.allocate(bytes, { whole: true });
                     if (address === 0)
                     {
                         return 0;
@@ -3783,23 +3765,6 @@ export function createGdiFunctions(host){
                     // back memory that is not the file.
                     return 0;
                 }
-                // An image whose bytes 32 bits cannot count is refused (Wine's
-                // test_dib_formats), and so is one the arena has no room for.
-                const bytes = dibSize(header.width, header.height, header.bitCount);
-                const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
-                if (address === 0)
-                {
-                    return 0;
-                }
-                // Fresh pages on Windows, so zeroes: the block a section just
-                // deleted comes back from the allocator with its pixels, and a
-                // program that draws text into a new section to read its glyphs
-                // read the last one's text under its own.
-                guest.fill(address, 0, bytes);
-                if (wholeAddress(bitsOut) !== 0)
-                {
-                    guest.setPtr(bitsOut, address);
-                }
                 const dc = dcOf(hdc);
                 const size = header.bitCount <= 8 ? colorTableSize(header.bitCount) : 0;
                 const selected = size && (usage >>> 0) === DIB_PAL_COLORS
@@ -3811,30 +3776,16 @@ export function createGdiFunctions(host){
                     ? readColorTable(info + header.size, Math.min(header.clrUsed || size, size),
                         usage >>> 0, dc, colorEntryBytes(header), paletteLink, size)
                     : undefined;
-                const bitmap = objects.create('bitmap', {
+                const bitmap = dibSection(header, palette, {
                     paletteLink,
                     free: paletteLink ? unlinkPalette : undefined,
-                    width: header.width,
-                    height: Math.abs(header.height),
-                    planes: 1,
-                    bitCount: header.bitCount,
-                    // A negative height means the rows run top-down, which is the
-                    // one thing about a DIB that a blitter cannot guess.
-                    topDown: header.height < 0,
                     usage: usage >>> 0,
-                    bits: address,
-                    section: address,
-                    palette,
-                    // What GetObject hands back of the header the section was
-                    // made from. BI_BITFIELDS' masks sit right after the
-                    // original forty bytes, which in a V4 or V5 header is
-                    // inside the header rather than after it.
-                    compression: header.compression,
-                    bitfields: header.compression === BI_BITFIELDS
-                        ? [0, 4, 8].map(at=>guest.u32(info + BITMAPINFOHEADER.SIZE + at))
-                        : [0, 0, 0],
-                    pelsPerMeter: [header.xPelsPerMeter ?? 0, header.yPelsPerMeter ?? 0],
+                    bitfields: bitfieldsOf(header, info),
                 });
+                if (bitmap && wholeAddress(bitsOut) !== 0)
+                {
+                    guest.setPtr(bitsOut, objects.get(bitmap)?.attributes.section);
+                }
                 if (bitmap && paletteLink && selected)
                 {
                     const links = selected.attributes.dependents ??= [];
@@ -3998,23 +3949,23 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * COLORREF SetDCBrushColor(HDC hdc, COLORREF color), SetDCPenColor alike
+         * SetDCBrushColor and SetDCPenColor
          *
          * The color the DC's DC_BRUSH or DC_PEN stands for; answers the one
          * before, CLR_INVALID for a handle that is no DC.
          */
-        SetDCBrushColor: signed(
-            'COLORREF SetDCBrushColor(HDC hdc, COLORREF color)',
-            setDcColor('Brush', 'dcBrushColor')),
-        SetDCPenColor: setDcColor('Pen', 'dcPenColor'),
-        /** COLORREF GetDCBrushColor(HDC hdc), GetDCPenColor alike */
+        SetDCBrushColor: setDcColor('COLORREF SetDCBrushColor(HDC hdc, '
+            + 'COLORREF color)', 'Brush', 'dcBrushColor'),
+        SetDCPenColor: setDcColor('COLORREF SetDCPenColor(HDC hdc, '
+            + 'COLORREF color)', 'Pen', 'dcPenColor'),
+        /** GetDCBrushColor and GetDCPenColor */
         GetDCBrushColor: {
             sig: 'COLORREF GetDCBrushColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcBrushColor ?? CLR_INVALID,
         },
         GetDCPenColor: {
-            argBytes: 4,
+            sig: 'COLORREF GetDCPenColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcPenColor ?? CLR_INVALID,
         },
@@ -4086,7 +4037,7 @@ export function createGdiFunctions(host){
             },
         },
         GetPolyFillMode: {
-            argBytes: 4,
+            sig: 'int GetPolyFillMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.polyFillMode ?? 0,
         },
@@ -4240,7 +4191,7 @@ export function createGdiFunctions(host){
             },
         },
         GetGraphicsMode: {
-            argBytes: 4,
+            sig: 'int GetGraphicsMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -4437,15 +4388,10 @@ export function createGdiFunctions(host){
             },
         },
 
-        CopyMetaFileA: {
-            sig: 'HMETAFILE CopyMetaFileA(HMETAFILE hmfSrc, LPCSTR lpszFile)',
-            /** @param {number[]} args */
-            handler: args=>copyMetaFile(args, 'CopyMetaFileA'),
-        },
-        CopyMetaFileW: {
-            sig: 'HMETAFILE CopyMetaFileW(HMETAFILE hmfSrc, LPCWSTR lpszFile)',
-            /** @param {number[]} args */
-            handler: args=>copyMetaFile(args, 'CopyMetaFileW'),
+        CopyMetaFile: {
+            text: true,
+            sig: 'HMETAFILE CopyMetaFile(HMETAFILE hmfSrc, LPCTSTR lpszFile)',
+            handler: args=>copyMetaFile(args, 'CopyMetaFile'),
         },
 
         /**
@@ -4479,26 +4425,22 @@ export function createGdiFunctions(host){
             },
         },
 
-        StartDocA: { sig: 'int StartDocA(HDC hdc, const DOCINFOA *lpdi)', handler: noPrintJob },
-        StartDocW: { sig: 'int StartDocW(HDC hdc, const DOCINFOW *lpdi)', handler: noPrintJob },
+        StartDoc: {
+            text: true,
+            sig: 'int StartDoc(HDC hdc, const DOCINFOA/W *lpdi)',
+            handler: noPrintJob,
+        },
         StartPage: { sig: 'int StartPage(HDC hdc)', handler: noPrintJob },
         EndPage: { sig: 'int EndPage(HDC hdc)', handler: noPrintJob },
         EndDoc: { sig: 'int EndDoc(HDC hdc)', handler: noPrintJob },
         AbortDoc: { sig: 'int AbortDoc(HDC hdc)', handler: noPrintJob },
         SetAbortProc: { sig: 'int SetAbortProc(HDC hdc, ABORTPROC proc)', handler: noPrintJob },
 
-        EnumFontFamiliesExA: {
-            sig: 'int EnumFontFamiliesExA(HDC hdc, LPLOGFONTA lpLogfont, FONTENUMPROCA lpProc, '
+        EnumFontFamiliesEx: {
+            text: true,
+            sig: 'int EnumFontFamiliesEx(HDC hdc, LPLOGFONTA/W lpLogfont, FONTENUMPROCA/W lpProc, '
                 + 'LPARAM lParam, DWORD dwFlags)',
-            /** @param {number[]} args */
-            handler: args=>enumerateFaces(args, false, undefined, forwarded(args, 3, true)),
-        },
-
-        EnumFontFamiliesExW: {
-            sig: 'int EnumFontFamiliesExW(HDC hdc, LPLOGFONTW lpLogfont, FONTENUMPROCW lpProc, '
-                + 'LPARAM lParam, DWORD dwFlags)',
-            /** @param {number[]} args */
-            handler: args=>enumerateFaces(args, true, undefined, forwarded(args, 3, true)),
+            handler: (args, text)=>enumerateFaces(args, text, undefined, forwarded(args, 3, true)),
         },
 
         /**
@@ -4506,30 +4448,11 @@ export function createGdiFunctions(host){
          * every character set. Its ENUMLOGFONT and NEWTEXTMETRIC are the
          * leading parts of the Ex call's structures, so the same answers serve.
          */
-        EnumFontFamiliesA: {
-            sig: 'int EnumFontFamiliesA(HDC hdc, LPCSTR lpszFamily, FONTENUMPROCA lpProc, '
+        EnumFontFamilies: {
+            text: true,
+            sig: 'int EnumFontFamilies(HDC hdc, LPCTSTR lpszFamily, FONTENUMPROCA/W lpProc, '
                 + 'LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>enumerateFaces([args[0], 0, args[2]], false, {
-                charSet: DEFAULT_CHARSET,
-                faceName: wholeAddress(args[1]) === 0 ? ''
-                    : guest.cstr(wholeAddress(args[1]), MAX_FACE_NAME),
-            }, forwarded(args, 3, true)),
-        },
-
-        /**
-         * EnumFontFamiliesA with the family named in UTF-16 and the
-         * callback handed ENUMLOGFONTW and NEWTEXTMETRICW.
-         */
-        EnumFontFamiliesW: {
-            sig: 'int EnumFontFamiliesW(HDC hdc, LPCWSTR lpszFamily, FONTENUMPROCW lpProc, '
-                + 'LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>enumerateFaces([args[0], 0, args[2]], true, {
-                charSet: DEFAULT_CHARSET,
-                faceName: wholeAddress(args[1]) === 0 ? '' : wideText(wholeAddress(args[1]),
-                    MAX_FACE_NAME),
-            }, forwarded(args, 3, true)),
+            handler: familiesNamed,
         },
 
         /**
@@ -4537,16 +4460,10 @@ export function createGdiFunctions(host){
          * its callback reads a LOGFONT and a TEXTMETRIC, the leading parts of
          * what EnumFontFamilies hands, so the same answers serve.
          */
-        EnumFontsA: {
-            sig: 'int EnumFontsA(HDC hdc, LPCSTR lpLogfont, FONTENUMPROCA lpProc, LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>(/** @type {any} */ (table)).EnumFontFamiliesA.handler(args),
-        },
-
-        EnumFontsW: {
-            sig: 'int EnumFontsW(HDC hdc, LPCWSTR lpLogfont, FONTENUMPROCW lpProc, LPARAM lParam)',
-            /** @param {number[]} args */
-            handler: args=>(/** @type {any} */ (table)).EnumFontFamiliesW.handler(args),
+        EnumFonts: {
+            text: true,
+            sig: 'int EnumFonts(HDC hdc, LPCTSTR lpLogfont, FONTENUMPROCA/W lpProc, LPARAM lParam)',
+            handler: familiesNamed,
         },
 
         /**
@@ -4556,16 +4473,16 @@ export function createGdiFunctions(host){
          * resource cannot be written: zero, the documented failure, which an
          * installer notes and moves on from.
          */
-        AddFontResourceA: { sig: 'int AddFontResourceA(LPCSTR lpszFilename)',
-            handler: (/** @type {number[]} */ [name])=>fontResources.add(nameAt(name, false), 0) },
-        AddFontResourceW: { sig: 'int AddFontResourceW(LPCWSTR lpszFilename)',
-            handler: (/** @type {number[]} */ [name])=>fontResources.add(nameAt(name, true), 0) },
-        AddFontResourceExA: { sig: 'int AddFontResourceExA(LPCSTR name, DWORD fl, PVOID res)',
-            handler: (/** @type {number[]} */ [name, flags])=>
-                fontResources.add(nameAt(name, false), flags) },
-        AddFontResourceExW: { sig: 'int AddFontResourceExW(LPCWSTR name, DWORD fl, PVOID res)',
-            handler: (/** @type {number[]} */ [name, flags])=>
-                fontResources.add(nameAt(name, true), flags) },
+        AddFontResource: {
+            text: true,
+            sig: 'int AddFontResource(LPCTSTR lpszFilename)',
+            handler: ([name], text)=>addFont(name, 0, text),
+        },
+        AddFontResourceEx: {
+            text: true,
+            sig: 'int AddFontResourceEx(LPCTSTR name, DWORD fl, PVOID res)',
+            handler: ([name, flags], text)=>addFont(name, flags, text),
+        },
         /**
          * A font the program carries in its own data, private to it: each
          * face it holds is drawn under its family name from here on. Zero,
@@ -4608,25 +4525,19 @@ export function createGdiFunctions(host){
                     });
             },
         },
-        RemoveFontResourceA: {
-            sig: 'BOOL RemoveFontResourceA(LPCSTR lpFileName)',
-            handler: (/** @type {number[]} */ [name])=>fontResources.remove(nameAt(name, false), 0),
+        RemoveFontResource: {
+            text: true,
+            sig: 'BOOL RemoveFontResource(LPCTSTR lpFileName)',
+            handler: ([name], text)=>removeFont(name, 0, text),
         },
-        RemoveFontResourceW: {
-            sig: 'BOOL RemoveFontResourceW(LPCWSTR lpFileName)',
-            handler: (/** @type {number[]} */ [name])=>fontResources.remove(nameAt(name, true), 0),
+        RemoveFontResourceEx: {
+            text: true,
+            sig: 'BOOL RemoveFontResourceEx(LPCTSTR name, DWORD fl, PVOID pdv)',
+            handler: ([name, flags], text)=>removeFont(name, flags, text),
         },
-        RemoveFontResourceExA: { sig: 'BOOL RemoveFontResourceExA(LPCSTR name, DWORD fl, '
-                                     + 'PVOID pdv)',
-        handler: (/** @type {number[]} */ [name, flags])=>
-            fontResources.remove(nameAt(name, false), flags) },
-        RemoveFontResourceExW: { sig: 'BOOL RemoveFontResourceExW(LPCWSTR name, DWORD fl, '
-                                     + 'PVOID pdv)',
-        handler: (/** @type {number[]} */ [name, flags])=>
-            fontResources.remove(nameAt(name, true), flags) },
         // The face stays drawable: a run keeps the fonts it was given.
         RemoveFontMemResourceEx: {
-            argBytes: 4,
+            sig: 'BOOL RemoveFontMemResourceEx(HANDLE h)',
             /** @param {number[]} args */
             handler: ([handle])=>(memoryFonts.delete(handle >>> 0) ? 1 : 0),
         },
@@ -4774,15 +4685,10 @@ export function createGdiFunctions(host){
          */
         GetColorSpace: { sig: 'HCOLORSPACE GetColorSpace(HDC hdc)', handler: ()=>0 },
 
-        GetICMProfileA: {
-            sig: 'BOOL GetICMProfileA(HDC hdc, LPDWORD pBufSize, LPSTR pszFilename)',
-            /** @param {number[]} args */
-            handler: args=>icmProfile(args, false),
-        },
-        GetICMProfileW: {
-            sig: 'BOOL GetICMProfileW(HDC hdc, LPDWORD pBufSize, LPWSTR pszFilename)',
-            /** @param {number[]} args */
-            handler: args=>icmProfile(args, true),
+        GetICMProfile: {
+            text: true,
+            sig: 'BOOL GetICMProfile(HDC hdc, LPDWORD pBufSize, LPTSTR pszFilename)',
+            handler: (args, text)=>icmProfile(args, text),
         },
 
         /**
@@ -4815,12 +4721,9 @@ export function createGdiFunctions(host){
          * -1, nothing to enumerate: the one profile GetICMProfile names is
          * not a file a procedure could open.
          */
-        EnumICMProfilesA: {
-            sig: 'int EnumICMProfilesA(HDC, ICMENUMPROCA, LPARAM)',
-            handler: ()=>0xffffffff,
-        },
-        EnumICMProfilesW: {
-            sig: 'int EnumICMProfilesW(HDC, ICMENUMPROCW, LPARAM)',
+        EnumICMProfiles: {
+            text: true,
+            sig: 'int EnumICMProfiles(HDC, ICMENUMPROCA/W, LPARAM)',
             handler: ()=>0xffffffff,
         },
 
@@ -4828,18 +4731,16 @@ export function createGdiFunctions(host){
          * No file is ERROR_INVALID_PARAMETER and no DC ERROR_INVALID_HANDLE,
          * in that order; a profile named is taken, and changes nothing drawn.
          */
-        SetICMProfileA: {
-            sig: 'BOOL SetICMProfileA(HDC hdc, LPSTR lpFileName)',
-            /** @param {number[]} args */
-            handler: args=>setIcmProfile(args),
-        },
-        SetICMProfileW: {
-            sig: 'BOOL SetICMProfileW(HDC hdc, LPWSTR lpFileName)',
-            /** @param {number[]} args */
+        SetICMProfile: {
+            text: true,
+            sig: 'BOOL SetICMProfile(HDC hdc, LPTSTR lpFileName)',
             handler: args=>setIcmProfile(args),
         },
 
-        Escape: { argBytes: 20, handler: ()=>0 },
+        Escape: {
+            sig: 'int Escape(HDC hdc, int iEscape, int cjIn, LPCSTR pvIn, LPVOID pvOut)',
+            handler: ()=>0,
+        },
 
         /**
          * No driver escape is implemented, QUERYESCSUPPORT included: zero is
@@ -4954,44 +4855,10 @@ export function createGdiFunctions(host){
          * is reset; the call answers the DC's own handle, which is what Windows
          * answers with on success.
          */
-        ResetDCA: {
-            sig: 'HDC ResetDCA/W(HDC hdc, const DEVMODEA/W *lpInitData)',
-            /** @param {number[]} args */
-            handler: ([handle])=>dcOf(handle) ? handle >>> 0 : 0,
-        },
-        ResetDCW: {
-            sig: 'HDC ResetDCA/W(HDC hdc, const DEVMODEA/W *lpInitData)',
-            /** @param {number[]} args */
-            handler: ([handle])=>dcOf(handle) ? handle >>> 0 : 0,
-        },
-
-        GetTextMetricsW: {
-            sig: 'BOOL GetTextMetricsW(HDC hdc, LPTEXTMETRICW lptm)',
-            /** @param {number[]} args */
-            handler: ([handle, out])=>{
-                const dc = dcOf(handle);
-                if (!dc || (out >>> 0) === 0)
-                {
-                    return 0;
-                }
-                writeTextMetrics(guest, out, currentMetrics(dc), guest.W);
-                return 1;
-            },
-        },
-
-        GetTextExtentPoint32W: {
-            sig: 'BOOL GetTextExtentPoint32W(HDC hdc, LPCWSTR lpString, int c, LPSIZE psizl)',
-            /** @param {number[]} args */
-            handler: ([handle, string, count, out])=>{
-                const dc = dcOf(handle);
-                if (!dc || (count | 0) < 0)
-                {
-                    return 0;
-                }
-                const text = wholeAddress(string) === 0 ? '' : wideText(string, count | 0, true);
-                writeSize(guest, out, { cx: extentOf(dc, text), cy: currentMetrics(dc).height });
-                return 1;
-            },
+        ResetDC: {
+            text: true,
+            sig: 'HDC ResetDC(HDC hdc, const DEVMODEA/W *lpInitData)',
+            handler: ([handle])=>(dcOf(handle) ? handle >>> 0 : 0),
         },
 
         /**
@@ -5052,24 +4919,17 @@ export function createGdiFunctions(host){
          * lpnFit how many characters fit within nMaxExtent; the I form takes
          * glyph indices, which are characters here.
          */
-        GetTextExtentExPointA: {
-            sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
-                + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
-            /** @param {number[]} args */
-            handler: args=>textExtentEx(args, (string, count)=>guest.text(
-                string, false, count, true)),
-        },
-        GetTextExtentExPointW: {
-            sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
-                + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
-            /** @param {number[]} args */
-            handler: args=>textExtentEx(args, (string, count)=>wideText(string, count, true)),
+        GetTextExtentExPoint: {
+            text: true,
+            sig: 'BOOL GetTextExtentExPoint(HDC hdc, LPCTSTR text, int count, int nMaxExtent, '
+                + 'LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
+            handler: textExtentEx,
         },
         GetTextExtentExPointI: {
             sig: 'BOOL GetTextExtentExPointA/W/I(HDC hdc, LPCSTR/LPCWSTR/LPWORD text, int count, '
                 + 'int nMaxExtent, LPINT lpnFit, LPINT lpnDx, LPSIZE lpSize)',
             /** @param {number[]} args */
-            handler: args=>textExtentEx(args, (string, count)=>wideText(string, count, true)),
+            handler: args=>textExtentEx(args, guest.W),
         },
 
         /**
@@ -5077,24 +4937,16 @@ export function createGdiFunctions(host){
          * an outline font has no outline metrics. A TrueType face on Windows
          * would answer them, so the refusal is reported.
          */
-        GetOutlineTextMetricsA: {
-            sig: 'UINT GetOutlineTextMetricsA/W(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRIC potm)',
-            /** @param {number[]} args */
-            handler: ([handle])=>noOutlineMetrics(handle, 'GetOutlineTextMetricsA'),
-        },
-        GetOutlineTextMetricsW: {
-            sig: 'UINT GetOutlineTextMetricsA/W(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRIC potm)',
-            /** @param {number[]} args */
-            handler: ([handle])=>noOutlineMetrics(handle, 'GetOutlineTextMetricsW'),
+        GetOutlineTextMetrics: {
+            text: true,
+            sig: 'UINT GetOutlineTextMetrics(HDC hdc, UINT cjCopy, LPOUTLINETEXTMETRICA/W potm)',
+            handler: ([handle])=>noOutlineMetrics(handle, 'GetOutlineTextMetrics'),
         },
 
         /** None: a font here spaces every pair of characters by their widths. */
-        GetKerningPairsA: {
-            sig: 'DWORD GetKerningPairsA/W(HDC hdc, DWORD nPairs, LPKERNINGPAIR lpKernPair)',
-            handler: ()=>0,
-        },
-        GetKerningPairsW: {
-            sig: 'DWORD GetKerningPairsA/W(HDC hdc, DWORD nPairs, LPKERNINGPAIR lpKernPair)',
+        GetKerningPairs: {
+            text: true,
+            sig: 'DWORD GetKerningPairs(HDC hdc, DWORD nPairs, LPKERNINGPAIR lpKernPair)',
             handler: ()=>0,
         },
 
@@ -5182,24 +5034,11 @@ export function createGdiFunctions(host){
          * the arrays the results name are filled as far as they reach, and
          * the answer is the string's extent, width low and height high.
          */
-        GetCharacterPlacementA: {
-            sig: 'DWORD GetCharacterPlacementA/W(HDC hdc, LPCSTR/LPCWSTR lpString, int nCount, '
-                + 'int nMexExtent, LPGCP_RESULTS lpResults, DWORD dwFlags)',
-            /** @param {number[]} args */
-            handler: args=>characterPlacement(args, false),
-        },
-        GetCharacterPlacementW: {
-            sig: 'DWORD GetCharacterPlacementA/W(HDC hdc, LPCSTR/LPCWSTR lpString, int nCount, '
-                + 'int nMexExtent, LPGCP_RESULTS lpResults, DWORD dwFlags)',
-            /** @param {number[]} args */
-            handler: args=>characterPlacement(args, true),
-        },
-
-        GetCharWidth32W: {
-            sig: 'BOOL GetCharWidth32W(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>
-                writeWidths(handle, first >>> 0, last >>> 0, out, 4, width=>[width], 0xffff),
+        GetCharacterPlacement: {
+            text: true,
+            sig: 'DWORD GetCharacterPlacement(HDC hdc, LPCTSTR lpString, int nCount, int '
+                + 'nMexExtent, LPGCP_RESULTS lpResults, DWORD dwFlags)',
+            handler: (args, text)=>characterPlacement(args, text),
         },
 
         /**
@@ -5208,12 +5047,11 @@ export function createGdiFunctions(host){
          * a rasterised glyph, and text laid out against these widths stays
          * consistent with what is drawn and with every other measurement.
          */
-        GetCharABCWidthsA: {
-            sig: 'BOOL GetCharABCWidthsA(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>
-                writeWidths(handle, first >>> 0, last >>> 0, out, ABC_SIZE,
-                    width=>[0, width, 0], 0xff),
+        GetCharABCWidths: {
+            text: true,
+            sig: 'BOOL GetCharABCWidths(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
+                last >>> 0, out, ABC_SIZE, width=>[0, width, 0], text),
         },
 
         /**
@@ -5236,37 +5074,18 @@ export function createGdiFunctions(host){
          * GetCharWidthFloat answers a sixteenth of the width, as Windows does
          * whatever its documentation says (decisions.md A253).
          */
-        GetCharABCWidthsFloatA: {
-            sig: 'BOOL GetCharABCWidthsFloatA(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
-                out, ABC_SIZE, width=>[0, floatBits(width), 0], 0xff),
-        },
-        GetCharABCWidthsFloatW: {
-            sig: 'BOOL GetCharABCWidthsFloatW(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
-                out, ABC_SIZE, width=>[0, floatBits(width), 0], 0xffff),
-        },
-        GetCharWidthFloatA: {
-            sig: 'BOOL GetCharWidthFloatA(HDC, UINT iFirst, UINT iLast, PFLOAT)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
-                out, 4, width=>[floatBits(width / 16)], 0xff),
-        },
-        GetCharWidthFloatW: {
-            sig: 'BOOL GetCharWidthFloatW(HDC, UINT iFirst, UINT iLast, PFLOAT)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>writeWidths(handle, first >>> 0, last >>> 0,
-                out, 4, width=>[floatBits(width / 16)], 0xffff),
+        GetCharABCWidthsFloat: {
+            text: true,
+            sig: 'BOOL GetCharABCWidthsFloat(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
+                last >>> 0, out, ABC_SIZE, width=>[0, floatBits(width), 0], text),
         },
 
-        GetCharABCWidthsW: {
-            sig: 'BOOL GetCharABCWidthsW(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>
-                writeWidths(handle, first >>> 0, last >>> 0, out, ABC_SIZE,
-                    width=>[0, width, 0], 0xffff),
+        GetCharWidthFloat: {
+            text: true,
+            sig: 'BOOL GetCharWidthFloat(HDC, UINT iFirst, UINT iLast, PFLOAT)',
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
+                last >>> 0, out, 4, width=>[floatBits(width / 16)], text),
         },
 
         /**
@@ -5274,17 +5093,11 @@ export function createGdiFunctions(host){
          * with. Its outline or bitmap is the font engine's, which is not
          * reached from here: those formats are refused, and that reported.
          */
-        GetGlyphOutlineA: {
-            sig: 'DWORD GetGlyphOutlineA/W(HDC hdc, UINT uChar, UINT fuFormat, '
-                + 'LPGLYPHMETRICS lpgm, DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)',
-            /** @param {number[]} args */
-            handler: args=>glyphOutline(args, 'GetGlyphOutlineA'),
-        },
-        GetGlyphOutlineW: {
-            sig: 'DWORD GetGlyphOutlineA/W(HDC hdc, UINT uChar, UINT fuFormat, '
-                + 'LPGLYPHMETRICS lpgm, DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)',
-            /** @param {number[]} args */
-            handler: args=>glyphOutline(args, 'GetGlyphOutlineW'),
+        GetGlyphOutline: {
+            text: true,
+            sig: 'DWORD GetGlyphOutline(HDC hdc, UINT uChar, UINT fuFormat, LPGLYPHMETRICS lpgm, '
+                + 'DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)',
+            handler: glyphOutline,
         },
 
         /**
@@ -5293,29 +5106,22 @@ export function createGdiFunctions(host){
          * reported. One outside the range is the default character, or
          * 0xffff under GGI_MARK_NONEXISTING_GLYPHS.
          */
-        GetGlyphIndicesA: {
-            sig: 'DWORD GetGlyphIndicesA/W(HDC hdc, LPCSTR/LPCWSTR lpstr, int c, LPWORD pgi, '
-                + 'DWORD fl)',
-            /** @param {number[]} args */
-            handler: args=>glyphIndices(args, false),
-        },
-        GetGlyphIndicesW: {
-            sig: 'DWORD GetGlyphIndicesA/W(HDC hdc, LPCSTR/LPCWSTR lpstr, int c, LPWORD pgi, '
-                + 'DWORD fl)',
-            /** @param {number[]} args */
-            handler: args=>glyphIndices(args, true),
+        GetGlyphIndices: {
+            text: true,
+            sig: 'DWORD GetGlyphIndices(HDC hdc, LPCTSTR lpstr, int c, LPWORD pgi, DWORD fl)',
+            handler: glyphIndices,
         },
 
-        GetTextMetricsA: {
-            sig: 'BOOL GetTextMetricsA(HDC hdc, LPTEXTMETRICA lptm)',
-            /** @param {number[]} args */
-            handler: ([handle, out])=>{
+        GetTextMetrics: {
+            text: true,
+            sig: 'BOOL GetTextMetrics(HDC hdc, LPTEXTMETRICA/W lptm)',
+            handler: ([handle, out], text)=>{
                 const dc = dcOf(handle);
-                if (!dc)
+                if (!dc || (out >>> 0) === 0)
                 {
                     return 0;
                 }
-                writeTextMetrics(guest, out, currentMetrics(dc), guest.A);
+                writeTextMetrics(guest, out, currentMetrics(dc), text);
                 return 1;
             },
         },
@@ -5325,55 +5131,14 @@ export function createGdiFunctions(host){
          * cut to fit; with none, the size a buffer needs, terminator and all.
          * A count of zero writes nothing.
          */
-        GetTextFaceA: {
-            sig: 'int GetTextFaceA(HDC hdc, int c, LPSTR lpName)',
-            /** @param {number[]} args */
-            handler: ([handle, count, out])=>{
-                const dc = dcOf(handle);
-                if (!dc)
-                {
-                    return 0;
-                }
-                const name = encodeAnsi(currentFace(dc));
-                if (wholeAddress(out) === 0)
-                {
-                    return name.length + 1;
-                }
-                if ((count | 0) <= 0)
-                {
-                    return 0;
-                }
-                const kept = name.subarray(0, (count | 0) - 1);
-                guest.setBytes(wholeAddress(out), Uint8Array.of(...kept, 0));
-                return kept.length;
-            },
-        },
-
-        /**
-         * As the ANSI call, but what a buffer was given counts the terminator
-         * too, as Windows' wide call does.
-         */
-        GetTextFaceW: {
-            sig: 'int GetTextFaceW(HDC hdc, int c, LPWSTR lpName)',
-            /** @param {number[]} args */
-            handler: ([handle, count, out])=>{
-                const dc = dcOf(handle);
-                if (!dc)
-                {
-                    return 0;
-                }
-                const name = currentFace(dc);
-                if (wholeAddress(out) === 0)
-                {
-                    return name.length + 1;
-                }
-                if ((count | 0) <= 0)
-                {
-                    return 0;
-                }
-                const kept = name.slice(0, (count | 0) - 1);
-                guest.setBytes(wholeAddress(out), utf16z(kept));
-                return kept.length + 1;
+        GetTextFace: {
+            text: true,
+            sig: 'int GetTextFace(HDC hdc, int c, LPTSTR lpName)',
+            handler: textFace,
+            W: {
+                why: 'what a buffer was given counts the terminator too',
+                handler: (args, text)=>textFace(args, text)
+                    + (dcOf(args[0]) && (args[1] | 0) > 0 && wholeAddress(args[2]) !== 0 ? 1 : 0),
             },
         },
 
@@ -5470,45 +5235,37 @@ export function createGdiFunctions(host){
          * The count is authoritative and the string need not be terminated,
          * as with TextOut.
          */
-        GetTextExtentPoint32A: {
-            sig: 'BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, LPSIZE psizl)',
-            /** @param {number[]} args */
-            handler: ([handle, string, count, out])=>{
-                const dc = dcOf(handle);
-                if (!dc || (count | 0) < 0)
-                {
-                    return 0;
-                }
-                const text = wholeAddress(string) === 0 || (count | 0) === 0
-                    ? ''
-                    : guest.text(wholeAddress(string), false, count | 0, true);
-                writeSize(guest, out, { cx: extentOf(dc, text), cy: currentMetrics(dc).height });
-                return 1;
-            },
+        GetTextExtentPoint32: {
+            text: true,
+            sig: 'BOOL GetTextExtentPoint32(HDC hdc, LPCTSTR lpString, int c, LPSIZE psizl)',
+            handler: textExtent,
+        },
+        /** The older name for the same call, which an installer's engine measures with. */
+        GetTextExtentPoint: {
+            text: true,
+            sig: 'BOOL GetTextExtentPoint(HDC hdc, LPCTSTR lpString, int c, LPSIZE psizl)',
+            handler: textExtent,
         },
 
         /**
          * One advance per character of the range, in the context's font.
-         * GetCharWidthA is the same call under its older name.
+         * GetCharWidth is the same call under its older name.
          */
-        GetCharWidth32A: {
-            sig: 'BOOL GetCharWidth32A(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
-            /** @param {number[]} args */
-            handler: ([handle, first, last, out])=>
-                writeWidths(handle, first >>> 0, last >>> 0, out, 4, width=>[width], 0xff),
+        GetCharWidth32: {
+            text: true,
+            sig: 'BOOL GetCharWidth32(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
+                last >>> 0, out, 4, width=>[width], text),
         },
-    };
+        GetCharWidth: {
+            text: true,
+            sig: 'BOOL GetCharWidth(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
+                last >>> 0, out, 4, width=>[width], text),
+        },
+    });
 
-    // The older name for the same call: the same arguments, the same
-    // SIZE written, and an installer's engine measures with it.
-    const aliased = {
-        ...table,
-        GetTextExtentPointA: table.GetTextExtentPoint32A,
-        GetCharWidthA: table.GetCharWidth32A,
-        GetTextExtentPointW: table.GetTextExtentPoint32W,
-        GetCharWidthW: table.GetCharWidth32W,
-    };
-    metafiles.install(aliased);
+    metafiles.install(table);
 
     /**
      * The character cell dialogs are laid out against in a font: the
@@ -5558,8 +5315,8 @@ export function createGdiFunctions(host){
         return dc.hdc;
     };
 
-    return {
-        table: aliased,
+    const layer = {
+        table: table,
         windowContext,
         windowDcs: {
             /** @param {number} hwnd @param {Rect | null} [bounds] @param {Rect | null} [client] */
@@ -5653,6 +5410,47 @@ export function createGdiFunctions(host){
         },
 
         /**
+         * A packed DIB as LoadImage with LR_CREATEDIBSECTION loads one: a section of the image's
+         * own depth and colours, not the display's; a run-length one's pixels unpacked.
+         *
+         * @param {number} info  its header and colours @param {number} bits  its pixels
+         * @returns {number} the bitmap, or 0 for a DIB that is none
+         */
+        sectionFromDib(info, bits){
+            const header = readBitmapInfoHeader(guest, info);
+            if (!isDibHeaderSize(header.size) || IMAGE_COMPRESSIONS.has(header.compression)
+                || !BIT_COUNTS.includes(header.bitCount) || header.width <= 0
+                || header.height === 0)
+            {
+                return 0;
+            }
+            const size = header.bitCount <= 8 ? colorTableSize(header.bitCount) : 0;
+            const palette = size ? readColorTable(info + header.size,
+                Math.min(header.clrUsed || size, size), 0, null, colorEntryBytes(header),
+                undefined, size) : undefined;
+            const compression = header.compression === BI_BITFIELDS ? BI_BITFIELDS : BI_RGB;
+            const bitmap = dibSection({ ...header, compression }, palette,
+                { bitfields: bitfieldsOf(header, info) });
+            if (bitmap === 0)
+            {
+                return 0;
+            }
+            if (header.compression === compression)
+            {
+                // The same rows in the same order: its indices and its spare bytes as they are.
+                guest.copy(objects.get(bitmap)?.attributes.section, bits,
+                    dibSize(header.width, header.height, header.bitCount));
+                return bitmap;
+            }
+            if (drawing.setDIBits(bitmap, 0, Math.abs(header.height), bits, info, 0, null) === 0)
+            {
+                objects.remove(bitmap);
+                return 0;
+            }
+            return bitmap;
+        },
+
+        /**
          * CopyImage of a bitmap: a new one, stretched to the size asked for
          * (zero keeps the side), drawn through StretchBlt as Windows copies
          * it. LR_CREATEDIBSECTION makes a DIB section of the original's depth
@@ -5668,7 +5466,6 @@ export function createGdiFunctions(host){
          */
         copyBitmap(handle, width, height, flags){
             const LR_MONOCHROME = 0x1;
-            const LR_CREATEDIBSECTION = 0x2000;
             const record = objects.get(handle >>> 0);
             if (!record || record.type !== 'bitmap')
             {
@@ -5686,23 +5483,13 @@ export function createGdiFunctions(host){
             let copy;
             if ((flags & LR_CREATEDIBSECTION) !== 0)
             {
-                const bytes = dibSize(across, down, source.bitCount);
-                const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
-                if (address === 0)
-                {
-                    return 0;
-                }
-                guest.fill(address, 0, bytes);
                 // A device bitmap's colours are the display's: black and white
                 // for a monochrome one, none to copy for a deeper one.
                 const palette = source.palette ? [...source.palette]
                     : source.bitCount === 1 ? [0x000000, 0xffffff] : undefined;
-                copy = objects.create('bitmap', {
-                    width: across, height: down, planes: 1, bitCount: source.bitCount,
-                    topDown: false, usage: 0, bits: address, section: address, palette,
-                    compression: source.compression ?? 0,
-                    bitfields: [...(source.bitfields ?? [0, 0, 0])], pelsPerMeter: [0, 0],
-                });
+                copy = dibSection({ width: across, height: down, bitCount: source.bitCount,
+                    compression: source.compression ?? BI_RGB }, palette,
+                { bitfields: [...(source.bitfields ?? [0, 0, 0])] });
             }
             else
             {
@@ -5714,7 +5501,7 @@ export function createGdiFunctions(host){
                 return 0;
             }
             /** @param {string} name @param {...number} args */
-            const call = (name, ...args)=>(/** @type {any} */ (aliased))[name].handler(args);
+            const call = (name, ...args)=>(/** @type {any} */ (table))[name].handler(args);
             lend(copy, (/** @type {number} */ target)=>lend(handle >>> 0,
                 (/** @type {number} */ from)=>call('StretchBlt', target, 0, 0, across, down,
                     from, 0, 0, source.width, source.height, SRCCOPY)));
@@ -5779,11 +5566,11 @@ export function createGdiFunctions(host){
              * @returns {number}
              */
             enterItem: (hdc, corner, size)=>{
-                const saved = aliased.SaveDC.handler([hdc]);
+                const saved = table.SaveDC.handler([hdc]);
                 if (saved !== 0)
                 {
-                    aliased.OffsetViewportOrgEx.handler([hdc, corner.x, corner.y, 0]);
-                    aliased.IntersectClipRect.handler([hdc, 0, 0, size.cx, size.cy]);
+                    table.OffsetViewportOrgEx.handler([hdc, corner.x, corner.y, 0]);
+                    table.IntersectClipRect.handler([hdc, 0, 0, size.cx, size.cy]);
                 }
                 return saved;
             },
@@ -5791,7 +5578,7 @@ export function createGdiFunctions(host){
             leaveItem: (hdc, saved)=>{
                 if (saved !== 0)
                 {
-                    aliased.RestoreDC.handler([hdc, saved]);
+                    table.RestoreDC.handler([hdc, saved]);
                 }
             },
 
@@ -5916,7 +5703,7 @@ export function createGdiFunctions(host){
                     return false;
                 }
                 /** @param {string} name @param {...number} args */
-                const call = (name, ...args)=>(/** @type {any} */ (aliased))[name].handler(args);
+                const call = (name, ...args)=>(/** @type {any} */ (table))[name].handler(args);
                 const memory = call('CreateCompatibleDC', hdc);
                 const bitmap = call('CreateCompatibleBitmap', hdc, width, height);
                 const previous = call('SelectObject', memory, bitmap);
@@ -5949,7 +5736,7 @@ export function createGdiFunctions(host){
                     return null;
                 }
                 /** @param {string} name @param {...number} args */
-                const call = (name, ...args)=>(/** @type {any} */ (aliased))[name].handler(args);
+                const call = (name, ...args)=>(/** @type {any} */ (table))[name].handler(args);
                 const memory = call('CreateCompatibleDC', hdc);
                 const bitmap = call('CreateCompatibleBitmap', hdc, width, height);
                 const previous = call('SelectObject', memory, bitmap);
@@ -5967,7 +5754,7 @@ export function createGdiFunctions(host){
                 {
                     return false;
                 }
-                (/** @type {any} */ (aliased)).BitBlt.handler([hdc, x, y, shot.width, shot.height,
+                (/** @type {any} */ (table)).BitBlt.handler([hdc, x, y, shot.width, shot.height,
                     shot.memory, 0, 0, SRCCOPY]);
                 return true;
             },
@@ -5979,7 +5766,7 @@ export function createGdiFunctions(host){
                     return;
                 }
                 /** @param {string} name @param {...number} args */
-                const call = (name, ...args)=>(/** @type {any} */ (aliased))[name].handler(args);
+                const call = (name, ...args)=>(/** @type {any} */ (table))[name].handler(args);
                 call('SelectObject', shot.memory, shot.previous);
                 call('DeleteObject', shot.bitmap);
                 call('DeleteDC', shot.memory);
@@ -6199,8 +5986,9 @@ export function createGdiFunctions(host){
              *
              * @param {number} hdc @param {number} x @param {number} y @param {number} bitmap
              * @param {number} [width] @param {number} [height]
+             * @param {boolean} [blended]  By its alpha, its colours premultiplied by it.
              */
-            bitmap(hdc, x, y, bitmap, width, height){
+            bitmap(hdc, x, y, bitmap, width, height, blended = false){
                 const record = objects.get(bitmap);
                 const shape = record?.type === 'bitmap' ? record.attributes : null;
                 if (!shape || (!shape.bits && !shape.pixels))
@@ -6209,12 +5997,51 @@ export function createGdiFunctions(host){
                 }
                 const w = width ?? shape.width;
                 const h = height ?? shape.height;
-                return lend(bitmap, source=>(w === shape.width && h === shape.height
-                    ? table.BitBlt.handler([hdc >>> 0, x | 0, y | 0,
-                        shape.width | 0, shape.height | 0, source, 0, 0, SRCCOPY])
-                    : table.StretchBlt.handler([hdc >>> 0, x | 0, y | 0, w | 0, h | 0, source, 0,
-                        0, shape.width | 0, shape.height | 0, SRCCOPY])) === 1);
+                const at = [hdc >>> 0, x | 0, y | 0, w | 0, h | 0];
+                const all = [0, 0, shape.width | 0, shape.height | 0];
+                return lend(bitmap, source=>(blended
+                    ? table.GdiAlphaBlend.handler([...at, source, ...all,
+                        AC_SRC_ALPHA << 24 | 0xff0000])
+                    : w === shape.width && h === shape.height
+                        ? table.BitBlt.handler([...at, source, 0, 0, SRCCOPY])
+                        : table.StretchBlt.handler([...at, source, ...all, SRCCOPY])) === 1);
             },
+
+            /**
+             * A section with a 32-bit bitmap's pixels, each colour multiplied by its alpha: what
+             * a static of Common Controls 6 keeps of one (Wine's comctl32 static.c). Zero for a
+             * bitmap of another depth, or whose alpha is nought all over.
+             *
+             * @param {number} bitmap
+             */
+            premultiplied(bitmap){
+                const shape = objects.get(bitmap)?.attributes;
+                const copy = shape?.bitCount === 32 && (shape.compression ?? 0) === 0
+                    ? layer.copyBitmap(bitmap, 0, 0, LR_CREATEDIBSECTION) : 0;
+                if (copy === 0)
+                {
+                    return 0;
+                }
+                const { bits, width, height } = /** @type {any} */ (objects.get(copy)).attributes;
+                let some = false;
+                for (let at = bits; at < bits + width * height * 4; at += 4)
+                {
+                    const pixel = guest.u32(at) >>> 0;
+                    const alpha = pixel >>> 24;
+                    some ||= alpha !== 0;
+                    guest.set32(at, [0, 8, 16].reduce((sum, shift)=>sum | Math.round(
+                        (pixel >>> shift & 0xff) * alpha / 255) << shift, alpha << 24) >>> 0);
+                }
+                if (!some)
+                {
+                    table.DeleteObject.handler([copy]);
+                    return 0;
+                }
+                return copy;
+            },
+
+            /** @param {number} bitmap */
+            forget: bitmap=>void table.DeleteObject.handler([bitmap]),
 
             /**
              * A bitmap's size and the colour of its top-left pixel, or null for
@@ -6256,10 +6083,12 @@ export function createGdiFunctions(host){
          * @param {{ width: number, height: number, pitch: number,
          *           bitCount: number, bits: number, palette?: number[] | null,
          *           format?: string, sizeImage?: number, compression?: number,
-         *           bitfields?: number[] }} attributes  `sizeImage`: what GetObject says
+         *           bitfields?: number[], target?: boolean }} attributes
+         *     `sizeImage`: what GetObject says
          *     the image's size is, where it is not its rows'; `compression` and
          *     `bitfields`: what it says the section is laid out as (a 16-bit
-         *     Direct3D 9 surface is BI_BITFIELDS with its masks)
+         *     Direct3D 9 surface is BI_BITFIELDS with its masks); `target`: the surface is a
+         *     render target, and what is drawn on it is counted
          * @returns {number} A device context handle, or zero.
          */
         createSurfaceDc(attributes){
@@ -6294,11 +6123,20 @@ export function createGdiFunctions(host){
                 ...(bitfields === undefined ? {} : { bitfields }),
             });
             select(dc, dc.defaultBitmap);
+            if (attributes.target)
+            {
+                dc.targetDraws = targetDraws.watched(attributes, text=>({ cx: extentOf(dc, text),
+                    cy: currentMetrics(dc).height }));
+            }
             return dc.hdc;
         },
 
+        /** What programs drew on render targets' contexts (`target-draws.js`); null for none. */
+        targetDraws: ()=>targetDraws.figures(),
+
         /** @param {number} handle */
         deleteSurfaceDc(handle){
+            dcOf(handle)?.targetDraws?.ended();
             return table.DeleteDC.handler([handle]) === 1;
         },
 
@@ -6361,4 +6199,5 @@ export function createGdiFunctions(host){
             return surface ? { bitmap: dc.bitmap, surface } : null;
         },
     };
+    return layer;
 }

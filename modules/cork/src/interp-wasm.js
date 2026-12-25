@@ -14,7 +14,7 @@
  * cost -- a loading phase's first pass, a routine that rewrites itself. This
  * tier runs the integer instruction set straight from guest memory with the
  * flags kept lazy, x87 and SSE as `ir-x87.js` and `ir-simd.js` model them, and
- * leaves the rest -- MMX, the rare and system forms -- to the JavaScript
+ * leaves the rest -- MMX's rare forms, the rare and system ones -- to the JavaScript
  * interpreter an instruction at a time: `run` answers `WasmExit.UNSUPPORTED`
  * with eip at the instruction, unexecuted.
  *
@@ -32,8 +32,11 @@
  * by its offset in the code block, as the translator knows it.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
+import { CallStack } from './emit/calls.js';
 import { eflagsOf } from './emit/flags.js';
-import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
+import { atan2 } from './host-math.js';
+import { Tables, codeRangesAt, mmuAt, pageFlagsAt, stateBlockSize } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** How a run of the tier ended. `interp-wasm.c` has the same numbers. */
@@ -57,8 +60,11 @@ export const WasmExit = Object.freeze({
     ENTRY: 8,
 });
 
-/** Hot-count slots: a byte for every four bytes of the first sixteen megabytes, wrapping. */
-export const HOT_SLOTS = 1 << 22;
+/** Hot-count slots: a byte for every four bytes of four megabytes of code, wrapping there. A
+ * game's level uses some 40 to 130 thousand (Doom 3's demo, System Shock's), 2 % of the one's
+ * starts and 8 % of the other's sharing a slot: that such a one ran, which forming goes by
+ * (`seenWith`), may be the word of code four megabytes away. */
+export const HOT_SLOTS = 1 << 20;
 /** Starts the ring of recent ones holds. */
 const RING_STARTS = 256;
 /** Bytes the tier keeps past the tables: the counts, the ring, the ring's next index and
@@ -75,7 +81,7 @@ export const WASM_INTERPRETER_STACK = 8192;
 /** The transcendentals the module imports: the host's, as the JavaScript
  * interpreter's and translated code's are, so every tier computes the same. */
 const HOST_MATH = Object.freeze({
-    sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2, expm1: Math.expm1,
+    sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2, expm1: Math.expm1,
     log2: Math.log2, log1p: Math.log1p,
 });
 
@@ -195,7 +201,7 @@ function wasmModule(key, shared, build){
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
  *     the x87 bookkeeping games do not read kept as the JavaScript interpreter keeps it;
- *     atomic: the engine's `atomic`, every locked instruction left to the JavaScript tier;
+ *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
  *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
  *     too; bring: brings back a frame another thread put out between an access's check and
@@ -277,7 +283,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
             place(layout.x87Control), place(layout.x87Status), precise ? 1 : 0, place(layout.xmm),
             place(layout.mxcsr));
-        exports.configureEntry(place(layout.counter));
+        exports.configureEntry(place(layout.counter), place(layout.regs + CallStack.WORK));
         // Zero is no place: the block's first word is a register, never the marks.
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);
@@ -285,8 +291,10 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
     };
-    const view = new DataView(memory.buffer);
-    const starts = new Uint32Array(memory.buffer, area + HOT_SLOTS, RING_STARTS);
+    const buffer = bufferReaching(memory, Math.max(area + WASM_INTERPRETER_AREA,
+        layout.regs + stateBlockSize(layout)));
+    const view = new DataView(buffer);
+    const starts = new Uint32Array(buffer, area + HOT_SLOTS, RING_STARTS);
     const index = area + HOT_SLOTS + RING_STARTS * 4;
     return {
         run(budget){
@@ -307,7 +315,7 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             return /** @type {(budget: number) => number} */ (enter);
         },
         entered: ()=>view.getUint32(index + 4, true),
-        hotCounts: new Uint8Array(memory.buffer, area, HOT_SLOTS),
+        hotCounts: new Uint8Array(buffer, area, HOT_SLOTS),
         starts,
         startIndex: ()=>view.getUint32(index, true),
         setStartIndex(value){

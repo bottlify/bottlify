@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { groupMaskAt } from './processor.js';
+import { PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY, attributeValue } from './spawn.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
 import {
@@ -18,14 +20,12 @@ import { overlappedLayout } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventStateCode,
-    releaseMutexCode, waitOneCode } from './wait-one.js';
-import { compiledAt } from '../../../system/guest-code.js';
-import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.calls.js';
+import { EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLOTS }
+    from './sync-guest.js';
+import { placeCompiled } from '../../../system/guest-code.js';
+import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
 
-/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 
 /**
  * The kernel32 surface a threaded program calls.
@@ -81,6 +81,9 @@ const ERROR_FILENAME_EXCED_RANGE = 206;
 /** What reading an ANSI name of MAX_PATH characters or more throws, to refuse the call. */
 const TOO_LONG = Symbol('a name too long');
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_SAME_OBJECT = 1656;
+const ERROR_SUCCESS = 0;
+const ERROR_ALREADY_EXISTS = 183;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_NOT_OWNER = 288;
 const ERROR_INVALID_PARAMETER = 87;
@@ -128,8 +131,12 @@ const OBJ_INHERIT = 0x02;
 const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
     5: STATUS.ACCESS_DENIED, 1314: STATUS.PRIVILEGE_NOT_HELD });
 
+/** `syncInGuest`, for the waits whose exports are made elsewhere (`apc.js`, `sync.js`). */
+export const WAIT_IN_GUEST = Symbol('a wait in the guest');
+
 /**
  * @typedef {Object} ThreadingHost
+ * @property {import('./processor.js').Processors} [processors]  The process's processors and masks.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {any} kernel                       The kernel layer's API.
@@ -196,6 +203,8 @@ const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
  * @property {(bytes: number) => number} [allocateCode]
  *           Guest memory for the table of event words and for code: without
  *           them every wait is the host's.
+ * @property {(address: number) => void} [queuedWord]  Keeps the word at `address` saying how
+ *     many routines the process's threads have queued (`apc.js`, `mirror`).
  * @property {boolean} [handleWords]  false: no table of handle words, so every
  *           wait, mutex release and event set or reset is the host's -- the
  *           second path the guest's answers are gated against.
@@ -321,10 +330,10 @@ export function listProcesses(kernel, self){
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against; every
- * one of these is stdcall, the bridge's default, so none of them says so.
+ * Every one of these is stdcall, the bridge's default, so none of them says
+ * so.
  *
  * @param {ThreadingHost} host
  */
@@ -605,10 +614,10 @@ export function createThreadingFunctions(host){
      * differs between an ANSI create/open and its wide sibling, so the body
      * takes which form to read it in rather than being written twice.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[], wide: boolean) => number} body
      */
-    const bothNamedForms = (argBytes, body)=>{
+    const bothNamedForms = (sig, body)=>{
         /** @param {number[]} args @param {boolean} wide */
         const call = (args, wide)=>{
             try
@@ -625,8 +634,8 @@ export function createThreadingFunctions(host){
             }
         };
         return {
-            ansi: { argBytes, handler: (/** @type {number[]} */ args)=>call(args, false) },
-            wide: { argBytes, handler: (/** @type {number[]} */ args)=>call(args, true) },
+            ansi: { sig, handler: (/** @type {number[]} */ args)=>call(args, false) },
+            wide: { sig, handler: (/** @type {number[]} */ args)=>call(args, true) },
         };
     };
 
@@ -650,11 +659,8 @@ export function createThreadingFunctions(host){
 
     // The table itself is shared with the file-mapping surface and lives
     // outside this call -- see named-objects.js for why one namespace covers
-    // every kind. This closure only needs its two operations.
+    // every kind.
     const { existing, runOwned } = host.namedObjects;
-    /** @param {string | null} name @param {string} kind @param {any} made @param {boolean} reused */
-    const remember = (name, kind, made, reused)=>
-        host.namedObjects.remember(name, kind, made, reused, host.setLastError);
 
     /**
      * What an Open* call reports for a name: no name at all is a bad
@@ -683,7 +689,11 @@ export function createThreadingFunctions(host){
             host.setLastError(access.error);
             return 0;
         }
-        host.namedObjects.reference(found);
+        if (!host.namedObjects.reference(found))
+        {
+            host.setLastError(ERROR_FILE_NOT_FOUND);
+            return 0;
+        }
         return kernel.handles.open(kind, found, access.granted);
     };
 
@@ -701,7 +711,8 @@ export function createThreadingFunctions(host){
         return false;
     };
 
-    const openMutex = bothNamedForms(12, ([access, inherit, namePointer], wide)=>
+    const openMutex = bothNamedForms('HANDLE OpenMutex(DWORD dwDesiredAccess, '
+        + 'BOOL bInheritHandle, LPCSTR lpName)', ([access, inherit, namePointer], wide)=>
         inheritIf(namedOpen('mutex', nameOf(namePointer, wide), access), inherit !== 0));
 
     /**
@@ -710,13 +721,16 @@ export function createThreadingFunctions(host){
      * how two parts of the same program that do not know about each other
      * agree on a signal.
      */
-    const openEvent = bothNamedForms(12, ([access, inherit, namePointer], wide)=>
+    const openEvent = bothNamedForms('HANDLE OpenEvent(DWORD dwDesiredAccess, '
+        + 'BOOL bInheritHandle, LPCSTR lpName)', ([access, inherit, namePointer], wide)=>
         inheritIf(namedOpen('event', nameOf(namePointer, wide), access), inherit !== 0));
 
-    const openSemaphore = bothNamedForms(12, ([access, inherit, namePointer], wide)=>
+    const openSemaphore = bothNamedForms('HANDLE OpenSemaphore(DWORD dwDesiredAccess, '
+        + 'BOOL bInheritHandle, LPCSTR lpName)', ([access, inherit, namePointer], wide)=>
         inheritIf(namedOpen('semaphore', nameOf(namePointer, wide), access), inherit !== 0));
 
-    const openWaitableTimer = bothNamedForms(12, ([access, inherit, namePointer], wide)=>
+    const openWaitableTimer = bothNamedForms('HANDLE OpenWaitableTimer(DWORD dwDesiredAccess, '
+        + 'BOOL bInheritHandle, LPCSTR lpTimerName)', ([access, inherit, namePointer], wide)=>
         inheritIf(namedOpen('timer', nameOf(namePointer, wide), access), inherit !== 0));
 
     /**
@@ -724,76 +738,87 @@ export function createThreadingFunctions(host){
      * label set at creation is handed back; one found by its name keeps what
      * it was made with.
      *
-     * @param {number} sd @param {object} made @param {any} found
+     * @param {number} sd @param {object} made @param {boolean} reused
      */
-    const keepDescriptor = (sd, made, found)=>{
-        if (found === null && sd !== 0)
+    const keepDescriptor = (sd, made, reused)=>{
+        if (!reused && sd !== 0)
         {
             host.recordObjectSecurity?.(made, sd);
         }
     };
 
     /**
-     * The creates of the four kinds, each over a name already read: the Win32
+     * What a create is given beside its kind's own arguments. `alone` takes no
+     * object its name already holds, as a native create without OBJ_OPENIF.
+     *
+     * @typedef {{ name: string | null, sd: number, inherit: boolean, alone?: boolean }} Given
+     * @typedef {{ handle: number, reused: boolean }} Created  no handle where `alone` found one
+     */
+
+    /**
+     * A handle onto what a name stands for, made where it stands for none.
+     *
+     * @param {string} kind @param {Given} given
+     * @param {() => any} make  null where its arguments are refused
+     * @param {number | null} [granted]
+     * @returns {Created | typeof TAKEN | null}
+     */
+    const createNamed = (kind, { name, sd, inherit, alone = false }, make, granted)=>{
+        const made = host.namedObjects.create(name, kind, make);
+        if (made === null || made === TAKEN)
+        {
+            return made;
+        }
+        const { object: named, reused } = made;
+        if (reused && alone)
+        {
+            host.namedObjects.forget(named);
+            return { handle: 0, reused };
+        }
+        keepDescriptor(sd, named, reused);
+        const handle = inheritIf(kernel.handles.open(kind, named, granted), inherit);
+        // An unnamed object is most of them, and "event" tells a reader
+        // nothing when three threads are blocked on three of them. The
+        // handle is what the trace shows at every other call, so it is
+        // what ties a blocked thread to the code that made the object.
+        if (name === null)
+        {
+            named.name = `#${handle.toString(16)}`;
+        }
+        return { handle, reused };
+    };
+
+    /**
+     * A Win32 create's answer: the handle, or 0, with the last error saying
+     * whether a name held the object already or why there is none.
+     *
+     * @param {Created | typeof TAKEN | null} made
+     */
+    const createdHandle = made=>{
+        if (made === null || made === TAKEN)
+        {
+            host.setLastError(made === null ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
+            return 0;
+        }
+        host.setLastError(made.reused ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+        return made.handle;
+    };
+
+    /**
+     * The creates of the kinds, each over a name already read: the Win32
      * forms read it from the caller's string, the native ones from an
-     * OBJECT_ATTRIBUTES (`sync-natives.js`). Each answers the handle, or 0 with
-     * the last error said; a name that held one already is opened again, as
-     * Windows does, with ERROR_ALREADY_EXISTS.
+     * OBJECT_ATTRIBUTES (`sync-natives.js`), and each says the answer its way.
      */
     const creates = {
-        /** @param {string | null} name @param {boolean} owned @param {number} sd @param {boolean} inherit */
-        mutex: (name, owned, sd, inherit)=>{
-            const found = existing(name, 'mutex');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const mutex = found ?? kernel.createMutex({ handleOwned: true,
-                name: name ?? 'mutex',
-                runOwned: runOwned && name !== null });
-            if (owned && found === null)
-            {
-                kernel.wait(mutex, host.currentThread());
-            }
-            keepDescriptor(sd, mutex, found);
-            remember(name, 'mutex', mutex, found !== null);
-            const handle = inheritIf(kernel.handles.open('mutex', mutex), inherit);
-            if (name === null)
-            {
-                mutex.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
-        /**
-         * @param {string | null} name @param {boolean} manual @param {boolean} initial
-         * @param {number} sd @param {boolean} inherit
-         */
-        event: (name, manual, initial, sd, inherit)=>{
-            const found = existing(name, 'event');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const event = found ?? kernel.createEvent({ handleOwned: true,
-                manualReset: manual,
-                signalled: initial,
-                name: name ?? 'event', runOwned: runOwned && name !== null,
-            });
-            keepDescriptor(sd, event, found);
-            remember(name, 'event', event, found !== null);
-            const handle = inheritIf(kernel.handles.open('event', event), inherit);
-            // An unnamed object is most of them, and "event" tells a reader
-            // nothing when three threads are blocked on three of them. The
-            // handle is what the trace shows at every other call, so it is
-            // what ties a blocked thread to the code that made the object.
-            if (name === null)
-            {
-                event.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        /** @param {Given} given @param {boolean} owned */
+        mutex: (given, owned)=>createNamed('mutex', given, ()=>kernel.createMutex({
+            handleOwned: true, name: given.name ?? 'mutex',
+            runOwned: runOwned && given.name !== null,
+            owner: owned ? host.currentThread() : null })),
+        /** @param {Given} given @param {boolean} manual @param {boolean} initial */
+        event: (given, manual, initial)=>createNamed('event', given, ()=>kernel.createEvent({
+            handleOwned: true, manualReset: manual, signalled: initial,
+            name: given.name ?? 'event', runOwned: runOwned && given.name !== null })),
         /**
          * The counts are signed and both are checked, because the failure they
          * guard against is silent: a maximum of zero or an initial count above
@@ -802,80 +827,26 @@ export function createThreadingFunctions(host){
          * that they are ignored, like a mutex's initial owner, when the name
          * already names one.
          *
-         * @param {string | null} name @param {number} initial @param {number} maximum
-         * @param {number} sd @param {boolean} inherit
+         * @param {Given} given @param {number} initial @param {number} maximum
          */
-        semaphore: (name, initial, maximum, sd, inherit)=>{
-            const found = existing(name, 'semaphore');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            if (found === null && (maximum <= 0 || initial < 0 || initial > maximum))
-            {
-                host.setLastError(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            const semaphore = found ?? kernel.createSemaphore({ handleOwned: true,
-                initial, maximum, name: name ?? 'semaphore', runOwned: runOwned && name !== null,
-            });
-            keepDescriptor(sd, semaphore, found);
-            remember(name, 'semaphore', semaphore, found !== null);
-            const handle = inheritIf(kernel.handles.open('semaphore', semaphore), inherit);
-            if (name === null)
-            {
-                semaphore.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        semaphore: (given, initial, maximum)=>createNamed('semaphore', given,
+            ()=>(maximum <= 0 || initial < 0 || initial > maximum ? null
+                : kernel.createSemaphore({ handleOwned: true, initial, maximum,
+                    name: given.name ?? 'semaphore',
+                    runOwned: runOwned && given.name !== null }))),
         /**
          * A keyed event: always signalled to a wait on its handle, its pairings
          * of waiters and releasers by key kept beside it (`sync-natives.js`).
          *
-         * @param {string | null} name @param {number} sd @param {boolean} inherit
-         * @param {number | null} granted
+         * @param {Given} given @param {number | null} granted
          */
-        keyedEvent: (name, sd, inherit, granted)=>{
-            const found = existing(name, 'keyedevent');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const keyed = found ?? Object.assign(kernel.createEvent({ runOwned: true,
-                manualReset: true, signalled: true, name: name ?? 'keyed event',
-            }), { keyed: { waiting: [], releasing: [] } });
-            keepDescriptor(sd, keyed, found);
-            remember(name, 'keyedevent', keyed, found !== null);
-            const handle = inheritIf(kernel.handles.open('keyedevent', keyed, granted), inherit);
-            if (name === null)
-            {
-                keyed.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
-        /** @param {string | null} name @param {boolean} manual @param {number} sd @param {boolean} inherit */
-        timer: (name, manual, sd, inherit)=>{
-            const found = existing(name, 'timer');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const timer = found ?? kernel.createTimer({
-                manualReset: manual,
-                name: name ?? 'timer',
-            });
-            keepDescriptor(sd, timer, found);
-            remember(name, 'timer', timer, found !== null);
-            const handle = inheritIf(kernel.handles.open('timer', timer), inherit);
-            if (name === null)
-            {
-                timer.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        keyedEvent: (given, granted)=>createNamed('keyedevent', given,
+            ()=>Object.assign(kernel.createEvent({ runOwned: true, manualReset: true,
+                signalled: true, name: given.name ?? 'keyed event' }),
+            { keyed: { waiting: [], releasing: [] } }), granted),
+        /** @param {Given} given @param {boolean} manual */
+        timer: (given, manual)=>createNamed('timer', given,
+            ()=>kernel.createTimer({ manualReset: manual, name: given.name ?? 'timer' })),
     };
     /**
      * A SECURITY_ATTRIBUTES' lpSecurityDescriptor, or 0: recorded as a fresh
@@ -886,42 +857,57 @@ export function createThreadingFunctions(host){
      * @param {number} attributes  SECURITY_ATTRIBUTES, or 0
      */
     const descriptorOf = attributes=>securityOf(attributes)?.descriptor ?? 0;
+    /** @param {number} security @param {string | null} name @returns {Given} */
+    const givenBy = (security, name)=>({ name,
+        sd: descriptorOf(security), inherit: inherits(security) });
 
-    const createMutex = bothNamedForms(12, ([security, initialOwner, namePointer], wide)=>
-        creates.mutex(nameOf(namePointer, wide), Boolean(initialOwner), descriptorOf(security),
-            inherits(security)));
+    const createMutex = bothNamedForms('HANDLE CreateMutex(LPSECURITY_ATTRIBUTES, '
+        + 'BOOL bInitialOwner, LPCSTR/LPCWSTR)', ([security, initialOwner, namePointer], wide)=>
+        createdHandle(creates.mutex(givenBy(security, nameOf(namePointer, wide)),
+            Boolean(initialOwner))));
 
-    const createEvent = bothNamedForms(16, ([security, manual, initial, namePointer], wide)=>
-        creates.event(nameOf(namePointer, wide), Boolean(manual), Boolean(initial),
-            descriptorOf(security), inherits(security)));
+    const createEvent = bothNamedForms('HANDLE CreateEvent(LPSECURITY_ATTRIBUTES, '
+        + 'BOOL bManualReset, BOOL bInitialState, '
+        + 'LPCSTR/LPCWSTR)', ([security, manual, initial, namePointer], wide)=>
+        createdHandle(creates.event(givenBy(security, nameOf(namePointer, wide)), Boolean(manual),
+            Boolean(initial))));
 
-    const createSemaphore = bothNamedForms(16, ([security, initial, maximum, namePointer], wide)=>
-        creates.semaphore(nameOf(namePointer, wide), initial | 0, maximum | 0,
-            descriptorOf(security), inherits(security)));
+    const createSemaphore = bothNamedForms('HANDLE CreateSemaphore(LPSECURITY_ATTRIBUTES, '
+        + 'LONG lInitialCount, LONG lMaximumCount, '
+        + 'LPCSTR/LPCWSTR lpName)', ([security, initial, maximum, namePointer], wide)=>
+        createdHandle(creates.semaphore(givenBy(security, nameOf(namePointer, wide)), initial | 0,
+            maximum | 0)));
 
     // The Ex forms: what the plain ones take as BOOLs arrives as flags, and an
     // access mask follows that nothing here checks, since every handle here
     // can do everything.
-    const createEventEx = bothNamedForms(16, ([security, namePointer, flags], wide)=>
+    const createEventEx = bothNamedForms('HANDLE CreateEventEx(LPSECURITY_ATTRIBUTES, '
+        + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)', ([security, namePointer, flags], wide)=>
         (wide ? createEvent.wide : createEvent.ansi).handler([security,
             flags & CREATE_EVENT_MANUAL_RESET, flags & CREATE_EVENT_INITIAL_SET, namePointer]));
-    const createMutexEx = bothNamedForms(16, ([security, namePointer, flags], wide)=>
+    const createMutexEx = bothNamedForms('HANDLE CreateMutexEx(LPSECURITY_ATTRIBUTES, '
+        + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)', ([security, namePointer, flags], wide)=>
         (wide ? createMutex.wide : createMutex.ansi).handler(
             [security, flags & CREATE_MUTEX_INITIAL_OWNER, namePointer]));
-    const createSemaphoreEx = bothNamedForms(24, ([security, initial, maximum, namePointer], wide)=>
+    const createSemaphoreEx = bothNamedForms('HANDLE CreateSemaphoreEx(LPSECURITY_ATTRIBUTES, '
+        + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName, DWORD dwFlags, '
+        + 'DWORD dwDesiredAccess)', ([security, initial, maximum, namePointer], wide)=>
         (wide ? createSemaphore.wide : createSemaphore.ansi).handler(
             [security, initial, maximum, namePointer]));
 
-    const createWaitableTimer = bothNamedForms(12, ([security, manualReset, namePointer], wide)=>
-        creates.timer(nameOf(namePointer, wide), Boolean(manualReset), descriptorOf(security),
-            inherits(security)));
+    const createWaitableTimer = bothNamedForms('HANDLE CreateWaitableTimer(LPSECURITY_ATTRIBUTES, '
+        + 'BOOL bManualReset, LPCSTR/LPCWSTR)', ([security, manualReset, namePointer], wide)=>
+        createdHandle(creates.timer(givenBy(security, nameOf(namePointer, wide)),
+            Boolean(manualReset))));
 
     /**
      * The Ex form: the manual-reset BOOL arrives as a flag, beside the
      * high-resolution one, which asks for a timer the guest's clock already
      * keeps to the millisecond. Any other flag is refused.
      */
-    const createWaitableTimerEx = bothNamedForms(16, ([security, namePointer, flags], wide)=>{
+    const createWaitableTimerEx = bothNamedForms('HANDLE CreateWaitableTimerEx('
+        + 'LPSECURITY_ATTRIBUTES, LPCSTR/LPCWSTR, DWORD dwFlags, '
+        + 'DWORD dwDesiredAccess)', ([security, namePointer, flags], wide)=>{
         if (((flags >>> 0) & ~(CREATE_WAITABLE_TIMER_MANUAL_RESET
             | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)) !== 0)
         {
@@ -934,23 +920,19 @@ export function createThreadingFunctions(host){
 
     /**
      * The kernel's table of handle words and its mutexes' and events' own
-     * words (`wait-one.js`), placed once, on the first bind of a routine that
+     * words (`sync-guest.js`), placed once, on the first bind of a routine that
      * reads them; null where there is no guest memory to place them in.
      *
      * @type {number | null | undefined}
      */
     let handleWords;
-    /** What the kernel's words say, for the routines that read them. */
-    const wordValues = ()=>({ clear: kernel.EventMirror.CLEAR, set: kernel.EventMirror.SET,
-        invalid: kernel.EventMirror.INVALID, mutexTag: kernel.MUTEX_TAG,
-        eventTag: kernel.EVENT_TAG });
     const placedTable = ()=>{
         if (handleWords !== undefined)
         {
             return handleWords;
         }
         if (host.handleWords === false || !host.allocate
-            || typeof kernel.mirrorEvents !== 'function')
+            || typeof kernel.placeWords !== 'function')
         {
             handleWords = null;
             return null;
@@ -968,86 +950,63 @@ export function createThreadingFunctions(host){
         guest.fill(words, 0, EVENT_SLOTS * 4);
         guest.fill(mutexes, 0, MUTEX_SLOTS * 4);
         guest.fill(events, 0, EVENT_WORD_SLOTS * 4);
-        // The semaphores' two words each at the table's end (`wait-one.js`).
+        // The semaphores' two words each at the table's end (`sync-guest.js`).
         const eventWords = EVENT_WORD_SLOTS - SEMAPHORE_SLOTS * 2;
-        kernel.mirrorEvents(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,
+        kernel.placeWords(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,
             events + eventWords * 4, SEMAPHORE_SLOTS);
         handleWords = words;
         return words;
     };
 
-    /**
-     * A compiled routine (`semaphore-guest.js`) as it runs at `at`: its
-     * hand-over jumping to the trap, its HANDLE_WORDS the table.
-     *
-     * @param {CompiledGuestCode} compiled
-     * @param {number} at @param {number} trap @param {number} words
-     */
-    const boundRoutine = (compiled, at, trap, words)=>{
-        const bytes = compiledAt(compiled, at, trap);
-        const { HANDLE_WORDS } = /** @type {Record<string, number>} */ (compiled.tables);
-        new DataView(bytes.buffer).setUint32(HANDLE_WORDS, words >>> 0, true);
-        return bytes;
-    };
-    /** A semaphore's routine at the process's width. @param {keyof typeof SEMAPHORE_CODE} name */
-    const semaphoreCode = name=>/** @type {CompiledGuestCode} */ (
-        SEMAPHORE_CODE[name].at(host.pointerSize === 8 ? 64 : 32));
-    /** Where the wait on a semaphore went, once placed. @type {number | undefined} */
-    let semaphoreWait;
-    /**
-     * The wait on a semaphore, placed once: WaitForSingleObject's routine goes
-     * there for a semaphore's word, and it hands over to the same trap.
-     *
-     * @param {number} trap @param {number} words
-     */
-    const placedSemaphoreWait = (trap, words)=>{
-        if (semaphoreWait === undefined)
-        {
-            const allocate = host.allocateCode ?? host.allocate;
-            if (!allocate)
-            {
-                return trap;
-            }
-            const compiled = semaphoreCode('waitSemaphore');
-            const at = allocate(compiled.code.length);
-            guest.setBytes(at, boundRoutine(compiled, at, trap, words));
-            semaphoreWait = at;
-        }
-        return semaphoreWait;
-    };
-
     /** Where each routine reading the table went, once placed. @type {Map<string, number>} */
     const placedRoutines = new Map();
+    /** The word of the routines queued to the process's threads, once a wait reads it. */
+    let queuedWord = 0;
     /**
-     * A routine reading the table, or the trap alone where there is no table.
+     * A routine of `sync-guest.js` at the process's width, or the trap alone where
+     * there is no table for it to read.
      *
-     * @param {PollBuilder} builder
-     * @param {'WaitForSingleObject' | 'ReleaseMutex' | 'SetEvent' | 'ResetEvent'
-     *     | 'ReleaseSemaphore'} name
-     * @param {(at: number, trap: number, words: number) => Uint8Array} code
+     * @param {keyof typeof SYNC_CODE} name @param {any} entry @param {PollBuilder} builder
      */
-    const placedRoutine = (builder, name, code)=>{
-        const done = placedRoutines.get(name);
-        if (done !== undefined)
-        {
-            return done;
-        }
+    const placeRoutine = (name, entry, builder)=>{
+        const given = entry ?? /** @type {any} */ (table)[name];
+        // Its declaration with it: what a dword is taken as is decided by that alone.
         const trap = builder.register(`KERNEL32.dll!${name}`, {
-            argBytes: argBytesOf(table[name]),
+            ...given,
             /** @param {number[]} args */
-            handler: args=>table[name].handler(args),
+            handler: args=>given.handler(args),
         });
         const words = placedTable();
-        const allocate = host.allocateCode ?? host.allocate;
-        let at = trap;
-        if (words !== null && allocate)
+        const allocateCode = host.allocateCode ?? host.allocate;
+        const alertable = name.endsWith('Ex');
+        if (alertable && words !== null && queuedWord === 0 && host.queuedWord)
         {
-            at = allocate(code(0, trap, words).length);
-            guest.setBytes(at, code(at, trap, words));
+            queuedWord = host.allocate?.(4) ?? 0;
+            if (queuedWord !== 0)
+            {
+                host.queuedWord(queuedWord);
+            }
         }
+        const at = words === null || !allocateCode || alertable && queuedWord === 0 ? trap
+            : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
+                { allocateCode, guest }, { HANDLE_WORDS: words,
+                    ...alertable ? { QUEUED_WORD: queuedWord } : {},
+                    ...name.startsWith('WaitFor') && kernel.processors() > 1
+                        ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
         placedRoutines.set(name, at);
         return at;
     };
+    /**
+     * It as an export's guest code, placed once.
+     *
+     * @param {keyof typeof SYNC_CODE} name
+     * @param {any} [entry]  the export, where it is none of this table's
+     */
+    const syncInGuest = (name, entry)=>({
+        guestLong: true,
+        guest: (/** @type {PollBuilder} */ builder)=>placedRoutines.get(name)
+            ?? placeRoutine(name, entry, builder),
+    });
 
     /**
      * NtDuplicateObject, which DuplicateHandle answers from: a second handle
@@ -1186,7 +1145,6 @@ export function createThreadingFunctions(host){
         CreateThread: {
             sig: 'HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, '
                 + 'LPVOID, DWORD, LPDWORD)',
-            addresses: [2, 3],
             /** @param {number[]} args */
             handler: ([, stackSize, start, parameter, flags, threadIdOut])=>{
                 // A process that has begun to end takes no new thread, as
@@ -1358,18 +1316,14 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * Guest code first: a signalled event the host does not keep is
-         * taken there, a poll of an event that is not signalled times out
-         * there, a free mutex or one the caller owns is taken there
-         * (`wait-one.js`), and a count of a semaphore nobody waits on, or a
-         * poll of one at zero (`semaphore-guest.js`); everything else comes here.
+         * Guest code first (`sync-guest.js`): what is free to take and no
+         * thread waits for is taken there, and a poll of what is not times
+         * out there; everything else comes here.
          */
         WaitForSingleObject: {
             sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'WaitForSingleObject',
-                (at, trap, words)=>waitOneCode(at, trap, words, wordValues(),
-                    placedSemaphoreWait(trap, words))),
+            noRoom: -1,
+            ...syncInGuest('WaitForSingleObject'),
             /** @param {number[]} args */
             handler: ([handle, timeout])=>{
                 // A standard stream is always ready to be written, and one
@@ -1486,25 +1440,11 @@ export function createThreadingFunctions(host){
             },
         },
 
-        CreateSemaphoreA: signed(
-            'HANDLE CreateSemaphoreA(LPSECURITY_ATTRIBUTES, '
-                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName)',
-            createSemaphore.ansi),
-        CreateSemaphoreW: signed(
-            'HANDLE CreateSemaphoreW(LPSECURITY_ATTRIBUTES, '
-                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName)',
-            createSemaphore.wide),
+        CreateSemaphoreA: createSemaphore.ansi,
+        CreateSemaphoreW: createSemaphore.wide,
 
-        CreateSemaphoreExA: signed(
-            'HANDLE CreateSemaphoreExA(LPSECURITY_ATTRIBUTES, '
-                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName, DWORD dwFlags, '
-                + 'DWORD dwDesiredAccess)',
-            createSemaphoreEx.ansi),
-        CreateSemaphoreExW: signed(
-            'HANDLE CreateSemaphoreExW(LPSECURITY_ATTRIBUTES, '
-                + 'LONG lInitialCount, LONG lMaximumCount, LPCSTR/LPCWSTR lpName, DWORD dwFlags, '
-                + 'DWORD dwDesiredAccess)',
-            createSemaphoreEx.wide),
+        CreateSemaphoreExA: createSemaphoreEx.ansi,
+        CreateSemaphoreExW: createSemaphoreEx.wide,
 
         /**
          * Releasing past the maximum fails and releases nothing -- it does not
@@ -1513,18 +1453,11 @@ export function createThreadingFunctions(host){
          * the check meaningful. Each refusal says why: no semaphore, a count
          * that is not positive, or ERROR_TOO_MANY_POSTS past the maximum.
          * Guest code first: a semaphore nobody waits on is released there
-         * (`semaphore-guest.js`); everything else comes here.
+         * (`sync-guest.js`); everything else comes here.
          */
         ReleaseSemaphore: {
             sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'ReleaseSemaphore',
-                (at, trap, words)=>boundRoutine(semaphoreCode('ReleaseSemaphore'), at, trap,
-                    words)),
-            // Its x86-64 in a 64-bit process (`semaphore-guest.js` compiled for
-            // it), placed the same way: the hand-over and the table where the
-            // build left their places.
-            guestLong: true,
+            ...syncInGuest('ReleaseSemaphore'),
             /** @param {number[]} args */
             handler: ([handle, count, previous])=>{
                 const semaphore = object(handle >>> 0, 'semaphore');
@@ -1564,57 +1497,38 @@ export function createThreadingFunctions(host){
          * nothing here made is "no such thing" -- not an error a caller cannot
          * tell apart from a failure to open one that exists.
          */
-        OpenMutexA: signed(
-            'HANDLE OpenMutexA(DWORD dwDesiredAccess, BOOL bInheritHandle, '
-                + 'LPCSTR lpName)',
-            openMutex.ansi),
-        OpenMutexW: signed(
-            'HANDLE OpenMutexW(DWORD dwDesiredAccess, BOOL bInheritHandle, '
-                + 'LPCSTR lpName)',
-            openMutex.wide),
+        OpenMutexA: openMutex.ansi,
+        OpenMutexW: openMutex.wide,
 
         /**
          * Routinely succeeds: one process names an event in one library and
          * opens it by name in another, which is how two parts of the same
          * program that do not know about each other agree on a signal.
          */
-        OpenEventA: signed(
-            'HANDLE OpenEventA(DWORD dwDesiredAccess, BOOL bInheritHandle, '
-                + 'LPCSTR lpName)',
-            openEvent.ansi),
-        OpenEventW: signed(
-            'HANDLE OpenEventW(DWORD dwDesiredAccess, BOOL bInheritHandle, '
-                + 'LPCSTR lpName)',
-            openEvent.wide),
+        OpenEventA: openEvent.ansi,
+        OpenEventW: openEvent.wide,
 
-        OpenSemaphoreA: signed(
-            'HANDLE OpenSemaphoreA(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR lpName)',
-            openSemaphore.ansi),
-        OpenSemaphoreW: signed(
-            'HANDLE OpenSemaphoreW(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR lpName)',
-            openSemaphore.wide),
+        OpenSemaphoreA: openSemaphore.ansi,
+        OpenSemaphoreW: openSemaphore.wide,
 
-        OpenWaitableTimerA: signed(
-            'HANDLE OpenWaitableTimerA(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR lpTimerName)',
-            openWaitableTimer.ansi),
-        OpenWaitableTimerW: signed(
-            'HANDLE OpenWaitableTimerW(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR lpTimerName)',
-            openWaitableTimer.wide),
+        OpenWaitableTimerA: openWaitableTimer.ansi,
+        OpenWaitableTimerW: openWaitableTimer.wide,
 
         /**
-         * Whether two handles name one kernel object; a handle that names
-         * none is not the same as anything.
+         * Whether two handles name one kernel object: ERROR_NOT_SAME_OBJECT for two, and a
+         * handle that names none is a bad one.
          */
         CompareObjectHandles: {
             sig: 'BOOL CompareObjectHandles(HANDLE hFirstObjectHandle, HANDLE hSecondObjectHandle)',
             /** @param {number[]} args */
             handler: ([first, second])=>{
-                const one = object(first >>> 0);
-                return one && one === object(second >>> 0) ? 1 : 0;
+                const [one, other] = [object(first), object(second)];
+                if (one && one === other)
+                {
+                    return 1;
+                }
+                host.setLastError(one && other ? ERROR_NOT_SAME_OBJECT : ERROR_INVALID_HANDLE);
+                return 0;
             },
         },
 
@@ -1715,33 +1629,19 @@ export function createThreadingFunctions(host){
             },
         },
 
-        CreateMutexA: signed(
-            'HANDLE CreateMutexA(LPSECURITY_ATTRIBUTES, '
-                + 'BOOL bInitialOwner, LPCSTR/LPCWSTR)',
-            createMutex.ansi),
-        CreateMutexW: signed(
-            'HANDLE CreateMutexW(LPSECURITY_ATTRIBUTES, '
-                + 'BOOL bInitialOwner, LPCSTR/LPCWSTR)',
-            createMutex.wide),
+        CreateMutexA: createMutex.ansi,
+        CreateMutexW: createMutex.wide,
 
-        CreateMutexExA: signed(
-            'HANDLE CreateMutexExA(LPSECURITY_ATTRIBUTES, '
-                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
-            createMutexEx.ansi),
-        CreateMutexExW: signed(
-            'HANDLE CreateMutexExW(LPSECURITY_ATTRIBUTES, '
-                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
-            createMutexEx.wide),
+        CreateMutexExA: createMutexEx.ansi,
+        CreateMutexExW: createMutexEx.wide,
 
         /**
          * Guest code first: a mutex the caller owns, which the host does not
-         * keep, is given back there (`wait-one.js`); everything else comes here.
+         * keep, is given back there (`sync-guest.js`); everything else comes here.
          */
         ReleaseMutex: {
             sig: 'BOOL ReleaseMutex(HANDLE)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'ReleaseMutex',
-                (at, trap, words)=>releaseMutexCode(at, trap, words, wordValues())),
+            ...syncInGuest('ReleaseMutex'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const mutex = object(handle >>> 0, 'mutex');
@@ -1761,34 +1661,20 @@ export function createThreadingFunctions(host){
             },
         },
 
-        CreateEventA: signed(
-            'HANDLE CreateEventA(LPSECURITY_ATTRIBUTES, BOOL bManualReset, '
-                + 'BOOL bInitialState, LPCSTR/LPCWSTR)',
-            createEvent.ansi),
-        CreateEventW: signed(
-            'HANDLE CreateEventW(LPSECURITY_ATTRIBUTES, BOOL bManualReset, '
-                + 'BOOL bInitialState, LPCSTR/LPCWSTR)',
-            createEvent.wide),
+        CreateEventA: createEvent.ansi,
+        CreateEventW: createEvent.wide,
 
-        CreateEventExA: signed(
-            'HANDLE CreateEventExA(LPSECURITY_ATTRIBUTES, '
-                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
-            createEventEx.ansi),
-        CreateEventExW: signed(
-            'HANDLE CreateEventExW(LPSECURITY_ATTRIBUTES, '
-                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD)',
-            createEventEx.wide),
+        CreateEventExA: createEventEx.ansi,
+        CreateEventExW: createEventEx.wide,
 
         /**
          * Guest code first: an event nobody is queued on is signalled there,
-         * and one signalled already is left so (`wait-one.js`); everything
+         * and one signalled already is left so (`sync-guest.js`); everything
          * else comes here.
          */
         SetEvent: {
             sig: 'BOOL SetEvent(HANDLE)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'SetEvent',
-                (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), true)),
+            ...syncInGuest('SetEvent'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = object(handle >>> 0, 'event');
@@ -1824,14 +1710,12 @@ export function createThreadingFunctions(host){
 
         /**
          * Guest code first: an event the host does not keep is cleared there,
-         * and one not signalled is left so (`wait-one.js`); everything else
+         * and one not signalled is left so (`sync-guest.js`); everything else
          * comes here.
          */
         ResetEvent: {
             sig: 'BOOL ResetEvent(HANDLE)',
-            /** @param {PollBuilder} builder */
-            guest: builder=>placedRoutine(builder, 'ResetEvent',
-                (at, trap, words)=>eventStateCode(at, trap, words, wordValues(), false)),
+            ...syncInGuest('ResetEvent'),
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const event = object(handle >>> 0, 'event');
@@ -1862,22 +1746,10 @@ export function createThreadingFunctions(host){
          * APCs here, so it is ignored and never runs. A program that arms a
          * timer and waits on it, which is what a limiter does, is unaffected.
          */
-        CreateWaitableTimerA: signed(
-            'HANDLE CreateWaitableTimerA(LPSECURITY_ATTRIBUTES, '
-                + 'BOOL bManualReset, LPCSTR/LPCWSTR)',
-            createWaitableTimer.ansi),
-        CreateWaitableTimerW: signed(
-            'HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES, '
-                + 'BOOL bManualReset, LPCSTR/LPCWSTR)',
-            createWaitableTimer.wide),
-        CreateWaitableTimerExA: signed(
-            'HANDLE CreateWaitableTimerExA(LPSECURITY_ATTRIBUTES, '
-                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD dwDesiredAccess)',
-            createWaitableTimerEx.ansi),
-        CreateWaitableTimerExW: signed(
-            'HANDLE CreateWaitableTimerExW(LPSECURITY_ATTRIBUTES, '
-                + 'LPCSTR/LPCWSTR, DWORD dwFlags, DWORD dwDesiredAccess)',
-            createWaitableTimerEx.wide),
+        CreateWaitableTimerA: createWaitableTimer.ansi,
+        CreateWaitableTimerW: createWaitableTimer.wide,
+        CreateWaitableTimerExA: createWaitableTimerEx.ansi,
+        CreateWaitableTimerExW: createWaitableTimerEx.wide,
 
         SetWaitableTimer: {
             sig: 'BOOL SetWaitableTimer(HANDLE, const LARGE_INTEGER* pDueTime, LONG lPeriod, '
@@ -2088,7 +1960,8 @@ export function createThreadingFunctions(host){
                 {
                     if ((child.threadId >>> 0) === wanted || child.threads?.has(wanted))
                     {
-                        return kernel.handles.open('process-thread', childThread(child, wanted));
+                        return kernel.handles.open('process-thread', childThread(
+                            kernel.processes.find(child.id) ?? child, wanted));
                     }
                 }
                 host.setLastError(ERROR_INVALID_PARAMETER);
@@ -2135,7 +2008,7 @@ export function createThreadingFunctions(host){
             },
         },
         GetProcessIdOfThread: {
-            argBytes: 4,
+            sig: 'DWORD GetProcessIdOfThread(HANDLE Thread)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const own = object(handle >>> 0, 'thread');
@@ -2150,7 +2023,7 @@ export function createThreadingFunctions(host){
         },
 
         /**
-         * BOOL Process32First(HANDLE, LPPROCESSENTRY32) and Process32Next: the
+         * Process32First and Process32Next: the
          * snapshot's processes in turn.
          */
         Process32First: {
@@ -2159,7 +2032,7 @@ export function createThreadingFunctions(host){
             handler: ([handle, entry])=>walkSnapshot(handle, entry, true, true),
         },
         Process32Next: {
-            argBytes: 8,
+            sig: 'BOOL Process32Next(HANDLE hSnapshot, LPPROCESSENTRY32 lppe)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkSnapshot(handle, entry, true, false),
         },
@@ -2170,13 +2043,13 @@ export function createThreadingFunctions(host){
             handler: ([handle, entry])=>walkSnapshot(handle, entry, true, true, true),
         },
         Process32NextW: {
-            argBytes: 8,
+            sig: 'BOOL Process32NextW(HANDLE hSnapshot, LPPROCESSENTRY32W lppe)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkSnapshot(handle, entry, true, false, true),
         },
 
         /**
-         * BOOL Thread32First(HANDLE, LPTHREADENTRY32) and Thread32Next: the
+         * Thread32First and Thread32Next: the
          * snapshot's threads in turn.
          */
         Thread32First: {
@@ -2185,7 +2058,7 @@ export function createThreadingFunctions(host){
             handler: ([handle, entry])=>walkSnapshot(handle, entry, false, true),
         },
         Thread32Next: {
-            argBytes: 8,
+            sig: 'BOOL Thread32Next(HANDLE hSnapshot, LPTHREADENTRY32 lpte)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkSnapshot(handle, entry, false, false),
         },
@@ -2201,7 +2074,7 @@ export function createThreadingFunctions(host){
             handler: ([handle, entry])=>walkModules(handle, entry, false, true),
         },
         Module32Next: {
-            argBytes: 8,
+            sig: 'BOOL Module32Next(HANDLE hSnapshot, LPMODULEENTRY32 lpme)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkModules(handle, entry, false, false),
         },
@@ -2211,7 +2084,7 @@ export function createThreadingFunctions(host){
             handler: ([handle, entry])=>walkModules(handle, entry, true, true),
         },
         Module32NextW: {
-            argBytes: 8,
+            sig: 'BOOL Module32NextW(HANDLE hSnapshot, LPMODULEENTRY32W lpme)',
             /** @param {number[]} args */
             handler: ([handle, entry])=>walkModules(handle, entry, true, false),
         },
@@ -2300,6 +2173,7 @@ export function createThreadingFunctions(host){
 
     return {
         ...table,
+        [WAIT_IN_GUEST]: syncInGuest,
         CreateEventW: { ...table.CreateEventW, natives: { ...natives,
             ...createDirectoryNatives({ guest,
                 kernel, namedObjects: host.namedObjects }) } },
@@ -2316,8 +2190,33 @@ export function createThreadingFunctions(host){
                 + 'DWORD dwCreationFlags, LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList, '
                 + 'LPDWORD lpThreadId)',
             /** @param {number[]} args */
-            handler: ([process, attributes, stack, start, parameter, flags, , threadId])=>
-                remoteThread(process, [attributes, stack, start, parameter, flags, threadId]),
+            handler: ([process, security, stack, start, parameter, flags, attributes, threadId])=>{
+                const { processors } = host;
+                const affinity = attributeValue(guest, attributes,
+                    PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY);
+                const asked = affinity && processors
+                    ? groupMaskAt(guest, processors, affinity.at) : null;
+                if (asked && 'status' in asked)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                const made = remoteThread(process, [security, stack, start, parameter, flags,
+                    threadId]);
+                const thread = asked && typeof made === 'number' && made !== 0
+                    ? kernel.handles.resolve(made) : null;
+                if (thread && kernel.handles.typeOf(made) === 'thread')
+                {
+                    /** @type {import('./processor.js').Processors} */ (processors)
+                        .setGroupMask(thread, /** @type {{ mask: number }} */ (asked).mask);
+                }
+                else if (asked)
+                {
+                    host.divergence?.('CreateRemoteThreadEx',
+                        'the group affinity of a thread made in another process is not set');
+                }
+                return made;
+            },
         },
     };
 }

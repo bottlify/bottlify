@@ -57,3 +57,29 @@ test('every name hid.dll exports that a HID library binds at once resolves, each
     }
     assert.deepEqual(errors, names.map(()=>6), 'ERROR_INVALID_HANDLE each time');
 });
+
+test('the parser refuses data no device parsed, and counts nothing in it', ()=>{
+    const { bytes, errors, fns } = setup();
+    const before = bytes.slice();
+    // Each with the bytes of its arguments, as hidpi.h declares them.
+    const refused = /** @type {const} */ ([['HidP_GetCaps', 8], ['HidP_GetButtonCaps', 16],
+        ['HidP_GetValueCaps', 16], ['HidP_GetSpecificButtonCaps', 28],
+        ['HidP_GetSpecificValueCaps', 28], ['HidP_GetLinkCollectionNodes', 12],
+        ['HidP_GetExtendedAttributes', 20], ['HidP_InitializeReportForID', 20],
+        ['HidP_GetData', 24], ['HidP_SetData', 24], ['HidP_GetUsages', 32],
+        ['HidP_SetUsages', 32], ['HidP_UnsetUsages', 32], ['HidP_GetUsagesEx', 28],
+        ['HidP_GetUsageValue', 32], ['HidP_SetUsageValue', 32],
+        ['HidP_GetScaledUsageValue', 32], ['HidP_SetScaledUsageValue', 32],
+        ['HidP_GetUsageValueArray', 36], ['HidP_SetUsageValueArray', 36]]);
+    for (const [name, argBytes] of refused)
+    {
+        assert.equal(argBytesOf(fns[name]), argBytes, name);
+        assert.equal(fns[name].handler(), 0xc0110001, `${name}: INVALID_PREPARSED_DATA`);
+    }
+    // These two answer a length and not a status: a program makes a list of that many.
+    assert.equal(fns.HidP_MaxDataListLength.handler(), 0);
+    assert.equal(argBytesOf(fns.HidP_MaxDataListLength), 8);
+    assert.equal(fns.HidP_MaxUsageListLength.handler(), 0);
+    assert.equal(argBytesOf(fns.HidP_MaxUsageListLength), 12);
+    assert.deepEqual([errors, bytes], [[], before], 'no last error, nothing written');
+});

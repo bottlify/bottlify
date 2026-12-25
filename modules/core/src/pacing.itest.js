@@ -116,3 +116,116 @@ for (const cores of [1, 2])
                 `${trips} trips round the event loop in ${turns} turns`);
         });
 }
+
+/**
+ * Whether one of a wait's `wakes` ends it at once, by what is there already.
+ *
+ * @param {Promise<unknown>[]} wakes
+ */
+const rings = wakes=>Promise.race([...wakes.map(one=>one.then(()=>true)),
+    new Promise(resolve=>setImmediate(()=>resolve(false)))]);
+
+/** @type {Record<string, { imports: Record<string, string[]>, code: (at: any) => number[] }>} */
+const ASKS = {
+    // One call that waits for a person, its answer the exit code.
+    'one thread': { imports: { 'USER32.dll': ['MessageBoxA'] },
+        code: ({ call, box })=>[...box, 0x50, ...call('ExitProcess')] },
+    // Another thread asks too, and is not answered: whichever is answered ends the program.
+    'one of two threads': { imports: { 'USER32.dll': ['MessageBoxA'] },
+        code: ({ call, box, start })=>[
+            0x6a, 0, 0x6a, 0, 0x6a, 0, 0x68, ...u32(start), 0x6a, 0, 0x6a, 0,
+            ...call('CreateThread'), ...box, 0x50, ...call('ExitProcess')] },
+};
+for (const [who, { imports, code: written }] of Object.entries(ASKS))
+{
+    test(`a call the host answered as the turn yielded is gone on with, not slept over: ${who}`,
+        { timeout: 60000 }, async t=>{
+            const executable = buildExe({
+                imports: { 'KERNEL32.dll': ['ExitProcess', 'CreateThread'], ...imports },
+                data: { text: [0x68, 0x69, 0x00, 0x00] },
+                codeSize: 0x80,
+                code: ({ iat, at, code })=>{
+                    const call = (/** @type {string} */ fn)=>[0xff, 0x15, ...u32(iat(fn))];
+                    // MessageBoxA(0, text, text, MB_YESNO)
+                    const box = [0x6a, 0x04, 0x68, ...u32(at('text')), 0x68, ...u32(at('text')),
+                        0x6a, 0x00, ...call('MessageBoxA')];
+                    const main = (/** @type {number} */ start)=>written({ call, box, start });
+                    return [...main(code(main(0).length)), ...box, 0x50,
+                        ...call('ExitProcess')];
+                },
+            });
+            const asks = who === 'one thread' ? 1 : 2;
+            /** @type {((button: number) => void)[]} */
+            const answers = [];
+            let answered = false;
+            /** Sleeps begun with the answer there already, which only a look would end. */
+            let late = 0;
+            const app = await createApp({
+                executable,
+                imagePath: 'C:\\App\\Asks.exe',
+                unattended: { answer: ()=>new Promise(resolve=>{
+                    answers.push(resolve);
+                }) },
+                pacing: {
+                    async yield({ spun }){
+                        // Once the loop sleeps between its looks.
+                        if (answers.length === asks && spun > 5 && !answered)
+                        {
+                            answered = true;
+                            answers[0](7);
+                        }
+                        await new Promise(resolve=>setImmediate(resolve));
+                    },
+                    async wait({ timer, wakes }){
+                        late += answered && timer && !await rings(wakes) ? 1 : 0;
+                        await new Promise(resolve=>setImmediate(resolve));
+                    },
+                },
+            });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 40000 }), 7);
+            assert.equal(late, 0, 'the loop slept with the thread ready to run');
+        });
+}
+
+test('a message that came as the turn yielded is gone on with, not slept over', { timeout: 60000 },
+    async t=>{
+        let given = false;
+        let late = 0;
+        const app = await createApp({
+            executable: buildExe({
+                imports: { 'KERNEL32.dll': ['ExitProcess'],
+                    'USER32.dll': ['CreateWindowExA', 'GetMessageA'] },
+                data: { msg: new Array(28).fill(0), kind: [...Buffer.from('STATIC'), 0, 0] },
+                codeSize: 0x60,
+                // A window, and a key waited for: GetMessageA(&msg, 0, WM_KEYDOWN, WM_KEYDOWN),
+                // whose answer is the exit code.
+                code: ({ iat, at })=>[
+                    0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 64, 0x6a, 64, 0x6a, 0, 0x6a, 0,
+                    0x68, ...u32(0x90000000), 0x6a, 0, 0x68, ...u32(at('kind')), 0x6a, 0,
+                    0xff, 0x15, ...u32(iat('CreateWindowExA')),
+                    0x68, ...u32(0x100), 0x68, ...u32(0x100), 0x6a, 0, 0x68, ...u32(at('msg')),
+                    0xff, 0x15, ...u32(iat('GetMessageA')),
+                    0x50, 0xff, 0x15, ...u32(iat('ExitProcess')),
+                ],
+            }),
+            imagePath: 'C:\\App\\Waits.exe',
+            pacing: {
+                async yield(pending){
+                    if (pending.idlers > 0 && pending.spun > 5 && !given)
+                    {
+                        given = true;
+                        app.input.send({ kind: 'key', code: 'KeyA', down: true });
+                    }
+                    await new Promise(resolve=>setImmediate(resolve));
+                },
+                async wait({ timer, wakes }){
+                    late += given && timer && !await rings(wakes) ? 1 : 0;
+                    await new Promise(resolve=>setImmediate(resolve));
+                },
+            },
+        });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 40000 }), 1);
+        assert.equal(late, 0, 'the loop slept with the message in hand');
+    });

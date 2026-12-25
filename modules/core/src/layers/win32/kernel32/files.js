@@ -28,12 +28,13 @@
  * no way to notice.
  */
 
-import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, guestTarget,
+    lengthSet } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
 import {
-    FILE_IMPLIED, SYNCHRONIZE, allows, fileRights, mappedAccess, openedRights,
+    FILE_IMPLIED, SYNCHRONIZE, allows, asksMaximum, fileRights, mappedAccess, openedRights,
 } from './access.js';
 import { fileAttributes, msToFileTime } from './filetime.js';
 import { decodeOem, encodeAnsi, encodeOem } from './locale.js';
@@ -41,9 +42,12 @@ import { createCommFunctions } from './comm.js';
 import { createResourceUpdates } from './resource-update.js';
 import { overlappedLayout, overlappedPosition, overlappedResult } from '../common/overlapped.js';
 import { mountPointsOf, onVolume } from './drives.js';
+import { byBackslashes, endsInSeparator, hasDrive, hasWildcard, isAbsolute, isDriveRoot,
+    isPlainPath, settledPath } from './path-text.js';
 import { MOUNT_MANAGER, mountManagerControl } from './mountmgr.js';
 import { isMailslotName } from './mailslots.js';
 import { isPipeName } from './pipes.js';
+import { accessibleSpan, isGuard } from './process-memory.js';
 import { readObjectAttributes, readObjectName } from './object-attributes.js';
 import { isNameInExpression, win32Expression } from './name-expression.js';
 import { fullPathName } from '../ntdll/paths.js';
@@ -55,9 +59,8 @@ import {
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { roomDenied } from '../../../system/byte-range.js';
-import { foldName } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
+import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
+import { foldName, sameName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
@@ -122,7 +125,6 @@ const ERROR_NOT_LOCKED = 158;
 const ERROR_INVALID_NAME = 123;
 const ERROR_REQUEST_ABORTED = 1235;
 const ERROR_DIRECTORY = 267;
-const ERROR_IO_DEVICE = 1117;
 const ERROR_HANDLE_EOF = 38;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 
@@ -345,6 +347,9 @@ const TEMP_PATH = 'C:\\WINDOWS\\TEMP\\';
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
 const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
 const PROGRAM_FILES = 'C:\\Program Files';
+
+/** Whether a name is the null device's Win32 one. @param {string} name */
+const isNulDevice = name=>name.length === 7 && name.toLowerCase() === '\\\\.\\nul';
 
 /** @param {string} path @returns {string} the directory holding it */
 const parentOf = path=>{
@@ -634,17 +639,19 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any) => void} [sayFull]  Such a write refused for good.
  * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean)
  *     => number | Promise<number>} [writeOrFetch]
- *           write, or a promise when the file must be copied up from blocks
+ *           write, or a promise when what it changes must be made of blocks
  *           not resident yet -- see WriteFile.
  * @property {(node: any, size: number) => void} truncate
  * @property {(node: any, size: number) => void | Promise<void>} [truncateOrFetch]
- *           truncate, or a promise when the file must be copied up from blocks
+ *           truncate, or a promise when what it changes must be made of blocks
  *           not resident yet -- as writeOrFetch.
  * @property {(node: any) => void} close
  * @property {(node: any) => void} [retain]  one more hold, which a close gives back
  * @property {(node: any, kind: any) => any} [section]  a node of its own for a section
  * @property {(name: string) => LibraryReader | null} [borrowLibrary]
  * @property {(node: any) => number | null} [standInSize]
+ * @property {(node: any) => number | undefined} [sizeOf]  an open file's size now, by its node
+ *           rather than its name; undefined where the volume has none
  * @property {(path: string) => boolean} remove
  * @property {(path: string, modified: number) => boolean} [setModified]
  * @property {(path: string) => boolean} mkdir
@@ -674,6 +681,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
 
 /**
  * @typedef {Object} FileHost
+ * @property {import('./process-memory.js').PageState} [pageState]  VirtualQuery's answer for a
+ *     page; absent, only a null buffer of a transfer is refused.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {import('../common/guest.js').Guest} guest
@@ -729,6 +738,7 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {() => string[]} [drives]  the drive letters, for the mount manager
  * @property {(letter: string) => any} [volume]  a drive's volume, its `kind` read
  * @property {{ open: (type: string, object: any, access?: number | null) => number,
+ *              room: () => void,
  *              resolve: (handle: number, type?: string) => any,
  *              access?: (handle: number) => number | null,
  *              setFlags: (handle: number, mask: number, flags: number) => boolean,
@@ -815,6 +825,9 @@ const SYSTEM_LIBRARY_SIZE = 0x10000;
  *           folder -- the Steam client's, in Steam's -- or null.
  * @property {(name: string) => LibraryReader | null} [borrow]  Valid only in the current turn.
  * @property {(name: string) => number | null} [sizeOf]
+ * @property {(name: string) => Promise<void> | null} [bring]
+ *           Has the code of a library nothing loaded brought, which its image is
+ *           made of; null where it is here.
  * @property {(name: string, previous?: LibraryPages) => LibraryBytes | null} [imageOf]
  *           The library's image as the engine made it, which its file holds.
  * @property {SystemPrograms} [programs]  The programs that stand as files beside them.
@@ -868,21 +881,21 @@ export function withSystemLibraries(real, libraries, where = {}){
         return real;
     }
     const system = foldName(SYSTEM_DIRECTORY);
+    /** @param {string} name  folded @returns {string | null} */
+    const libraryNamed = name=>libraries().find(each=>foldName(each) === name) ?? null;
     /** @param {string} path @returns {string | null} the library's own spelling */
     const libraryAt = path=>{
-        const lower = foldName(path);
-        const cut = lower.lastIndexOf('\\');
-        const name = lower.slice(cut + 1);
-        const library = libraries().find(each=>foldName(each) === name);
-        if (library === undefined)
+        const cut = path.lastIndexOf('\\');
+        const home = where.homeOf?.(path.slice(cut + 1)) ?? null;
+        const folder = foldName(path.slice(0, cut));
+        // The folder first: a program asks after thousands of files, few of them there.
+        // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
+        if (home !== null ? folder !== foldName(home)
+            : folder !== system && !(where.wow64 && folder === WOW64_FOLDER))
         {
             return null;
         }
-        const homeOf = where.homeOf?.(library);
-        const home = homeOf ? foldName(homeOf) : system;
-        // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
-        const homes = home === system && where.wow64 ? [system, WOW64_FOLDER] : [home];
-        return homes.includes(lower.slice(0, cut)) ? library : null;
+        return libraryNamed(foldName(path.slice(cut + 1)));
     };
     /**
      * The program this build runs in place of a system one there (`SYSTEM_PROGRAMS`):
@@ -919,15 +932,83 @@ export function withSystemLibraries(real, libraries, where = {}){
     /**
      * The open stand-ins, each its library's image and the holds beyond its
      * open: a mapping of the file, and each view of it, keeps the image as a
-     * file's node is kept, until the last of them closes.
+     * file's node is kept, until the last of them closes. One opened before the
+     * library's code is here has no image yet: its reads wait for it, as a read
+     * of a bundle's absent block does.
      *
-     * @typedef {{name: string, image: LibraryBytes, holds: number,
-     *     reference?: WeakRef<OpenImage>}} OpenImage
+     * @typedef {{name: string, image: LibraryBytes | null, holds: number,
+     *     coming?: Promise<void>, closed?: boolean, reference?: WeakRef<OpenImage>}} OpenImage
      */
     /** @type {WeakMap<object, OpenImage>} */
     const opened = new WeakMap();
     /** @type {Set<WeakRef<OpenImage>>} Borrow only from open files and views. */
     const live = new Set();
+    /**
+     * Makes an open stand-in's image, sharing what another open of it holds.
+     *
+     * @param {OpenImage} held @param {string} path @returns {boolean} false for none
+     */
+    const fill = (held, path)=>{
+        let previous;
+        for (const ref of live)
+        {
+            const other = ref.deref();
+            if (!other)
+            {
+                live.delete(ref);
+            }
+            else if (other.name === held.name && other.image
+                && !(other.image instanceof Uint8Array))
+            {
+                previous = other.image;
+            }
+        }
+        held.image = imageAt(held.name, path, previous);
+        if (held.image && !(held.image instanceof Uint8Array))
+        {
+            held.reference = new WeakRef(held);
+            live.add(held.reference);
+        }
+        return held.image !== null;
+    };
+    /**
+     * What a read of an open stand-in does with its image, now or once it is there.
+     *
+     * @template T @param {OpenImage} held @param {(image: LibraryBytes) => T} use
+     * @returns {T | Promise<T>}
+     */
+    const whenMade = (held, use)=>{
+        const made = ()=>use(/** @type {LibraryBytes} */ (held.image ?? new Uint8Array(0)));
+        return held.image || !held.coming ? made() : held.coming.then(made);
+    };
+    /**
+     * @param {OpenImage} held @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     */
+    const readHeld = (held, offset, length, put)=>whenMade(held, image=>{
+        if (!(image instanceof Uint8Array))
+        {
+            return image.readInto(offset, length, put);
+        }
+        const bytes = image.subarray(offset, offset + length);
+        put(bytes, 0);
+        return bytes.length;
+    });
+    /**
+     * Fills an open stand-in once its library's code is here.
+     *
+     * @param {OpenImage} held @param {string} path @param {Promise<unknown>} coming
+     */
+    const fillLater = (held, path, coming)=>{
+        held.coming = coming.then(()=>{
+            if (!held.closed)
+            {
+                fill(held, path);
+            }
+        });
+        // The reads that wait on it hear of a failure; a file nobody reads has none.
+        held.coming.catch(()=>{});
+    };
     return Object.assign(Object.create(real), {
         ...where.borrow ? { borrowLibrary: where.borrow } : {},
         /** @param {string} path */
@@ -948,33 +1029,19 @@ export function withSystemLibraries(real, libraries, where = {}){
             {
                 return real.open(path, { ...options, create: true });
             }
-            let previous;
-            for (const ref of live)
+            const standIn = {};
+            /** @type {OpenImage} */
+            const held = { name, image: null, holds: 0 };
+            const coming = programAt(path) === null ? where.bring?.(name) ?? null : null;
+            if (coming)
             {
-                const other = ref.deref();
-                if (!other)
-                {
-                    live.delete(ref);
-                }
-                else if (other.name === name && !(other.image instanceof Uint8Array))
-                {
-                    previous = other.image;
-                }
+                fillLater(held, path, coming);
             }
-            const image = imageAt(name, path, previous);
-            if (!image)
+            else if (!fill(held, path))
             {
                 return null;
             }
-            const standIn = {};
-            /** @type {OpenImage} */
-            const held = { name, image, holds: 0 };
             opened.set(standIn, held);
-            if (!(image instanceof Uint8Array))
-            {
-                held.reference = new WeakRef(held);
-                live.add(held.reference);
-            }
             return standIn;
         },
         /**
@@ -983,11 +1050,21 @@ export function withSystemLibraries(real, libraries, where = {}){
          *
          * @param {any} node
          */
-        standInSize: node=>opened.get(node)?.image.length ?? null,
+        standInSize: node=>{
+            const held = opened.get(node);
+            return held ? held.image?.length ?? where.sizeOf?.(held.name) ?? SYSTEM_LIBRARY_SIZE
+                : null;
+        },
+        ...real.sizeOf ? {
+            /** @param {any} node */
+            sizeOf(node){
+                return this.standInSize(node) ?? real.sizeOf?.(node);
+            },
+        } : {},
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
-            const image = opened.get(node)?.image;
-            return image ? image.slice(offset, offset + length)
+            const held = opened.get(node);
+            return held ? whenMade(held, image=>image.slice(offset, offset + length))
                 : real.read(node, offset, length);
         },
         /**
@@ -995,18 +1072,9 @@ export function withSystemLibraries(real, libraries, where = {}){
          * @param {(bytes: Uint8Array, at: number) => void} put
          */
         readInto: (node, offset, length, put)=>{
-            const image = opened.get(node)?.image;
-            if (!image)
-            {
-                return real.readInto(node, offset, length, put);
-            }
-            if (!(image instanceof Uint8Array))
-            {
-                return image.readInto(offset, length, put);
-            }
-            const bytes = image.subarray(offset, offset + length);
-            put(bytes, 0);
-            return bytes.length;
+            const held = opened.get(node);
+            return held ? readHeld(held, offset, length, put)
+                : real.readInto(node, offset, length, put);
         },
         /** @param {any} node */
         retain: node=>{
@@ -1053,7 +1121,8 @@ export function withSystemLibraries(real, libraries, where = {}){
                     live.delete(standIn.reference);
                 }
                 opened.delete(node);
-                if (!(standIn.image instanceof Uint8Array))
+                standIn.closed = true;
+                if (standIn.image && !(standIn.image instanceof Uint8Array))
                 {
                     standIn.image.dispose?.();
                 }
@@ -1063,7 +1132,7 @@ export function withSystemLibraries(real, libraries, where = {}){
         list: (path, pattern)=>{
             const found = real.list(path, pattern);
             const at = `${path.replace(/\\$/, '')}\\${pattern}`;
-            const name = (found?.length ?? 0) === 0 && !/[*?]/.test(pattern ?? '')
+            const name = (found?.length ?? 0) === 0 && !hasWildcard(pattern ?? '')
                 ? standingAt(at) : null;
             return name ? [{ ...entryOf(name, at), name }] : found;
         },
@@ -1077,12 +1146,11 @@ export function withSystemLibraries(real, libraries, where = {}){
 export const CLOSE_HANDLE = Symbol('closeHandle');
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against; all
- * of these are stdcall, the bridge's default, so none of them says so. Note
- * SetFilePointerEx, whose LARGE_INTEGER is passed by value and therefore costs
- * eight of its twenty bytes.
+ * All of these are stdcall, the bridge's default, so none of them says so.
+ * Note SetFilePointerEx, whose LARGE_INTEGER is passed by value and therefore
+ * costs eight of its twenty bytes.
  *
  * @param {FileHost} host
  */
@@ -1174,6 +1242,97 @@ export function createFileFunctions(host){
     };
 
     /**
+     * A write of the program's bytes under way (`storeFrom`): how much is `done`, and the
+     * `piece` of it being stored. `put` takes the piece where it lies.
+     */
+    const newStoring = ()=>{
+        const to = {
+            /** @type {any} */
+            node: null,
+            at: 0, address: 0, count: 0, done: 0, piece: 0, parks: true,
+            /**
+             * A parked write consumes the current range before returning. Resume
+             * at the next byte once it settles, borrowing fresh ranges then.
+             *
+             * @param {ReturnType<typeof store>} stored @param {number} offset
+             * @param {Uint8Array} bytes @returns {ReturnType<typeof store>}
+             */
+            put(stored, offset, bytes){
+                if (stored !== offset)
+                {
+                    return stored;
+                }
+                const result = store(to.node, to.at + to.done + offset, bytes, to.parks);
+                if (typeof result === 'number')
+                {
+                    return offset + result;
+                }
+                to.done += offset;
+                to.piece = bytes.length;
+                return result;
+            },
+        };
+        return to;
+    };
+    /** The one no write is under way in, kept for the next. @type {ReturnType<typeof newStoring> | null} */
+    let idleStoring = null;
+
+    /**
+     * What is left of a write, a frame of the program's memory at a time.
+     *
+     * @param {ReturnType<typeof newStoring>} to
+     * @returns {number | Promise<number> | typeof DISK_FULL}
+     */
+    const storeOn = to=>{
+        /** How often room was made for the piece at `done`: a refusal is an answer only where none
+         * can be, or others had it each time. */
+        let asked = 0;
+        while (to.done < to.count)
+        {
+            const from = to.address + to.done;
+            to.piece = Math.min(to.count - to.done, GUEST_FRAME - from % GUEST_FRAME);
+            const stored = guest.foldBytes(from, to.piece, to.put,
+                /** @type {ReturnType<typeof store>} */ (0));
+            if (stored === DISK_FULL)
+            {
+                // Room is made with the program's bytes let go of: made while they are
+                // borrowed, their own frame can be given away under the write.
+                if (++asked > ROOM_TRIES || files.makeRoom?.(to.node) !== true)
+                {
+                    files.sayFull?.(to.node);
+                    return DISK_FULL;
+                }
+                continue;
+            }
+            asked = 0;
+            if (typeof stored !== 'number')
+            {
+                return storeParked(to, /** @type {Promise<number>} */ (stored));
+            }
+            to.done += stored;
+            if (stored < to.piece)
+            {
+                break;
+            }
+        }
+        return to.done;
+    };
+
+    /**
+     * @param {ReturnType<typeof newStoring>} to @param {Promise<number>} stored
+     * @returns {Promise<number>}
+     */
+    const storeParked = (to, stored)=>stored.then(wrote=>{
+        to.done += wrote;
+        const rest = wrote < to.piece ? to.done : storeOn(to);
+        if (rest === DISK_FULL)
+        {
+            throw Object.assign(new Error('the volume is full'), { code: 'DISK_FULL' });
+        }
+        return /** @type {number | Promise<number>} */ (rest);
+    });
+
+    /**
      * `store` of `count` bytes of the program's memory from `address`, read
      * where they lie: a view of each piece within one 64 KiB frame, since two
      * frames of the RAM need not be next to each other and a view over both
@@ -1189,72 +1348,22 @@ export function createFileFunctions(host){
         {
             return store(node, at, EMPTY_WRITE, parks);
         }
-        let done = 0;
-        let piece = 0;
-        /** Whether room was made for the piece at `done` already: once each. */
-        let asked = false;
-        /**
-         * A parked write consumes the current range before returning. Resume
-         * at the next byte once it settles, borrowing fresh ranges then.
-         * @param {ReturnType<typeof store>} stored @param {number} offset
-         * @param {Uint8Array} bytes @returns {ReturnType<typeof store>}
-         */
-        const put = (stored, offset, bytes)=>{
-            if (stored !== offset)
-            {
-                return stored;
-            }
-            const result = store(node, at + done + offset, bytes, parks);
-            if (typeof result === 'number')
-            {
-                return offset + result;
-            }
-            done += offset;
-            piece = bytes.length;
-            return result;
-        };
-        /** @returns {number | Promise<number> | typeof DISK_FULL} */
-        const next = ()=>{
-            while (done < count)
-            {
-                piece = Math.min(count - done, GUEST_FRAME - (address + done) % GUEST_FRAME);
-                const stored = guest.foldBytes(address + done, piece, put,
-                    /** @type {ReturnType<typeof store>} */ (0));
-                if (stored === DISK_FULL)
-                {
-                    // Room is made with the program's bytes let go of: made while they are
-                    // borrowed, their own frame can be given away under the write.
-                    asked = !asked && files.makeRoom?.(node) === true;
-                    if (!asked)
-                    {
-                        files.sayFull?.(node);
-                        return DISK_FULL;
-                    }
-                    continue;
-                }
-                asked = false;
-                if (typeof stored !== 'number')
-                {
-                    return /** @type {Promise<number>} */ (stored).then(wrote=>{
-                        done += wrote;
-                        const rest = wrote < piece ? done : next();
-                        if (rest === DISK_FULL)
-                        {
-                            throw Object.assign(new Error('the volume is full'),
-                                { code: 'DISK_FULL' });
-                        }
-                        return /** @type {number | Promise<number>} */ (rest);
-                    });
-                }
-                done += stored;
-                if (stored < piece)
-                {
-                    break;
-                }
-            }
-            return done;
-        };
-        return next();
+        // One that throws or parks is not handed back: the next write makes its own.
+        const to = idleStoring ?? newStoring();
+        idleStoring = null;
+        to.node = node;
+        to.at = at;
+        to.address = address;
+        to.count = count;
+        to.done = 0;
+        to.parks = parks;
+        const stored = storeOn(to);
+        if (typeof stored === 'number' || stored === DISK_FULL)
+        {
+            to.node = null;
+            idleStoring = to;
+        }
+        return stored;
     };
 
     /** Most out-parameters here are optional, and a NULL one is not an error. */
@@ -1358,9 +1467,9 @@ export function createFileFunctions(host){
      * @param {string} given
      */
     function fullPath(given){
-        if (given === '')
+        if (given === '' || isPlainPath(given))
         {
-            return '';
+            return given;
         }
         // A volume's own name is its drive's root, `\\?\` and all.
         const volume = onVolume(given);
@@ -1371,42 +1480,9 @@ export function createFileFunctions(host){
         {
             return name;
         }
-        const written = driveRelative(name.replace(/\//g, '\\'));
-        const rooted = isAbsolute(written) ? written : underCurrentDirectory(written);
-        // A UNC path's root is its leading pair of separators; anything else
-        // rooted here is a drive letter, colon, separator.
-        const root = rooted.startsWith('\\\\') ? '\\\\' : rooted.slice(0, 3);
-        /** @type {string[]} */
-        const parts = [];
-        const pieces = rooted.slice(root.length).split('\\');
-        pieces.forEach((part, index)=>{
-            if (part === '' || part === '.')
-            {
-                return;
-            }
-            if (part === '..')
-            {
-                parts.pop();
-                return;
-            }
-            // A name cannot end in a dot or a space: the last one's are
-            // dropped (`file.txt. ` is `file.txt`, and a name of nothing else
-            // names nothing), and a folder's single dot before a separator.
-            // A pattern's dots are its own (`*.` is a name with no
-            // extension): FindFirstFile reads them, so they stay.
-            const pattern = /[*?]/.test(part);
-            const kept = pattern ? part : index === pieces.length - 1 ? part.replace(/[. ]+$/, '')
-                : /[^.]\.$/.test(part) ? part.slice(0, -1) : part;
-            if (kept !== '')
-            {
-                parts.push(kept);
-            }
-        });
-        return root + parts.join('\\');
+        const written = driveRelative(byBackslashes(name));
+        return settledPath(isAbsolute(written) ? written : underCurrentDirectory(written));
     }
-
-    /** @param {string} path */
-    const isAbsolute = path=>/^[A-Za-z]:\\/.test(path) || path.startsWith('\\\\');
 
     /**
      * A path that names a drive without a separator -- "C:" or "C:WINDOWS" --
@@ -1420,16 +1496,16 @@ export function createFileFunctions(host){
      * @param {string} path
      */
     const driveRelative = path=>{
-        const drive = /^([A-Za-z]:)(?!\\)/.exec(path);
-        if (drive === null)
+        if (!hasDrive(path) || path[2] === '\\')
         {
             return path;
         }
+        const drive = path.slice(0, 2);
         const rest = path.slice(2);
         const current = files.currentDirectory();
-        const base = current.slice(0, 2).toLowerCase() === drive[1].toLowerCase()
+        const base = current.slice(0, 2).toLowerCase() === drive.toLowerCase()
             ? current
-            : drive[1] + '\\';
+            : drive + '\\';
         if (rest === '')
         {
             return base;
@@ -1449,11 +1525,15 @@ export function createFileFunctions(host){
     };
 
     /**
-     * Whether the volume refused the last open, directory or rename for a
-     * name no volume holds (a component past 255 units): ERROR_INVALID_NAME,
-     * whatever is or is not there to guess another answer from.
+     * The code of a name no volume holds, where the volume refused the last
+     * open, directory or rename for `path`, whatever is or is not there to
+     * guess another answer from: ERROR_INVALID_NAME (a component past 255
+     * units), and no name at all is no path. 0 where that was not the reason.
+     *
+     * @param {string} path
      */
-    const refusedName = ()=>files.refusal?.() === 'INVALID_PATH';
+    const refusedName = path=>(path === '' ? ERROR_PATH_NOT_FOUND
+        : files.refusal?.() === 'INVALID_PATH' ? ERROR_INVALID_NAME : 0);
 
     /**
      * Which of the two "it isn't there" codes applies. Windows distinguishes
@@ -1485,7 +1565,9 @@ export function createFileFunctions(host){
      * dangling one the place it names, which a create then makes.
      *
      * @param {string} path @param {any} entry  `files.stat(path)`
-     * @returns {{ path: string, error?: undefined } | { error: number, path?: undefined }}
+     * @returns {{ path: string, reached?: string, error?: undefined }
+     *     | { error: number, path?: undefined }}  `reached`: the directory a link stands for,
+     *     which a deletion by the handle is of
      */
     const throughReparse = (path, entry)=>{
         let at = path;
@@ -1495,7 +1577,7 @@ export function createFileFunctions(host){
             const tag = here?.exists ? here.reparseTag ?? 0 : 0;
             if (tag === 0)
             {
-                return { path: here?.isDirectory ? path : at };
+                return here?.isDirectory ? { path, reached: at } : { path: at };
             }
             if (unhandledTag(tag))
             {
@@ -1518,13 +1600,21 @@ export function createFileFunctions(host){
     };
 
     /**
+     * What a handle's deletion removes: the directory a link led it to, the link by a handle of
+     * its own (FILE_FLAG_OPEN_REPARSE_POINT).
+     *
+     * @param {any} file @returns {string}
+     */
+    const removedBy = file=>String(file.reached ?? file.path);
+
+    /**
      * Whether the last name of a path holds a wildcard: no file or directory
      * can be called that, so whatever would make, open, remove or rename one
      * answers ERROR_INVALID_NAME before looking anything up.
      *
      * @param {string} path
      */
-    const wildcardName = path=>/[*?]/.test(path.slice(path.lastIndexOf(SEPARATOR) + 1));
+    const wildcardName = path=>hasWildcard(path, path.lastIndexOf(SEPARATOR) + 1);
 
     /**
      * Whether a reparse tag is one no filter here answers: every tag but
@@ -1645,15 +1735,16 @@ export function createFileFunctions(host){
     const streams = [nulStream, ...host.streams ?? []];
 
     /**
-     * The size the filesystem currently reports for an open file. Taken by path
+     * The size the filesystem currently reports for an open file. Asked each time
      * rather than remembered, because a second handle onto the same file, or a
      * SetEndOfFile through one of them, changes it under us. A volume with no
      * size for a file still open is a loss: the call goes on as with an empty file.
      *
-     * @param {{ path: string }} file
+     * @param {{ path: string, node?: any }} file
      */
     const sizeOf = file=>{
-        const size = files.stat(file.path)?.size;
+        const size = file.node && files.sizeOf ? files.sizeOf(file.node)
+            : files.stat(file.path)?.size;
         if (size === undefined)
         {
             host.divergence?.('file size', `${file.path}: the volume has no size for the open file`,
@@ -1861,12 +1952,12 @@ export function createFileFunctions(host){
     /**
      * One operation, both spellings.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[], text: TextForm) => any} body
      */
-    const bothForms = (argBytes, body)=>({
-        ansi: { argBytes, handler: (/** @type {number[]} */ args)=>body(args, ANSI) },
-        wide: { argBytes, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+    const bothForms = (sig, body)=>({
+        ansi: { sig, handler: (/** @type {number[]} */ args)=>body(args, ANSI) },
+        wide: { sig, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
     /** What ANSI_ONE_NAME throws for a name its buffer cannot hold. */
@@ -1898,12 +1989,12 @@ export function createFileFunctions(host){
      * An operation on one name, both spellings: the ANSI one refuses a name
      * too long for the static buffer, failing with what the operation fails with.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {(args: number[], text: TextForm) => any} body
      * @param {number} [failed]  what the function returns when it fails
      */
-    const oneName = (argBytes, body, failed = 0)=>({
-        ansi: { argBytes, handler: (/** @type {number[]} */ args)=>{
+    const oneName = (sig, body, failed = 0)=>({
+        ansi: { sig, noRoom: failed, handler: (/** @type {number[]} */ args)=>{
             try
             {
                 return body(args, ANSI_ONE_NAME);
@@ -1916,10 +2007,11 @@ export function createFileFunctions(host){
                 return fail(ERROR_FILENAME_EXCED_RANGE, failed);
             }
         } },
-        wide: { argBytes, handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
+        wide: { sig, noRoom: failed,
+            handler: (/** @type {number[]} */ args)=>body(args, WIDE) },
     });
 
-    const deleteFile = oneName(4, ([name], text)=>{
+    const deleteFile = oneName('BOOL DeleteFile(LPCSTR)', ([name], text)=>{
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
@@ -2014,8 +2106,8 @@ export function createFileFunctions(host){
         const answer = done=>{
             if (!done)
             {
-                return refusedName() ? ERROR_INVALID_NAME
-                    : denied(onReadOnlyMedia(source) ? source : destination);
+                return refusedName(destination)
+                    || denied(onReadOnlyMedia(source) ? source : destination);
             }
             follow(source, destination);
             return 0;
@@ -2064,7 +2156,8 @@ export function createFileFunctions(host){
      */
     let nextTempNumber = 1;
 
-    const moveFile = bothForms(8, ([from, to], text)=>
+    const moveFile = bothForms('BOOL MoveFile(LPCSTR lpExistingFileName, '
+        + 'LPCSTR lpNewFileName)', ([from, to], text)=>
         renamePath(text.path(from), text.path(to), false));
 
     /** @param {string} base @param {string} stem @param {number} number */
@@ -2088,7 +2181,9 @@ export function createFileFunctions(host){
         return full.endsWith(SEPARATOR) ? full : full + SEPARATOR;
     };
 
-    const getTempFileName = bothForms(16, ([directory, prefix, unique, out], text)=>{
+    const getTempFileName = bothForms('UINT GetTempFileName(LPCSTR lpPathName, '
+        + 'LPCSTR lpPrefixString, UINT uUnique, '
+        + 'LPSTR lpTempFileName)', ([directory, prefix, unique, out], text)=>{
         const folder = (directory >>> 0) === 0 ? tempPath() : text.path(directory);
         const stem = text.raw(prefix).slice(0, 3);
         const base = folder.endsWith(SEPARATOR) ? folder : folder + SEPARATOR;
@@ -2156,7 +2251,8 @@ export function createFileFunctions(host){
      * than accepted and forgotten -- a caller told it succeeded would
      * believe a file it still needs has been scheduled.
      */
-    const moveFileEx = bothForms(12, ([from, to, flags], text)=>{
+    const moveFileEx = bothForms('BOOL MoveFileEx(LPCSTR lpExistingFileName, '
+        + 'LPCSTR lpNewFileName, DWORD dwFlags)', ([from, to, flags], text)=>{
         if ((flags >>> 0 & MOVEFILE_DELAY_UNTIL_REBOOT) !== 0)
         {
             return fail(ERROR_NOT_SUPPORTED);
@@ -2171,7 +2267,9 @@ export function createFileFunctions(host){
      * called -- as on Windows, where it is called only when the move copies
      * across volumes (MOVEFILE_COPY_ALLOWED).
      */
-    const moveFileWithProgress = bothForms(20, ([from, to, , , flags], text)=>
+    const moveFileWithProgress = bothForms('BOOL MoveFileWithProgress(LPCSTR lpExistingFileName, '
+        + 'LPCSTR lpNewFileName, LPPROGRESS_ROUTINE lpProgressRoutine, LPVOID lpData, '
+        + 'DWORD dwFlags)', ([from, to, , , flags], text)=>
         moveFileEx[text === ANSI ? 'ansi' : 'wide'].handler([from, to, flags]));
 
     /** How the volume says a link could not be made, as CreateHardLink answers it. */
@@ -2218,15 +2316,13 @@ export function createFileFunctions(host){
     };
 
     /**
-     * BOOL CreateHardLink(LPCTSTR lpFileName, LPCTSTR lpExistingFileName,
-     *     LPSECURITY_ATTRIBUTES)
-     *
      * One file under one more name, on its own drive: what is written
      * through either is read through both, and the bytes go with the last
      * name. A directory has none (ACCESS_DENIED), nor has a name already
      * taken (ALREADY_EXISTS), whatever case it is spelt in.
      */
-    const createHardLink = bothForms(12, ([name, existing], text)=>{
+    const createHardLink = bothForms('BOOL CreateHardLink(LPCTSTR lpFileName, '
+        + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)', ([name, existing], text)=>{
         const path = text.path(name);
         const target = text.path(existing);
         if (!files.link)
@@ -2252,7 +2348,8 @@ export function createFileFunctions(host){
      * target need not be there. A token that holds the privilege is enough,
      * enabled or not: the call enables it for itself.
      */
-    const createSymbolicLink = bothForms(12, ([name, target, flags], text)=>{
+    const createSymbolicLink = bothForms('BOOLEAN CreateSymbolicLink(LPCSTR lpSymlinkFileName, '
+        + 'LPCSTR lpTargetFileName, DWORD dwFlags)', ([name, target, flags], text)=>{
         const directory = (flags & SYMBOLIC_LINK_FLAG_DIRECTORY) !== 0;
         const written = text.raw(target);
         // Before Windows 10 the second flag is none, and a program tries again without it.
@@ -2267,7 +2364,7 @@ export function createFileFunctions(host){
             return fail(ERROR_PRIVILEGE_NOT_HELD);
         }
         const path = text.path(name);
-        if (wildcardName(path) || (!directory && /[\\/]$/.test(text.raw(name))))
+        if (wildcardName(path) || (!directory && endsInSeparator(text.raw(name))))
         {
             return fail(ERROR_INVALID_NAME);
         }
@@ -2301,7 +2398,9 @@ export function createFileFunctions(host){
      * replaced file goes to the backup name when one is given. Either file
      * read-only refuses the whole replacement before anything moves.
      */
-    const replaceFile = bothForms(24, ([replaced, replacement, backup], text)=>{
+    const replaceFile = bothForms('BOOL ReplaceFile(LPCSTR lpReplacedFileName, '
+        + 'LPCSTR lpReplacementFileName, LPCSTR lpBackupFileName, DWORD dwReplaceFlags, '
+        + 'LPVOID lpExclude, LPVOID lpReserved)', ([replaced, replacement, backup], text)=>{
         const target = text.path(replaced);
         const source = text.path(replacement);
         const old = files.stat(target);
@@ -2331,7 +2430,7 @@ export function createFileFunctions(host){
 
     /**
      * Moves a file's end to `at`: 0, or the error that refuses it, or a
-     * promise of either while the blocks a copy up needs are fetched. A file
+     * promise of either while the blocks it needs of the bundle are fetched. A file
      * a section or a view maps can grow and cannot be cut shorter, which would
      * take pages from under the mapping (ERROR_USER_MAPPED_FILE).
      *
@@ -2343,33 +2442,9 @@ export function createFileFunctions(host){
         {
             return ERROR_USER_MAPPED_FILE;
         }
-        let done;
-        try
-        {
-            done = (files.truncateOrFetch ?? files.truncate).call(files, file.node, at);
-        }
-        catch (e){
-            if (diskFull(e))
-            {
-                return ERROR_DISK_FULL;
-            }
-            throw e;
-        }
-        if (typeof (/** @type {any} */ (done))?.then !== 'function')
-        {
-            return 0;
-        }
-        // Parked on the blocks a copy up needs, as a write is: a fetch that
-        // fails is a loss, said, and the device's error.
-        return /** @type {Promise<void>} */ (done).then(()=>0, (/** @type {any} */ e)=>{
-            if (diskFull(e))
-            {
-                return ERROR_DISK_FULL;
-            }
-            host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${e?.message ?? e}`,
-                'loss');
-            return ERROR_IO_DEVICE;
-        });
+        return lengthSet(()=>(files.truncateOrFetch ?? files.truncate).call(files, file.node, at),
+            why=>host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${why}`,
+                'loss'));
     };
 
     /**
@@ -2697,10 +2772,13 @@ export function createFileFunctions(host){
         return after(told(0, CALLBACK_STREAM_SWITCH), 0, false);
     };
 
-    const copyFile = bothForms(12, ([from, to, failIfExists], text)=>
+    const copyFile = bothForms('BOOL CopyFile(LPCSTR, LPCSTR, '
+        + 'BOOL bFailIfExists)', ([from, to, failIfExists], text)=>
         copyPath(text.path(from), text.path(to), failIfExists !== 0));
 
-    const copyFileEx = bothForms(24, ([from, to, routine, data, cancel, flags], text)=>
+    const copyFileEx = bothForms('BOOL CopyFileEx(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
+        + 'LPVOID lpData, LPBOOL pbCancel, '
+        + 'DWORD dwCopyFlags)', ([from, to, routine, data, cancel, flags], text)=>
         copyPath(text.path(from), text.path(to),
             ((flags >>> 0) & COPY_FILE_FAIL_IF_EXISTS) !== 0, { routine, data, cancel }));
 
@@ -2748,7 +2826,9 @@ export function createFileFunctions(host){
         }
         return fail(ERROR_FILE_NOT_FOUND);
     };
-    const searchPath = bothForms(24, searchPathBody);
+    const searchPath = bothForms('DWORD SearchPath(LPCSTR lpPath, LPCSTR lpFileName, '
+        + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, '
+        + 'LPSTR *lpFilePart)', searchPathBody);
 
     /**
      * A SECURITY_ATTRIBUTES, or null for none.
@@ -2763,7 +2843,8 @@ export function createFileFunctions(host){
      * @param {number} attributes
      */
     const securityDescriptorOf = attributes=>securityOf(attributes)?.descriptor ?? 0;
-    const createDirectory = oneName(8, ([name, attributes], text)=>{
+    const createDirectory = oneName('BOOL CreateDirectory(LPCSTR, '
+        + 'LPSECURITY_ATTRIBUTES)', ([name, attributes], text)=>{
         const path = text.path(name);
         if (wildcardName(path))
         {
@@ -2777,14 +2858,14 @@ export function createFileFunctions(host){
         // failure, not something to create on the way past.
         if (!files.mkdir(path))
         {
-            return fail(refusedName() ? ERROR_INVALID_NAME
-                : onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND);
+            return fail(refusedName(path)
+                || (onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND));
         }
         host.recordFileSecurity?.(path, securityDescriptorOf(attributes));
         return 1;
     });
 
-    const removeDirectory = oneName(4, ([name], text)=>{
+    const removeDirectory = oneName('BOOL RemoveDirectory(LPCSTR)', ([name], text)=>{
         const path = text.path(name);
         if (wildcardName(path))
         {
@@ -2814,19 +2895,19 @@ export function createFileFunctions(host){
      * opening the name (`pipes.query`) - a normal file while an instance
      * listened, ERROR_PIPE_BUSY while none does.
      *
-     * @param {number} name @param {any} text
+     * @param {string} given  what the caller wrote
      * @returns {number | null}  the error, 0, or null for a name that is no pipe's
      */
-    const pipeQuery = (name, text)=>(name !== 0 && host.pipes && isPipeName(text.raw(name))
-        ? host.pipes.query(text.raw(name)) : null);
+    const pipeQuery = given=>(host.pipes && isPipeName(given) ? host.pipes.query(given) : null);
 
-    const getFileAttributes = oneName(4, ([name], text)=>{
-        const piped = pipeQuery(name, text);
+    const getFileAttributes = oneName('DWORD GetFileAttributes(LPCSTR)', ([name], text)=>{
+        const given = text.raw(name);
+        const piped = pipeQuery(given);
         if (piped !== null)
         {
             return piped === 0 ? FILE_ATTRIBUTE_NORMAL : fail(piped, INVALID_FILE_ATTRIBUTES);
         }
-        const path = text.path(name);
+        const path = fullPath(given);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
         {
@@ -2836,12 +2917,15 @@ export function createFileFunctions(host){
     }, INVALID_FILE_ATTRIBUTES);
 
     /** WIN32_FILE_ATTRIBUTE_DATA is the head of a WIN32_FIND_DATA. */
-    const getFileAttributesEx = oneName(12, ([name, level, out], text)=>{
+    const getFileAttributesEx = oneName('BOOL GetFileAttributesEx(LPCSTR lpFileName, '
+        + 'GET_FILEEX_INFO_LEVELS fInfoLevelId, '
+        + 'LPVOID lpFileInformation)', ([name, level, out], text)=>{
         if ((level >>> 0) !== GET_FILE_EX_INFO_STANDARD)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const piped = pipeQuery(name, text);
+        const given = text.raw(name);
+        const piped = pipeQuery(given);
         if (piped !== null)
         {
             if (piped !== 0)
@@ -2852,7 +2936,7 @@ export function createFileFunctions(host){
             guest.fill(wholeAddress(out) + 4, 0, WIN32_FILE_ATTRIBUTE_DATA_SIZE - 4);
             return 1;
         }
-        const path = text.path(name);
+        const path = fullPath(given);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
         {
@@ -2863,7 +2947,8 @@ export function createFileFunctions(host){
     });
 
     /** What a file takes on the volume: its size, as nothing here is compressed or sparse. */
-    const getCompressedFileSize = oneName(8, ([name, highPointer], text)=>{
+    const getCompressedFileSize = oneName('DWORD GetCompressedFileSize(LPCSTR, '
+        + 'LPDWORD)', ([name, highPointer], text)=>{
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry?.exists)
@@ -2880,7 +2965,8 @@ export function createFileFunctions(host){
      * A search of a file's streams: its data, the one stream a file has here; a folder has
      * none.
      */
-    const findFirstStream = oneName(16, ([name, level, data, flags], text)=>{
+    const findFirstStream = oneName('HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, '
+        + 'DWORD dwFlags)', ([name, level, data, flags], text)=>{
         if ((level >>> 0) !== FIND_STREAM_INFO_STANDARD || (flags >>> 0) !== 0
             || wholeAddress(data) === 0)
         {
@@ -2904,7 +2990,8 @@ export function createFileFunctions(host){
         return host.handles.open('find', { entries: [], index: 0 });
     }, INVALID_HANDLE_VALUE);
 
-    const setFileAttributes = oneName(8, ([name, attributes], text)=>{
+    const setFileAttributes = oneName('BOOL SetFileAttributes(LPCSTR, '
+        + 'DWORD dwFileAttributes)', ([name, attributes], text)=>{
         const path = text.path(name);
         if (!files.stat(path)?.exists)
         {
@@ -2918,7 +3005,7 @@ export function createFileFunctions(host){
         return 1;
     });
 
-    const setCurrentDirectory = oneName(4, ([name], text)=>{
+    const setCurrentDirectory = oneName('BOOL SetCurrentDirectory(LPCSTR)', ([name], text)=>{
         const path = text.path(name);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
@@ -2933,10 +3020,12 @@ export function createFileFunctions(host){
         return 1;
     });
 
-    const getCurrentDirectory = bothForms(8, ([size, buffer], text)=>
-        text.write(buffer >>> 0, size, files.currentDirectory()));
+    const getCurrentDirectory = bothForms('DWORD GetCurrentDirectory(DWORD nBufferLength, '
+        + 'LPSTR lpBuffer)', ([size, buffer], text)=>
+        text.write(wholeAddress(buffer), size, files.currentDirectory()));
 
-    const getFullPathName = oneName(16, ([name, size, buffer, filePart], text)=>{
+    const getFullPathName = oneName('DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
+        + 'LPSTR *lpFilePart)', ([name, size, buffer, filePart], text)=>{
         const asked = text.raw(name);
         // No name, NULL or empty, is no name at all, as Windows from 7 says.
         if (asked === '')
@@ -3015,14 +3104,15 @@ export function createFileFunctions(host){
      * the component; the long form has the case the volume keeps it in. The
      * path must exist: a caller uses the failure to test exactly that.
      *
-     * @param {boolean} long
+     * @param {string} sig @param {boolean} long
      */
-    const pathForm = long=>oneName(12, ([name, buffer, size], text)=>{
+    const pathForm = (sig, long)=>oneName(sig, ([name, buffer, size], text)=>{
         if ((name >>> 0) === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const path = text.path(name);
+        const given = text.raw(name);
+        const path = fullPath(given);
         if (wildcardName(path))
         {
             return fail(ERROR_INVALID_NAME);
@@ -3031,13 +3121,15 @@ export function createFileFunctions(host){
         {
             return fail(missing(path));
         }
-        const given = text.raw(name);
         return text.write(buffer >>> 0, size, long ? longCase(given) : given);
     });
-    const getLongPathName = pathForm(true);
-    const getShortPathName = pathForm(false);
+    const getLongPathName = pathForm('DWORD GetLongPathName(LPCSTR lpszShortPath, '
+        + 'LPSTR lpszLongPath, DWORD cchBuffer)', true);
+    const getShortPathName = pathForm('DWORD GetShortPathName(LPCSTR lpszLongPath, '
+        + 'LPSTR lpszShortPath, DWORD cchBuffer)', false);
 
-    const findFirstFile = oneName(8, ([name, data], text)=>{
+    const findFirstFile = oneName('HANDLE FindFirstFile(LPCSTR, '
+        + 'LPWIN32_FIND_DATA)', ([name, data], text)=>{
         const path = text.path(name);
         if (path === '')
         {
@@ -3046,7 +3138,7 @@ export function createFileFunctions(host){
         // A device named without wildcards is found as itself, wherever it
         // is asked for: one entry, under the name it was asked by.
         const asked = path.slice(path.lastIndexOf(SEPARATOR) + 1);
-        if (!/[*?]/.test(asked) && files.deviceOf?.(path))
+        if (!hasWildcard(asked) && files.deviceOf?.(path))
         {
             /** @type {DirectoryEntry} */
             const device = { name: asked, isDirectory: false, size: 0,
@@ -3070,11 +3162,12 @@ export function createFileFunctions(host){
         // and "..", when the expression takes them - a program that skips the
         // first two entries unseen relies on it.
         const expression = win32Expression(pattern);
-        const dots = /^[A-Za-z]:\\?$/.test(directory) ? []
+        const wild = /[*?<>"]/.test(pattern);
+        const dots = !wild || /^[A-Za-z]:\\?$/.test(directory) ? []
             : ['.', '..'].map(dot=>({ ...holder, name: dot, isDirectory: true, size: 0 }));
         // A name without wildcards is looked up as itself, which finds the
         // libraries this build implements in the system folder too.
-        const listed = files.list(directory, /[*?<>"]/.test(pattern) ? '*' : pattern) ?? [];
+        const listed = files.list(directory, wild ? '*' : pattern) ?? [];
         const entries = [...dots, ...listed]
             .filter(entry=>isNameInExpression(expression, entry.name));
         if (entries.length === 0)
@@ -3094,7 +3187,9 @@ export function createFileFunctions(host){
      * flags ask for case-sensitive matching or larger reads, neither of which
      * changes what is found. Anything else is refused.
      */
-    const findFirstFileEx = oneName(24, ([name, level, data, operation, filter, flags], text)=>{
+    const findFirstFileEx = oneName('HANDLE FindFirstFileEx(LPCSTR, FINDEX_INFO_LEVELS, LPVOID, '
+        + 'FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, '
+        + 'DWORD dwAdditionalFlags)', ([name, level, data, operation, filter, flags], text)=>{
         if ((level >>> 0) > FIND_EX_INFO_BASIC
             || (operation >>> 0) > FIND_EX_SEARCH_LIMIT_TO_DIRECTORIES
             || filter !== 0
@@ -3125,16 +3220,16 @@ export function createFileFunctions(host){
         }
         // A colon past the drive's own is no name -- C:c:\windows -- and a
         // name in the device namespace that is no device is not found.
-        if (!raw.startsWith('\\\\') && /:/.test(raw.slice(2)))
+        if (!raw.startsWith('\\\\') && raw.indexOf(':', 2) >= 0)
         {
             return ERROR_INVALID_NAME;
         }
-        if (/^\\\\\.\\[^\\/:]+$/.test(raw)
+        if (raw.startsWith('\\\\.\\') && /^\\\\\.\\[^\\/:]+$/.test(raw)
             && !/^\\\\\.\\(Volume\{|PhysicalDrive|CdRom|Harddisk)/i.test(raw))
         {
             return ERROR_FILE_NOT_FOUND;
         }
-        if (!/[\\/]$/.test(raw) || /^[A-Za-z]:[\\/]$/.test(raw))
+        if (!endsInSeparator(raw) || isDriveRoot(raw))
         {
             return 0;
         }
@@ -3190,8 +3285,8 @@ export function createFileFunctions(host){
         {
             return { error: ERROR_INVALID_PARAMETER };
         }
-        const rights = fileRights(access,
-            ()=>onReadOnlyMedia(path) || readOnlyFile(files.stat(path)));
+        const rights = fileRights(access, asksMaximum(access)
+            && (onReadOnlyMedia(path) || readOnlyFile(files.stat(path))));
         const read = (rights & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) !== 0;
         const write = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) !== 0;
@@ -3209,12 +3304,12 @@ export function createFileFunctions(host){
 
         const named = files.stat(path);
         const landed = named?.reparseTag && ((flags >>> 0) & FILE_FLAG_OPEN_REPARSE_POINT) === 0
-            ? throughReparse(path, named) : { path };
-        if (landed.error !== undefined)
+            ? throughReparse(path, named) : null;
+        if (landed !== null && landed.error !== undefined)
         {
             return { error: landed.error };
         }
-        if (landed.path !== path)
+        if (landed !== null && landed.path !== path)
         {
             return openPathOnce(landed.path, { access, share, disposition,
                 flags: (flags >>> 0) | FILE_FLAG_OPEN_REPARSE_POINT, mode: kept, native },
@@ -3240,14 +3335,16 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_FILE_EXISTS };
             }
+            host.handles.room();
             const hold = holdFolder(path, rights | (deleteOnClose ? DELETE : 0), share);
             if (!hold)
             {
                 return { error: ERROR_SHARING_VIOLATION };
             }
             const handle = host.handles.open('file',
-                { path, node: null, directory: true, read: false, write: false, position: 0,
-                    held: hold.held, ...deleteOnClose ? { deleteOnClose } : {},
+                { path, reached: landed?.reached, node: null, directory: true, read: false,
+                    write: false, position: 0, held: hold.held,
+                    ...deleteOnClose ? { deleteOnClose } : {},
                     // A folder watched through a completion port is opened so.
                     ...((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0 ? { overlapped: true } : {} },
                 mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
@@ -3297,6 +3394,8 @@ export function createFileFunctions(host){
         let node;
         try
         {
+            // Before the file is made or emptied: with no handle to give, it is as it was.
+            host.handles.room();
             node = files.open(path, { read: terms.read, write, ...mode,
                 shareRead: terms.shareRead, shareWrite: terms.shareWrite,
                 delete: terms.delete, shareDelete: terms.shareDelete });
@@ -3316,9 +3415,10 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_SHARING_VIOLATION };
             }
-            if (refusedName())
+            const refused = refusedName(path);
+            if (refused !== 0)
             {
-                return { error: ERROR_INVALID_NAME };
+                return { error: refused };
             }
             return { error: onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT
                 : exists ? ERROR_ACCESS_DENIED : missing(path) };
@@ -3353,9 +3453,14 @@ export function createFileFunctions(host){
      * open agreed to share with gets in; reading is always shared, so an open
      * Windows would refuse for want of FILE_SHARE_READ still succeeds here.
      */
-    const createFile = oneName(28, ([name, access, share, attributes, disposition, flags], text)=>{
+    const createFile = oneName('HANDLE CreateFile(LPCSTR, DWORD dwDesiredAccess, '
+        + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
+        + 'DWORD dwFlagsAndAttributes, '
+        + 'HANDLE hTemplateFile)', ([name, access, share, attributes, disposition, flags], text)=>{
+        // Read once: each reading is a string made of the program's bytes.
+        const given = name === 0 ? '' : text.raw(name);
         // The one device opened by name: the mount manager, whatever was asked of it.
-        if (name !== 0 && text.raw(name).toLowerCase() === MOUNT_MANAGER.toLowerCase())
+        if (name !== 0 && sameName(given, MOUNT_MANAGER))
         {
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'mountmgr' });
@@ -3363,24 +3468,26 @@ export function createFileFunctions(host){
         // The console's input and output by their names (CONIN$, CONOUT$, in
         // any directory or as \\.\CONIN$): the console's own handles, the ones
         // GetStdHandle answers for a process that was handed none.
-        const consoleDevice = name === 0 ? null
-            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(text.raw(name));
+        const consoleDevice = name === 0 || !given.endsWith('$') ? null
+            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(given);
         if (consoleDevice)
         {
             host.setLastError(ERROR_SUCCESS);
             return consoleDevice[1].toUpperCase() === 'CONIN' ? HANDLE_STDIN : HANDLE_STDOUT;
         }
+        const path = fullPath(given);
         // The null device, by its name in any directory or as \\.\NUL: what
         // is written to it goes nowhere, and reading it is the end at once.
-        if (name !== 0 && (/^\\\\\.\\nul$/i.test(text.raw(name))
-            || files.deviceOf?.(text.path(name)) === 'NUL'))
+        if (name !== 0 && (isNulDevice(given)
+            || files.deviceOf?.(path) === 'NUL'))
         {
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'nul' });
         }
         // The pipe device by its Win32 name, `\\.\pipe` (its root with a
         // separator after), opens as the native name of it does.
-        const deviceName = name === 0 ? null : /^\\\\[.?]\\pipe(\\?)$/i.exec(text.raw(name));
+        const deviceName = name === 0 || !given.startsWith('\\\\') ? null
+            : /^\\\\[.?]\\pipe(\\?)$/i.exec(given);
         if (deviceName && host.pipes)
         {
             const device = host.pipes.nativeOpen({ root: 0, name: `\\??\\pipe${deviceName[1]}` },
@@ -3394,11 +3501,11 @@ export function createFileFunctions(host){
             }
         }
         // A pipe's name opens a client end of an instance that listens.
-        if (name !== 0 && host.pipes && isPipeName(text.raw(name)))
+        if (name !== 0 && host.pipes && isPipeName(given))
         {
             // CreateFile asks the native open for the attributes and a wait
             // on the handle beside what the caller asked, as for any file.
-            const client = host.pipes.open(text.raw(name),
+            const client = host.pipes.open(given,
                 (access | SYNCHRONIZE | FILE_READ_ATTRIBUTES) >>> 0, flags, attributes);
             if ('error' in client)
             {
@@ -3408,9 +3515,9 @@ export function createFileFunctions(host){
             return client.handle;
         }
         // A mailslot's name opens its client end.
-        if (name !== 0 && host.mailslots && isMailslotName(text.raw(name)))
+        if (name !== 0 && host.mailslots && isMailslotName(given))
         {
-            const client = host.mailslots.open(text.raw(name), access);
+            const client = host.mailslots.open(given, access);
             if ('error' in client)
             {
                 return fail(client.error, INVALID_HANDLE_VALUE);
@@ -3418,7 +3525,7 @@ export function createFileFunctions(host){
             host.setLastError(ERROR_SUCCESS);
             return client.handle;
         }
-        const refusal = nameRefusal(text.raw(name), text.path(name),
+        const refusal = nameRefusal(given, path,
             disposition !== OPEN_EXISTING && disposition !== TRUNCATE_EXISTING, flags);
         if (refusal !== 0)
         {
@@ -3426,7 +3533,7 @@ export function createFileFunctions(host){
         }
         // CreateFile asks, beside what it was asked, to wait on the handle and
         // to read the file's attributes, as Windows' does.
-        const opened = openPath(text.path(name), { access, share, disposition, flags },
+        const opened = openPath(path, { access, share, disposition, flags },
             FILE_IMPLIED);
         if ('error' in opened)
         {
@@ -3442,7 +3549,7 @@ export function createFileFunctions(host){
         // does not take one.
         if (!opened.existed)
         {
-            host.recordFileSecurity?.(text.path(name), securityDescriptorOf(attributes));
+            host.recordFileSecurity?.(path, securityDescriptorOf(attributes));
         }
         return opened.handle;
     }, INVALID_HANDLE_VALUE);
@@ -3708,6 +3815,7 @@ export function createFileFunctions(host){
         {
             return STATUS.IO_REPARSE_DATA_INVALID;
         }
+        /** @type {ReturnType<typeof throughReparse>} */
         const landed = found?.reparseTag && !literal ? throughReparse(path, found) : { path };
         if (landed.error !== undefined)
         {
@@ -3739,7 +3847,8 @@ export function createFileFunctions(host){
                 return STATUS_SHARING_VIOLATION;
             }
             return opened(host.handles.open('directory',
-                { path, held: hold.held, ...deleteOnClose ? { deleteOnClose } : {} }), FILE_OPENED);
+                { path, reached: landed.reached, held: hold.held,
+                    ...deleteOnClose ? { deleteOnClose } : {} }), FILE_OPENED);
         }
         if (directoryOnly)
         {
@@ -3757,7 +3866,7 @@ export function createFileFunctions(host){
             }
             if (!files.mkdir(landed.path))
             {
-                return refusedName() ? STATUS_OBJECT_NAME_INVALID : onReadOnlyMedia(path)
+                return refusedName(path) !== 0 ? STATUS_OBJECT_NAME_INVALID : onReadOnlyMedia(path)
                     ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_OBJECT_PATH_NOT_FOUND;
             }
             const hold = holdFolder(landed.path, access >>> 0, share >>> 0);
@@ -3840,10 +3949,24 @@ export function createFileFunctions(host){
      *     exclusive: boolean }[]>}
      */
     const locks = new Map();
+
+    /** Drops the ranges a closed handle locked. @param {string} key @param {number} handle */
+    const unlock = (key, handle)=>{
+        const kept = (locks.get(key) ?? []).filter(lock=>lock.handle !== handle);
+        if (kept.length === 0)
+        {
+            locks.delete(key);
+        }
+        else
+        {
+            locks.set(key, kept);
+        }
+    };
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const pack64 = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
+    const pack64 = (lowPart, highPart)=>(highPart === 0 ? BigInt(lowPart >>> 0)
+        : (BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0));
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one
@@ -3886,15 +4009,18 @@ export function createFileFunctions(host){
             return ERROR_INVALID_PARAMETER;
         }
         const key = foldName(file.path);
-        const held = locks.get(key) ?? [];
-        const collides = held.some(lock=>overlaps(start, length, lock.start, lock.length)
-            && (exclusive || (lock.exclusive && lock.handle !== handle)));
-        if (collides)
+        const held = locks.get(key);
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            return ERROR_LOCK_VIOLATION;
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (overlaps(start, length, lock.start, lock.length)
+                && (exclusive || (lock.exclusive && lock.handle !== handle)))
+            {
+                return ERROR_LOCK_VIOLATION;
+            }
         }
-        held.push({ handle, start, length, exclusive });
-        locks.set(key, held);
+        const lock = { handle, start, length, exclusive };
+        held ? held.push(lock) : locks.set(key, [lock]);
         return ERROR_SUCCESS;
     };
 
@@ -3911,19 +4037,27 @@ export function createFileFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        const held = locks.get(foldName(file.path)) ?? [];
-        const same = (/** @type {{ handle: number, start: bigint, length: bigint }} */ lock)=>
-            lock.handle === handle && lock.start === start && lock.length === length;
-        let at = held.findIndex(lock=>same(lock) && lock.exclusive);
-        if (at < 0)
+        const held = locks.get(foldName(file.path));
+        let found = -1;
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            at = held.findIndex(same);
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (lock.handle === handle && lock.start === start && lock.length === length
+                && (lock.exclusive || found < 0))
+            {
+                found = at;
+                if (lock.exclusive)
+                {
+                    break;
+                }
+            }
         }
-        if (at < 0)
+        if (held === undefined || found < 0)
         {
             return ERROR_NOT_LOCKED;
         }
-        held.splice(at, 1);
+        held.copyWithin(found, found + 1);
+        held.length--;
         return ERROR_SUCCESS;
     };
 
@@ -3950,6 +4084,80 @@ export function createFileFunctions(host){
     };
 
     /**
+     * What a ReadFile or a WriteFile of a file answers once `count` bytes went at `at`.
+     *
+     * @param {number} handle @param {any} file @param {number} at @param {number} count
+     * @param {number} moved  where the count is wanted, or 0
+     * @param {number} pointer  the OVERLAPPED, or 0
+     * @param {boolean} [pastEnd]  a read that found nothing past the end
+     * @returns {number}
+     */
+    const transferred = (handle, file, at, count, moved, pointer, pastEnd = false)=>{
+        // A synchronous handle's pointer moves past what went, even when an
+        // OVERLAPPED said where; an overlapped one's does not.
+        if (pointer === 0 || !file.overlapped)
+        {
+            file.position = at + count;
+        }
+        // Written even when nothing went: a program that checks it is exactly the
+        // one that has reached the end of a file, or asks whether the handle works.
+        writeDwordIf(moved, count);
+        // The debt of an overlapped one: a program that waits on a pool hangs if the
+        // packet its worker waits on never arrives.
+        return pointer !== 0 ? finishOverlapped(handle, file, count, pointer, pastEnd) : 1;
+    };
+
+    /**
+     * A read that failed, at once or once parked - a volume across a link that
+     * could not answer: the program gets no bytes and goes on, a loss said.
+     *
+     * @param {any} owner  whose call it is
+     * @param {any} file @param {number} at @param {number} length @param {any} e
+     */
+    const unread = (owner, file, at, length, e)=>{
+        host.divergence?.('ReadFile', `${length} bytes of ${file.path} at ${at}`
+            + ` not read: ${e?.message ?? e}`, 'loss');
+        // A read that fails once the thread is parked answers FALSE
+        // long after the error slot was last written, and whatever
+        // is in it belongs to some other call. A caller reading a
+        // stale code acts on a failure that did not happen -- and
+        // no completion is posted either, because none was accepted.
+        host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
+        return 0;
+    };
+
+    /**
+     * A ReadFile whose bytes are not here yet: the guest cannot wait, so the bridge parks
+     * it, as any call that has no answer at the moment it is asked.
+     *
+     * @param {Promise<number>} reading @param {number} handle @param {any} file
+     * @param {number} at @param {number} length @param {number} moved @param {number} pointer
+     */
+    const readParked = (reading, handle, file, at, length, moved, pointer)=>{
+        const owner = host.currentThread?.() ?? null;
+        return reading.then(count=>transferred(handle, file, at, count, moved, pointer,
+            count === 0 && length !== 0), e=>unread(owner, file, at, length, e));
+    };
+
+    /**
+     * A WriteFile parked while the bundle's blocks arrive.
+     *
+     * @param {Promise<number>} stored @param {number} handle @param {any} file
+     * @param {number} at @param {number} moved @param {number} pointer
+     */
+    const writeParked = (stored, handle, file, at, moved, pointer)=>{
+        const owner = host.currentThread?.() ?? null;
+        return stored.then(count=>transferred(handle, file, at, count, moved, pointer), e=>{
+            host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
+            return 0;
+        });
+    };
+
+    /** Where a ReadFile's bytes go, none being read: kept for the next.
+     * @type {ReturnType<typeof guestTarget> | null} */
+    let idleTarget = null;
+
+    /**
      * Closes a handle of any kind, and whatever it held here with it: the
      * volume's node, its locks, a file it was to delete. NtClose's, which
      * CloseHandle answers from; the process's end closes every handle
@@ -3972,18 +4180,9 @@ export function createFileFunctions(host){
             {
                 files.close(closed.node);
             }
-            if (type === 'file' && closed?.path)
+            if (type === 'file' && closed?.path && locks.size > 0)
             {
-                const key = foldName(closed.path);
-                const kept = (locks.get(key) ?? []).filter(lock=>lock.handle !== handle);
-                if (kept.length === 0)
-                {
-                    locks.delete(key);
-                }
-                else
-                {
-                    locks.set(key, kept);
-                }
+                unlock(foldName(closed.path), handle);
             }
             // A directory's hold goes with the last handle of its open.
             if (closed?.held && !host.handles.holds?.(closed))
@@ -3994,7 +4193,7 @@ export function createFileFunctions(host){
             // POSIX semantics: the name goes with the handle that asked.
             if (closed?.posixDelete && closed.path !== undefined && !host.handles.holds?.(closed))
             {
-                files.remove(closed.path);
+                files.remove(removedBy(closed));
             }
             // A handle that deletes on close leaves the file pending while
             // other opens of it remain - a handle, or a section made from it -
@@ -4002,10 +4201,11 @@ export function createFileFunctions(host){
             if (closed?.deleteOnClose && closed.path !== undefined
                 && !host.handles.holds?.(closed))
             {
-                deletePending.set(foldName(String(closed.path)), String(closed.path));
+                deletePending.set(foldName(removedBy(closed)), removedBy(closed));
             }
-            const own = foldName(String(closed?.path ?? ''));
-            if (closed && (closed.node || deletePending.has(own)) && !host.handles.holds?.(closed))
+            if (closed && deletePending.size > 0
+                && (closed.node || deletePending.has(foldName(removedBy(closed))))
+                && !host.handles.holds?.(closed))
             {
                 for (const [key, path] of [...deletePending])
                 {
@@ -4294,7 +4494,10 @@ export function createFileFunctions(host){
      * to the calling thread with the event left alone.
      */
     const readDirectoryChanges = {
-        argBytes: 32,
+        sig: 'BOOL ReadDirectoryChangesW(HANDLE hDirectory, LPVOID lpBuffer, '
+            + 'DWORD nBufferLength, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
+            + 'LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped, '
+            + 'LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
         /** @param {number[]} args */
         handler: ([handle, buffer, length, subtree, filter, returned, overlapped, routine])=>{
             const asked = wholeAddress(filter);
@@ -4431,6 +4634,26 @@ export function createFileFunctions(host){
     };
 
     /**
+     * Why a transfer's buffer is refused, null for one that is not. The kernel probes it before
+     * anything moves, a read at the end of the file included: one closed in part is refused
+     * whole, a read as the access violation it is, a write as STATUS_INVALID_USER_BUFFER, the
+     * answers Wine's tests have of Windows. A guard page is let by: the kernel grows a stack at it.
+     *
+     * @param {number} address  canonical @param {number} count
+     * @param {boolean} writing  to the file
+     */
+    const bufferRefused = (address, count, writing)=>{
+        const { pageState } = host;
+        const span = address === 0 ? 0
+            : pageState ? accessibleSpan(pageState, address, count, !writing) : count;
+        if (span === count || (address !== 0 && pageState && isGuard(pageState, address + span)))
+        {
+            return null;
+        }
+        return writing ? STATUS_INVALID_USER_BUFFER : STATUS_ACCESS_VIOLATION;
+    };
+
+    /**
      * The native calls over this table's opens, which ntdll publishes.
      */
     /**
@@ -4441,10 +4664,11 @@ export function createFileFunctions(host){
      * unless it is FILE_USE_FILE_POINTER_POSITION, or for a write
      * FILE_WRITE_TO_END_OF_FILE.
      *
+     * @param {string} sig
      * @param {boolean} writing
      */
-    const ntTransfer = writing=>({
-        argBytes: 36,
+    const ntTransfer = (sig, writing)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([handle, event, apc, context, block, buffer, length, offset])=>{
             const status = (/** @type {number} */ answer)=>{
@@ -4507,15 +4731,11 @@ export function createFileFunctions(host){
             {
                 return STATUS_ACCESS_DENIED;
             }
-            // The kernel probes the buffer before the transfer: none for a
-            // count is refused whether or not anything would have moved (a
-            // read at the end of the file included), the status block and the
-            // event untouched - a read as the access violation it is, a write
-            // as STATUS_INVALID_USER_BUFFER, the answer the conformance tests
-            // find for a write from nowhere.
-            if ((buffer >>> 0) === 0 && (length >>> 0) !== 0)
+            // The status block and the event stay untouched.
+            const refused = bufferRefused(wholeAddress(buffer), length >>> 0, writing);
+            if (refused !== null)
             {
-                return writing ? STATUS_INVALID_USER_BUFFER : STATUS_ACCESS_VIOLATION;
+                return refused;
             }
             // A handle opened for asynchronous I/O has no file pointer: each
             // request says where, and the pointer it does not have stays put.
@@ -4595,16 +4815,12 @@ export function createFileFunctions(host){
             handler: ([handle])=>release(handle >>> 0),
         },
 
-        NtReadFile: signed(
-            'NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
-                + 'PVOID ApcContext, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, '
-                + 'PLARGE_INTEGER ByteOffset, PULONG Key)',
-            ntTransfer(false)),
-        NtWriteFile: signed(
-            'NTSTATUS NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
-                + 'PVOID ApcContext, PIO_STATUS_BLOCK, const void *Buffer, ULONG Length, '
-                + 'PLARGE_INTEGER ByteOffset, PULONG Key)',
-            ntTransfer(true)),
+        NtReadFile: ntTransfer('NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+            + 'PVOID ApcContext, PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, '
+            + 'PLARGE_INTEGER ByteOffset, PULONG Key)', false),
+        NtWriteFile: ntTransfer('NTSTATUS NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
+            + 'PVOID ApcContext, PIO_STATUS_BLOCK, const void *Buffer, ULONG Length, '
+            + 'PLARGE_INTEGER ByteOffset, PULONG Key)', true),
         /** LockFileEx's lock; one that would wait is not granted, as there. */
         NtLockFile: {
             sig: 'NTSTATUS NtLockFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext, '
@@ -5182,7 +5398,8 @@ export function createFileFunctions(host){
         },
     };
 
-    const findNextFile = bothForms(8, ([handle, data], text)=>{
+    const findNextFile = bothForms('BOOL FindNextFile(HANDLE, '
+        + 'LPWIN32_FIND_DATA)', ([handle, data], text)=>{
         const search = object(handle, 'find');
         if (!search)
         {
@@ -5224,7 +5441,8 @@ export function createFileFunctions(host){
      * @param {TextForm} text
      */
     const finalPathName = text=>({
-        argBytes: 16,
+        sig: 'DWORD GetFinalPathNameByHandle(HANDLE hFile, LPTSTR lpszFilePath, '
+            + 'DWORD cchFilePath, DWORD dwFlags)',
         /** @param {number[]} args */
         handler: ([handle, buffer, room, flags])=>{
             const opened = handlePath(handle);
@@ -5536,7 +5754,7 @@ export function createFileFunctions(host){
                 }
                 if (deleting)
                 {
-                    const entry = files.stat(file.path);
+                    const entry = files.stat(removedBy(file));
                     const ignoreReadOnly = type === FILE_INFO.DISPOSITION_EX
                         && (view.getUint32(0, true) & FILE_DISPOSITION_FLAG_IGNORE_READONLY) !== 0;
                     // A file a section maps, or a view of it, is not deleted.
@@ -5545,7 +5763,7 @@ export function createFileFunctions(host){
                     {
                         return { error: ERROR_ACCESS_DENIED, status: STATUS_CANNOT_DELETE };
                     }
-                    if (entry?.isDirectory && files.list(file.path, '*')
+                    if (entry?.isDirectory && !entry.reparseTag && files.list(file.path, '*')
                         .some(each=>each.name !== '.' && each.name !== '..'))
                     {
                         return ERROR_DIR_NOT_EMPTY;
@@ -5553,7 +5771,7 @@ export function createFileFunctions(host){
                 }
                 // Pending, the file opens no more, and goes with the last
                 // handle onto it; cleared through any handle, it stays.
-                const key = foldName(String(file.path));
+                const key = foldName(removedBy(file));
                 // FILE_DISPOSITION_ON_CLOSE sets or clears the open's
                 // delete-on-close itself, as FILE_FLAG_DELETE_ON_CLOSE set it.
                 if (type === FILE_INFO.DISPOSITION_EX
@@ -5569,7 +5787,7 @@ export function createFileFunctions(host){
                 }
                 else if (deleting)
                 {
-                    deletePending.set(key, String(file.path));
+                    deletePending.set(key, removedBy(file));
                 }
                 else
                 {
@@ -5865,16 +6083,8 @@ export function createFileFunctions(host){
 
     const table = {
         /** One body, both spellings. */
-        CreateFileA: signed(
-            'HANDLE CreateFile(LPCSTR, DWORD dwDesiredAccess, '
-                + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
-                + 'DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)',
-            inheritable(createFile.ansi)),
+        CreateFileA: inheritable(createFile.ansi),
         CreateFileW: {
-            sig: 'HANDLE CreateFileW(LPCSTR, DWORD dwDesiredAccess, '
-                + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, '
-                + 'DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, '
-                + 'HANDLE hTemplateFile)',
             ...inheritable(createFile.wide), natives,
         },
 
@@ -5960,8 +6170,9 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.read(handle, buffer, length, read, false, overlapped);
                     if (answer !== null)
                     {
@@ -5977,75 +6188,41 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (wholeAddress(buffer) === 0 && (length >>> 0) !== 0)
+                if (bufferRefused(wholeAddress(buffer), length >>> 0, false) !== null)
                 {
-                    writeDwordIf(wholeAddress(read), 0);
                     return fail(ERROR_NOACCESS);
                 }
                 const pointer = wholeAddress(overlapped);
                 const at = pointer !== 0 && host.ports
                     ? host.ports.offsetOf(pointer)
                     : file.position;
-                /** @param {number} count */
-                const deliver = count=>{
-                    // A synchronous handle's pointer moves past what was read,
-                    // even when an OVERLAPPED said where; an overlapped one's
-                    // does not.
-                    if (pointer === 0 || !file.overlapped)
-                    {
-                        file.position = at + count;
-                    }
-                    // Written even when nothing was read: a program that checks
-                    // it is exactly the one that has reached the end of a file.
-                    writeDwordIf(wholeAddress(read), count);
-                    return pointer !== 0 ? finishOverlapped(handle, file, count, pointer,
-                        count === 0 && (length >>> 0) !== 0) : 1;
-                };
-
-                const owner = host.currentThread?.() ?? null;
-                /**
-                 * A read that failed, at once or once parked - a volume across a link that
-                 * could not answer: the program gets no bytes and goes on, a loss said.
-                 *
-                 * @param {any} e
-                 */
-                const unread = e=>{
-                    host.divergence?.('ReadFile', `${length >>> 0} bytes of ${file.path} at ${at}`
-                        + ` not read: ${e?.message ?? e}`, 'loss');
-                    // A read that fails once the thread is parked answers FALSE
-                    // long after the error slot was last written, and whatever
-                    // is in it belongs to some other call. A caller reading a
-                    // stale code acts on a failure that did not happen -- and
-                    // no completion is posted either, because none was accepted.
-                    host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
-                    return 0;
-                };
-                // What a write into the program's buffer throws is the program's, raised as it is.
-                let intoGuest = false;
+                const count = length >>> 0;
+                // One a parked read still fills is not handed back: the next makes its own.
+                const to = idleTarget ?? guestTarget(guest);
+                idleTarget = null;
+                to.aim(wholeAddress(buffer));
                 let reading;
                 try
                 {
-                    reading = files.readInto(file.node, at, length >>> 0,
-                        guestPut(guest, wholeAddress(buffer), active=>{
-                            intoGuest = active;
-                        }));
+                    reading = files.readInto(file.node, at, count, to.put);
                 }
                 catch (e){
-                    if (intoGuest)
+                    // What a write into the program's buffer throws is the program's,
+                    // raised as it is.
+                    if (to.inGuest)
                     {
                         throw e;
                     }
-                    return unread(e);
+                    return unread(host.currentThread?.() ?? null, file, at, count, e);
                 }
-                // A volume backed by a bundle answers with a promise when the
-                // bytes are not here yet. The guest cannot wait, so the bridge
-                // parks it -- the same way it does for any call that has no
-                // answer at the moment it is asked.
-                if (typeof (/** @type {any} */ (reading))?.then !== 'function')
+                if (typeof reading !== 'number')
                 {
-                    return deliver(/** @type {any} */ (reading));
+                    return readParked(reading, handle, file, at, count, wholeAddress(read),
+                        pointer);
                 }
-                return /** @type {any} */ (reading).then(deliver, unread);
+                idleTarget = to;
+                return transferred(handle, file, at, reading, wholeAddress(read), pointer,
+                    reading === 0 && count !== 0);
             },
         },
 
@@ -6068,8 +6245,9 @@ export function createFileFunctions(host){
                     writeDwordIf(wholeAddress(written), count);
                     return 1;
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.write(handle, buffer, length, written, false,
                         overlapped);
                     if (answer !== null)
@@ -6086,46 +6264,23 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (wholeAddress(buffer) === 0 && count !== 0)
+                if (bufferRefused(wholeAddress(buffer), count, true) !== null)
                 {
-                    writeDwordIf(wholeAddress(written), 0);
                     return fail(ERROR_INVALID_USER_BUFFER);
                 }
                 const pointer = wholeAddress(overlapped);
                 const at = appendsOnly(handle) ? sizeOf(file)
                     : pointer !== 0 && host.ports ? host.ports.offsetOf(pointer)
                         : file.position;
-                /** @param {number} stored */
-                const deliver = stored=>{
-                    // An overlapped write on a handle opened for it leaves the
-                    // file pointer where it was; the OVERLAPPED says where.
-                    if (pointer === 0 || !file.overlapped)
-                    {
-                        file.position = at + stored;
-                    }
-                    // Written even for a zero-length write, which is how a program
-                    // asks whether the handle still works.
-                    writeDwordIf(wholeAddress(written), stored);
-                    // The same debt an overlapped read owes: a save written through
-                    // a pool hangs if the packet its worker waits on never arrives.
-                    return pointer !== 0 ? finishOverlapped(handle, file, stored, pointer) : 1;
-                };
                 const stored = storeFrom(file.node, at, wholeAddress(buffer), count);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL);
                 }
-                if (typeof stored === 'number')
-                {
-                    return deliver(stored);
-                }
-                // Parked like ReadFile while the bundle's blocks arrive.
-                const owner = host.currentThread?.() ?? null;
-                const parked = /** @type {Promise<number>} */ (stored);
-                return /** @type {any} */ (parked.then(deliver, e=>{
-                    host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
-                    return 0;
-                }));
+                return typeof stored === 'number'
+                    ? transferred(handle, file, at, stored, wholeAddress(written), pointer)
+                    : writeParked(/** @type {Promise<number>} */ (stored), handle, file, at,
+                        wholeAddress(written), pointer);
             },
         },
 
@@ -6231,8 +6386,9 @@ export function createFileFunctions(host){
                 const pointer = wholeAddress(overlapped);
                 // A stream that keeps its own operations (a pipe end) queues
                 // the routine when its operation ends.
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = pointer === 0 || !host.queueApc ? null
                         : stream.readEx?.(handle, buffer, length, pointer,
                             wholeAddress(routine)) ?? null;
@@ -6297,8 +6453,9 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
                 const pointer = wholeAddress(overlapped);
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = pointer === 0 || !host.queueApc ? null
                         : stream.writeEx?.(handle, buffer, length, pointer,
                             wholeAddress(routine)) ?? null;
@@ -6342,6 +6499,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6456,6 +6614,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');
@@ -6503,56 +6662,38 @@ export function createFileFunctions(host){
         },
 
         /** One body, both spellings. */
-        DeleteFileA: signed('BOOL DeleteFile(LPCSTR)', deleteFile.ansi),
-        DeleteFileW: signed('BOOL DeleteFileW(LPCSTR)', deleteFile.wide),
+        DeleteFileA: deleteFile.ansi,
+        DeleteFileW: deleteFile.wide,
 
         /** One body, both spellings. */
-        MoveFileA: signed(
-            'BOOL MoveFile(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)',
-            moveFile.ansi),
-        MoveFileW: signed(
-            'BOOL MoveFileW(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)',
-            moveFile.wide),
+        MoveFileA: moveFile.ansi,
+        MoveFileW: moveFile.wide,
 
         /** One body, both spellings. */
-        CopyFileA: signed('BOOL CopyFile(LPCSTR, LPCSTR, BOOL bFailIfExists)', copyFile.ansi),
-        CopyFileW: signed('BOOL CopyFileW(LPCSTR, LPCSTR, BOOL bFailIfExists)', copyFile.wide),
+        CopyFileA: copyFile.ansi,
+        CopyFileW: copyFile.wide,
 
         /** Both spellings. */
-        CopyFileExA: signed(
-            'BOOL CopyFileEx(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
-                + 'LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags)',
-            copyFileEx.ansi),
-        CopyFileExW: signed(
-            'BOOL CopyFileExW(LPCSTR, LPCSTR, LPPROGRESS_ROUTINE, '
-                + 'LPVOID lpData, LPBOOL pbCancel, DWORD dwCopyFlags)',
-            copyFileEx.wide),
+        CopyFileExA: copyFileEx.ansi,
+        CopyFileExW: copyFileEx.wide,
 
         /** One body, both spellings. */
-        CreateDirectoryA: signed(
-            'BOOL CreateDirectory(LPCSTR, LPSECURITY_ATTRIBUTES)',
-            createDirectory.ansi),
-        CreateDirectoryW: signed(
-            'BOOL CreateDirectoryW(LPCSTR, LPSECURITY_ATTRIBUTES)',
-            createDirectory.wide),
+        CreateDirectoryA: createDirectory.ansi,
+        CreateDirectoryW: createDirectory.wide,
 
         /** One body, both spellings. */
-        RemoveDirectoryA: signed('BOOL RemoveDirectory(LPCSTR)', removeDirectory.ansi),
-        RemoveDirectoryW: signed('BOOL RemoveDirectoryW(LPCSTR)', removeDirectory.wide),
+        RemoveDirectoryA: removeDirectory.ansi,
+        RemoveDirectoryW: removeDirectory.wide,
 
         /** One body, both spellings. */
-        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi),
-        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide),
+        GetFileAttributesA: getFileAttributes.ansi,
+        GetFileAttributesW: getFileAttributes.wide,
         GetFileAttributesExA: getFileAttributesEx.ansi,
         GetFileAttributesExW: getFileAttributesEx.wide,
 
         /** One body, both spellings. */
-        SetFileAttributesA: signed(
-            'BOOL SetFileAttributes(LPCSTR, DWORD dwFileAttributes)',
-            setFileAttributes.ansi),
-        SetFileAttributesW: signed(
-            'BOOL SetFileAttributesW(LPCSTR, DWORD dwFileAttributes)',
-            setFileAttributes.wide),
+        SetFileAttributesA: setFileAttributes.ansi,
+        SetFileAttributesW: setFileAttributes.wide,
 
         /**
          * A path list given is searched, separated by semicolons; none given
@@ -6564,38 +6705,20 @@ export function createFileFunctions(host){
          * needed when the buffer is short, zero and ERROR_FILE_NOT_FOUND when
          * nothing is there.
          */
-        SearchPathA: signed(
-            'DWORD SearchPathA(LPCSTR lpPath, LPCSTR lpFileName, '
-                + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)',
-            searchPath.ansi),
-        SearchPathW: signed(
-            'DWORD SearchPathW(LPCSTR lpPath, LPCSTR lpFileName, '
-                + 'LPCSTR lpExtension, DWORD nBufferLength, LPSTR lpBuffer, LPSTR *lpFilePart)',
-            searchPath.wide),
+        SearchPathA: searchPath.ansi,
+        SearchPathW: searchPath.wide,
 
         /** One body, both spellings. */
-        GetFullPathNameA: signed(
-            'DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
-                + 'LPSTR *lpFilePart)',
-            getFullPathName.ansi),
-        GetFullPathNameW: signed(
-            'DWORD GetFullPathNameW(LPCSTR, DWORD, LPSTR, '
-                + 'LPSTR *lpFilePart)',
-            getFullPathName.wide),
+        GetFullPathNameA: getFullPathName.ansi,
+        GetFullPathNameW: getFullPathName.wide,
 
         /** One body, both spellings. */
-        GetCurrentDirectoryA: signed(
-            'DWORD GetCurrentDirectory(DWORD nBufferLength, '
-                + 'LPSTR lpBuffer)',
-            getCurrentDirectory.ansi),
-        GetCurrentDirectoryW: signed(
-            'DWORD GetCurrentDirectoryW(DWORD nBufferLength, '
-                + 'LPSTR lpBuffer)',
-            getCurrentDirectory.wide),
+        GetCurrentDirectoryA: getCurrentDirectory.ansi,
+        GetCurrentDirectoryW: getCurrentDirectory.wide,
 
         /** One body, both spellings. */
-        SetCurrentDirectoryA: signed('BOOL SetCurrentDirectory(LPCSTR)', setCurrentDirectory.ansi),
-        SetCurrentDirectoryW: signed('BOOL SetCurrentDirectoryW(LPCSTR)', setCurrentDirectory.wide),
+        SetCurrentDirectoryA: setCurrentDirectory.ansi,
+        SetCurrentDirectoryW: setCurrentDirectory.wide,
 
         GetTempPathA: {
             sig: 'DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer)',
@@ -6640,31 +6763,13 @@ export function createFileFunctions(host){
          * kernel32's file tests compare byte for byte. One body, both
          * spellings.
          */
-        GetTempFileNameA: signed(
-            'UINT GetTempFileName(LPCSTR lpPathName, '
-                + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
-            getTempFileName.ansi),
-        GetTempFileNameW: signed(
-            'UINT GetTempFileNameW(LPCSTR lpPathName, '
-                + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
-            getTempFileName.wide),
+        GetTempFileNameA: getTempFileName.ansi,
+        GetTempFileNameW: getTempFileName.wide,
 
-        CreateSymbolicLinkA: signed(
-            'BOOLEAN CreateSymbolicLinkA(LPCSTR lpSymlinkFileName, LPCSTR lpTargetFileName, '
-                + 'DWORD dwFlags)',
-            createSymbolicLink.ansi),
-        CreateSymbolicLinkW: signed(
-            'BOOLEAN CreateSymbolicLinkW(LPCWSTR lpSymlinkFileName, LPCWSTR lpTargetFileName, '
-                + 'DWORD dwFlags)',
-            createSymbolicLink.wide),
-        CreateHardLinkA: signed(
-            'BOOL CreateHardLinkA(LPCTSTR lpFileName, '
-                + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
-            createHardLink.ansi),
-        CreateHardLinkW: signed(
-            'BOOL CreateHardLinkW(LPCTSTR lpFileName, '
-                + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
-            createHardLink.wide),
+        CreateSymbolicLinkA: createSymbolicLink.ansi,
+        CreateSymbolicLinkW: createSymbolicLink.wide,
+        CreateHardLinkA: createHardLink.ansi,
+        CreateHardLinkW: createHardLink.wide,
         ReplaceFileA: replaceFile.ansi,
         ReplaceFileW: replaceFile.wide,
         // kernel32's export of the name with neither suffix, which is the
@@ -6672,14 +6777,8 @@ export function createFileFunctions(host){
         // looks up.
         ReplaceFile: replaceFile.wide,
         /** One body, both spellings. */
-        MoveFileExA: signed(
-            'BOOL MoveFileEx(LPCSTR lpExistingFileName, '
-                + 'LPCSTR lpNewFileName, DWORD dwFlags)',
-            moveFileEx.ansi),
-        MoveFileExW: signed(
-            'BOOL MoveFileExW(LPCSTR lpExistingFileName, '
-                + 'LPCSTR lpNewFileName, DWORD dwFlags)',
-            moveFileEx.wide),
+        MoveFileExA: moveFileEx.ansi,
+        MoveFileExW: moveFileEx.wide,
         MoveFileWithProgressA: moveFileWithProgress.ansi,
         MoveFileWithProgressW: moveFileWithProgress.wide,
 
@@ -6710,34 +6809,20 @@ export function createFileFunctions(host){
         },
 
         /** One body, both spellings. */
-        FindFirstFileA: signed(
-            'HANDLE FindFirstFile(LPCSTR, LPWIN32_FIND_DATA)',
-            findFirstFile.ansi),
-        FindFirstFileW: signed(
-            'HANDLE FindFirstFileW(LPCSTR, LPWIN32_FIND_DATA)',
-            findFirstFile.wide),
+        FindFirstFileA: findFirstFile.ansi,
+        FindFirstFileW: findFirstFile.wide,
 
-        FindFirstFileExA: signed(
-            'HANDLE FindFirstFileEx(LPCSTR, FINDEX_INFO_LEVELS, '
-                + 'LPVOID, FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)',
-            findFirstFileEx.ansi),
-        FindFirstFileExW: signed(
-            'HANDLE FindFirstFileExW(LPCSTR, FINDEX_INFO_LEVELS, '
-                + 'LPVOID, FINDEX_SEARCH_OPS, LPVOID lpSearchFilter, DWORD dwAdditionalFlags)',
-            findFirstFileEx.wide),
+        FindFirstFileExA: findFirstFileEx.ansi,
+        FindFirstFileExW: findFirstFileEx.wide,
 
         /** One body, both spellings. */
-        FindNextFileA: signed('BOOL FindNextFile(HANDLE, LPWIN32_FIND_DATA)', findNextFile.ansi),
-        FindNextFileW: signed('BOOL FindNextFileW(HANDLE, LPWIN32_FIND_DATA)', findNextFile.wide),
+        FindNextFileA: findNextFile.ansi,
+        FindNextFileW: findNextFile.wide,
 
-        GetCompressedFileSizeA: signed('DWORD GetCompressedFileSizeA(LPCSTR, LPDWORD)',
-            getCompressedFileSize.ansi),
-        GetCompressedFileSizeW: signed('DWORD GetCompressedFileSizeW(LPCWSTR, LPDWORD)',
-            getCompressedFileSize.wide),
+        GetCompressedFileSizeA: getCompressedFileSize.ansi,
+        GetCompressedFileSizeW: getCompressedFileSize.wide,
 
-        FindFirstStreamW: signed(
-            'HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, DWORD dwFlags)',
-            findFirstStream.wide),
+        FindFirstStreamW: findFirstStream.wide,
         FindNextStreamW: {
             sig: 'BOOL FindNextStreamW(HANDLE, LPVOID lpFindStreamData)',
             /** @param {number[]} args */
@@ -6763,27 +6848,17 @@ export function createFileFunctions(host){
         },
 
         /** One body, both spellings. */
-        GetLongPathNameA: signed(
-            'DWORD GetLongPathName(LPCSTR, LPSTR, DWORD)',
-            getLongPathName.ansi),
-        GetLongPathNameW: signed(
-            'DWORD GetLongPathNameW(LPCSTR, LPSTR, DWORD)',
-            getLongPathName.wide),
+        GetLongPathNameA: getLongPathName.ansi,
+        GetLongPathNameW: getLongPathName.wide,
 
         /**
-         * DWORD GetShortPathNameA(LPCSTR, LPSTR, DWORD), and GetShortPathNameW
-         *
          * This volume keeps no 8.3 aliases, so a name's short form is the name
          * itself: a program that reopens the file by what it is handed finds
          * it, and only one that counts on the dotted-eight shape sees a
          * difference.
          */
-        GetShortPathNameA: signed(
-            'DWORD GetShortPathNameA(LPCSTR, LPSTR, DWORD)',
-            getShortPathName.ansi),
-        GetShortPathNameW: signed(
-            'DWORD GetShortPathNameW(LPCSTR, LPSTR, DWORD)',
-            getShortPathName.wide),
+        GetShortPathNameA: getShortPathName.ansi,
+        GetShortPathNameW: getShortPathName.wide,
 
         /**
          * The 16-bit call that predates CreateFile, still linked against by
@@ -7093,24 +7168,15 @@ export function createFileFunctions(host){
             },
         },
 
+        ReadDirectoryChangesW: readDirectoryChanges,
+
         /**
-         * BOOL DeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer,
-         *     DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize,
-         *     LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped)
-         *
          * The mount manager answers its own codes, as NtDeviceIoControlFile
          * does. Nothing else here is a driver: the volume is a file store,
          * and ERROR_INVALID_FUNCTION is what a driver says of a code it does
          * not handle, so a program asking a disk or a VxD for something
          * takes the documented no.
          */
-        ReadDirectoryChangesW: signed(
-            'BOOL ReadDirectoryChangesW(HANDLE hDirectory, '
-                + 'LPVOID lpBuffer, DWORD nBufferLength, BOOL bWatchSubtree, DWORD dwNotifyFilter, '
-                + 'LPDWORD lpBytesReturned, LPOVERLAPPED lpOverlapped, '
-                + 'LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
-            readDirectoryChanges),
-
         DeviceIoControl: {
             sig: 'BOOL DeviceIoControl(HANDLE hDevice, DWORD dwIoControlCode, LPVOID lpInBuffer, '
                 + 'DWORD nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize, '
@@ -7203,14 +7269,8 @@ export function createFileFunctions(host){
          * The length written, its terminator not counted; with too little
          * room, the room it needs, its terminator counted.
          */
-        GetFinalPathNameByHandleA: signed(
-            'DWORD GetFinalPathNameByHandleA(HANDLE hFile, '
-                + 'LPTSTR lpszFilePath, DWORD cchFilePath, DWORD dwFlags)',
-            finalPathName(ANSI)),
-        GetFinalPathNameByHandleW: signed(
-            'DWORD GetFinalPathNameByHandleW(HANDLE hFile, '
-                + 'LPTSTR lpszFilePath, DWORD cchFilePath, DWORD dwFlags)',
-            finalPathName(WIDE)),
+        GetFinalPathNameByHandleA: finalPathName(ANSI),
+        GetFinalPathNameByHandleW: finalPathName(WIDE),
 
         SetFileInformationByHandle: {
             sig: 'BOOL SetFileInformationByHandle(HANDLE hFile, '

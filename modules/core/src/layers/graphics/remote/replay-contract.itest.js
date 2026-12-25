@@ -44,18 +44,20 @@ import { callFields } from './wire.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { sharedGuest } from './lending.fixture.js';
 import { serveWhileWaiting } from '@bottlify/cellar';
-import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import {
-    D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
+    D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK,
+} from '../d3d9/constants.js';
+import {
+    D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPRESENTFLAG, D3DPT, D3DRS, D3DTS, D3DTSS,
 } from '../d3d8/constants.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
-import { commandSlot } from '../d3d9/commands.js';
+import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -133,6 +135,7 @@ async function guestMemory(lend, reuse = false){
         /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
         writing: (address, length)=>shared?.writing(address, length),
         watchWrites: shared?.watchWrites,
+        lastWrite: shared?.lastWrite,
         /** @param {number} bytes */
         allocate: bytes=>{
             const size = ((Math.max(bytes, 1) + 0xff) & ~0xff) + 0x100;
@@ -246,7 +249,8 @@ async function rig(version, way, caps = {}){
     const services = {
         ...caps,
         ...(way.endsWith('watched') ? { watchWrites: everyPage }
-            : memory.watchWrites ? { watchWrites: memory.watchWrites } : {}),
+            : memory.watchWrites
+                ? { watchWrites: memory.watchWrites, lastWrite: memory.lastWrite } : {}),
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
@@ -268,6 +272,12 @@ async function rig(version, way, caps = {}){
     const given = [];
     /** The guest bytes the batches lent, by what for; null where nothing is batched. @type {() => Record<string, number> | null} */
     let lent = ()=>null;
+    /**
+     * Whether the object made last on the recording side is the twin's last as well: each
+     * side numbers what its calls hand out, and one numbered on one side alone has every call
+     * after it made on another's object, unseen while that has a method of the name.
+     */
+    let numbered = async()=>true;
     /** @type {any} */
     let d3d;
     if (way === 'direct')
@@ -304,9 +314,29 @@ async function rig(version, way, caps = {}){
         });
         // Every call the played device is given, as it is given it.
         const play = played.play;
+        let probing = false;
+        let reached = 0;
         played.play = (/** @type {any} */ call)=>{
             given.push(JSON.stringify(plain(callFields(call))));
-            return play(call);
+            const answer = play(call);
+            if (probing && call.m === 'CreateDevice')
+            {
+                call.a[1].device.BeginScene = ()=>{
+                    reached++;
+                    return D3D_OK;
+                };
+            }
+            return answer;
+        };
+        numbered = async()=>{
+            await settle();
+            probing = true;
+            /** @type {{ device?: any }} */
+            const out = {};
+            assert.equal(d3d.CreateDevice({ ...PARAMETERS }, out), D3D_OK);
+            out.device.BeginScene();
+            await settle();
+            return reached === 1;
         };
         if (way.startsWith('held'))
         {
@@ -337,7 +367,8 @@ async function rig(version, way, caps = {}){
             };
             close = carried.close;
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
         {
@@ -380,11 +411,12 @@ async function rig(version, way, caps = {}){
                 receiver.close();
             };
             lent = ()=>sender.lentBy();
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), watchWrites: null,
+                ...services, holdPages }, sender);
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
-        losses };
+        losses, numbered };
 }
 
 /**
@@ -703,6 +735,10 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
         try
         {
             await scenario(played);
+            if (!await played.on.numbered().catch(()=>false))
+            {
+                found.push(`[${way}] the two sides number their objects otherwise`);
+            }
         }
         finally
         {
@@ -1025,6 +1061,62 @@ test('Direct3D 9: buffers locked plain, with DISCARD and with NOOVERWRITE, drawn
         await run.call('Release indices', ()=>indices.release());
         await run.call('Release device', ()=>device.release());
         await run.look('end');
+    });
+});
+
+test('Direct3D 9: locks of any bytes, one beginning where the one before it ends and written before'
+    + ' that is let go, play what the device drew itself', async()=>{
+    await same(9, async run=>{
+        const { device } = await device9(run);
+        // Its last byte in a word of its own.
+        const length = 16 * STRIDE + 1;
+        const next = seeded(0x0dd);
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
+        for (const [name, usage, pool, flags] of /** @type {const} */ ([
+            ['dynamic', D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT, D3DLOCK.NOOVERWRITE],
+            ['managed', 0, D3DPOOL.MANAGED, 0]]))
+        {
+            /** @type {{ buffer?: any }} */
+            const made = {};
+            await run.call(`CreateVertexBuffer ${name}`, ()=>device.CreateVertexBuffer(length,
+                usage, FVF_LIT, pool, made), [made]);
+            await run.call(`SetStreamSource ${name}`, ()=>device.SetStreamSource(0, made.buffer, 0,
+                STRIDE));
+            for (let frame = 0; frame < 12; frame++)
+            {
+                // Batches of a byte or more, all written, then each locked and let go.
+                const sizes = frame === 0 ? [length]
+                    : frame === 1 ? [1] : Array.from({ length: 3 }, ()=>1 + next(23));
+                const bytes = sizes.reduce((sum, size)=>sum + size, 0);
+                let at = frame === 0 ? 0 : frame === 1 ? length - 1 : next(length - bytes);
+                for (let batch = 0; batch < sizes.length; batch++)
+                {
+                    /** @type {{ pBits?: number }} */
+                    const locked = {};
+                    await run.call(`Lock ${name} ${frame}/${batch}`, ()=>made.buffer.Lock(at,
+                        sizes[batch], locked, flags), [locked]);
+                    if (batch === 0)
+                    {
+                        const written = new Uint8Array(run.on.memory.ram.buffer,
+                            byteAt(run, /** @type {number} */ (locked.pBits), bytes), bytes);
+                        for (let k = 0; k < bytes; k++)
+                        {
+                            written[k] = frame === 0 ? 1 : next(120);
+                        }
+                    }
+                    await run.call(`Unlock ${name} ${frame}/${batch}`, ()=>made.buffer.Unlock());
+                    at += sizes[batch];
+                }
+                await run.call('BeginScene', ()=>device.BeginScene());
+                await run.call(`DrawPrimitive ${name} ${frame}`, ()=>device.DrawPrimitive(
+                    D3DPT.TRIANGLESTRIP, 0, 14));
+                await run.call('EndScene', ()=>device.EndScene());
+                await run.call('Present', ()=>device.Present());
+                await run.call('idle', ()=>device.idle());
+                await run.look(`${name} ${frame}`);
+            }
+        }
     });
 });
 
@@ -1940,6 +2032,61 @@ test('Direct3D 9: a lockable back buffer and a render-target texture locked -- t
     });
 });
 
+test('Direct3D 9: a device context over a surface of every kind, drawn through and given back,'
+    + ' plays what the device drew itself, and so do the objects made after it', async()=>{
+    await same(9, async run=>{
+        const { device, vertices, indices } = await device9(run, { lockableBackBuffer: true });
+        const made = await makeTexture(run, device, 'before', { levels: 1, seed: 21 });
+        /** @type {{ surface?: any }} */
+        const level = {};
+        await run.call('GetSurfaceLevel', ()=>made.GetSurfaceLevel(0, level), [level]);
+        /** @type {{ surface?: any }} */
+        const back = {};
+        await run.call('GetBackBuffer', ()=>device.GetBackBuffer(0, 0, 0, back), [back]);
+        /** @type {{ surface?: any }} */
+        const video = {};
+        await run.call('CreateOffscreenPlainSurface', ()=>device.CreateOffscreenPlainSurface(8, 8,
+            D3DFMT.X8R8G8B8, D3DPOOL.DEFAULT, video), [video]);
+        // The caller's service, asked on the program's side alone.
+        let contexts = 0x100;
+        let bits = 0;
+        const gdi = {
+            createSurfaceDc: (/** @type {{ bits: number }} */ section)=>{
+                bits = section.bits;
+                return ++contexts;
+            },
+            deleteSurfaceDc: ()=>true,
+        };
+        for (const [name, surface] of /** @type {[string, any][]} */ ([['video', video.surface],
+            ['level', level.surface], ['back', back.surface]]))
+        {
+            /** @type {{ dc?: number }} */
+            const held = {};
+            await run.call(`GetDC ${name}`, ()=>surface.GetDC(gdi, held), [held]);
+            fillRows(run, bits, 32, 4, 16, 31 + contexts);
+            await run.call(`ReleaseDC ${name}`, ()=>surface.ReleaseDC(held.dc, gdi));
+            // Two objects of kinds that share no method the next calls name.
+            /** @type {{ query?: any }} */
+            const query = {};
+            await run.call(`CreateQuery ${name}`, ()=>device.CreateQuery(D3DQUERYTYPE.EVENT, query),
+                [query]);
+            const after = await makeTexture(run, device, `after ${name}`,
+                { levels: 1, seed: contexts });
+            await run.call(`Issue ${name}`, ()=>query.query.Issue(D3DISSUE.END));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await drawQuad9(run, device, name, after, 0);
+            await drawQuad9(run, device, `${name}, before`, made, 0);
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.call('idle', ()=>device.idle());
+            await run.look(name);
+        }
+    });
+});
+
 /**
  * One record of a command ring: the slot, the length, the arguments, and
  * what is copied after them.
@@ -2020,6 +2167,94 @@ test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play
             ['vertices', vertices], ['indices', indices], ['device', device]]))
         {
             await run.call(`Release ${name}`, ()=>object.release());
+        }
+        await run.look('end');
+    });
+});
+
+test('Direct3D 9: the filters StretchRect takes in the guest are those the device takes', async()=>{
+    const { d3d, close } = await rig(9, 'held');
+    try
+    {
+        /** @type {{ device?: any }} */
+        const made = {};
+        assert.equal(d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+        const targets = [{}, {}].map((/** @type {{ surface?: any }} */ out)=>{
+            assert.equal(made.device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, false, out),
+                D3D_OK);
+            return out.surface;
+        });
+        const [{ ranges }] = COMMANDS.StretchRect.within ?? [];
+        // D3DTEXF_NONE to D3DTEXF_CONVOLUTIONMONO, and what is none.
+        for (const filter of [0, 1, 2, 3, 6, 7, 8, 0xbadf])
+        {
+            assert.equal(ranges.some(([from, to])=>filter >= from && filter <= to),
+                made.device.StretchRect(targets[0], null, targets[1], null, filter) === D3D_OK,
+                `filter ${filter}`);
+        }
+    }
+    finally
+    {
+        close();
+    }
+});
+
+test('Direct3D 9: a picture put into a target texture by UpdateSurface is what is stretched out of'
+    + ' it, each time anew', async()=>{
+    await same(9, async run=>{
+        const { device } = await device9(run);
+        /** @type {{ surface?: any }} */
+        const system = {};
+        await run.call('CreateOffscreenPlainSurface', ()=>device.CreateOffscreenPlainSurface(16, 16,
+            D3DFMT.A8R8G8B8, D3DPOOL.SYSTEMMEM, system), [system]);
+        const level = async(/** @type {number} */ usage)=>{
+            /** @type {{ texture?: any }} */
+            const texture = {};
+            await run.call('CreateTexture', ()=>device.CreateTexture(16, 16, 1, usage,
+                D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, texture), [texture]);
+            /** @type {{ surface?: any }} */
+            const out = {};
+            await run.call('GetSurfaceLevel', ()=>texture.texture.GetSurfaceLevel(0, out), [out]);
+            return out.surface;
+        };
+        const sampled = await level(0);
+        const from = await level(D3DUSAGE.RENDERTARGET);
+        const into = await level(D3DUSAGE.RENDERTARGET);
+        /** @type {{ surface?: any }} */
+        const apart = {};
+        await run.call('CreateOffscreenPlainSurface', ()=>device.CreateOffscreenPlainSurface(16, 16,
+            D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, apart), [apart]);
+        for (const [step, [source, rect]] of [[sampled, null], [from, null], [from, null],
+            [apart.surface, null], [from, null], [from, null],
+            [sampled, { left: 0, top: 0, right: 8, bottom: 8 }], [from, { left: 0, top: 0, right: 8,
+                bottom: 8 }]].entries())
+        {
+            /** @type {{ pBits?: number, Pitch?: number }} */
+            const written = {};
+            await run.call('LockRect', ()=>system.surface.LockRect(written, null, 0), [written]);
+            fillRows(run, /** @type {number} */ (written.pBits), /** @type {number} */ (
+                written.Pitch), 16, 64, 50 + step);
+            await run.call('UnlockRect', ()=>system.surface.UnlockRect());
+            await run.call('UpdateSurface', ()=>device.UpdateSurface(system.surface, null, source,
+                null));
+            // By the call, and as the guest records it.
+            await run.call('StretchRect', ()=>(step % 2 === 0 || rect || source !== from
+                ? device.StretchRect(source, rect, into, null, 0)
+                : device.commands(new Uint8Array(new Uint32Array(record(
+                    commandSlot('StretchRect'), [0x1000, 0, 0x2000, 0, 0],
+                    [0, 0, 0, 0, 0, 0, 0, 0])).buffer), [source, into])));
+            await run.call('GetRenderTargetData', ()=>device.GetRenderTargetData(into,
+                system.surface));
+            /** @type {{ pBits?: number }} */
+            const read = {};
+            await run.call('LockRect', ()=>system.surface.LockRect(read, null, D3DLOCK.READONLY),
+                [read]);
+            run.bytes(`step ${step}`, /** @type {number} */ (read.pBits), 16 * 16 * 4);
+            await run.call('UnlockRect', ()=>system.surface.UnlockRect());
+            // A part of it, looked at by nobody.
+            await run.call('StretchRect part', ()=>device.StretchRect(source,
+                { left: 0, top: 0, right: 8, bottom: 8 }, into,
+                { left: 8, top: 8, right: 16, bottom: 16 }, 0));
         }
         await run.look('end');
     });
@@ -3096,6 +3331,245 @@ test('Direct3D 8: a target copied into two surfaces with nothing waited on in be
         }
     }
 });
+test('a target locked is read back once after each call that may write it on the GPU, and not again'
+    + ' until the next', async()=>{
+    const QUAD = new Uint8Array(4 * STRIDE);
+    const INDICES = new Uint8Array(new Uint16Array([0, 1, 2, 3]).buffer);
+    const { TRIANGLESTRIP } = D3DPT;
+    const clear = (/** @type {any} */ { device })=>
+        device.Clear(0, null, D3DCLEAR.TARGET, 0xff102030, 1, 0);
+    /**
+     * The calls of each version that write a target, `on` the one locked: bound first, or
+     * second, or named; and those that leave it as it is.
+     *
+     * @type {Record<8 | 9, { writes: Record<string, (it: any) => any>,
+     *     leaves: Record<string, (it: any) => any> }>}
+     */
+    const calls = {
+        9: {
+            writes: {
+                Clear: clear,
+                DrawPrimitive: ({ device })=>device.DrawPrimitive(TRIANGLESTRIP, 0, 2),
+                DrawIndexedPrimitive: ({ device })=>device.DrawIndexedPrimitive(TRIANGLESTRIP, 0,
+                    0, 4, 0, 2),
+                DrawPrimitiveUP: ({ device })=>device.DrawPrimitiveUP(TRIANGLESTRIP, 2, QUAD,
+                    STRIDE),
+                DrawIndexedPrimitiveUP: ({ device })=>device.DrawIndexedPrimitiveUP(TRIANGLESTRIP,
+                    0, 4, 2, INDICES, D3DFMT_INDEX.INDEX16, QUAD, STRIDE),
+                'Clear of a second target': async it=>{
+                    await it.device.SetRenderTarget(0, it.other);
+                    await it.device.SetRenderTarget(1, it.on);
+                    await clear(it);
+                    await it.device.SetRenderTarget(1, null);
+                    return it.device.SetRenderTarget(0, it.on);
+                },
+                StretchRect: ({ device, on, other })=>device.StretchRect(other, null, on, null, 0),
+                'StretchRect at another size': ({ device, on, other })=>device.StretchRect(other,
+                    { left: 0, top: 0, right: 8, bottom: 8 }, on, null, 0),
+                ColorFill: ({ device, on })=>device.ColorFill(on, null, 0xff405060),
+                UpdateSurface: ({ device, on, image })=>device.UpdateSurface(image, null, on,
+                    null, {}),
+            },
+            leaves: {
+                'Clear of the depth': ({ device })=>device.Clear(0, null, D3DCLEAR.ZBUFFER, 0,
+                    1, 0),
+                'StretchRect out of it': ({ device, on, other })=>device.StretchRect(on, null,
+                    other, null, 0),
+                Present: ({ device })=>device.Present(),
+            },
+        },
+        8: {
+            writes: {
+                Clear: clear,
+                DrawPrimitive: ({ device })=>device.DrawPrimitive(TRIANGLESTRIP, 0, 2),
+                DrawIndexedPrimitive: ({ device })=>device.DrawIndexedPrimitive(TRIANGLESTRIP, 0,
+                    4, 0, 2),
+                DrawPrimitiveUP: ({ device })=>device.DrawPrimitiveUP(TRIANGLESTRIP, 2, QUAD,
+                    STRIDE),
+                DrawIndexedPrimitiveUP: ({ device })=>device.DrawIndexedPrimitiveUP(TRIANGLESTRIP,
+                    0, 4, 2, INDICES, D3DFMT_INDEX.INDEX16, QUAD, STRIDE),
+                CopyRects: ({ device, on, image })=>device.CopyRects(image, null, 0, on, null, {}),
+            },
+            leaves: {
+                'Clear of the depth': ({ device })=>device.Clear(0, null, D3DCLEAR.ZBUFFER, 0,
+                    1, 0),
+                Present: ({ device })=>device.Present(),
+            },
+        },
+    };
+    for (const version of /** @type {const} */ ([9, 8]))
+    {
+        for (const way of ['direct', ...WAYS])
+        {
+            const { d3d, gpu, settle, close } = await rig(version, way);
+            try
+            {
+                /** @type {{ device?: any }} */
+                const made = {};
+                assert.equal(await d3d.CreateDevice({ ...PARAMETERS, backBufferCount: 2,
+                    lockableBackBuffer: true, flags: D3DPRESENTFLAG.LOCKABLE_BACKBUFFER }, made),
+                D3D_OK);
+                const { device } = made;
+                /** @param {(out: { surface?: any, buffer?: any }) => any} create */
+                const of = async create=>{
+                    /** @type {{ surface?: any, buffer?: any }} */
+                    const out = {};
+                    assert.equal(await create(out), D3D_OK);
+                    return out.surface ?? out.buffer;
+                };
+                const format = D3DFMT.X8R8G8B8;
+                const target = ()=>of(out=>device.CreateRenderTarget(32, 32, format, true, out));
+                const it = { device, on: await target(), other: await target(),
+                    image: await of(out=>(version === 9 ? device.CreateOffscreenPlainSurface(32,
+                        32, format, D3DPOOL.SYSTEMMEM, out)
+                        : device.CreateImageSurface(32, 32, format, out))) };
+                const vertices = await of(out=>device.CreateVertexBuffer(4 * STRIDE, 0, FVF_LIT,
+                    D3DPOOL.MANAGED, out));
+                const indices = await of(out=>device.CreateIndexBuffer(8, 0,
+                    D3DFMT_INDEX.INDEX16, D3DPOOL.MANAGED, out));
+                await (version === 9 ? device.SetFVF(FVF_LIT) : device.SetVertexShader(FVF_LIT));
+                const depth = await of(out=>device.GetDepthStencilSurface(out));
+                await (version === 9 ? device.SetRenderTarget(0, it.on)
+                    : device.SetRenderTarget(it.on, depth));
+                /** The worker plays while the program waits. @param {any} answer @param {string} [said] */
+                const done = async(answer, said)=>{
+                    await settle();
+                    assert.equal(await answer, D3D_OK, said);
+                };
+                /** How many times a lock has a target read back. @param {number} flags @param {any} [surface] */
+                const locked = async(flags, surface = it.on)=>{
+                    await settle();
+                    gpu.reset();
+                    await done(surface.LockRect({}, null, flags), `Direct3D ${version}, ${way}`);
+                    await done(surface.UnlockRect());
+                    return gpu.calls.filter((/** @type {any} */ call)=>
+                        call.op === 'copyTextureToBuffer').length;
+                };
+                await done(device.BeginScene());
+                await locked(D3DLOCK.READONLY);
+                const { writes, leaves } = calls[version];
+                for (const [name, call] of [...Object.entries(leaves), ...Object.entries(writes)])
+                {
+                    const reads = name in writes ? 1 : 0;
+                    const said = `Direct3D ${version}, ${way}: ${name}`;
+                    // As each call leaves them: a draw from memory unbinds both.
+                    await (version === 9 ? device.SetStreamSource(0, vertices, 0, STRIDE)
+                        : device.SetStreamSource(0, vertices, STRIDE));
+                    await (version === 9 ? device.SetIndices(indices)
+                        : device.SetIndices(indices, 0));
+                    await done(call(it), said);
+                    assert.equal(await locked(D3DLOCK.READONLY), reads, `${said}, then a lock`);
+                    assert.equal(await locked(0), 0, `${said}, then another`);
+                    assert.equal(await locked(D3DLOCK.READONLY), 0, `${said}, after one that`
+                        + ' wrote');
+                }
+                // Two back buffers turn at a present: another picture, which nobody drew.
+                const back = await of(out=>(version === 9 ? device.GetBackBuffer(0, 0, 0, out)
+                    : device.GetBackBuffer(0, 0, out)));
+                for (let shown = 0; shown < 2; shown++)
+                {
+                    assert.equal(await locked(0, back), 1, `Direct3D ${version}, ${way}`);
+                    assert.equal(await locked(0, back), 0, `Direct3D ${version}, ${way}`);
+                    await done(device.Present());
+                }
+            }
+            finally
+            {
+                close();
+            }
+        }
+    }
+});
+
+test('Direct3D 8: a target locked while the pixels a copy asked for are on their way is handed out'
+    + ' once they are there', async()=>{
+    for (const way of ['direct', ...WAYS])
+    {
+        const { d3d, memory, settle, close } = await rig(8, way);
+        try
+        {
+            /** @type {{ device?: any }} */
+            const made = {};
+            assert.equal(await d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+            const { device } = made;
+            /** @type {{ surface?: any }} */
+            const target = {};
+            assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, true, target),
+                D3D_OK);
+            /** @type {{ surface?: any }} */
+            const image = {};
+            assert.equal(device.CreateImageSurface(16, 16, D3DFMT.X8R8G8B8, image), D3D_OK);
+            // What its memory held before is not what the GPU has in it.
+            const { base } = target.surface;
+            memory.writing(base, 16 * 16 * 4);
+            memory.guest.fill(base, 0xee, 16 * 16 * 4);
+            const copied = device.CopyRects(target.surface, null, 0, image.surface, null, {});
+            const locked = Promise.resolve(target.surface.LockRect({}, null, D3DLOCK.READONLY))
+                .then(hr=>[hr, memory.guest.snapshot(base, 1)[0]]);
+            await settle();
+            assert.equal(await copied, D3D_OK, way);
+            assert.deepEqual(await locked, [D3D_OK, 0], way);
+        }
+        finally
+        {
+            close();
+        }
+    }
+});
+
+test('Direct3D 9: a NULL target locked, drawn into beside a depth buffer and as a texture\'s level,'
+    + ' plays what the device drew itself, and a small target is stretched onto the screen after',
+async()=>{
+    // Wine's d3d9 device.c test_surface_format_null and visual.c test_null_format.
+    await same(9, async run=>{
+        const { device, vertices, indices } = await device9(run);
+        const tex = await makeTexture(run, device, 'tex', { levels: 1, seed: 31 });
+        /** @type {{ surface?: any }[]} */
+        const [back, none, small, depth, level] = [{}, {}, {}, {}, {}];
+        /** @type {{ texture?: any }} */
+        const texture = {};
+        await run.call('GetRenderTarget', ()=>device.GetRenderTarget(0, back), [back]);
+        await run.call('CreateRenderTarget NULL', ()=>device.CreateRenderTarget(32, 32,
+            D3DFMT.NULL, true, none), [none]);
+        await run.call('CreateRenderTarget', ()=>device.CreateRenderTarget(16, 16,
+            D3DFMT.A8R8G8B8, false, small), [small]);
+        await run.call('CreateDepthStencilSurface', ()=>device.CreateDepthStencilSurface(32, 32,
+            D3DFMT.D24S8, depth), [depth]);
+        await run.call('CreateTexture NULL', ()=>device.CreateTexture(32, 32, 0,
+            D3DUSAGE.RENDERTARGET, D3DFMT.NULL, D3DPOOL.DEFAULT, texture), [texture]);
+        await run.call('GetSurfaceLevel', ()=>texture.texture.GetSurfaceLevel(1, level), [level]);
+        /** @type {{ pBits?: number, Pitch?: number }} */
+        const bits = {};
+        await run.call('LockRect', ()=>none.surface.LockRect(bits, null, 0), [bits]);
+        assert.ok(bits.pBits && bits.Pitch === 32 * 4);
+        fillRows(run, /** @type {number} */ (bits.pBits), 128, 32, 128, 7);
+        await run.call('UnlockRect', ()=>none.surface.UnlockRect());
+        await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+        await run.call('SetStreamSource', ()=>device.SetStreamSource(0, vertices, 0, STRIDE));
+        await run.call('SetIndices', ()=>device.SetIndices(indices));
+        await run.call('BeginScene', ()=>device.BeginScene());
+        for (const [name, target] of /** @type {[string, any][]} */ ([['none', none.surface],
+            ['level', level.surface], ['small', small.surface], ['none', none.surface]]))
+        {
+            await run.call(`SetRenderTarget ${name}`, ()=>device.SetRenderTarget(0, target));
+            await run.call('SetDepthStencilSurface', ()=>device.SetDepthStencilSurface(
+                name === 'small' ? null : depth.surface));
+            await run.call('Clear', ()=>device.Clear(0, null, name === 'small' ? D3DCLEAR.TARGET
+                : D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff102030, 1, 0));
+            await drawQuad9(run, device, name, tex, 0);
+        }
+        await run.call('EndScene', ()=>device.EndScene());
+        assert.equal(await run.call('StretchRect', ()=>device.StretchRect(small.surface, null,
+            back.surface, null, 1)), D3D_OK);
+        assert.equal(await run.call('StretchRect of none', ()=>device.StretchRect(none.surface,
+            null, back.surface, null, 1)), D3DERR_INVALIDCALL);
+        await run.call('SetRenderTarget back', ()=>device.SetRenderTarget(0, back.surface));
+        await run.call('Present', ()=>device.Present());
+        await run.call('idle', ()=>device.idle());
+        await run.look('end');
+    });
+});
+
 test('pixels on their way back to surfaces the program has let go of are written before the memory'
     + ' is given back, whatever asked for them', async()=>{
     /**
@@ -3219,7 +3693,7 @@ async()=>{
 test('Direct3D 8: of two back buffers a copy after the flip holds what was behind, and one asked'
     + ' before it the picture presented', async()=>{
     await same(8, async run=>{
-        const { device } = await device8(run, { backBufferCount: 2,
+        const { device } = await device8(run, { backBufferCount: 2, lockableBackBuffer: true,
             swapEffect: D3DSWAPEFFECT.FLIP });
         /** @type {{ surface?: any }} */
         const back = {};
@@ -3630,10 +4104,12 @@ test('Direct3D 8: a render target copied into an image surface answers the progr
         assert.deepEqual(held.moves, [], 'the copies are made when the pixels come, not now');
         /** @type {{ pBits?: number }} */
         const pixels = {};
+        assert.ok(image.surface.filling instanceof Promise, 'told to who locks it in the guest');
         const locked = image.surface.LockRect(pixels, null, D3DLOCK.READONLY);
         assert.ok(locked instanceof Promise, 'the lock waits for the copy back');
         release();
         assert.equal(await locked, D3D_OK);
+        assert.equal(image.surface.filling, null);
         assert.ok(typeof pixels.pBits === 'number');
         image.surface.UnlockRect();
     }

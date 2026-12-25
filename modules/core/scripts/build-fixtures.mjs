@@ -45,6 +45,34 @@ const SOURCES = join(FIXTURES, 'src');
 /** Where widl finds oaidl.idl and what it imports. */
 const WIDL_INCLUDES = process.env.WIDL_INCLUDES ?? '/usr/include/wine/wine/windows';
 
+/** The 2013 C++ library's files, narrow and wide, as each width's compiler names them. */
+const FILE_NAMES = ['?_Close_dir@sys@tr2@std@@YAXPAX@Z', '?_Close_dir@sys@tr2@std@@YAXPEAX@Z',
+    ...['D', '_W'].flatMap(T=>[
+        `?_Fiopen@std@@YAPAU_iobuf@@PB${T}HH@Z`, `?_Fiopen@std@@YAPEAU_iobuf@@PEB${T}HH@Z`,
+        ...[
+            `_File_size@#_KPB${T}@Z`, `_File_size@#_KPEB${T}@Z`,
+            `_Last_write_time@#_JPB${T}@Z`, `_Last_write_time@#_JPEB${T}@Z`,
+            `_Last_write_time@#XPB${T}_J@Z`, `_Last_write_time@#XPEB${T}_J@Z`,
+            `_Stat@#?AW4file_type@123@PB${T}AAH@Z`, `_Stat@#?AW4file_type@123@PEB${T}AEAH@Z`,
+            `_Lstat@#?AW4file_type@123@PB${T}AAH@Z`, `_Lstat@#?AW4file_type@123@PEB${T}AEAH@Z`,
+            `_Equivalent@#HPB${T}0@Z`, `_Equivalent@#HPEB${T}0@Z`,
+            `_Statvfs@#?AUspace_info@123@PB${T}@Z`, `_Statvfs@#?AUspace_info@123@PEB${T}@Z`,
+            `_Open_dir@#PAXAAY0BAE@${T}PB${T}AAHAAW4file_type@123@@Z`,
+            `_Open_dir@#PEAXAEAY0BAE@${T}PEB${T}AEAHAEAW4file_type@123@@Z`,
+            `_Read_dir@#PA${T}AAY0BAE@${T}PAXAAW4file_type@123@@Z`,
+            `_Read_dir@#PEA${T}AEAY0BAE@${T}PEAXAEAW4file_type@123@@Z`,
+            `_Current_get@#PA${T}AAY0BAE@${T}@Z`, `_Current_get@#PEA${T}AEAY0BAE@${T}@Z`,
+            `_Current_set@#_NPB${T}@Z`, `_Current_set@#_NPEB${T}@Z`,
+            `_Copy_file@#HPB${T}0_N@Z`, `_Copy_file@#HPEB${T}0_N@Z`,
+            `_Rename@#HPB${T}0@Z`, `_Rename@#HPEB${T}0@Z`,
+            `_Link@#HPB${T}0@Z`, `_Link@#HPEB${T}0@Z`,
+            `_Symlink@#HPB${T}0@Z`, `_Symlink@#HPEB${T}0@Z`,
+            `_Unlink@#HPB${T}@Z`, `_Unlink@#HPEB${T}@Z`,
+            `_Make_dir@#HPB${T}@Z`, `_Make_dir@#HPEB${T}@Z`,
+            `_Remove_dir@#_NPB${T}@Z`, `_Remove_dir@#_NPEB${T}@Z`,
+        ].map(name=>`?${name.replace('@#', '@sys@tr2@std@@YA')}`),
+    ])];
+
 /**
  * What the fixtures import, per library. A name ending in `@N` is stdcall and
  * is imported undecorated, as the system's own libraries export it, unless it
@@ -55,12 +83,24 @@ const IMPORTS = {
     'KERNEL32.dll': {
         undecorated: [
             'ExitProcess@4', 'GetStdHandle@4', 'WriteFile@20', 'RaiseException@16',
-            'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4', 'QueueUserAPC@12',
+            'OpenThread@12', 'SuspendThread@4', 'GetThreadContext@8', 'SetThreadContext@8',
+            'ResumeThread@4', 'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4',
+            'QueueUserAPC@12',
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
             'GetCurrentThread@0', 'GetSystemInfo@4', 'IsProcessorFeaturePresent@4', 'GetVersion@0',
-            'VirtualAlloc@16', 'VirtualFree@12', 'VirtualQuery@12', 'GetLastError@0',
-            'SetLastError@4', 'LoadLibraryA@4',
+            'GlobalMemoryStatusEx@4', 'VirtualAlloc@16', 'VirtualFree@12', 'VirtualQuery@12',
+            'GetLastError@0', 'InitializeSListHead@4', 'InterlockedPushEntrySList@8',
+            'InterlockedPopEntrySList@4', 'InterlockedFlushSList@4', 'QueryDepthSList@4',
+            'WaitForDebugEvent@8', 'ContinueDebugEvent@12', 'ReadProcessMemory@20',
+            'GetProcessId@4', 'GetThreadId@4', 'OutputDebugStringA@4',
+            'SetProcessAffinityMask@8', 'SetThreadGroupAffinity@12', 'GetThreadGroupAffinity@8',
+            'SetThreadAffinityMask@8', 'CreateRemoteThreadEx@32',
+            'InitializeProcThreadAttributeList@16', 'UpdateProcThreadAttribute@28',
+            'GetCurrentProcessorNumber@0',
+            'CreateSemaphoreA@16', 'CreateMutexA@12', 'ResetEvent@4', 'ReleaseSemaphore@12',
+            'ReleaseMutex@4', 'WaitForMultipleObjectsEx@20',
+            'SetLastError@4', 'LoadLibraryA@4', 'GetProcAddress@8',
             'CreateProcessA@40', 'GetExitCodeProcess@8', 'CloseHandle@4', 'CreateFileA@28',
             'ReadFile@20', 'GetCommandLineA@0', 'WaitForMultipleObjects@16',
             'GetModuleHandleA@4', 'GetCurrentProcessId@0', 'InitializeCriticalSection@4',
@@ -78,7 +118,14 @@ const IMPORTS = {
             'RtlUnwindEx@24', 'SetFilePointer@16', 'GetFileSize@8', 'QueryPerformanceCounter@4',
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
-            'SetUnhandledExceptionFilter@4', 'VirtualProtect@16',
+            'SetUnhandledExceptionFilter@4', 'ConvertThreadToFiber@4', 'CreateFiber@12',
+            'SwitchToFiber@4', 'DeleteFiber@4', 'TerminateProcess@8',
+            'QueueUserWorkItem@12', 'RegisterWaitForSingleObject@24',
+            'CreateTimerQueueTimer@28', 'TrySubmitThreadpoolCallback@12',
+            'CreateThreadpoolWork@12', 'SubmitThreadpoolWork@4', 'CreateThreadpoolTimer@12',
+            'SetThreadpoolTimer@16', 'CreateThreadpoolWait@12', 'SetThreadpoolWait@12',
+            'CreateThreadpoolCleanupGroup@0', 'CloseThreadpoolCleanupGroupMembers@12',
+            'VirtualProtect@16',
             'AddVectoredExceptionHandler@8',
         ],
     },
@@ -109,7 +156,8 @@ const IMPORTS = {
             'CoInitializeEx@8', 'CoGetObjectContext@8', 'CoGetContextToken@4',
             'CoGetDefaultContext@12', 'CoGetCurrentLogicalThreadId@4',
             'GetRunningObjectTable@8', 'CreateFileMoniker@8', 'CreateBindCtx@8',
-            'MkParseDisplayName@16', 'CoGetObject@16',
+            'MkParseDisplayName@16', 'CoGetObject@16', 'CoTaskMemAlloc@4', 'CoTaskMemFree@4',
+            'CoRegisterPSClsid@8',
         ],
     },
     'OLEAUT32.dll': {
@@ -117,7 +165,22 @@ const IMPORTS = {
             'SysFreeString@4', 'RegisterActiveObject@16', 'RevokeActiveObject@8',
             'GetActiveObject@12', 'SysAllocStringLen@8', 'SysStringLen@4',
             'SafeArrayCreateVector@12', 'SafeArrayDestroy@4', 'SafeArrayGetElement@12',
-            'SafeArrayPutElement@12', 'SafeArrayGetUBound@12',
+            'SafeArrayPutElement@12', 'SafeArrayGetUBound@12', 'BSTR_UserSize@12',
+            'BSTR_UserMarshal@12', 'BSTR_UserUnmarshal@12', 'BSTR_UserFree@8',
+        ],
+    },
+    'RPCRT4.dll': {
+        undecorated: [
+            'NdrOleAllocate@4', 'NdrOleFree@4', 'NdrDllGetClassObject@24',
+            'NdrCStdStubBuffer_Release@8', 'IUnknown_QueryInterface_Proxy@12',
+            'IUnknown_AddRef_Proxy@4', 'IUnknown_Release_Proxy@4',
+            'CStdStubBuffer_QueryInterface@12', 'CStdStubBuffer_AddRef@4',
+            'CStdStubBuffer_Connect@8', 'CStdStubBuffer_Disconnect@4',
+            'CStdStubBuffer_Invoke@12', 'CStdStubBuffer_IsIIDSupported@8',
+            'CStdStubBuffer_CountRefs@4', 'CStdStubBuffer_DebugServerQueryInterface@8',
+            'CStdStubBuffer_DebugServerRelease@8', 'RpcBindingFromStringBindingA@8',
+            'NdrClientInitializeNew@16', 'NdrGetBuffer@12', 'NdrSendReceive@8',
+            'NdrFreeBuffer@4', 'NdrClientCall2',
         ],
     },
     'USER32.dll': {
@@ -158,6 +221,9 @@ const IMPORTS = {
         ],
     },
     'DDRAW.dll': { undecorated: ['DirectDrawCreateEx@16'] },
+    'D3D8.dll': {
+        undecorated: ['Direct3DCreate8@4'],
+    },
     'D3D9.dll': {
         undecorated: ['Direct3DCreate9@4'],
     },
@@ -175,6 +241,7 @@ const IMPORTS = {
             '__CxxFrameHandler3', '__C_specific_handler', '_CxxThrowException@8',
             '_except_handler3',
             'qsort',
+            '?set_terminate@@YAP6AXXZP6AXXZ@Z',
             '??3@YAXPAX@Z', '??3@YAXPEAX@Z', '_setjmp3', '_setjmp', 'longjmp', 'fprintf', 'fwrite',
             'fread',
             '__iob_func',
@@ -195,6 +262,53 @@ const IMPORTS = {
     'VCRUNTIME140_1.dll': {
         undecorated: ['__CxxFrameHandler4'],
     },
+    // Visual C++ 2013's two, each C++ name as either width decorates it. Last: the linker takes a
+    // name from the first library that has it, and a fixture that does not ask for this runtime
+    // is not to be given it.
+    'MSVCR120.dll': {
+        decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
+            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext', '_dpcomp',
+            '_fdpcomp', '_ldpcomp', '_ldclass', '_ldsign', '_ldtest', 'fclose', 'ftell',
+            'fputc'],
+    },
+    'MSVCP140.dll': {
+        decorated: ['_Thrd_start', '_Thrd_join', '_Thrd_detach', '_Thrd_id', '_Thrd_yield',
+            '_Thrd_hardware_concurrency', '_Mtx_init_in_situ', '_Mtx_destroy_in_situ',
+            '_Mtx_lock', '_Mtx_trylock', '_Mtx_unlock', '_Mtx_current_owns', '_Mtx_getconcrtcs',
+            '_Mtx_init', '_Mtx_destroy', '_Cnd_init_in_situ', '_Cnd_destroy_in_situ',
+            '_Cnd_wait', '_Cnd_timedwait', '_Cnd_signal', '_Cnd_broadcast',
+            '_Cnd_register_at_thread_exit', '_Cnd_do_broadcast_at_thread_exit', 'xtime_get',
+            '_Xtime_get_ticks', '_Query_perf_counter', '_Query_perf_frequency',
+            '?_Throw_Cpp_error@std@@YAXH@Z', '?_Throw_C_error@std@@YAXH@Z',
+            '?_XGetLastError@std@@YAXXZ', '?_Xbad_alloc@std@@YAXXZ',
+            '?_Xbad_function_call@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
+            '?_Xlength_error@std@@YAXPEBD@Z',
+            '?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z',
+            '?_Syserror_map@std@@YAPBDH@Z', '?_Syserror_map@std@@YAPEBDH@Z',
+            '?_Winerror_map@std@@YAHH@Z', '?_Random_device@std@@YAIXZ',
+            '?_Execute_once@std@@YAHAAUonce_flag@1@P6GHPAX1PAPAX@Z1@Z',
+            '?_Execute_once@std@@YAHAEAUonce_flag@1@P6AHPEAX1PEAPEAX@Z1@Z'],
+    },
+    'MSVCP120.dll': {
+        decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
+            '?_Xlength_error@std@@YAXPEBD@Z', '?_Xout_of_range@std@@YAXPBD@Z',
+            '?_Xout_of_range@std@@YAXPEBD@Z', '?_Syserror_map@std@@YAPBDH@Z',
+            '?_Syserror_map@std@@YAPEBDH@Z', '?_Winerror_map@std@@YAPBDH@Z',
+            '?_Winerror_map@std@@YAPEBDH@Z', '??0id@locale@std@@QAE@I@Z',
+            '??0id@locale@std@@QEAA@_K@Z', '_Thrd_create', '_Thrd_join', '_Thrd_detach',
+            '_Thrd_equal', '_Thrd_lt', '_Thrd_yield', '_Thrd_current', '_Mtx_init',
+            '_Mtx_destroy', '_Mtx_lock', '_Mtx_trylock', '_Mtx_unlock', '_Mtx_current_owns',
+            '_Cnd_init', '_Cnd_destroy', '_Cnd_wait', '_Cnd_timedwait', '_Cnd_signal',
+            '_Cnd_broadcast', '_Cnd_register_at_thread_exit',
+            '_Cnd_do_broadcast_at_thread_exit', '_Call_onceEx', 'xtime_get',
+            '_Xtime_diff_to_millis2', '??0_Pad@std@@QAE@XZ', '??0_Pad@std@@QEAA@XZ',
+            '??1_Pad@std@@QAE@XZ', '??1_Pad@std@@QEAA@XZ',
+            '?_Launch@_Pad@std@@QAEXPAU_Thrd_imp_t@@@Z',
+            '?_Launch@_Pad@std@@QEAAXPEAU_Thrd_imp_t@@@Z', '?_Release@_Pad@std@@QAEXXZ',
+            '?_Release@_Pad@std@@QEAAXXZ', '?_Throw_C_error@std@@YAXH@Z',
+            '?_Throw_Cpp_error@std@@YAXH@Z', '_Getcvt', '_Dtest', '_Dscale', '_Exp', '_FExp',
+            '_Sinh', '_Cosh', '?_Random_device@std@@YAIXZ', ...FILE_NAMES],
+    },
 };
 
 /**
@@ -202,9 +316,13 @@ const IMPORTS = {
  * have its tables rewritten for `__CxxFrameHandler4` (`fh4`), and the frames
  * of the functions whose names contain `guestHandler` handed to the program's
  * `guest_language_handler`; `runtime` names the libraries whose exports it
- * takes first where two export the same name.
+ * takes first where two export the same name; a `library` is a DLL entered at `library`.
  */
 const PROGRAMS = [
+    { name: 'variadic', source: 'variadic.c', cxx: false },
+    { name: 'variadic64', source: 'variadic.c', cxx: false, x64: true },
+    { name: 'textforms', source: 'textforms.c', cxx: false },
+    { name: 'textforms64', source: 'textforms.c', cxx: false, x64: true },
     { name: 'seh', source: 'seh.c', cxx: false },
     { name: 'cxxeh', source: 'cxxeh.cpp', cxx: true },
     { name: 'unhandled', source: 'unhandled.cpp', cxx: true },
@@ -221,6 +339,7 @@ const PROGRAMS = [
     { name: 'com', source: 'com.c', cxx: false },
     { name: 'comservice', source: 'comservice.c', cxx: false },
     { name: 'comlife', source: 'comlife.c', cxx: false },
+    { name: 'comleave', source: 'comleave.c', cxx: false },
     { name: 'marshal', source: 'marshal.c', cxx: false },
     { name: 'contexts', source: 'contexts.c', cxx: false },
     { name: 'rot', source: 'rot.c', cxx: false },
@@ -228,19 +347,46 @@ const PROGRAMS = [
     { name: 'windows', source: 'windows.c', cxx: false },
     { name: 'overlap', source: 'overlap.c', cxx: false },
     { name: 'effect', source: 'effect.c', cxx: false },
+    { name: 'fibers', source: 'fibers.c', cxx: false },
+    { name: 'fibers64', source: 'fibers.c', cxx: false, x64: true },
     { name: 'archive64', source: 'archive.c', cxx: false, x64: true },
     { name: 'hello64', source: 'hello64.c', cxx: false, x64: true },
     { name: 'crt64', source: 'crt64.c', cxx: false, x64: true },
     { name: 'win64', source: 'win64.c', cxx: false, x64: true },
+    { name: 'context', source: 'context.c', cxx: false },
+    { name: 'context64', source: 'context.c', cxx: false, x64: true },
+    { name: 'resent', source: 'resent.c', cxx: false },
+    { name: 'resent64', source: 'resent.c', cxx: false, x64: true },
+    { name: 'crowded', source: 'crowded.c', cxx: false },
+    { name: 'crowded64', source: 'crowded.c', cxx: false, x64: true },
+    { name: 'crowded_guard', source: 'crowded_guard.c', cxx: false, library: true },
+    { name: 'crowded_guard64', source: 'crowded_guard.c', cxx: false, x64: true, library: true },
+    { name: 'lastchance', source: 'lastchance.c', cxx: false },
+    { name: 'lastchance64', source: 'lastchance.c', cxx: false, x64: true },
+    { name: 'debugs', source: 'debugs.c', cxx: false },
+    { name: 'debugs64', source: 'debugs.c', cxx: false, x64: true },
+    { name: 'slist', source: 'slist.c', cxx: false },
+    { name: 'waits', source: 'waits.c', cxx: false },
+    { name: 'waits64', source: 'waits.c', cxx: false, x64: true },
+    { name: 'affinity', source: 'affinity.c', cxx: false },
+    { name: 'affinity64', source: 'affinity.c', cxx: false, x64: true },
+    { name: 'packed', source: 'packed.c', cxx: false },
+    { name: 'packed64', source: 'packed.c', cxx: false, x64: true },
+    { name: 'promised', source: 'promised.c', cxx: false },
+    { name: 'promised64', source: 'promised.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
+    { name: 'pool64', source: 'pool64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },
+    { name: 'short64', source: 'short64.c', cxx: false, x64: true },
     { name: 'far64', source: 'far.c', cxx: false, x64: true },
     { name: 'pages64', source: 'pages.c', cxx: false, x64: true },
     { name: 'stretch64', source: 'stretch64.c', cxx: false, x64: true },
     { name: 'jit64', source: 'jit64.c', cxx: false, x64: true },
     { name: 'seh64', source: 'seh64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },
+    { name: 'beside64', source: 'beside64.c', cxx: false, x64: true },
+    { name: 'routine-fault64', source: 'routine-fault64.c', cxx: false, x64: true },
     { name: 'consolidate64', source: 'consolidate64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },
     { name: 'float64', source: 'float64.c', cxx: false, x64: true },
@@ -252,15 +398,45 @@ const PROGRAMS = [
     // DirectDraw at both widths, from one source.
     { name: 'ddraw', source: 'ddraw.c', cxx: false },
     { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
+    // Devices of Direct3D 8, 9 and 11 let go of one after another, their calls still played.
+    { name: 'devices', source: 'devices.c', cxx: false },
+    { name: 'devices64', source: 'devices.c', cxx: false, x64: true },
+    // Textures let go of faster than a graphics worker reads them, in a memory they fill.
+    { name: 'full-heap', source: 'full-heap.c', cxx: false },
+    { name: 'full-heap64', source: 'full-heap.c', cxx: false, x64: true },
+    // Which card the machine has, asked of every API at both widths.
+    { name: 'card', source: 'card.c', cxx: false },
+    { name: 'card64', source: 'card.c', cxx: false, x64: true },
     { name: 'addr64', source: 'addr64.c', cxx: false, x64: true },
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },
+    { name: 'comleave64', source: 'comleave.c', cxx: false, x64: true },
     { name: 'comservice64', source: 'comservice.c', cxx: false, x64: true },
     // An interface its type library describes, at both widths (`LIBRARIES`).
     { name: 'typed', source: 'typed.c', cxx: false },
     { name: 'typed64', source: 'typed.c', cxx: false, x64: true },
+    // One a MIDL proxy and stub carry, its format strings written by hand (proxied_ps.h).
+    { name: 'proxied', source: 'proxied.c', cxx: false },
+    { name: 'proxied64', source: 'proxied.c', cxx: false, x64: true },
+    { name: 'rpcraise', source: 'rpcraise.c', cxx: false },
+    { name: 'rpcraise64', source: 'rpcraise.c', cxx: false, x64: true },
+    { name: 'unwound', source: 'unwound.cpp', cxx: true },
+    { name: 'unwound64', source: 'unwound.cpp', cxx: true, x64: true },
+    { name: 'excost', source: 'excost.cpp', cxx: true },
+    { name: 'excost64', source: 'excost.cpp', cxx: true, x64: true },
     { name: 'wow64', source: 'wow64.c', cxx: false, x64: true },
     { name: 'wow64_child', source: 'wow64_child.c', cxx: false },
+    { name: 'vc2013', source: 'vc2013.cpp', cxx: true, runtime: ['MSVCR120.dll'] },
+    { name: 'vc2013_64', source: 'vc2013.cpp', cxx: true, x64: true, runtime: ['MSVCR120.dll'] },
+    { name: 'vc2015', source: 'vc2015.cpp', cxx: true,
+        runtime: ['VCRUNTIME140.dll', 'MSVCP140.dll'] },
+    { name: 'vc2015_64', source: 'vc2015.cpp', cxx: true, x64: true,
+        runtime: ['VCRUNTIME140.dll', 'MSVCP140.dll'] },
+    { name: 'vcthreads', source: 'vcthreads.cpp', cxx: true, runtime: ['MSVCR120.dll'] },
+    { name: 'vcthreads64', source: 'vcthreads.cpp', cxx: true, x64: true,
+        runtime: ['MSVCR120.dll'] },
+    { name: 'vcfiles', source: 'vcfiles.cpp', cxx: true, runtime: ['MSVCR120.dll'] },
+    { name: 'vcfiles64', source: 'vcfiles.cpp', cxx: true, x64: true, runtime: ['MSVCR120.dll'] },
     { name: 'cxxeh64', source: 'cxxeh64.cpp', cxx: true, x64: true,
         guestHandler: 'via_guest_handler' },
     { name: 'cxxeh64fh4', source: 'cxxeh64.cpp', cxx: true, x64: true, fh4: true,
@@ -307,17 +483,28 @@ for (const { name, source, bits } of LIBRARIES.filter(isChosen))
     console.log(`test/fixtures/${name}`);
 }
 
+/**
+ * The import libraries, those of the runtime a fixture names before the rest: the first that
+ * has a name is the one it is imported from.
+ *
+ * @template T
+ * @param {Map<string, T>} libraries @param {string[]} runtime
+ */
+const runtimeFirst = (libraries, runtime)=>[...libraries]
+    .sort(([a], [b])=>Number(runtime.includes(b)) - Number(runtime.includes(a)))
+    .map(([, library])=>library);
+
 const work = await mkdtemp(join(tmpdir(), 'bottlify-fixtures-'));
 try
 {
-    /** @type {string[]} */
-    const libraries = [];
+    /** @type {Map<string, string[]>} */
+    const libraries = new Map();
     /** @type {Map<string, string>} */
     const libraries64 = new Map();
     for (const [dll, { undecorated = [], decorated = [] }] of Object.entries(IMPORTS))
     {
         // x64 names carry no stdcall suffix: one convention, undecorated.
-        const names64 = [...undecorated, ...decorated].map(name=>name.replace(/@\d+/, ''));
+        const names64 = [...undecorated, ...decorated].map(name=>name.replace(/@\d+$/, ''));
         const base64 = join(work, `${dll}-x64`);
         await writeFile(`${base64}.def`, `LIBRARY ${dll}\nEXPORTS\n${names64.join('\n')}\n`);
         run('llvm-dlltool', ['-m', 'i386:x86-64', '-d', `${base64}.def`, '-l', `${base64}.lib`]);
@@ -334,7 +521,7 @@ try
             await writeFile(`${base}.def`, `LIBRARY ${dll}\nEXPORTS\n${names.join('\n')}\n`);
             run('llvm-dlltool', ['-m', 'i386', ...kill ? ['-k'] : [], '-d', `${base}.def`,
                 '-l', `${base}.lib`]);
-            libraries.push(`${base}.lib`);
+            libraries.set(dll, [...libraries.get(dll) ?? [], `${base}.lib`]);
         }
     }
 
@@ -342,8 +529,11 @@ try
     run('clang', ['--target=i686-pc-windows-msvc', '-c', join(SOURCES, 'support.c'),
         '-o', support]);
 
-    for (const { name, source, cxx, x64, fh4, guestHandler, runtime = [] } of chosen)
+    for (const { name, source, cxx, x64, fh4, guestHandler, library, runtime = [] } of chosen)
     {
+        const file = `${name}.${library ? 'dll' : 'exe'}`;
+        const kind = library ? ['/dll', '/entry:library', `/implib:${join(work, `${name}.lib`)}`]
+            : ['/entry:mainCRTStartup', '/subsystem:console'];
         const object = join(work, `${name}.obj`);
         if (x64)
         {
@@ -381,13 +571,9 @@ try
             {
                 run('clang', [...flags, '-c', join(SOURCES, source), '-o', object]);
             }
-            // The libraries named first are searched first.
-            const ordered = [...runtime.map(dll=>libraries64.get(dll) ?? ''),
-                ...[...libraries64].filter(([dll])=>!runtime.includes(dll)).map(([, lib])=>lib)];
-            run('lld-link', ['/nologo', '/entry:mainCRTStartup', '/subsystem:console',
-                '/nodefaultlib', '/Brepro', `/out:${join(FIXTURES, `${name}.exe`)}`, object,
-                ...ordered]);
-            console.log(`test/fixtures/${name}.exe`);
+            run('lld-link', ['/nologo', ...kind, '/nodefaultlib', '/Brepro',
+                `/out:${join(FIXTURES, file)}`, object, ...runtimeFirst(libraries64, runtime)]);
+            console.log(`test/fixtures/${file}`);
             continue;
         }
         run('clang', [
@@ -396,11 +582,12 @@ try
             '-c', join(SOURCES, source), '-o', object,
         ]);
         run('lld-link', [
-            '/nologo', '/entry:mainCRTStartup', '/subsystem:console', '/nodefaultlib',
-            '/safeseh:no', '/fixed', '/base:0x400000', '/Brepro',
-            `/out:${join(FIXTURES, `${name}.exe`)}`, object, support, ...libraries,
+            '/nologo', ...kind, '/nodefaultlib', '/safeseh:no',
+            ...library ? [] : ['/fixed', '/base:0x400000'], '/Brepro',
+            `/out:${join(FIXTURES, file)}`, object, support,
+            ...runtimeFirst(libraries, runtime).flat(),
         ]);
-        console.log(`test/fixtures/${name}.exe`);
+        console.log(`test/fixtures/${file}`);
     }
 }
 finally

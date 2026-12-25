@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
+import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { createPlayer } from './replay.js';
 import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRingOut, placeRings }
@@ -14,6 +15,7 @@ import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRing
 import { OP, WAIT, createReader } from './wire.js';
 import { ownRings } from './ring-fixtures.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { createBorrower } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 
 /** What a value said back is read with: nothing in it is a device's object. */
@@ -119,6 +121,82 @@ function receiverOf(played, options = {}){
     };
 }
 
+test('a batch after one the device has no room behind is read once there is', async()=>{
+    /** @type {any[]} */
+    const played = [];
+    /** @type {Promise<void> | null} */
+    let full = null;
+    let roomy = ()=>{};
+    const r = receiverOf(/** @type {any} */ ({
+        play: ()=>{},
+        read: ()=>{
+            played.push(played.length);
+        },
+        spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done(),
+    }), { room: ()=>full });
+    r.batch();
+    assert.equal(played.length, 1);
+    full = new Promise(resolve=>{
+        roomy = ()=>resolve(undefined);
+    });
+    r.batch();
+    assert.equal(played.length, 2, 'the batch that filled it is played');
+    r.batch();
+    r.batch();
+    assert.equal(played.length, 2, 'those after it wait');
+    const released = r.receiver.released();
+    assert.ok(released, 'and whoever drives the ring is told of it');
+    full = null;
+    roomy();
+    await released;
+    r.receiver.take();
+    assert.equal(played.length, 4);
+    r.receiver.close();
+});
+
+test('what is done of a frame shown or a value said may wait for the played side: the record is'
+    + ' not heard again, and the answer behind it is', ()=>{
+    for (const kind of [KIND.PRESENT, KIND.VALUE])
+    {
+        const replies = createRingMemory({ capacity: 4096, align: 8 });
+        const rings = { replies, calls: createRingMemory({ capacity: 4096, align: 8,
+            roomBell: replies.bell }) };
+        const back = openRingOut(replies);
+        let fences = 0;
+        const calls = openRingIn(rings.calls, ()=>{
+            back.writer.value({ type: 'fenced', serial: ++fences }, NONE);
+            back.publish(KIND.VALUE, 0);
+        });
+        let heard = 0;
+        /** @type {string[]} */
+        const losses = [];
+        const waits = ()=>{
+            assert.ok(++heard < 4, 'heard again and again');
+            made.fence();
+        };
+        const made = createSender({ rings, serve: false, later: ()=>{}, whileFull: ()=>{
+            calls.drain();
+        }, on: { presented: waits, lost: waits,
+            divergence: (_api, detail)=>losses.push(detail) } });
+        if (kind === KIND.PRESENT)
+        {
+            back.writer.u32(1);
+            back.writer.u32(0);
+        }
+        else
+        {
+            back.writer.value({ type: 'lost' }, NONE);
+        }
+        back.publish(kind, 0);
+        made.heard();
+        assert.equal(heard, 1);
+        assert.equal(fences, 1);
+        assert.deepEqual(losses, []);
+        made.close();
+        calls.close();
+    }
+});
+
 test('with no gap every turn that recorded something sends it', ()=>{
     const s = sender(0);
     s.turn();
@@ -170,6 +248,43 @@ test('a long turn flushes at the fractional gap, even before its end', ()=>{
     assert.equal(s.batches.length, 2);
     assert.ok(s.batches[1] > 128);
 });
+
+// A growth is met in the middle of an access to the memory that grew: a wait there would let its
+// frames go under it.
+test('the memory\'s growth waits for no room in a full ring, and is read before the call after it',
+    ()=>{
+        const replies = createRingMemory({ capacity: 1024, align: 8 });
+        const rings = { replies, calls: createRingMemory({ capacity: 1024, align: 8,
+            roomBell: replies.bell }) };
+        /** @type {(string | number)[]} */
+        const read = [];
+        const calls = openRingIn(rings.calls, (kind, buffer, start, length)=>{
+            const bytes = buffer.slice(start, start + length);
+            read.push(kind === KIND.GREW ? new Float64Array(bytes)[1] : 'batch');
+        });
+        let waits = 0;
+        const made = createSender({ rings, serve: false, later: ()=>{}, whileFull: ()=>{
+            waits++;
+            calls.drain();
+        } });
+        const wanted = [];
+        for (let length = 1; length <= 200; length++)
+        {
+            const before = waits;
+            made.grew(0, length);
+            assert.equal(waits, before, `growth ${length} waited`);
+            made.writing();
+            made.writer.u8(0x55);
+            made.called(WAIT.NONE, 'Draw');
+            made.flush();
+            wanted.push(length, 'batch');
+        }
+        calls.drain();
+        assert.ok(waits > 5, `the ring was full ${waits} times`);
+        assert.deepEqual(read, wanted);
+        made.close();
+        calls.close();
+    });
 
 test('a call that waits for its answer goes at once, with what the turns before it left', ()=>{
     const s = sender(1);
@@ -440,9 +555,30 @@ test('a present still releases its caller when the run has no room for diagnosti
     assert.equal(made.phases(), null);
 });
 
+test('what the worker\'s device holds comes with each frame, none asked for it', ()=>{
+    const { back, made } = sender(0);
+    assert.equal(made.deviceBytes(), null, 'before the first frame');
+    writePresent(back, 1);
+    made.take();
+    assert.equal(made.deviceBytes(), null, 'a frame of a device with no ledger says nothing');
+    writePresent(back, 2, 4, [1000, 70_000]);
+    made.take();
+    const { at, ...held } = /** @type {any} */ (made.deviceBytes());
+    assert.deepEqual(held, { buffers: { bytes: 1000 }, textures: { bytes: 70_000 } });
+    assert.ok(at > 0);
+    // Beside the clocks and the device's own figures, each where it was.
+    writePresent(back, 3, 7, [1, 2, 3, 4, 5, 6, 7, 8, 2000, 0, 21, 3, 0.125]);
+    made.take();
+    assert.equal(made.deviceBytes()?.buffers.bytes, 2000);
+    assert.equal(made.sample?.[FRAME.DRAWS], 21);
+    assert.equal(made.sample?.[FRAME.GPU], 8);
+});
+
 test('a malformed present advances neither the count nor any of the sample', ()=>{
     for (const [flags, words, reason] of /** @type {[number, number, string][]} */ ([
         [-1, 0, 'a short present'], [2, 3, 'a short frame clock'], [4, 0, 'a short frame clock'],
+        [6, 5, 'a short frame clock'], [5, 6, 'a short frame clock'],
+        [8, 0, 'a short frame clock'], [7, 11, 'wrong size of device figures'],
         [1, 4, 'a short frame clock'], [3, 7, 'a short frame clock'],
         [1, 6, 'wrong size of device figures'], [3, 12, 'wrong size of device figures'],
     ]))
@@ -485,6 +621,26 @@ test('a present waits only once the played side owes more than its bound', async
     await held;
     assert.ok(released);
     assert.equal(sent.sent().batches, 2, 'each present sends what was written before it');
+});
+
+test('presents held are let go in order, and every one as the sender closes', async()=>{
+    const rings = { calls: createRingMemory({ capacity: 64 << 10, align: 8 }),
+        replies: createRingMemory({ capacity: 64 << 10, align: 8 }) };
+    const seen = /** @type {number[]} */ ([]);
+    const back = openRingOut(rings.replies);
+    const sent = createSender({ rings, serve: false, framesAhead: 0 });
+    for (const answer of [0, 0x80004005, 1])
+    {
+        sent.called(WAIT.PACED, 'Present', answer).then((/** @type {number} */ value)=>
+            seen.push(value));
+    }
+    writePresent(back, 2);
+    sent.take();
+    await Promise.resolve();
+    assert.deepEqual(seen, [0, 0x80004005]);
+    sent.close();
+    await Promise.resolve();
+    assert.deepEqual(seen, [0, 0x80004005, 1], 'no answer can arrive after close');
 });
 
 test('a sender closed hands its owner nothing the played side said before it was read: the root has'
@@ -728,6 +884,67 @@ test('a sender closes its lender before its rings', async()=>{
     assert.throws(()=>lender.lend(0x1000, 0x4000), 'closed');
 });
 
+// A device's Reset frees its surfaces and makes new ones in one record.
+test('a heap that asks inside a record waits for the blocks whose lends are sent, no other',
+    async t=>{
+        const rings = ownRings();
+        const { run, ram, lending, borrowing, placed } = await lendingOver();
+        let ms = 0;
+        // The clock stands, so that a record stays unsent; then each look at it is a second on,
+        // and a wait shows as time gone.
+        let step = 0;
+        const sent = createSender({ rings, serve: false, later: ()=>{}, now: ()=>ms += step,
+            lending: { lending, identity: run.identity,
+                ramAt: ram.byteOffset, ramBytes: ram.length } });
+        const lender = /** @type {import('./lending.js').Lender} */ (sent.lender);
+        const borrower = createBorrower(lending, placed, borrowing);
+        t.after(()=>{
+            sent.close();
+            borrower.close();
+            run.close();
+        });
+        /** @type {string[]} */
+        const given = [];
+        /** @param {number} address */
+        const unlocked = address=>{
+            sent.writing();
+            const lend = lender.lend(address, 0x1000, 'texels', true);
+            assert.ok(lend >= 0);
+            sent.writer.u8(1);
+            sent.called(WAIT.NONE, 'Unlock');
+            return lend;
+        };
+        // The first batch goes at once; what follows it waits for the gap between two.
+        unlocked(0x8000);
+        assert.equal(lender.unsent(), false);
+        const first = unlocked(0x1000);
+        sent.writing();
+        lender.whenRead(0x1000, 0x1000, ()=>given.push('unsent'));
+        assert.equal(lender.unsent(), true);
+        step = 1000;
+        assert.equal(sent.takeBack(), false, 'what is not sent cannot be read');
+        assert.ok(ms <= 2000, `answered at once, not ${ms} ms on`);
+        assert.equal(given.length, 0);
+        step = 0;
+        sent.writer.u8(1);
+        sent.called(WAIT.NONE, 'Reset');
+
+        // The next record's opening sends what the block waits for.
+        const second = unlocked(0x3000);
+        assert.equal(lender.unsent(), true);
+        sent.writing();
+        assert.equal(lender.unsent(), false);
+        lender.whenRead(0x3000, 0x1000, ()=>given.push('sent'));
+        borrower.lends.copyInto(second, new Uint8Array(0x1000));
+        assert.equal(sent.takeBack(), true);
+        assert.deepEqual(given, ['sent']);
+        borrower.lends.copyInto(first, new Uint8Array(0x1000));
+        assert.equal(sent.takeBack(), true);
+        assert.deepEqual(given, ['sent', 'unsent']);
+        sent.writer.u8(1);
+        sent.called(WAIT.NONE, 'Reset');
+    });
+
 test('a process that ends waits until its last batch is played, and no longer than its limit',
     async()=>{
         for (const plays of [true, false])
@@ -826,6 +1043,41 @@ test('losing the graphics worker rejects a pending call and releases paced frame
     assert.equal(sent.closed(), true);
 });
 
+test('a played side with no memory to read a record tells the sender so', async t=>{
+    const { run } = await lendingOver();
+    const rings = ownRings({ calls: 16 << 10, replies: 65536 });
+    const unlent = ()=>assert.fail('no guest data');
+    const receiver = createReceiver({ rings, run, played: /** @type {any} */ (createPlayer({
+        root: { refCount: 1, Fill: ()=>0 },
+        lend: { ahead: unlent, take: unlent, inPlace: unlent } })) });
+    /** @type {string[]} */
+    const failed = [];
+    const sent = createSender({ rings, run, on: { failed: message=>failed.push(message) },
+        later: ()=>{} });
+    t.after(()=>{
+        sent.close();
+        receiver.close();
+        run.close();
+    });
+    // Both ends have what they take as they are made.
+    t.mock.method(run, 'place', ()=>{
+        throw new RoomRefused('memory: no page for the record', 'none');
+    });
+    // Each look at the clock is a minute on: the second refusal is past the wait.
+    let ms = 0;
+    t.mock.method(performance, 'now', ()=>ms += 60_000);
+    const { writer } = sent;
+    writer.u8(OP.CALL);
+    writer.u32(0);
+    writer.string('Fill');
+    writer.u8(1);
+    writer.value(new Uint8Array(10000), NONE);
+    writer.u8(0);
+    await assert.rejects(Promise.all([sent.called(WAIT.ANSWER, 'Fill'),
+        assert.rejects(receiver.served(), RoomRefused)]), /played device stopped.*no page/);
+    assert.match(failed.join(), /no page for the record/);
+});
+
 test('a deferred answer owns its arguments even when gathered outside the ring', async t=>{
     const { run } = await lendingOver();
     const rings = ownRings({ calls: 4096, replies: 65536 });
@@ -919,6 +1171,145 @@ test('a read-back borrows its record for one synchronous write at the full guest
     assert.deepEqual([...new Set(received)], [0x56]);
 });
 
+/**
+ * A program that does not read, a full reply ring, and a bottle with no memory for the rest.
+ *
+ * @param {number} [replies]  the ring's bytes
+ */
+const stalledFull = async(replies = 256)=>{
+    const run = await trackedRun();
+    const rings = ownRings({ calls: 4096, replies });
+    /** @type {string[]} */
+    const failures = [];
+    /** @type {any[]} */
+    const heard = [];
+    let full = false;
+    const place = (/** @type {number} */ size)=>{
+        if (full)
+        {
+            throw new RoomRefused(`no page for ${size} bytes`, 'none');
+        }
+        return run.place(size);
+    };
+    const receiver = createReceiver({ rings, run: { ...run, place }, serve: false,
+        played: /** @type {any} */ ({ read(){
+            throw new Error('a call that could not be played');
+        }, spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done() }) });
+    const sent = createSender({ rings, run, on: { failed: why=>failures.push(why),
+        presented: n=>heard.push(n), wrote: (at, bytes)=>heard.push([at, bytes.length]),
+        divergence: (...said)=>heard.push(said) } });
+    receiver.writeBack(41, new Uint8Array(replies * 8));
+    full = true;
+    const close = ()=>new Promise(resolve=>receiver.close(()=>resolve(undefined)));
+    return { receiver, sent, failures, heard, close,
+        setFull(/** @type {boolean} */ to){ full = to; },
+        /** Turns until `done`, or enough of them. @param {() => boolean} done */
+        async until(done){
+            for (let look = 0; look < 400 && !done(); look++)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 5));
+            }
+        },
+        async over(closing = /** @type {Promise<unknown> | null} */ (null)){
+            sent.close();
+            await (closing ?? close());
+            run.close();
+        } };
+};
+
+test('replies the bottle has no memory for go once the program reads, in their order, and the'
+    + ' device lives', async()=>{
+    const { receiver, failures, heard, until, over } = await stalledFull();
+    // Strings and shapes said for the first time in a record given up are said again.
+    const said = Array.from({ length: 40 }, (_, k)=>['divergence', 'graphics', `the ${k}th`]);
+    for (const [type, api, detail] of said)
+    {
+        receiver.post({ type, api, detail });
+    }
+    await until(()=>heard.length > said.length);
+    assert.deepEqual(failures, []);
+    assert.deepEqual(heard[0], [41, 2048]);
+    assert.deepEqual(heard.slice(1).map(([, detail])=>detail), said.map(([, , detail])=>detail));
+    receiver.post({ type: 'divergence', api: 'graphics', detail: 'after' });
+    await until(()=>heard.length > said.length + 1);
+    assert.equal(heard.at(-1)[1], 'after');
+    await over();
+});
+
+test('a report the bottle has no memory for is lost and said so, a longer answer waits for it',
+    async()=>{
+        const { receiver, failures, heard, until, setFull, over } = await stalledFull(2048);
+        receiver.post({ type: 'diagnostics', diagnostics: { long: 'x'.repeat(9000) } });
+        receiver.post({ type: 'divergence', api: 'graphics', detail: 'after the report' });
+        await until(()=>heard.length >= 3);
+        assert.deepEqual(failures, []);
+        assert.match(String(heard[1]), /report.*no memory|no memory.*report/);
+        assert.equal(heard[2][1], 'after the report');
+        // Read-backs keep nothing of theirs past the call, so one refused is lost.
+        receiver.writeBack(77, new Uint8Array(9000));
+        await until(()=>heard.length >= 4);
+        assert.match(String(heard[3]), /read back/);
+        receiver.post({ type: 'divergence', api: 'graphics', detail: 'y'.repeat(9000) });
+        await new Promise(resolve=>setTimeout(resolve, 60));
+        assert.equal(heard.length, 4, 'longer than the ring, it waits');
+        setFull(false);
+        await until(()=>heard.length >= 5);
+        assert.equal(heard[4][1].length, 9000);
+        assert.deepEqual(failures, []);
+        await over();
+    });
+
+test('an answer longer than the ring that never gets its memory ends the root, by that name',
+    async t=>{
+        const { receiver, failures, heard, until, over } = await stalledFull(2048);
+        receiver.post({ type: 'divergence', api: 'graphics', detail: 'z'.repeat(9000) });
+        await until(()=>heard.length > 0);
+        await new Promise(resolve=>setTimeout(resolve, 60));
+        assert.deepEqual(failures, [], 'it waits');
+        const now = performance.now.bind(performance);
+        t.mock.method(performance, 'now', ()=>now() + 11_000);
+        await until(()=>failures.length > 0);
+        t.mock.restoreAll();
+        assert.match(failures[0], /no page for \d+ bytes/);
+        await over();
+    });
+
+test('a graphics thread said gone is told apart from a ring it closed', async()=>{
+    for (const gone of [true, false])
+    {
+        const run = await createMemory({ memory: { hot: 8 << 20 } });
+        const rings = placeRings(run, { calls: 4096, replies: 4096 });
+        /** @type {string[]} */
+        const failures = [];
+        // The other thread's identity: of the same table, said gone here or closing its end.
+        const other = run.identity.identities.join();
+        const end = openRingOut(rings.replies, { identity: other });
+        const sent = createSender({ rings, run, on: { failed: why=>failures.push(why) } });
+        await turns(2);
+        gone ? run.identity.identities.gone(other.id) : end.close();
+        for (let turn = 0; turn < 200 && failures.length === 0; turn++)
+        {
+            await turns(1);
+        }
+        assert.match(failures[0] ?? 'nothing', gone ? /thread is gone/ : /closed its reply ring/);
+        sent.close();
+        run.close();
+    }
+});
+
+test('why the reading stopped is told though the ring is full and the root closes at once',
+    async()=>{
+        const { receiver, sent, failures, close, until, over } = await stalledFull();
+        sent.writer.u8(OP.CALL);
+        sent.called(WAIT.NONE, 'Draw');
+        sent.flush();
+        receiver.take();
+        const closing = close();
+        await until(()=>failures.length > 0);
+        await over(closing);
+        assert.match(failures[0], /a call that could not be played/);
+    });
+
 test('one stalled root queues only its reply suffix while another still presents', async t=>{
     const run = await trackedRun();
     /** @type {number[]} */
@@ -982,4 +1373,31 @@ test('one stalled root queues only its reply suffix while another still presents
     fast.sent.close();
     fast.receiver.close();
     run.close();
+});
+
+test('a call that waits for the played side, made as what that side said is heard, is said at once'
+    + ' and waits for nothing: the word would lie behind the one being heard', ()=>{
+    const rings = ownRings();
+    /** @type {string[]} */
+    const said = [];
+    /** @type {number[]} */
+    const heard = [];
+    const program = createSender({ rings, serve: false, on: {
+        divergence: (_, detail, kind)=>void said.push(`${kind}: ${detail}`),
+        wrote: address=>{
+            heard.push(address);
+            assert.ok(heard.length < 50, 'the same word heard again');
+            program.fence();
+        },
+    } });
+    const receiver = createReceiver({ played: { read: ()=>assert.fail(), spent: ()=>{},
+        play: ()=>assert.fail() }, rings, serve: false });
+    receiver.writeBack(41, Uint8Array.of(1));
+    receiver.writeBack(42, Uint8Array.of(2));
+    assert.equal(program.take(), 2);
+    assert.deepEqual(heard, [41, 42]);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /^loss: a call made as the graphics worker is heard/);
+    program.close();
+    receiver.close();
 });

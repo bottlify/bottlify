@@ -1250,6 +1250,7 @@ export function stateList(values){
  * @property {'bool' | 'int' | 'enum' | 'float'} kind
  * @property {number[]} values
  * @property {boolean} [normalised]
+ * @property {import('../internal/mark.js').Mark | null} [counted]  what its changes raise (`StateValues`)
  */
 
 /**
@@ -1265,6 +1266,7 @@ export function createDefaultState(inputs){
             kind: entry.kind,
             values: stateList(resolveStateDefault(entry, inputs)),
             normalised: entry.normalised,
+            counted: null,
         });
     }
     return state;
@@ -1280,14 +1282,15 @@ const INT_MAX = 0x7fffffff;
  *
  * @param {Map<number, StateRecord>} state
  * @param {StateInputs} inputs
+ * @param {(record: StateRecord, values: number[]) => void} write  a record's values
  */
-export function settleDrawableState(state, inputs){
+export function settleDrawableState(state, inputs, write){
     for (const entry of DEFAULT_STATE)
     {
         const record = entry.dependsOn ? state.get(entry.query) : undefined;
         if (record)
         {
-            record.values = resolveStateDefault(entry, inputs);
+            write(record, resolveStateDefault(entry, inputs));
         }
     }
 }

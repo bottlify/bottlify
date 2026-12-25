@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createPageHolds } from './page-holds.js';
 
 /**
@@ -110,14 +111,14 @@ const lendHeld = (model, address, length, kind)=>{
 
 test('a store that waits on a held page is counted with how long it waited and by what was'
     + ' lent, and a hold that cannot close its pages is counted refused', ()=>{
-    let closable = true;
+    let closable = /** @type {true | string} */ (true);
     /** @type {string[]} */
     const lost = [];
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
         timedOut: 0, refused: 0, untested: 0, faulted: 0, raced: 0, rewritten: 0, holds: 0,
-        waitedBy: '' });
+        refusedFor: '', waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
     const claim = reader.claim;
@@ -143,9 +144,13 @@ test('a store that waits on a held page is counted with how long it waited and b
     assert.ok(holds.hold(0x3000, 0x1000, reader));
     holds.writing(0x3000, 4);
     assert.equal(holds.figures().waited, 1);
-    closable = false;
+    closable = 'closed';
     assert.equal(holds.hold(0x5000, 0x1000, reader), null);
-    assert.equal(holds.figures().refused, 1, 'a page that could not be closed');
+    closable = 'away from home';
+    holds.hold(0x5000, 0x1000, reader);
+    holds.hold(0x6000, 0x1000, reader);
+    assert.deepEqual([holds.figures().refused, holds.figures().refusedFor],
+        [3, 'away from home 2, closed 1'], 'a page that could not be closed, and why');
     assert.deepEqual(lost, []);
 });
 
@@ -255,8 +260,7 @@ test('whatever the odds of a race, lends cost no more than some twice the cheape
     }
 });
 
-test('a look opens the ranges whose reads ended, up to those still read, and not the one whose'
-    + ' lend is being made', ()=>{
+test('a look opens the ranges whose reads ended, up to those still read', ()=>{
     const model = modelled();
     const { holds, closed, reader } = model;
     const lends = Array.from({ length: 12 }, (_, k)=>lendHeld(model, 0x10000 + k * 0x2000, 0x1000));
@@ -265,21 +269,43 @@ test('a look opens the ranges whose reads ended, up to those still read, and not
     lends.slice(0, 9).forEach(one=>{
         one.read = true;
     });
-    // Held, and its lend not made yet: nothing reads it, and it is to stay.
-    holds.hold(0x80000, 0x1000, reader);
+    lendHeld(model, 0x80000, 0x1000);
     reader.look?.();
     reader.look?.();
     assert.deepEqual([...closed].sort((a, b)=>a - b), [0x22, 0x24, 0x26, 0x80]);
     assert.equal(holds.figures().faulted, 0);
 });
 
+test('a look opens nothing under a hold whose lend is still to be made, though an older range over'
+    + ' its pages has been read', ()=>{
+    const model = modelled();
+    const { holds, closed, reader } = model;
+    for (let k = 0; k < 4; k++)
+    {
+        lendHeld(model, 0x40000 + k * 0x1000, 0x1000);
+    }
+    lendHeld(model, 0x10000, 0x1000).read = true;
+    const hold = holds.hold(0x10000, 0x1000, reader);
+    reader.look?.();
+    assert.ok(hold && closed.has(0x10), 'the page about to be lent stays closed');
+    const one = model.lend(0x10000, 0x1000);
+    /** @type {{ lend: number }} */ (hold).lend = one.id;
+    one.read = true;
+    reader.look?.();
+    reader.look?.();
+    assert.equal(closed.has(0x10), false, 'and is opened once its own lend is read');
+});
+
 test('a range whose stores test no page is answered untested, none of it closed, and counted',
     ()=>{
         /** @type {number[]} */
         const closed = [];
-        const holds = createPageHolds({ close: address=>closed.push(address) > 0,
-            open: ()=>{}, lost: detail=>assert.fail(detail),
-            untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
+        const holds = createPageHolds({ close: address=>{
+            closed.push(address);
+            return true;
+        },
+        open: ()=>{}, lost: detail=>assert.fail(detail),
+        untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
         const { reader } = lendsReader();
         const hold = holds.hold(0x1f000, 0x2000, reader);
         assert.equal(hold && 'untested' in hold && hold.untested, true);
@@ -467,4 +493,35 @@ test('a trapped store opens the whole range its claim left read in place by noth
     model.holds.faulted(0x30010);
     assert.equal(wide.claimed, 1);
     assert.deepEqual([...model.closed].filter(page=>page >= 0x30), [0x32]);
+});
+
+test('a lend held and opened once read makes no record of its own', async()=>{
+    // A program lends hundreds of ranges a frame, each held and let go within it.
+    let read = true;
+    /** @type {import('./page-holds.js').PageReader} */
+    const reader = { closed: ()=>false, reads: ()=>(read ? -1 : 0), readsInPlace: ()=>!read,
+        kindOf: ()=>'draw', claim: ()=>true };
+    let open = 0;
+    const holds = createPageHolds({ close: ()=>{
+        open--;
+        return true;
+    }, open: ()=>{
+        open++;
+    }, lost: assert.fail });
+    let page = 0;
+    const lendOne = ()=>{
+        page = (page + 1) % 512;
+        const hold = /** @type {import('./page-holds.js').Hold} */ (
+            holds.hold(page * 4096, 4096, reader));
+        hold.lend = 0;
+    };
+    const bytes = await bytesPerCall(lendOne);
+    assert.ok(bytes < 24, `${bytes} bytes a lend`);
+    assert.equal(open, -1, 'each opened but the last');
+    // A record gone round again is the new range's alone.
+    read = false;
+    const [first, second] = [0x100000, 0x200000].map(at=>
+        /** @type {import('./page-holds.js').Hold} */ (holds.hold(at, 4096, reader)));
+    assert.notEqual(first, second);
+    assert.deepEqual([first.address, second.address, second.lend], [0x100000, 0x200000, -1]);
 });

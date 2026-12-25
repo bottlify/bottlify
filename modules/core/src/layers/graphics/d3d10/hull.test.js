@@ -74,7 +74,7 @@ test('a vertex format is read as a vertex fetch reads it: each format\'s bytes, 
         }
         assert.equal(vertexFetch('float64'), null);
         assert.match(/** @type {any} */ (vertexFetch('unorm8x4-bgra')).register(['w']),
-            /^vec4<u32>\(bitcast<u32>\(f32\(extractBits\(w, 16u, 8u\)\)/,
+            /^vec4<u32>\(bitcast<u32>\(fma\(f32\(extractBits\(w, 16u, 8u\)\)/,
             'blue comes first out of a BGRA word');
     });
 

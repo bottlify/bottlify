@@ -17,6 +17,7 @@ import { createTextureTools } from './texture-tools.js';
 import { deviceRig } from './device.fixture.js';
 import { writeDds } from './save-texture.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const D3DXERR_INVALIDDATA = 0x88760b59;
 
@@ -905,7 +906,7 @@ test('surface copy retains the run plane until destination unlock, including fai
     guest.setBytes = (at, bytes)=>{
         if (at === textures.get(dest).data)
         {
-            assert.equal(bytes.buffer, run.memory.buffer);
+            assert.ok(liesIn(bytes, run.memory));
             assert.equal(run.count(), 1);
             if (++writes === 2)
             {

@@ -22,7 +22,7 @@ What the installation added to `C:\WINDOWS\system32` comes out too, under `.bott
 (`SYSTEM_PATH`) beside the registry: a setup puts there the runtime its program links against
 (the D3DX libraries a DirectX setup installs), and the program looks for it nowhere else. When the
 engine mounts the bottle it maps that directory back to `C:\WINDOWS\system32\`, its files read a
-block at a time and copied up on a write like any other file of the bottle, so the loader finds
+block at a time and held a piece at a time as they are written, like any other file of the bottle, so the loader finds
 those libraries by its ordinary search. A file there named like a library the engine synthesises
 as Windows' own is not carried, because mounted back it would be mapped in place of the engine's:
 `collectFrom` sorts against the app's `systemLibraries()`, which leaves out the D3DX helpers the
@@ -51,6 +51,10 @@ starts it (`startDirectory`, `D:\`, which a menu in a subfolder relies on to fin
 relative name). `entry` names another program on the disc instead, started where it lives.
 Whatever it starts in turn (an autorun menu starting the setup) runs on the same machine, with the
 disc still in its drive.
+
+A zip is unpacked and built into such an image, unless all it holds is one program and its
+papers (`archiveMedia`): that is the program itself, in `C:\Install\`. A self-extractor packed
+alone offers its own folder to unpack into, and nothing can be written on `D:`.
 
 Nothing of the disc ends up in what the install produced, so `collectFrom` has nothing to
 subtract. `discOptions(media, { silent: true })` reads the unattended mode off the program and the

@@ -22,7 +22,7 @@ import { Level } from './objects.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { channelSpace, ownedSpace } from '../../cache/module.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
@@ -412,6 +412,31 @@ async function until(done){
         await new Promise(resolve=>setTimeout(resolve, 0));
     }
 }
+
+test('texels only passed on are given back at once: a rectangle\'s, and those a display list'
+    + ' has its copy of', ()=>{
+    const { live, holds } = counted();
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds }));
+    gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    const texels = new Uint8Array(16 * 16 * 4).fill(9);
+    const rooms = ()=>[...live.values()].filter(({ name })=>name === 'gl/rgba').length;
+    gl.glBindTexture(GL.TEXTURE_2D, 1);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 16, 16, 0, GL.RGBA, GL.UNSIGNED_BYTE, texels);
+    assert.equal(rooms(), 1, 'the level\'s own');
+    for (let k = 0; k < 4; k++)
+    {
+        gl.glTexSubImage2D(GL.TEXTURE_2D, 0, 4, 4, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, texels);
+        assert.equal(rooms(), 1, 'a rectangle\'s is written and let go of');
+    }
+    gl.glNewList(1, GL.COMPILE);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 16, 16, 0, GL.RGBA, GL.UNSIGNED_BYTE, texels);
+    gl.glTexSubImage2D(GL.TEXTURE_2D, 0, 4, 4, 8, 8, GL.RGBA, GL.UNSIGNED_BYTE, texels);
+    gl.glEndList();
+    assert.equal(rooms(), 1);
+    gl.glCallList(1);
+    assert.equal(rooms(), 1);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
 
 test('a level brought back from the texel store and spilled again holds nothing in the run\'s '
     + 'cache once the store has its bytes', async()=>{

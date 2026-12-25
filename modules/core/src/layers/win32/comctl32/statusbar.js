@@ -316,7 +316,7 @@ export function createStatusBarProcedure(host, tk){
                     .slice(0, Math.max(0, wParam - 1));
                 if (wParam > 0 && lParam !== 0)
                 {
-                    writeText(lParam, text, record.unicode);
+                    writeText(lParam, text, message.unicode === true);
                 }
                 return text.length;
             }

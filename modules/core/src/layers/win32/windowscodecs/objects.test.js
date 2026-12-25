@@ -15,10 +15,14 @@ import { createWindowscodecs, gdiPixels } from './functions.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { ICONINFO } from '../user32/structs.js';
 import { GUID, INTERFACES } from './layout.js';
+import { flatten } from './kit.js';
+import { asDeclared } from '../common/com-declared.fixture.js';
+import { declarationOf, shapeOf } from '../../../system/signature.js';
 import { CodecError, WINCODEC } from './frames.js';
 import { PixelWork } from './sources.js';
 import { guestOver, piecesVolume } from '../common/guest.fixture.js';
 import { encodeBmp } from '../gdiplus/codecs.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -704,7 +708,7 @@ test('GIF frame handles share one expansion until the last release', async()=>{
         assert.equal(await t.call(handle, 'CopyPixels', [0, 32, size, out]), S_OK);
         assert.ok(t.guest.snapshot(out, size).every(value=>value === 1));
         assert.equal(frames[1].storage.bytes, cold + size);
-        assert.equal(frames[1].pixels.buffer, run.memory.buffer);
+        assert.ok(liesIn(frames[1].pixels, run.memory));
         assert.equal(frames[0].storage.bytes, cold);
         t.records.get(handle).object.release();
         assert.equal(frames[1].storage.bytes, handle === first ? cold + size : cold);
@@ -805,11 +809,26 @@ test('the factory is a COM class, and what is not provided is refused and said',
     assert.ok(t.said.some(s=>s.startsWith('IWICImagingFactory::CreateEncoder')));
 });
 
-test('IWICBitmapSource\'s methods pop `this` and their pointers: GetResolution two double *',
-    ()=>{
-        assert.deepEqual(INTERFACES.IWICBitmapSource.methods, [['GetSize', 12],
-            ['GetPixelFormat', 8], ['GetResolution', 12], ['CopyPalette', 8], ['CopyPixels', 20]]);
-    });
+test('every interface is laid out as its public header declares it', ()=>{
+    // wincodecsdk.h's, which the headers the facts were read from do not have.
+    const { IWICComponentFactory, ...declared } = INTERFACES;
+    assert.ok(IWICComponentFactory);
+    for (const [name, { iid }] of Object.entries(declared))
+    {
+        const own = flatten(name).methods.map(([method, , sig])=>
+            ({ name: method, sig, invoke: true }));
+        assert.equal(asDeclared(iid, [...Array(3).fill({ name: 'IUnknown' }), ...own]), null);
+    }
+});
+
+test('a proxy declares its method\'s doubles, after the object', ()=>{
+    const { exports } = setup(8);
+    assert.deepEqual(shapeOf(exports.IWICBitmap_SetResolution_Proxy).floats,
+        { 1: 'f64', 3: 'f64' });
+    assert.deepEqual(shapeOf(exports.IWICFormatConverter_Initialize_Proxy),
+        { ...declarationOf('HRESULT Initialize(void *, REFGUID, int, void *, double, int)',
+            { method: true }) });
+});
 
 test('a split HICON applies its AND mask only when the colour bitmap has no alpha', ()=>{
     const { guest, bytes, host } = setup();

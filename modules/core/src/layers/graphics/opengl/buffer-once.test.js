@@ -18,7 +18,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -51,7 +51,7 @@ function shadowed(backend){
             const unlock = buffer.unlock;
             buffer.unlock = (/** @type {any} */ lock, /** @type {any[]} */ ...more)=>{
                 lock.data.set(source().subarray(lock.offset, lock.offset + lock.length));
-                return unlock(lock, ...more);
+                return unlock.call(buffer, lock, ...more);
             };
         }
         return buffer;

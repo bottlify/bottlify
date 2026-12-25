@@ -62,13 +62,15 @@ const NAME_LIMIT = 512;
  * A type that is no base of the object casts to null, a reference too (no
  * exception is thrown); `from` is not needed to find it.
  *
- * `isReference` is not read and not declared: the caller pops what it pushed.
  *
  * @guestCode cdecl
  * @param {Guest} guest @param {ptr} object @param {i32} delta @param {ptr} from @param {ptr} to
+ * @param {i32} isReference
  * @returns {ptr}
  */
-export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes }, object, delta, from, to){
+export function __RTDynamicCast({ u8, u32, i32, ptr, pointerBytes }, object, delta, from, to,
+    isReference) // eslint-disable-line no-unused-vars
+{
     if (object === 0)
     {
         return 0;

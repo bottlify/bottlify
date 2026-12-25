@@ -100,3 +100,39 @@ test('a helper of the file that writes a dword is a write, one that writes a poi
     ].join('\n');
     assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['GetPath', 12]]);
 });
+
+test('a spec made by a function of the file is read there, under the signature it is given', ()=>{
+    const code = [
+        'const toText = wide=>({',
+        '    argBytes: 8,',
+        '    handler: ([sid, out])=>{',
+        '        guest.set32(out, textOf(sid, wide));',
+        '        return 1;',
+        '    },',
+        '});',
+        'const closes = { handler: ([key, size])=>guest.set32(size, 4) };',
+        'const table = {',
+        '    ToTextA: signed(\'BOOL ToTextA(PSID Sid, LPSTR *Text)\', toText(false)),',
+        '    CloseIt: signed(\'BOOL CloseIt(HKEY Key, PDWORD Size)\', closes),',
+        '};',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['ToTextA', 4]]);
+});
+
+test('a helper is followed through whichever parameter it is given the pointer as', ()=>{
+    const code = [
+        'const make = (key, name, result, disposition = 0)=>{',
+        '    guest.setPtr(name, 0);',
+        '    guest.set32(result, open(key));',
+        '    guest.set32(disposition, 1);',
+        '};',
+        'const makes = { handler: onKey((key, [, name, result, done])=>',
+        '    make(key, read(name, [1, 2]), result, done)) };',
+        'const table = {',
+        '    MakeKey: signed(\'LONG MakeKey(HKEY, LPCSTR, PHKEY Result, PDWORD Done)\', makes),',
+        '    MakeName: { sig: \'LONG MakeName(HKEY, HKEY *Name)\',',
+        '        handler: ([key, name])=>make(key, name, 0) },',
+        '};',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['MakeKey', 7]]);
+});

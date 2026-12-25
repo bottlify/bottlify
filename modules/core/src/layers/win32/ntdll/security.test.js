@@ -51,6 +51,22 @@ test('an Rtl form is advapi32\'s entry, or its error turned back into a status',
         0);
 });
 
+test('a refusal\'s status is read from the thread block of either width', ()=>{
+    for (const [width, at] of /** @type {const} */ ([[4, 0x34], [8, 0x68]]))
+    {
+        const base = width === 8 ? 2 ** 32 : 0;
+        const guest = guestOver(new Uint8Array(0x2000), width, [], 0, base);
+        const table = createSecurityFunctions({ guest, teb: ()=>base + TEB, advapi32: {
+            CopySid: { argBytes: 12, handler: ()=>{
+                guest.set32(base + TEB + at, 122);
+                return 0;
+            } } } });
+        guest.set32(base + TEB + at, 0xbeef);
+        assert.equal(table.RtlCopySid.handler([4, 0x100, 0x200]), 0xc0000023, `${width}`);
+        assert.equal(guest.u32(base + TEB + at), 0xbeef);
+    }
+});
+
 test('the owner and group come back with a BOOLEAN defaulted, absolute or self-relative', ()=>{
     const { table, view } = setup();
     const SD = 0x300;

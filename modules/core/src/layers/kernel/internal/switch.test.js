@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSwitcher } from './switch.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /** A cpu API that records what the switch primitive asked it to do. */
 function recordingCpu(){
@@ -16,6 +17,7 @@ function recordingCpu(){
     return {
         calls,
         bits: ()=>32,
+        ...stackByEsp,
         captureContext(){
             const context = { id: `saved-${nextContext++}` };
             calls.push({ op: 'capture', context });

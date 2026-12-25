@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { DEFAULT_MAX_FRAME_LATENCY, createFrameLatency } from './latency.js';
 
 /** Lets every settled promise's reactions run, and a few rounds of theirs. */
@@ -166,7 +166,8 @@ test('a lost device, or a presenter that closes, lets every waiting call go', as
     const lost = new Promise(resolve=>{
         lose = resolve;
     });
-    const latency = createFrameLatency({ queue: gpu.queue, limit: 1, lost, now: ()=>0 });
+    const latency = createFrameLatency({ queue: gpu.queue, limit: 1, device: { lost },
+        now: ()=>0 });
     gpu.queue.submit([]);
     latency.queued();
     const waiting = watch(latency.queued());

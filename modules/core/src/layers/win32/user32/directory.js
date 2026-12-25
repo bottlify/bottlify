@@ -21,7 +21,7 @@
  * hand out a number the other already did, in any process.
  */
 
-import { createWindowManager } from './manager.js';
+import { createWindowManager, windowCells } from './manager.js';
 import { PLACED_WINDOWS, windowsReader, windowsWriter } from '../../../system/placed-windows.js';
 
 /**
@@ -111,14 +111,15 @@ const WINDOW_STRIDE = 4;
  */
 
 /**
- * @param {Object} [options]
- * @param {import('./manager.js').WindowCells | null} [options.cells]  foreground, focus
+ * @param {Object} options
+ * @param {Parameters<typeof windowCells>[0]} options.run  where the foreground, focus
  *     and captured window are kept (`manager.js`), every process reading them
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} [options.placed]
  *     where a screen on any thread reads the windows showing; without it, from the manager
  * @param {(detail: string) => void} [options.onLoss]
  */
-export function createWindowDirectory({ cells = null, placed = null, onLoss } = {}){
+export function createWindowDirectory({ run, placed = null, onLoss }){
+    const cells = windowCells(run);
     let next = FIRST_WINDOW;
     /** The run's windows as their processes tell them, and their order (`manager.js`). */
     const manager = createWindowManager({ cells });
@@ -198,6 +199,7 @@ export function createWindowDirectory({ cells = null, placed = null, onLoss } = 
          * @param {number} processId
          */
         detach(processId){
+            manager.unmirror(processId >>> 0);
             endpoints.delete(processId >>> 0);
             for (const [hwnd, owner] of owners)
             {
@@ -208,6 +210,17 @@ export function createWindowDirectory({ cells = null, placed = null, onLoss } = 
             }
             manager.removeProcess(processId >>> 0);
         },
+
+        /**
+         * Keeps the run's foreground window in a word of the process's memory,
+         * which its guest code reads (`user-words.js`), until `unmirror` or
+         * `detach`.
+         *
+         * @param {number} processId @param {Int32Array} words
+         */
+        mirror: (processId, words)=>manager.mirror(processId >>> 0, words),
+        /** @param {number} processId */
+        unmirror: processId=>manager.unmirror(processId >>> 0),
 
         /**
          * A handle for a new window of a process.

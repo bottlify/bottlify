@@ -10,15 +10,9 @@
  * list becomes.
  *
  * The list is data in the DLL, NULL-terminated, one ProxyFileInfo per IDL
- * file:
- *
- *     +0   pProxyVtblList   one CInterfaceProxyVtbl per interface
- *     +4   pStubVtblList    one CInterfaceStubVtbl per interface
- *     +8   pNamesArray      the interfaces' names
- *     +12  pDelegatedIIDs   base interfaces a stub forwards to, or NULL
- *     +16  pIIDLookupRtn
- *     +20  TableSize        (WORD) how many interfaces
- *     +22  TableVersion     (WORD) 2 and up: stubless proxy headers
+ * file (`layouts.js`): the interfaces' proxy vtables, stub vtables and names,
+ * the bases their stubs forward to, how many there are, and the table's
+ * version, from 2 on with stubless proxies' headers.
  *
  * A CInterfaceStubVtbl is its header -- the IID, the server info, the
  * dispatch table's length and the dispatch table -- and then the DLL's
@@ -29,15 +23,7 @@
 
 import { HKEY_CLASSES_ROOT } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-
-/** CInterfaceStubVtbl: its header, then the IRpcStubBuffer vtable. */
-export const STUB_VTBL = Object.freeze({
-    IID: 0,
-    SERVER_INFO: 4,
-    DISPATCH_TABLE_COUNT: 8,
-    DISPATCH_TABLE: 12,
-    VTABLE: 16,
-});
+import * as layouts from './layouts.js';
 
 /** The most files and interfaces a list is read to, so damage cannot loop. */
 const MOST_FILES = 256;
@@ -53,8 +39,8 @@ const REG_SZ = 1;
  * @property {string} name
  * @property {number} methods   Every method of the vtable, IUnknown's three included.
  * @property {number} proxyVtbl The vtable a proxy of it points at.
+ * @property {number} proxyInfo A stubless proxy's MIDL_STUBLESS_PROXY_INFO, or 0.
  * @property {number} stubVtbl  Its CInterfaceStubVtbl.
- * @property {number} tableVersion
  * @property {number} delegated Where the IID of the base it delegates to is, or 0.
  */
 
@@ -66,7 +52,10 @@ const REG_SZ = 1;
  * @returns {ProxiedInterface[]}
  */
 export function readProxyFiles(guest, list){
-    const { u32, u16 } = guest;
+    const width = guest.pointerSize;
+    const PROXY_FILE = layouts.PROXY_FILE.at(width);
+    const STUB_VTBL = layouts.STUB_VTBL.at(width);
+    const { ptr, u16 } = guest;
     /** @param {number} at */
     const cString = at=>(at === 0 ? '' : guest.cstr(at, 256));
 
@@ -74,31 +63,30 @@ export function readProxyFiles(guest, list){
     const found = [];
     for (let index = 0; index < MOST_FILES; index++)
     {
-        const file = list === 0 ? 0 : u32(list + index * 4);
+        const file = list === 0 ? 0 : ptr(list + index * width);
         if (file === 0)
         {
             break;
         }
-        const proxies = u32(file);
-        const stubs = u32(file + 4);
-        const names = u32(file + 8);
-        const delegated = u32(file + 12);
-        const size = u16(file + 20);
-        const tableVersion = u16(file + 22);
-        for (let entry = 0; entry < size && found.length < MOST_INTERFACES; entry++)
+        const names = ptr(file + PROXY_FILE.NAMES);
+        const delegated = ptr(file + PROXY_FILE.DELEGATED);
+        const stubless = u16(file + PROXY_FILE.TABLE_VERSION) > 1;
+        const count = u16(file + PROXY_FILE.COUNT);
+        for (let entry = 0; entry < count && found.length < MOST_INTERFACES; entry++)
         {
-            const stubVtbl = u32(stubs + entry * 4);
-            const iidAt = u32(stubVtbl + STUB_VTBL.IID);
+            const stubVtbl = ptr(ptr(file + PROXY_FILE.STUBS) + entry * width);
+            const proxy = ptr(ptr(file + PROXY_FILE.PROXIES) + entry * width);
+            const iidAt = ptr(stubVtbl + STUB_VTBL.IID);
             found.push({
                 iid: guest.guid(iidAt),
                 iidAt,
-                name: names === 0 ? '' : cString(u32(names + entry * 4)),
-                methods: u32(stubVtbl + STUB_VTBL.DISPATCH_TABLE_COUNT),
+                name: names === 0 ? '' : cString(ptr(names + entry * width)),
+                methods: guest.u32(stubVtbl + STUB_VTBL.DISPATCH_TABLE_COUNT),
                 // The stubless proxy info, then the IID, then the vtable.
-                proxyVtbl: u32(proxies + entry * 4) + (tableVersion > 1 ? 8 : 4),
+                proxyVtbl: proxy + (stubless ? 2 : 1) * width,
+                proxyInfo: stubless ? ptr(proxy) : 0,
                 stubVtbl,
-                tableVersion,
-                delegated: delegated === 0 ? 0 : u32(delegated + entry * 4),
+                delegated: delegated === 0 ? 0 : ptr(delegated + entry * width),
             });
         }
     }

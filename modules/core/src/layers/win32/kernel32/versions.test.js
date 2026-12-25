@@ -239,10 +239,19 @@ test('a program is run on the Windows it was made for: its manifest, its imports
         .windows, 'win10', 'Windows 8 is not one of the choices: the next one');
     // A library no Windows before 8 has: the Windows Runtime's (a Unity player
     // imports it), Direct3D 12.
-    assert.deepEqual(pick({ imports: ['KERNEL32.dll', 'api-ms-win-core-winrt-l1-1-0.dll'],
-        compatibility: { imageVersion: { major: 6, minor: 0 } } }),
+    const from = (/** @type {string} */ dll, /** @type {(string | null)[]} */ ...names)=>({ dll, names });
+    assert.deepEqual(pick({ imports: [from('KERNEL32.dll'),
+        from('api-ms-win-core-winrt-l1-1-0.dll')],
+    compatibility: { imageVersion: { major: 6, minor: 0 } } }),
     { windows: 'win10', because: 'it imports api-ms-win-core-winrt-l1-1-0.dll' });
-    assert.equal(pick({ imports: ['D3D12.dll'] }).windows, 'win10');
+    assert.equal(pick({ imports: [from('D3D12.dll')] }).windows, 'win10');
+    // A function that came later, imported by name: it starts on no Windows before.
+    assert.deepEqual(pick({ imports: [from('KERNEL32.dll', 'Sleep', null, 'GetTickCount64')] }),
+        { windows: 'win7', because: 'it imports KERNEL32.dll!GetTickCount64' });
+    assert.equal(pick({ imports: [from('kernel32', 'GetTickCount64', 'CreateFile2')] }).windows,
+        'win10');
+    assert.equal(pick({ imports: [from('KERNEL32.dll', 'GetProcessId', 'SetDllDirectoryW')] })
+        .windows, 'winxp', 'what a service pack brought to XP');
     // The operating system version its header names.
     assert.deepEqual(pick({ compatibility: { imageVersion: { major: 6, minor: 0 } } }),
         { windows: 'win7', because: 'its header names Windows 6.0' });

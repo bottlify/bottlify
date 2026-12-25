@@ -27,6 +27,8 @@
 const DOS_STAR = '<';
 const DOS_QM = '>';
 const DOS_DOT = '"';
+const [STAR, QUESTION, DOT, DOS_STAR_UNIT, DOS_QM_UNIT, DOS_DOT_UNIT] = Array.from(
+    `*?.${DOS_STAR}${DOS_QM}${DOS_DOT}`, unit=>unit.charCodeAt(0));
 
 /**
  * @param {string} expression
@@ -42,80 +44,85 @@ export function isNameInExpression(expression, name){
     return matches(e, name.toUpperCase());
 }
 
+/** Two rows of `matches`' table, kept: a folder's names are matched one after another. */
+let rows = [new Uint8Array(256), new Uint8Array(256)];
+
 /**
  * @param {string} e  the expression, upcased
  * @param {string} n  the name, upcased
  */
 function matches(e, n){
-    const finalDot = n.lastIndexOf('.');
+    if (e === '*')
+    {
+        return true;
+    }
     const width = n.length + 1;
+    if (rows[0].length < width)
+    {
+        rows = [new Uint8Array(width), new Uint8Array(width)];
+    }
     // Whether the expression from i matches the name from j, filled from the
     // expression's end back. Every step reads only the row after its own, so
     // two rows a name long are the whole table: a long expression against a
     // long name costs neither the stack nor the expression's length in rows.
-    let after = new Uint8Array(width);
-    let row = new Uint8Array(width);
-    /** @param {number} j */
-    const next = j=>after[j] === 1;
-
-    /** @param {number} i @param {number} j @returns {boolean} */
-    const step = (i, j)=>{
-        switch (e[i])
-        {
-            case '*':
-                for (let k = j; k <= n.length; k++)
-                {
-                    if (next(k))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            case '?':
-                return j < n.length && next(j + 1);
-            case DOS_STAR: {
-                // Past the final dot, or with none before it, any run; else a
-                // run that stops at the final dot or takes it and no more.
-                const last = finalDot < j ? n.length : finalDot + 1;
-                for (let k = j; k <= last; k++)
-                {
-                    if (next(k))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            case DOS_QM:
-                // At a dot or the end a run of them matches nothing, and the
-                // expression goes on past the run: the next row says so, as
-                // it is another DOS_QM at the same place or what follows.
-                if (j === n.length || n[j] === '.')
-                {
-                    return next(j);
-                }
-                return next(j + 1);
-            case DOS_DOT:
-                if (j === n.length)
-                {
-                    return next(j);
-                }
-                return n[j] === '.' && next(j + 1);
-            default:
-                return j < n.length && n[j] === e[i] && next(j + 1);
-        }
-    };
-
+    let after = rows[0].fill(0, 0, width);
+    let row = rows[1];
+    const finalDot = n.lastIndexOf('.');
     after[n.length] = 1;
     for (let i = e.length - 1; i >= 0; i--)
     {
         for (let j = n.length; j >= 0; j--)
         {
-            row[j] = step(i, j) ? 1 : 0;
+            row[j] = step(after, e.charCodeAt(i), n, finalDot, j) ? 1 : 0;
         }
-        [after, row] = [row, after];
+        const filled = row;
+        row = after;
+        after = filled;
     }
-    return next(0);
+    return after[0] === 1;
+}
+
+/** Whether the row `after` has a match from `from` to `last`. @param {Uint8Array} after
+ * @param {number} from @param {number} last */
+function anyOf(after, from, last){
+    for (let k = from; k <= last; k++)
+    {
+        if (after[k] === 1)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Whether the expression's unit `unit`, with what follows it (`after`), matches `n` from `j`.
+ *
+ * @param {Uint8Array} after @param {number} unit @param {string} n @param {number} finalDot
+ * @param {number} j
+ */
+function step(after, unit, n, finalDot, j){
+    const ended = j === n.length;
+    switch (unit)
+    {
+        case STAR:
+            return anyOf(after, j, n.length);
+        case QUESTION:
+            return !ended && after[j + 1] === 1;
+        case DOS_STAR_UNIT:
+            // Past the final dot, or with none before it, any run; else a
+            // run that stops at the final dot or takes it and no more.
+            return anyOf(after, j, finalDot < j ? n.length : finalDot + 1);
+        case DOS_QM_UNIT:
+            // At a dot or the end a run of them matches nothing, and the
+            // expression goes on past the run: the next row says so, as
+            // it is another DOS_QM at the same place or what follows.
+            return after[ended || n.charCodeAt(j) === DOT ? j : j + 1] === 1;
+        case DOS_DOT_UNIT:
+            return ended ? after[j] === 1 : n.charCodeAt(j) === DOT && after[j + 1] === 1;
+        default:
+            return !ended && n.charCodeAt(j) === unit && after[j + 1] === 1;
+    }
 }
 
 /**

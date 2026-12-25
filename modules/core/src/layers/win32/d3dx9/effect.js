@@ -41,6 +41,7 @@
  *   the caller releases.
  */
 
+import { stepsThroughPromises } from '../../../system/steps.js';
 import { struct, write } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { createComObject } from '../ole32/objects.js';
@@ -53,7 +54,7 @@ import { NO_ROOM } from '../kernel32/vfs.js';
 import { ImageBytes } from '../../media/internal/encoded-image.js';
 import { imageInput } from '../common/image-work.js';
 import { latin1, latinPart, sourceAt } from './source.js';
-import { compiledAt } from '../../../system/guest-code.js';
+import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SETTERS_IN_GUEST } from './effect-setters.calls.js';
 import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.calls.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -301,8 +302,7 @@ const COLOR_SCALE = 255;
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any,
  *     allocateCode?: (bytes: number) => number }} [heap]
- * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
- *     [callGuest]
+ * @property {(call: import('../../../system/steps.js').GuestCall) => Promise<number>} [callGuest]
  * @property {(steps: Steps) => any} [drive]
  *     Steps run by the bridge in the slice the call came in: what BeginPass and
  *     CommitChanges answer with, so a pass's states reach the program's state
@@ -1817,37 +1817,14 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * Steps run through promises, each guest call through `callGuest`: for a
-     * host that cannot drive them, and for an async caller of its own.
-     *
-     * @param {Steps} steps
-     * @returns {Promise<any>}
-     */
-    const stepsThroughPromises = async steps=>{
-        // Begun once the handler has returned and its caller is parked, as these
-        // calls always were on this path: nothing of the guest runs inside it.
-        await null;
-        /** @type {number | undefined} */
-        let returned;
-        for (;;)
-        {
-            const next = steps.next(/** @type {number} */ (returned));
-            if (next.done)
-            {
-                return next.value;
-            }
-            returned = await /** @type {NonNullable<EffectHost['callGuest']>} */ (
-                host.callGuest)(next.value);
-        }
-    };
-
-    /**
      * What a handler answers with for steps: the bridge's to run in the slice,
      * or a promise where the host has no bridge to.
      *
      * @param {Steps} steps
      */
-    const answerWith = steps=>(host.drive ? host.drive(steps) : stepsThroughPromises(steps));
+    const answerWith = steps=>(host.drive ? host.drive(steps)
+        : stepsThroughPromises(steps,
+            /** @type {NonNullable<EffectHost['callGuest']>} */ (host.callGuest)));
 
     /**
      * Bytes in the heap for the length of the steps given them, freed after.
@@ -3800,14 +3777,12 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return known;
                     }
-                    const compiled = codeOf(built);
-                    const at = (heap().allocateCode ?? heap().allocate)(compiled.code.length);
-                    if (at === 0)
+                    const at = placeCompiled(codeOf(built), trap,
+                        { allocateCode: heap().allocateCode ?? heap().allocate, guest });
+                    if (at !== trap)
                     {
-                        return trap;
+                        placed.set(trap, at);
                     }
-                    guest.setBytes(at, compiledAt(compiled, at, trap));
-                    placed.set(trap, at);
                     return at;
                 }, { wide: true }) }));
         });

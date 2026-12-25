@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, guestPut, lengthSet } from './vfs.js';
 import { createFileViews } from './file-views.js';
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -17,12 +17,14 @@ import { STATUS, toDosError } from '../ntdll/status.js';
 import { laidRanges } from '../../../system/laid-image.js';
 import { imageLayout } from '../../loader/internal/image.js';
 import { imageKind, parsePe } from '../../loader/internal/pe.js';
-import { copyOnWrite, sectionRights, viewProtection } from './view-rights.js';
+import { allows, grantedAccess, mappedAccess } from './access.js';
+import {
+    copyOnWrite, sectionRights, viewAllowed, viewNeeds, viewProtection,
+} from './view-rights.js';
 import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
 import { PROCESS_VM_OPERATION } from './process-target.js';
 import { sizeOf, wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -32,10 +34,10 @@ const WHOLE_NAME = 32767;
 
 /**
  * Section handles and their mapped views. Page-file sections can share
- * frames across processes. A view of a file that lies in the run's cache is frames
- * filled from it as they are touched, as a loaded image's are (`mapFile`); of any other,
- * its bytes are read as it is mapped. What it writes goes back page by page
- * (`file-views.js`).
+ * frames across processes. A view of a file that lies in the run's cache, a bundle's or
+ * the pieces of one the program wrote, is frames filled from it as they are touched, as a
+ * loaded image's are (`mapFile`); of any other, its bytes are read as it is mapped. What it
+ * writes goes back page by page (`file-views.js`).
  */
 
 /** Codes this surface reports. */
@@ -45,8 +47,13 @@ const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** What a read that failed after the caller was parked answers. */
-const ERROR_IO_DEVICE = 1117;
 const ERROR_INVALID_ADDRESS = 487;
+const ERROR_NOT_SUPPORTED = 50;
+/** MapViewOfFile3's allocation types and UnmapViewOfFile2's flags. */
+const MEM_RESERVE = 0x2000;
+const MEM_REPLACE_PLACEHOLDER = 0x4000;
+const MEM_UNMAP_WITH_TRANSIENT_BOOST = 0x1;
+const MEM_PRESERVE_PLACEHOLDER = 0x2;
 /** Where a view asked for at an address may start: on a 64 KB granule. */
 const ALLOCATION_GRANULARITY = 0x10000;
 /** What the engine backs memory by: a view at least as long can be frames of its file. */
@@ -92,14 +99,10 @@ const FILE_MAP_COPY = 0x0001;
 const FILE_MAP_WRITE = 0x0002;
 const FILE_MAP_READ = 0x0004;
 const FILE_MAP_EXECUTE = 0x0020;
-const FILE_MAP_ALL_ACCESS = 0xf001f;
-/**
- * The rights a view asks of its section: FILE_MAP_COPY is SECTION_QUERY, which
- * every one has, and SECTION_MAP_EXECUTE alone maps nothing executable -
- * FILE_MAP_EXECUTE does - so neither is asked.
- */
-const VIEW_RIGHTS = FILE_MAP_WRITE | FILE_MAP_READ | FILE_MAP_EXECUTE;
-
+/** A section's own rights: to query it, and to map views that read, write and execute. */
+const SECTION_QUERY = 0x0001;
+const SECTION_RIGHTS = 0x000f;
+const STANDARD_RIGHTS_REQUIRED = 0x000f0000;
 /** A file handle's rights an executable section asks of it. */
 const FILE_READ_DATA = 0x0001;
 const FILE_WRITE_DATA = 0x0002;
@@ -150,7 +153,8 @@ const accessFor = page=>{
 
 /**
  * Why a view of a file is read whole and not frames of it: less than a frame; a part of an
- * image; a file the program wrote, or no bundle's (`own`); one of a bundle whose blocks this thread
+ * image; a file the program wrote where its pieces are not to be had at once or another thread
+ * keeps the volume, or no bundle's (`own`); one of a bundle whose blocks this thread
  * cannot wait for (`awaited`); no slot, RAM or commit left for its frames (`refused`).
  *
  * @typedef {'small' | 'part' | 'own' | 'awaited' | 'refused'} WhyCopied
@@ -159,6 +163,18 @@ const accessFor = page=>{
 /** @typedef {(rva: number, out: Uint8Array) => boolean} Ranges  An image's bytes, laid out. */
 
 /** @typedef {{ offset: number, bytes: Uint8Array, range: ByteRange }} ImagePart */
+
+/**
+ * A file's place from its block `skipped` on, the file under it from the same byte.
+ *
+ * @template {import('../../../system/laid-image.js').BodiesPlace} P
+ * @param {P} place @param {number} skipped @returns {P}
+ */
+function placeFrom(place, skipped){
+    const { firstBlock, blockSize, size, under } = place;
+    return { ...place, firstBlock: firstBlock + skipped, size: size - skipped * blockSize,
+        ...under ? { under: placeFrom(under, skipped * blockSize / under.blockSize) } : {} };
+}
 
 /**
  * Keep only the header and the file ranges in the run, read directly into the places
@@ -492,6 +508,9 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *     import('./process-target.js').ProcessTarget} [processTarget]
  *           The process a handle names, if it carries the right (`process-target.js`).
  * @property {import('./cross-process.js').AskHost['askChild']} [askChild]
+ * @property {() => { take: (start: number, bytes: number) => number,
+ *     restore: (start: number, span: number) => unknown }} [placeholders]
+ *           VirtualAlloc2's placeholders, which a view may replace (`PLACEHOLDERS`)
  *           A call made in a child, where it runs.
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  * @property {{ shared: ReturnType<typeof import('./shared-views.js').createSharedViews>,
@@ -499,9 +518,8 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *     take?: import('./shared-views.js').Take }} [sharedViews]
  *           The run's agreement between views of one page-file section, and
  *           this process's name in it (`shared-views.js`).
- * @property {Map<number, import('./heap.js').ViewRegion>} [viewRegions]
- *           Every view of this process by its address, for VirtualQuery and
- *           VirtualProtect.
+ * @property {import('../../../system/walked.js').Walked<import('./heap.js').ViewRegion>}
+ *     [viewRegions]  Every view of this process, for VirtualQuery and VirtualProtect.
  * @property {(address: number, length: number) =>
  *     ({ take: (address: number, length: number) => number[] } | null)} [watchWrites]
  *           The engine's watch over a range's writes (the memory layer's): a view
@@ -537,7 +555,7 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *           of one is taken, where a 32-bit Windows refuses it.
  * @property {4 | 8} [pointerSize]  The process's width, which a watched section's
  *           owner reads its fields by.
- * @property {{ open: (type: string, object: any) => number,
+ * @property {{ open: (type: string, object: any, access?: number | null) => number,
  *              resolve: (handle: number, type?: string) => any,
  *              close: (handle: number) => any }} handles
  * @property {{ read: (node: any, offset: number, length: number) =>
@@ -549,6 +567,8 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *                  T | Promise<T>,
  *              placeOf: (node: any) =>
  *                  import('../../filesystem/internal/memory-store.js').FilePlace | null,
+ *              placeNow: (node: any) => { release: () => void,
+ *                  place: import('../../filesystem/internal/memory-store.js').FilePlace } | null,
  *              size?: (node: any) => number,
  *              grow?: (node: any, size: number) => void | Promise<void>,
  *              retain: (node: any) => void,
@@ -660,7 +680,8 @@ export function createMappingFunctions(host){
      * @typedef {{ mapping: any, offset: number, length: number, writable: boolean, node?: any,
      *     file?: import('./file-views.js').FileView,
      *     shared?: import('./shared-views.js').SharedView,
-     *     unwatch?: (() => void) | null }} View
+     *     unwatch?: (() => void) | null, letGo?: () => void,
+     *     region?: import('./heap.js').ViewRegion }} View
      * @type {Map<number, View>}
      */
     const views = new Map();
@@ -831,22 +852,13 @@ export function createMappingFunctions(host){
      * @param {Section} made @returns {SectionResult | Promise<SectionResult>}
      */
     const grownFor = made=>{
-        /** @param {unknown} error @returns {SectionResult} */
-        const refused = error=>{
-            if (!diskFull(error))
-            {
-                throw error;
-            }
-            return { status: STATUS.DISK_FULL };
-        };
-        try
-        {
-            const grown = host.files.grow?.(made.node, made.size);
-            return grown instanceof Promise ? grown.then(()=>made, refused) : made;
-        }
-        catch (e){
-            return refused(e);
-        }
+        /** @param {number} error @returns {SectionResult} */
+        const answer = error=>(error === 0 ? made : { status: error === ERROR_DISK_FULL
+            ? STATUS.DISK_FULL : STATUS.IO_DEVICE_ERROR });
+        const grown = lengthSet(()=>host.files.grow?.(made.node, made.size),
+            why=>host.divergence?.('NtCreateSection',
+                `a file not made ${made.size} bytes long: ${why}`, 'loss'));
+        return typeof grown === 'number' ? answer(grown) : grown.then(answer);
     };
 
     /**
@@ -873,21 +885,42 @@ export function createMappingFunctions(host){
      * none are named. On a granule of the section and within it, else why not.
      *
      * @param {Section} section @param {number} offset @param {number} asked
+     * @param {number} [granule]
      */
-    const windowOf = (section, offset, asked)=>{
+    const windowOf = (section, offset, asked, granule = ALLOCATION_GRANULARITY)=>{
         const length = asked || section.size - offset;
-        return { length, status: offset % ALLOCATION_GRANULARITY !== 0 ? STATUS.MAPPED_ALIGNMENT
+        return { length, status: offset % granule !== 0 ? STATUS.MAPPED_ALIGNMENT
             : length <= 0 || offset + length > section.size ? STATUS.INVALID_VIEW_SIZE
                 : STATUS.SUCCESS };
     };
 
-    /** @param {Section} section */
-    const openSection = section=>{
+    /**
+     * What a handle is granted by CreateFileMapping: to query the section, and what its
+     * protection lets a view be (Wine's security.c test_filemap_security).
+     *
+     * @param {number} page
+     */
+    const madeRights = page=>STANDARD_RIGHTS_REQUIRED | SECTION_QUERY
+        | sectionRights(page) & SECTION_RIGHTS;
+
+    /**
+     * Whether a view of a protection is within its section's and its handle's rights.
+     *
+     * @param {number} handle @param {Section} section @param {number} page
+     */
+    const mayView = (handle, section, page)=>{
+        const needs = viewNeeds(page);
+        return viewAllowed(sectionRights(section.protect ?? 0x04), needs)
+            && viewAllowed(host.handleAccess?.(handle) ?? null, needs);
+    };
+
+    /** @param {Section} section @param {number | null} rights  the handle's */
+    const openSection = (section, rights)=>{
         if (section.node)
         {
             section.node = holdFile(section);
         }
-        return host.handles.open('mapping', section);
+        return host.handles.open('mapping', section, rights);
     };
 
     /**
@@ -903,7 +936,8 @@ export function createMappingFunctions(host){
      * @param {boolean} wide
      */
     const createFileMapping = wide=>({
-        argBytes: 24,
+        sig: 'HANDLE CreateFileMapping(HANDLE hFile, LPSECURITY_ATTRIBUTES, DWORD flProtect, '
+            + 'DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow, LPCSTR/LPCWSTR lpName)',
         /** @param {number[]} args */
         handler: ([file, , protect, sizeHigh, sizeLow, namePointer])=>{
             const name = nameOf(namePointer, wide);
@@ -926,7 +960,7 @@ export function createMappingFunctions(host){
                 {
                     host.files.retain(found.node);
                 }
-                return host.handles.open('mapping', found);
+                return host.handles.open('mapping', found, madeRights(protect));
             }
             const anonymous = (file >>> 0) === INVALID_HANDLE_VALUE || file === 0;
             const opened = anonymous ? null : object(file, 'file');
@@ -958,7 +992,7 @@ export function createMappingFunctions(host){
                     return 0;
                 }
                 host.namedObjects.remember(name, 'mapping', made, false, setError);
-                return openSection(made);
+                return openSection(made, madeRights(protect));
             });
             waited = true;
             return /** @type {any} */ (answer);
@@ -973,9 +1007,10 @@ export function createMappingFunctions(host){
      * @param {boolean} wide
      */
     const openFileMapping = wide=>({
-        argBytes: 12,
+        sig: 'HANDLE OpenFileMapping(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+            + 'LPCSTR/LPCWSTR lpName)',
         /** @param {number[]} args */
-        handler: ([, , namePointer])=>{
+        handler: ([access, , namePointer])=>{
             const name = nameOf(namePointer, wide);
             if (name === null)
             {
@@ -990,7 +1025,10 @@ export function createMappingFunctions(host){
             {
                 return fail(ERROR_FILE_NOT_FOUND);
             }
-            return openNamed(found);
+            // FILE_MAP_COPY alone is asked for as FILE_MAP_READ: its bit is a section's to query.
+            const granted = grantedAccess('mapping',
+                (access >>> 0) === FILE_MAP_COPY ? FILE_MAP_READ : access);
+            return 'error' in granted ? fail(granted.error) : openNamed(found, granted.granted);
         },
     });
 
@@ -998,15 +1036,15 @@ export function createMappingFunctions(host){
      * A handle of its own onto a section found by its name, which holds the
      * name and the file as long as it is open.
      *
-     * @param {Section} found
+     * @param {Section} found @param {number | null} rights  the handle's
      */
-    const openNamed = found=>{
+    const openNamed = (found, rights)=>{
         host.namedObjects.reference(found);
         if (found.node)
         {
             host.files.retain(found.node);
         }
-        return host.handles.open('mapping', found);
+        return host.handles.open('mapping', found, rights);
     };
 
     /**
@@ -1022,8 +1060,8 @@ export function createMappingFunctions(host){
      * an address, or why its bytes have to be read into it.
      *
      * @param {Section} mapping @param {number} offset @param {number} length
-     * @returns {((address: number, owned: boolean) =>
-     *     import('../../../system/laid-image.js').MappedFile) | WhyCopied}
+     * @returns {{ lies: (address: number, owned: boolean) =>
+     *     import('../../../system/laid-image.js').MappedFile, release?: () => void } | WhyCopied}
      */
     const framesOf = (mapping, offset, length)=>{
         if (length < FRAME)
@@ -1036,24 +1074,72 @@ export function createMappingFunctions(host){
         }
         // What other views wrote is the file's first, and then it is the program's own.
         const settling = mapping.image ? null : fileViews.settle(mapping.node, offset, length);
-        const place = settling === null ? host.files.placeOf(mapping.node) : null;
+        const there = settling === null ? host.files.placeOf(mapping.node) : null;
+        const now = settling !== null || there || mapping.image ? null
+            : host.files.placeNow(mapping.node);
+        const place = there ?? now?.place;
         if (!place?.atOnce)
         {
             return place ? 'awaited' : 'own';
         }
         if (mapping.image)
         {
-            return mapping.image.mappedAt ?? 'own';
+            return mapping.image.mappedAt ? { lies: mapping.image.mappedAt } : 'own';
         }
         // Counted from the block the view begins in, so a run's offset stays small.
         const skipped = Math.floor(offset / place.blockSize);
         const size = Math.ceil(length / FRAME) * FRAME;
         const held = Math.max(0, Math.min(length, mapping.size - offset, place.size - offset));
-        return (base, owned)=>({
+        return { release: now?.release, lies: (base, owned)=>({
             layout: { base, size, runs: [[0, offset % place.blockSize, held]], delta: 0,
                 relocations: null, imageBaseAt: -1, width: 4, writable: owned ? [[0, size]] : [] },
-            place: { ...place, firstBlock: place.firstBlock + skipped,
-                size: place.size - skipped * place.blockSize } });
+            place: placeFrom(place, skipped) }) };
+    };
+
+    /** The bytes of the placeholder each view replaced, by its base. @type {Map<number, number>} */
+    const replacing = new Map();
+
+    /**
+     * MapViewOfFile in place of the placeholder of the view's address and size, which a page is
+     * alignment enough for; it is put back where nothing is mapped.
+     *
+     * @param {number[]} view  MapViewOfFile's arguments, and the address.
+     */
+    const mapReplacing = view=>{
+        const [, , , low, size, at] = view;
+        if (at % PAGE_SIZE !== 0 || low % PAGE_SIZE !== 0)
+        {
+            return fail(toDosError(STATUS.MAPPED_ALIGNMENT));
+        }
+        const span = host.placeholders?.().take(at, sizeOf(size)) ?? 0;
+        if (span === 0)
+        {
+            return fail(ERROR_INVALID_ADDRESS);
+        }
+        replacing.set(at, span);
+        return mapTaken(view, at, span);
+    };
+
+    /** @param {number[]} view @param {number} at @param {number} span  The placeholder taken. */
+    const mapTaken = (view, at, span)=>settle(table.MapViewOfFile.handler(view), mapped=>{
+        if (mapped === 0)
+        {
+            replacing.delete(at);
+            host.placeholders?.().restore(at, span);
+        }
+        return mapped;
+    });
+
+    /** UnmapViewOfFile, and the placeholder back in the view's place. @param {number} at */
+    const unmapRestoring = at=>{
+        const span = replacing.get(at) ?? 0;
+        return settle(table.UnmapViewOfFile.handler([at]), done=>{
+            if (done !== 0)
+            {
+                host.placeholders?.().restore(at, span);
+            }
+            return done;
+        });
     };
 
     /**
@@ -1107,8 +1193,14 @@ export function createMappingFunctions(host){
         }
         view.unwatch?.();
         views.delete(base);
-        host.viewRegions?.delete(base);
+        replacing.delete(base);
+        if (view.region)
+        {
+            host.viewRegions?.delete(view.region);
+        }
         host.release(base);
+        // Its frames gone: nothing is filled from the file's pieces as it was mapped.
+        view.letGo?.();
         return STATUS.SUCCESS;
     };
 
@@ -1123,8 +1215,10 @@ export function createMappingFunctions(host){
                 + 'PLARGE_INTEGER MaximumSize, ULONG SectionPageProtection, '
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
-            handler: ([out, , attributes, maximum, page, flags, file])=>{
-                if (wholeAddress(out) === 0)
+            handler: ([out, access, attributes, maximum, page, flags, file])=>{
+                const [outAt, namedAt, maximumAt] = [wholeAddress(out),
+                    wholeAddress(attributes), wholeAddress(maximum)];
+                if (outAt === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -1138,21 +1232,22 @@ export function createMappingFunctions(host){
                     return STATUS.ACCESS_DENIED;
                 }
                 // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
-                if (wholeAddress(attributes) !== 0
-                    && guest.ptr(wholeAddress(attributes) + 2 * (host.pointerSize ?? 4)) !== 0)
+                if (namedAt !== 0
+                    && guest.ptr(namedAt + 2 * (host.pointerSize ?? 4)) !== 0)
                 {
                     host.divergence?.('NtCreateSection',
                         'a named section is made without its name');
                 }
-                const size = wholeAddress(maximum) === 0 ? [0, 0]
-                    : [guest.u32(wholeAddress(maximum) + 4), guest.u32(wholeAddress(maximum))];
+                const size = maximumAt === 0 ? [0, 0]
+                    : [guest.u32(maximumAt + 4), guest.u32(maximumAt)];
                 return settle(makeSection(opened ? opened.node : null, page & PAGE_MASK,
                     flags || SEC_COMMIT, size[0], size[1]), made=>{
                     if ('status' in made)
                     {
                         return made.status;
                     }
-                    guest.setPtr(wholeAddress(out), openSection(made));
+                    guest.setPtr(outAt,
+                        openSection(made, mappedAccess('mapping', access)));
                     return STATUS.SUCCESS;
                 });
             },
@@ -1171,7 +1266,7 @@ export function createMappingFunctions(host){
             sig: 'NTSTATUS NtOpenSection(PHANDLE SectionHandle, ACCESS_MASK, '
                 + 'POBJECT_ATTRIBUTES ObjectAttributes)',
             /** @param {number[]} args */
-            handler: ([out, , attributes])=>{
+            handler: ([out, access, attributes])=>{
                 if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
@@ -1200,7 +1295,8 @@ export function createMappingFunctions(host){
                     }
                     if (found)
                     {
-                        guest.setPtr(wholeAddress(out), openNamed(found));
+                        guest.setPtr(wholeAddress(out),
+                            openNamed(found, mappedAccess('mapping', access)));
                         return STATUS.SUCCESS;
                     }
                 }
@@ -1222,6 +1318,10 @@ export function createMappingFunctions(host){
                 if (kind !== SECTION_BASIC_INFORMATION && kind !== SECTION_IMAGE_INFORMATION)
                 {
                     return STATUS.INVALID_INFO_CLASS;
+                }
+                if (!allows(host.handleAccess?.(handle) ?? null, SECTION_QUERY))
+                {
+                    return STATUS.ACCESS_DENIED;
                 }
                 const size = kind === SECTION_BASIC_INFORMATION ? basic.SIZE : imageSize;
                 if (wholeAddress(length) < size)
@@ -1279,6 +1379,7 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationType, ULONG Win32Protect)',
             /** @param {number[]} args */
             handler: ([handle, process, base, , , offsetAt, sizeAt, , , page])=>{
+                const [baseOut, sizeOut] = [wholeAddress(base), wholeAddress(sizeAt)];
                 const section = sectionOf(handle);
                 if (typeof section === 'number')
                 {
@@ -1295,11 +1396,11 @@ export function createMappingFunctions(host){
                         'a view maps into this process only, not a child\'s');
                     return STATUS.NOT_SUPPORTED;
                 }
-                if (wholeAddress(base) === 0 || wholeAddress(sizeAt) === 0)
+                if (baseOut === 0 || sizeOut === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (guest.ptr(wholeAddress(base)) !== 0)
+                if (guest.ptr(baseOut) !== 0)
                 {
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
@@ -1307,10 +1408,14 @@ export function createMappingFunctions(host){
                 const from = wholeAddress(offsetAt);
                 const [low, high] = from === 0 ? [0, 0] : [guest.u32(from), guest.u32(from + 4)];
                 const { status, length } = windowOf(section, fileOffset(low, high),
-                    guest.ptr(wholeAddress(sizeAt)));
+                    guest.ptr(sizeOut));
                 if (status !== STATUS.SUCCESS)
                 {
                     return status;
+                }
+                if (!mayView(handle, section, viewProtection(accessFor(page))))
+                {
+                    return STATUS.ACCESS_DENIED;
                 }
                 return settle(table.MapViewOfFile.handler([handle, accessFor(page), high, low,
                     length]),
@@ -1320,8 +1425,8 @@ export function createMappingFunctions(host){
                     {
                         return STATUS.NO_MEMORY;
                     }
-                    guest.setPtr(wholeAddress(base), address);
-                    guest.setPtr(wholeAddress(sizeAt), pageRound(length));
+                    guest.setPtr(baseOut, address);
+                    guest.setPtr(sizeOut, pageRound(length));
                     return section.image && address !== section.image.image.imageBase
                         ? STATUS.IMAGE_NOT_AT_BASE : STATUS.SUCCESS;
                 });
@@ -1366,26 +1471,12 @@ export function createMappingFunctions(host){
     };
 
     const table = {
-        CreateFileMappingA: signed(
-            'HANDLE CreateFileMappingA(HANDLE hFile, '
-                + 'LPSECURITY_ATTRIBUTES, DWORD flProtect, DWORD dwMaximumSizeHigh, '
-                + 'DWORD dwMaximumSizeLow, LPCSTR/LPCWSTR lpName)',
-            createFileMapping(false)),
+        CreateFileMappingA: createFileMapping(false),
         CreateFileMappingW: {
-            sig: 'HANDLE CreateFileMappingW(HANDLE hFile, '
-                + 'LPSECURITY_ATTRIBUTES, DWORD flProtect, '
-                + 'DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow, '
-                + 'LPCSTR/LPCWSTR lpName)',
             ...createFileMapping(true), natives,
         },
-        OpenFileMappingA: signed(
-            'HANDLE OpenFileMappingA(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR/LPCWSTR lpName)',
-            openFileMapping(false)),
-        OpenFileMappingW: signed(
-            'HANDLE OpenFileMappingW(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR/LPCWSTR lpName)',
-            openFileMapping(true)),
+        OpenFileMappingA: openFileMapping(false),
+        OpenFileMappingW: openFileMapping(true),
 
         /**
          * A length of zero means "to the end of the mapping", which for an
@@ -1399,7 +1490,9 @@ export function createMappingFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, access, offsetHigh, offsetLow, length, base = 0])=>{
                 const placed = wholeAddress(base);
-                if (placed % ALLOCATION_GRANULARITY !== 0)
+                // In a placeholder's place a page is enough (MapViewOfFile3).
+                const granule = replacing.has(placed) ? PAGE_SIZE : ALLOCATION_GRANULARITY;
+                if (placed % granule !== 0)
                 {
                     return fail(toDosError(STATUS.MAPPED_ALIGNMENT));
                 }
@@ -1408,18 +1501,13 @@ export function createMappingFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                // A view asks for no more than its section's protection allows
-                // and its handle was granted; asking for nothing is reading.
-                const needs = ((access >>> 0) & VIEW_RIGHTS) || FILE_MAP_READ;
-                const granted = host.handleAccess?.(handle) ?? FILE_MAP_ALL_ACCESS;
-                const rights = sectionRights(mapping.protect ?? 0x04)
-                    & (granted | FILE_MAP_EXECUTE);
-                if ((needs & rights) !== needs)
+                if (!mayView(handle, mapping, viewProtection(access >>> 0)))
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
                 const offset = fileOffset(offsetLow, offsetHigh);
-                const { status, length: wanted } = windowOf(mapping, offset, sizeOf(length));
+                const { status, length: wanted } = windowOf(mapping, offset, sizeOf(length),
+                    granule);
                 if (status !== STATUS.SUCCESS)
                 {
                     return fail(toDosError(status));
@@ -1437,7 +1525,8 @@ export function createMappingFunctions(host){
                 // the CLR maps an assembly so, then reserves the same base
                 // for the native image it compiles of it.
                 const found = mapping.node ? framesOf(mapping, offset, wanted) : null;
-                const lies = typeof found === 'function' ? found : null;
+                const lies = typeof found === 'object' ? found?.lies ?? null : null;
+                const letGo = typeof found === 'object' ? found?.release : undefined;
                 const room = lies ? Math.ceil(wanted / FRAME) * FRAME : wanted;
                 const reserving = lies !== null;
                 const preferred = placed === 0 && offset === 0 && !mapping.image?.image.dynamicBase
@@ -1449,16 +1538,21 @@ export function createMappingFunctions(host){
                         : host.allocateAt?.(placed, room, { reserving }) ? placed : 0;
                 if (address === 0)
                 {
+                    letGo?.();
                     return fail(placed === 0 ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_ADDRESS);
                 }
 
                 // A copy-on-write section's view is written in memory alone:
                 // its pages are the process's own copies, never the file's.
                 const writable = (mapping.node ? mapping.writesFile === true : mapping.writable)
-                    && ((access >>> 0) & (FILE_MAP_WRITE | FILE_MAP_ALL_ACCESS)) !== 0;
+                    && ((access >>> 0) & FILE_MAP_WRITE) !== 0;
                 const protection = viewProtection(access >>> 0);
                 const sourced = lies !== null && host.mapFile(address, address + room,
                     lies(address, writable || copyOnWrite(protection))) === true;
+                if (!sourced)
+                {
+                    letGo?.();
+                }
                 if (lies && !sourced && !host.back(address, address + room))
                 {
                     host.release(address);
@@ -1479,7 +1573,8 @@ export function createMappingFunctions(host){
                 /** @param {number} filled @param {any} [owner] Parked caller of a file read. */
                 const deliver = (filled, owner)=>{
                     /** @type {any} */
-                    const view = { mapping, offset, length: wanted, writable, node };
+                    const view = { mapping, offset, length: wanted, writable, node,
+                        letGo: sourced ? letGo : undefined };
                     try
                     {
                         if (!mapping.node && mapping.contents)
@@ -1518,7 +1613,7 @@ export function createMappingFunctions(host){
                         const protect = image ? PAGE_EXECUTE_WRITECOPY : protection;
                         const sections = image ? imageSections(mapping.image.image) : undefined;
                         /** @type {import('./heap.js').ViewRegion} */
-                        const region = { length: wanted, writable, protect,
+                        const region = { base: address, length: wanted, writable, protect,
                             anonymous: !mapping.node, pages: new Map(),
                             ...sections ? { sections } : {} };
                         region.copies = watchCopies(address, wanted,
@@ -1529,7 +1624,7 @@ export function createMappingFunctions(host){
                             const { process, shared, share, take } = host.sharedViews;
                             const external = mapping.contents || mapping.watch;
                             const window = { process, address, offset, length: wanted,
-                                foldBytes: guest.foldBytes, write: guest.setBytes, region,
+                                foldRuns: guest.foldRuns, write: guest.setBytes, region,
                                 zero: (/** @type {number} */ at, /** @type {number} */ n)=>
                                     guest.fill(at, 0, n),
                                 share: external ? undefined : share,
@@ -1551,12 +1646,13 @@ export function createMappingFunctions(host){
                                 length: Math.min(wanted, mapping.size - offset),
                                 writes: writable ? host.watchWrites?.(address, wanted) ?? null
                                     : undefined,
-                                release: ()=>host.files.close(node),
+                                release: ()=>host.files.close(node), letGo: view.letGo,
                                 lost: (/** @type {string} */ detail)=>
                                     host.divergence?.('MapViewOfFile', detail, 'loss') };
                             fileViews.attach(view.file);
                         }
-                        host.viewRegions?.set(address, region);
+                        view.region = region;
+                        host.viewRegions?.add(region);
                         views.set(address, view);
                     }
                     catch (e){
@@ -1571,6 +1667,7 @@ export function createMappingFunctions(host){
                                 host.files.close(node);
                             }
                             host.release(address);
+                            view.letGo?.();
                         }
                         if (!roomDenied(e))
                         {
@@ -1667,6 +1764,77 @@ export function createMappingFunctions(host){
             handler: args=>table.MapViewOfFile.handler(args),
         },
 
+        /**
+         * MapViewOfFile by a page protection, in place of a placeholder of exactly the view's
+         * size where MEM_REPLACE_PLACEHOLDER asks. A list of parameters is refused and said: a
+         * view goes on any granule here. NULL is this process.
+         */
+        MapViewOfFile3: {
+            wholeSizes: true,
+            sig: 'PVOID MapViewOfFile3(HANDLE FileMapping, HANDLE Process, PVOID BaseAddress, '
+                + 'ULONG64 Offset, SIZE_T ViewSize, ULONG AllocationType, ULONG PageProtection, '
+                + 'MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)',
+            /** @param {number[]} args */
+            handler: ([handle, process, base, low, high, size, type, protect, , count])=>{
+                const access = accessFor(protect);
+                const target = process === 0 ? { here: true } : processNamed(process);
+                if (typeof target === 'number')
+                {
+                    return fail(toDosError(target));
+                }
+                if (!('here' in target))
+                {
+                    host.divergence?.('MapViewOfFile3',
+                        'a view maps into this process only, not a child\'s');
+                    return fail(ERROR_NOT_SUPPORTED);
+                }
+                if (count !== 0)
+                {
+                    host.divergence?.('MapViewOfFile3', 'extended parameters are not taken');
+                }
+                if (access === 0 || count !== 0
+                    || (type & ~(MEM_RESERVE | MEM_REPLACE_PLACEHOLDER)) !== 0)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                const view = [handle, access, high, low, size, wholeAddress(base)];
+                return (type & MEM_REPLACE_PLACEHOLDER) === 0 ? table.MapViewOfFile.handler(view)
+                    : mapReplacing(view);
+            },
+        },
+
+        /**
+         * UnmapViewOfFile, the placeholder the view replaced left in its place where
+         * MEM_PRESERVE_PLACEHOLDER asks. MEM_UNMAP_WITH_TRANSIENT_BOOST has nothing to boost.
+         */
+        UnmapViewOfFile2: {
+            sig: 'BOOL UnmapViewOfFile2(HANDLE Process, PVOID BaseAddress, ULONG UnmapFlags)',
+            /** @param {number[]} args */
+            handler: ([process, base, flags])=>{
+                const at = wholeAddress(base);
+                const keeps = (flags & MEM_PRESERVE_PLACEHOLDER) !== 0;
+                const target = processNamed(process);
+                if (typeof target === 'number')
+                {
+                    return fail(toDosError(target));
+                }
+                if (!('here' in target))
+                {
+                    host.divergence?.('UnmapViewOfFile2', 'a child\'s view is not unmapped here');
+                    return fail(ERROR_NOT_SUPPORTED);
+                }
+                if ((flags & ~(MEM_UNMAP_WITH_TRANSIENT_BOOST | MEM_PRESERVE_PLACEHOLDER)) !== 0)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                if (!views.has(at) || keeps && !replacing.has(at))
+                {
+                    return fail(ERROR_INVALID_ADDRESS);
+                }
+                return keeps ? unmapRestoring(at) : table.UnmapViewOfFile.handler([at]);
+            },
+        },
+
         UnmapViewOfFile: {
             sig: 'BOOL UnmapViewOfFile(LPCVOID lpBaseAddress)',
             /** @param {number[]} args */
@@ -1678,7 +1846,7 @@ export function createMappingFunctions(host){
                     {
                         return 1;
                     }
-                    const code = status === STATUS.NOT_MAPPED_VIEW ? ERROR_INVALID_PARAMETER
+                    const code = status === STATUS.NOT_MAPPED_VIEW ? ERROR_INVALID_ADDRESS
                         : toDosError(status);
                     return waited ? (host.setLastErrorFor?.(owner, code), 0) : fail(code);
                 });

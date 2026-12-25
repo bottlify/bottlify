@@ -27,7 +27,7 @@ import { utf8, windows1252 } from '../../../system/text.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { guestOver, heapOver } from '../common/guest.fixture.js';
 
-/** @type {import('./session.js').Machine} */
+/** @type {import('./machine.js').Machine} */
 export const MACHINE = {
     windows: windowsVersion(), computerName: 'PC', userName: 'User', userSid: 'S-1-5-21-1',
     language: 0x409, screenWidth: 1024, screenHeight: 768, colorBits: 32,
@@ -117,7 +117,7 @@ export async function machine(folders = [], files = {}){
  * @param {Awaited<ReturnType<typeof machine>>} host @param {Tables} tables
  * @param {string} commandLine @param {Record<string, any>} [extra]  More of the engine's host.
  * @param {Record<string, Uint8Array>} [streams]
- * @param {import('./session.js').Machine} [described]  the machine the installer describes
+ * @param {import('./machine.js').Machine} [described]  the machine the installer describes
  */
 export async function run(host, tables, commandLine, extra = {}, streams = {},
     described = MACHINE)
@@ -208,3 +208,27 @@ export const EXECUTE_SEQUENCE = [
     ['PublishComponents', null, 6200], ['PublishFeatures', 'NOT REMOVE~="ALL"', 6300],
     ['PublishProduct', 'NOT REMOVE~="ALL"', 6400], ['InstallFinalize', null, 6600],
 ];
+
+/**
+ * Counts a volume's files from here on: the paths open and not closed.
+ *
+ * @param {any} files @returns {() => string[]}
+ */
+export function openPaths(files){
+    /** @type {Map<any, string>} */
+    const standing = new Map();
+    const { open, close } = files;
+    files.open = (/** @type {string} */ path, /** @type {any} */ options)=>{
+        const node = open.call(files, path, options);
+        if (node)
+        {
+            standing.set(node, path);
+        }
+        return node;
+    };
+    files.close = (/** @type {any} */ node)=>{
+        standing.delete(node);
+        return close.call(files, node);
+    };
+    return ()=>[...standing.values()];
+}

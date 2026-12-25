@@ -291,7 +291,81 @@ export const GL_BLOCK = Object.freeze({
     /** The arrays enabled, and those whose pointer is the program's memory (`GL_ARRAY_BIT`). */
     ARRAYS: 44,
     CLIENT_ARRAYS: 48,
+    /** The program in use, and the framebuffers drawn into and read. */
+    PROGRAM: 52,
+    DRAW_FRAMEBUFFER: 56,
+    READ_FRAMEBUFFER: 60,
+    /** Whether a glBegin waits for its glEnd. */
+    PRIMITIVE: 64,
 });
+
+/**
+ * And what the routines say of errors (`routines/proof.js`), and the host answers.
+ */
+export const GL_DOUBT = Object.freeze({
+    /**
+     * The slot of the first call since the host last looked that may be an error, 0 for none:
+     * the word a device's draws raise, lowered as the ring is taken (`raised`).
+     */
+    CALL: SHADOW.DRAWS_PENDING,
+    /** Raised where a bound framebuffer's own buffers are chosen: its completeness may change. */
+    BUFFERS: 68,
+    /** What a kept key was kept under: raised, every one kept before is none. Never 0. */
+    EPOCH: 72,
+    /** Whether another context with the same objects is current on a thread. */
+    SHARED: 76,
+});
+
+/** What the routines keep of the programs' parameters they wrote (`routines/repeat.js`). */
+export const GL_REPEATS = Object.freeze({
+    /**
+     * What a parameter kept is kept under, raised by the host where one was written by another
+     * road than a routine's: those kept before are unknown. 0 keeps none: while a list is open,
+     * whose calls are recorded each and may write nothing, and from a bind of a program in doubt
+     * until its thread's next entry into the host, as the block may name one not bound.
+     */
+    STAMP: 80,
+    /** How many calls made no record. */
+    LEFT: 84,
+});
+
+/** The texture targets a unit binds, in the order of its words in `GL_BOUND.TEXTURES`. */
+export const GL_TEXTURE_SLOTS = Object.freeze([0x0de1, 0x8513, 0x806f, 0x0de0, 0x84f5, 0x8c1a,
+    0x8c18, 0x9009, 0x8c2a, 0x9100, 0x9102]);
+/** The units that have words there, and the words of each. */
+export const GL_UNITS = 16;
+export const GL_UNIT_WORDS = 16;
+
+/**
+ * And what is bound and selected beside what a draw's routine checks: kept by the routines, and
+ * written by the host after a call of its own that may change it (`boundWords`), all in a row.
+ */
+export const GL_BOUND = Object.freeze({
+    /** The active texture unit, from 0. */
+    ACTIVE_UNIT: 128,
+    VERTEX_PROGRAM: 132,
+    FRAGMENT_PROGRAM: 136,
+    MATRIX_MODE: 140,
+    /** How many matrices each stack has saved: the modelview's, the projection's, a unit's. */
+    MODELVIEW_DEPTH: 144,
+    PROJECTION_DEPTH: 148,
+    TEXTURE_DEPTHS: 152,
+    /** Each unit's texture of each of `GL_TEXTURE_SLOTS`. */
+    TEXTURES: 152 + GL_UNITS * 4,
+    END: 152 + GL_UNITS * 4 + GL_UNITS * GL_UNIT_WORDS * 4,
+});
+
+/**
+ * Each array's last pointer call, by its bit in `GL_BLOCK.ARRAYS`: which call (`KIND`), its
+ * arguments, and the array buffer bound then. Zeroes where the host has said the state since.
+ */
+export const GL_POINTERS = Object.freeze({
+    AT: GL_BOUND.END, COUNT: 18, WORDS: 8, ARGUMENTS: 1, BUFFER: 7,
+    KIND: Object.freeze({ VERTEX: 1, NORMAL: 2, COLOR: 3, TEXTURE: 4, GENERIC: 5 }),
+});
+
+/** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */
+export const GL_PROOFS = PAGE;
 
 /**
  * Each array's bit in `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`: a generic
@@ -500,8 +574,10 @@ export const DEVICE_RING_BYTES = 1024 * 1024;
 /**
  * How long the host waits for a routine to let the device's lock go before it
  * takes it anyway: a routine holds it for some instructions, and only one
- * whose thread faulted inside it -- through a pointer of the program's --
- * never lets it go.
+ * whose thread stopped inside it keeps it. The program's memory is read before
+ * the lock is taken, so only a frame that goes out between that and the copy
+ * stops one there (the cpu layer's `roomLater`): it comes back, and then ends
+ * its record and clears the lock, whoever holds it by then.
  */
 export const HELD_WAIT_MS = 200;
 export const COMMAND_SLACK = 20 * 1024;

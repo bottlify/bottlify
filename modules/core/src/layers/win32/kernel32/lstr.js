@@ -8,18 +8,16 @@
  * lstrlenA, lstrlenW, lstrcpyA and lstrcpyW as guest code.
  *
  * What these add to strlen and strcpy is that a bad pointer answers 0 rather
- * than faulting: Windows runs them under an exception handler. The guest
- * cannot catch its own fault here, so a routine takes only pointers it can
- * read without one -- at or above the null region's 64 KiB and below the top
- * of RAM, a string that ends there and a copy that fits there -- and hands
- * every other call to the host's handler, which answers a pointer it cannot
- * read with 0. Memory below the top of RAM reads under every engine, and a
- * part no region maps reads as the zeroes nothing ever wrote there, which is
- * an empty string.
+ * than faulting: Windows runs them under an exception handler. So a fault in
+ * one is the routine's own (`HANDLED`), and goes on where it answers 0 with
+ * ERROR_INVALID_PARAMETER. Not in the host's handler, which reads through a
+ * page closed to the program: that has the pointers below the null region's
+ * 64 KiB or past the top of RAM, and answers them alike.
  */
 
 import { assembleTo } from './code-arena.js';
 import { imm32 } from '../../../system/x86.js';
+import { TEB, TEB64 } from './teb.js';
 
 /** The null region: Windows never maps the first 64 KiB. */
 const LOWEST = 0x10000;
@@ -32,6 +30,13 @@ const JAE = [0x0f, 0x83];
 const JMP = [0xe9];
 
 /** @typedef {import('./code-arena.js').Piece} Piece */
+
+/** ERROR_INVALID_PARAMETER, into the thread's block: `mov dword fs:[..] | gs:[..], 87`. */
+const REFUSED = [0x64, 0xc7, 0x05, ...imm32(TEB.LAST_ERROR), ...imm32(87)];
+const REFUSED_LONG = [0x65, 0xc7, 0x04, 0x25, ...imm32(TEB64.LAST_ERROR), ...imm32(87)];
+
+/** The whole routine, as under Windows' exception handler: it needs no argument to answer 0. */
+const HANDLED = /** @type {const} */ ({ faults: 'handled', to: 'failed', args: 0 });
 
 /**
  * `cmp reg, LOWEST; jb slow; cmp reg, top; jae slow` for EDX or ECX.
@@ -71,6 +76,7 @@ const scan = (unit, top)=>[
  */
 export function lstrlenCode(unit, at, trap, top){
     return assembleTo([
+        HANDLED,
         [0x8b, 0x54, 0x24, 0x04],                            // mov edx, [esp + 4]
         [0x85, 0xd2],                                        // test edx, edx
         { jump: JZ, to: 'zero' },
@@ -80,6 +86,11 @@ export function lstrlenCode(unit, at, trap, top){
         ...unit === 2 ? [[0xd1, 0xe8]] : [],                 // shr eax, 1
         [0xc2, 0x04, 0x00],                                  // ret 4
         'zero',
+        [0x31, 0xc0],                                        // xor eax, eax
+        [0xc2, 0x04, 0x00],                                  // ret 4
+        { faults: null },
+        'failed',
+        REFUSED,
         [0x31, 0xc0],                                        // xor eax, eax
         [0xc2, 0x04, 0x00],                                  // ret 4
     ], at, trap);
@@ -95,6 +106,7 @@ export function lstrlenCode(unit, at, trap, top){
  */
 export function lstrcpyCode(unit, at, trap, top){
     return assembleTo([
+        HANDLED,
         [0x8b, 0x4c, 0x24, 0x04],                            // mov ecx, [esp + 4]: to
         [0x8b, 0x54, 0x24, 0x08],                            // mov edx, [esp + 8]: from
         ...readable(0xf9, top),
@@ -123,6 +135,11 @@ export function lstrcpyCode(unit, at, trap, top){
         [0x5f, 0x5e],                                        // pop edi; pop esi
         [0x8b, 0x44, 0x24, 0x04],                            // mov eax, [esp + 4]
         [0xc2, 0x08, 0x00],                                  // ret 8
+        { faults: null },
+        'failed',
+        REFUSED,
+        [0x31, 0xc0],                                        // xor eax, eax
+        [0xc2, 0x08, 0x00],                                  // ret 8
         'restore',
         [0x5f, 0x5e],                                        // pop edi; pop esi
     ], at, trap);
@@ -149,6 +166,7 @@ const below4G = reg=>[
  */
 export function lstrlenLongCode(unit, top){
     return assembleTo([
+        HANDLED,
         [0x48, 0x85, 0xc9],                                  // test rcx, rcx
         { jump: JZ, to: 'zero' },
         ...below4G(1),
@@ -168,6 +186,11 @@ export function lstrlenLongCode(unit, top){
         'zero',
         [0x31, 0xc0],                                        // xor eax, eax
         [0xc3],                                              // ret
+        { faults: null },
+        'failed',
+        REFUSED_LONG,
+        [0x31, 0xc0],                                        // xor eax, eax
+        [0xc3],                                              // ret
     ], 0, 0);
 }
 
@@ -181,6 +204,7 @@ export function lstrlenLongCode(unit, top){
  */
 export function lstrcpyLongCode(unit, top){
     return assembleTo([
+        HANDLED,
         ...below4G(1),
         ...below4G(2),
         ...readable(0xf9, top),
@@ -217,6 +241,11 @@ export function lstrcpyLongCode(unit, top){
         'done',
         [0x5f, 0x5e],                                        // pop rdi; pop rsi
         [0x4c, 0x89, 0xc0],                                  // mov rax, r8
+        [0xc3],                                              // ret
+        { faults: null },
+        'failed',
+        REFUSED_LONG,
+        [0x31, 0xc0],                                        // xor eax, eax
         [0xc3],                                              // ret
     ], 0, 0);
 }

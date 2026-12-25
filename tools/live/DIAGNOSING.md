@@ -8,9 +8,9 @@ unmeasured cause is a second bug.
 
 ## 1. Know what you are reading
 
-- **Which process answers.** `app.diagnostics()` is the first process of the run. A launcher that
+- **Which process answers.** `app.diagnostics()` is the first process of the run, and what its layers count; `app.debug.tables()` has the rest too, what is found by walking the regions, the textures and the handles, for some tens of milliseconds of the program's thread. A launcher that
   started a child (a setup's game, a benchmark's test runner) has the work in the child:
-  `app.debug.processes()` lists them, beside ones included, `app.debug.diagnosticsOf(id)` reads one, `app.debug.framesOf(id, count)` its frames and `app.debug.readOf(id, address, length)` its memory, a process in a worker of its own (concurrency 2, the launcher's default) included. Numbers from the
+  `app.debug.processes()` lists them, beside ones included, `app.debug.diagnosticsOf(id)` reads one, `app.debug.readOf(id, address, length)` its memory, a process in a worker of its own (concurrency 2, the launcher's default) included. Numbers from the
   wrong process look plausible and say nothing.
 - **Which build is loaded.** A minified build names functions `a`, `Ze`; build readable for a
   profile (`BOTTLIFY_READABLE=1 BOTTLIFY_DIAGNOSTICS=1 npm run build`). `npm run
@@ -41,7 +41,9 @@ engine thread's phases:
 | `yield` / `idle-message-wait` | the program itself waited | look at what it waits for, not at speed |
 
 A frame rate that is well and a run that still hitches is another question: which work each long
-frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and slice by slice.
+frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and slice by slice. A
+slice of many milliseconds and few instructions is often V8 compiling wasm functions as they are
+first called: `tools/read/first-calls.mjs` says which, from the browser's own trace.
 
 The host calls under the phases name the function. Count them per frame: thousands of crossings a
 frame for one method is the defect, whatever each one costs.
@@ -50,18 +52,25 @@ frame for one method is the defect, whatever each one costs.
 
 `app.debug.figures('NAME,NAME...')` answers any part of the layers' diagnostics as JSON, of every
 process standing, at every place it is found, and what the run keeps (`run`); a name found nowhere
-is in `missing`, and no name at all lists the names. In a `game.mjs --control PORT` run it is
+is in `missing`, and no name at all lists the names. A process that does not answer in five
+seconds says so (`failed`), and one in a worker of its own has its counters read from the run's
+memory instead (`from: 'counters'`): nothing nested, no text, and most as the last frame shown
+left them. In a `game.mjs --control PORT` run it is
 `/eval?js=window.__bottlify__.debug('figures','sharedTime,runCache')`. Each is a total since the
 start: take two and subtract. The ones that answered most:
 
 | name | answers |
 | --- | --- |
+| `parallel` | how much of its slices' time a process ran with 0, 1, 2, 3 or more other threads ready to compute (`ms`), and the most of any five seconds together (`most`): what an executor more could take off it; the report's "two threads ready to compute at once" |
+| `executorNeed` | when an executor was opened by need or let go, and by what share of the window (`changes`), how many came back within a minute (`soonAgain`: more than 0 says the rule swings), and the threads that ran whole windows with no call into the host (`spun`): a spinner can have one opened for nothing |
 | `sharedTime` | with several executors, where the process's own thread went: its slices (`hereMs`), answering the others (`answerMs`), waiting with nothing to run (`waitMs`), between turns (`betweenMs`); and of the others' slices the time held (`heldMs`) and the gaps to their next (`gapMs`) |
 | `spent` | the same from each executor's side: its slices, its traps and faults, and what waiting for their answers took |
 | `runCache` | the run's cache: `holdMsPeak` is the longest it held the engine's thread, by what for; `roomAsked`, `roomRefused`, `cooled` and `raised` say it is short of room |
+| `runCacheHeldFor` | what the run cache's memory is held for, by space, in bytes: `kept` by a reader, `held` or being written, and the rest by how long ago it was last read (`byAge`: within 10, 30, 60 s, longer); of that, `onDisk` leaves with nothing written, `onlyCopy` is written first, `stay` goes only for room. A walk of every body: ask it now and then |
+| `runPlaces` | what the run's memory holds beside the programs' frames and the cache: each range (`ranges`, the longest first), its `bytes` and those `touched` (4 KiB parts not all zero), a long one's by MiB (`byMib`). A range asked for and never touched costs the tab nothing. A process's own tables (some 20 MB, and as much again for each executor more) are counted in `cache`, not listed. It reads every byte of them: tens of milliseconds |
 | `pageHolds` | stores of the program that waited on a page the graphics worker was lent: `waitedMs`, `maxWaitMs`, and by what was lent (`waitedBy`) |
 | `readSwitches` | 1 once translated reads test their pages after a fault, which every read then pays for |
-| `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when |
+| `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when; whose pages lie in the homes is the report's `homes:` line (`frames.away`) |
 
 ## 3. Work that should not be there
 

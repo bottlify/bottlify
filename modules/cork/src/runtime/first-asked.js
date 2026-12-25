@@ -10,23 +10,32 @@
  * a stored one does, its summary standing for it, and only of the bytes that are there then.
  */
 
-import { compiledAs, eachKey } from './first-batch.js';
+import { bufferNow } from './buffer-now.js';
+import { eachKey } from './first-batch.js';
+import { FirstReader, beginJobs, endJobs, putJob } from './first-rows.js';
 import { keyOf } from './entries.js';
-import { heldTables } from './held-reader.js';
+import { heldTables, sameTables } from './held-reader.js';
+import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-built.js';
-import { regionOfSummary } from './summary.js';
 import { instructionCount, releaseBlocks } from '../region.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
 
+/** Of one not formed yet. @type {ReadonlySet<number>} */
+const NO_PAGES = new Set();
+
+/** Whether an address lies in one of these images. @param {{ from: number, end: number }[]} images
+ * @param {number} address */
+const inOne = (images, address)=>images.some(({ from, end })=>address >= from && address < end);
+
 /** @param {any} state */
 export function createFirstAsked(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeShared, emitLayout, entries, facts, guestBytes, layout, leaveOut, memory,
-        profiling, ramOf, read, settings, view
+    const { codeShared, emitLayout, entries, facts, layout, leaveOut, memory,
+        profiling, ramOf, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
-    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, inFlight,
-        precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
+    const { barrenAdd, counts, dropped, formAt, freeTranslator, candidates,
+        precisionJob, precisionNow, refused, seamStops, stackPages, stampOf } = rt;
     const registers = layout.bits === 64 ? 16 : 0;
     const claimed = createPagedWords(settings.run);
     /** @type {ReturnType<typeof createClaims> | null} */
@@ -49,6 +58,11 @@ export function createFirstAsked(state){
         return { buffer, at, length, ticket: ticketOf(asked++), before };
     };
 
+    /** The tables' places as last told, and whether a translator sees every page of them: they
+     * only grow, a page at a time, and each batch asks twice.
+     * @type {import('./held-reader.js').HeldTables | null} */
+    let held = null;
+    let allSeen = false;
     /** Where the tables a translator reads lie; null where some are this thread's alone. */
     const tables = ()=>{
         const { run } = settings;
@@ -56,8 +70,14 @@ export function createFirstAsked(state){
         {
             return null;
         }
-        const held = heldTables(entries, facts, run.memory.buffer);
-        return [...held.keys, ...held.rows, ...held.facts].includes(-1) ? null : held;
+        const { buffer } = run.memory;
+        if (held === null || held.buffer !== buffer || !sameTables(held, entries, facts))
+        {
+            held = heldTables(entries, facts, buffer);
+            allSeen = !held.keys.includes(-1) && !held.rows.includes(-1)
+                && !held.facts.includes(-1);
+        }
+        return allSeen ? held : null;
     };
     /**
      * Whether what no store holds is formed on the translator free now: one that reads this
@@ -76,47 +96,65 @@ export function createFirstAsked(state){
         return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
     });
 
-    /** How a region made at an address now is compiled, the x87 parts for one that has some.
-     * @param {number} eip @param {number} entryTop */
-    const compiledNow = (eip, entryTop)=>({ ...precisionNow(eip, entryTop),
-        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
-        checked: !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop)) });
+    /** Says of one how a region made at an address now is compiled, the x87 parts for one that
+     * has some. @param {any} one @param {number} eip @param {number} entryTop */
+    const compileAsNow = (one, eip, entryTop)=>{
+        precisionNow(eip, entryTop, one);
+        one.loose = rt.loose;
+        one.wrapped = !rt.readsChecked;
+        one.flat = !rt.mapped;
+        one.byMap = rt.formsByMap(eip);
+        one.checked = !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop));
+        return one;
+    };
 
-    /** A candidate as the batch carries it until it is formed.
+    /** A candidate as the batch carries it until it is formed; one that runs and is formed
+     * again carries what for (`again`).
      * @param {number} eip @param {number} entryTop */
     const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
-        stamp: '', region: { entry: eip, entries: [eip], pages: new Set() },
+        stamp: 0, region: { entry: eip, entries: [eip], pages: NO_PAGES },
         ...registers === 0 ? {} : { registers: registersNow() } });
 
     /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
     const askOf = metas=>{
-        /** @type {Set<number>} */
-        const stubs = new Set();
+        /** @type {number[]} */
+        const stubs = [];
         for (const page of dropped.keys())
         {
             if (rt.stubPage(page))
             {
-                stubs.add(page);
+                stubs.push(page);
             }
         }
-        const fresh = compiledNow(-1, 0);
+        // A callee the translator adds is formed by the maps it is told of here, and no later one.
+        const mapped = rt.byRules ? rt.imageScans.told() : [];
+        const fresh = compileAsNow({ mapped }, -1, 0);
+        beginJobs();
+        for (let i = 0; i < metas.length; i++)
+        {
+            const one = metas[i];
+            const { entry } = one.region;
+            compileAsNow(one, entry, one.entryTop);
+            if (one.again !== undefined)
+            {
+                one.checked ||= one.replaces.checked === true;
+            }
+            putJob(entry, one.entryTop, one.checked, precisionJob(one), one,
+                seamStops.get(keyOf(entry, one.entryTop)));
+        }
         return { fresh, request: {
-            jobs: metas.map(one=>{
-                const { entry } = one.region;
-                Object.assign(one, compiledNow(entry, one.entryTop));
-                const seam = seamStops.get(keyOf(entry, one.entryTop));
-                return { entry, entryTop: one.entryTop, checked: one.checked, ...precisionJob(one),
-                    ...seam === undefined ? {} : { seam },
-                    ...one.registers === undefined ? {} : { registers: one.registers } };
-            }),
-            ram: relinkPages(ramOf.buffer, layout, []),
+            jobs: endJobs(), count: metas.length,
+            ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
+                images: settings.functionStops === true ? rt.imageScans.told() : [],
+                stopBytes: settings.functionStopBytes,
+                switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
-                    : codeShared === null ? { pages: [...stackPages] }
+                    : codeShared === null ? { runs: stackPages.bounds }
                         : { at: codeShared.stacksAt },
-                stubs: [...stubs], claimed: claimsPlace(),
+                stubs, claimed: claimsPlace(),
                 fresh: { checked: fresh.checked, ...precisionJob(fresh) },
                 most: settings.maxBatchRegions } } };
     };
@@ -137,25 +175,46 @@ export function createFirstAsked(state){
      * @param {any[]} metas  the batch's regions formed here, then those asked for
      * @param {any} fresh  how a callee it brought is compiled @param {any} store
      * @param {import('./emit-built.js').BuiltBatch} batch
-     * @param {import('./first-batch.js').Formed} formed
+     * @param {{ rows: import('./first-rows.js').FirstRows,
+     *     stops: import('./first-batch.js').Formed['stops'] }} formed
      * @returns {{ metas: any[], batch: import('./emit-built.js').BuiltBatch }}
      */
-    const formedApart = (metas, fresh, store, batch, { firsts, stops })=>{
+    const formedApart = (metas, { mapped, ...fresh }, store, batch, { rows: firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);
         const known = kept.length;
-        const results = batch.results.slice(0, known);
+        const { rows } = batch;
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
-        firsts.forEach((first, at)=>{
-            const { entry, entryTop } = first;
-            const result = 'none' in first ? null : batch.results[made++];
+        counts.byFunction.stops += stops.byMap.stops;
+        counts.byFunction.stopped += stops.byMap.stopped;
+        const first = new FirstReader(firsts);
+        /** @param {number} at */
+        const take = at=>{
+            first.next();
+            const { entry, entryTop, none, hash, x87, summary, stops: given, bases } = first;
+            const row = none !== '' ? -1 : made++;
+            const ok = row >= 0 && rowOk(rows, row);
             const meta = metas[known + at];
-            inFlight.delete(keyOf(entry, entryTop));
-            counts.firstsApart++;
-            if ('none' in first || result === null)
+            const replaces = meta?.replaces;
+            if (replaces !== undefined)
             {
-                if ('none' in first && first.none === 'nothing')
+                rt.noteUnformed(replaces, first.missed);
+                if (!ok
+                    || !rt.regions.has(replaces))
+                {
+                    // It runs on as it was, or is gone since.
+                    counts.predictNotFormed += Number(none !== '');
+                    return;
+                }
+                rt.noteFormedAnew(meta);
+                counts.reformsApart++;
+            }
+            candidates.land(entry, entryTop);
+            counts.firstsApart += Number(replaces === undefined);
+            if (none !== '')
+            {
+                if (none === 'nothing')
                 {
                     counts.firstsGone++;
                     if (nothingAt(entry))
@@ -165,20 +224,18 @@ export function createFirstAsked(state){
                 }
                 return;
             }
-            for (const [opcode, times] of first.refused)
+            first.addRefused(refused);
+            if (meta === undefined && rt.unrun.has(entry))
             {
-                refused[opcode] = (refused[opcode] ?? 0) + times;
+                eachKey(first, key=>claims?.release(key));
+                return;
             }
             // A callee the translator brought that the store holds is taken from there, next.
             const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
             // Written since, or another batch's region answers for the address by now.
-            const region = stored || !result.ok && result.message === 'changed'
-                || entries.entryOf(entry, entryTop) >= 0 ? null
-                : regionOfSummary(entry, first.hash, first.summary, { read,
-                    bytesOf: (start, end)=>guestBytes(start, end)
-                        ?? Uint8Array.from({ length: end - start }, (_, i)=>read(start + i)),
-                    formable: formableFrom(entry),
-                    form: ()=>formAt(entry, first) });
+            const region = stored || !ok && rowMessage(rows, row) === 'changed'
+                || replaces === undefined && entries.entryOf(entry, entryTop) >= 0 ? null
+                : rt.standing(entry, hash, summary, given, bases, meta?.targets);
             if (region === null)
             {
                 counts.firstsGone++;
@@ -190,19 +247,34 @@ export function createFirstAsked(state){
             {
                 rt.missedInStore(store);
             }
-            region.stops = first.stops;
-            region.bases = first.bases;
-            const as = meta ?? fresh;
-            kept.push({ ...as, ...compiledFlags(as, first.x87), first: false, region,
-                entryTop, cached: null, stamp: stamp(region.pages), waited: false });
-            results.push(result);
-        });
-        return { metas: kept, batch: { ...batch, results } };
+            // What was asked for is what was formed from here on.
+            const one = meta ?? { ...fresh };
+            const address = entry + (emitLayout.codeBase ?? 0);
+            compiledFlags(one, x87);
+            one.byMap = meta === undefined ? inOne(mapped, address) : meta.byMap === true;
+            one.first = one.waited = false;
+            one.region = region;
+            one.entryTop = entryTop;
+            one.cached = null;
+            one.stamp = stampOf(region);
+            kept.push(one);
+            moveRow(rows, row, kept.length - 1);
+        };
+        for (let at = 0; at < firsts.count; at++)
+        {
+            take(at);
+        }
+        rows.count = kept.length;
+        return { metas: kept, batch };
     };
-    /** @param {any} one @param {boolean} x87 */
-    const compiledFlags = (one, x87)=>({ wide: x87 && one.wide === true,
-        narrow: x87 && one.narrow === true, floats: x87 && one.floats === true,
-        checked: compiledAs(one, x87).checked });
+    /** Of a region with no x87 code nothing is said of how that was compiled.
+     * @param {any} one @param {boolean} x87 */
+    const compiledFlags = (one, x87)=>{
+        one.wide = x87 && one.wide === true;
+        one.narrow = x87 && one.narrow === true;
+        one.floats = x87 && one.floats === true;
+        one.checked = x87 && one.checked === true;
+    };
     return { asksFirst, firstOf, askOf, formedApart,
         /** A key no region formed and unpublished covers any more. @param {number} key */
         unclaim: key=>claims?.release(key),

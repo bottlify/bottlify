@@ -16,7 +16,7 @@ import { serveGraphics } from './remote/worker.js';
 import { linkedGraphics } from './remote/worker.fixture.js';
 import { joinGraphicsClient, placeGraphicsClient } from './remote/client-link.js';
 import { lendingOver } from './remote/lending.fixture.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { textureBytes } from './webgpu/ledger.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 import { D3DFMT, D3DPOOL, D3D_OK } from './d3d9/constants.js';
@@ -32,6 +32,9 @@ import { graphicsWin32 } from './win32.fixture.js';
 import { roomy, testCache } from '../cache/testing.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
+import { bringDrawingApis } from './api-code.fixture.js';
+
+await bringDrawingApis();
 
 /**
  * The device's textures as it holds them: each live one by its format and its
@@ -97,6 +100,7 @@ async function guestInRun(){
     // Past the frame table, which lies in the RAM's second 64 KiB.
     let heap = lent.ram.byteOffset + 0x60000;
     const memory = withPointers({
+        outsideFrames: (/** @type {() => any} */ wait)=>wait(),
         readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
             whole.slice(at, at + length),
         window: (/** @type {number} */ at, /** @type {number} */ length)=>

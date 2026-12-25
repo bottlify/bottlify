@@ -100,12 +100,12 @@ export function createStringFunctions(host){
     };
 
     /**
-     * @param {(text: string) => string} transform
+     * @param {string} sig @param {(text: string) => string} transform
      * @returns {{ convention: string, argBytes?: number, sig?: string, handler: Function }}
      */
-    const inPlace = transform=>({
+    const inPlace = (sig, transform)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([string])=>{
             // In the ANSI page the string was read in.
@@ -118,13 +118,13 @@ export function createStringFunctions(host){
     const table = {
         /** In the guest */
         strrchr: {
-            sig: 'char * strrchr(const char *str, int ch)',
+            sig: 'char *strrchr(const char *str, int ch)',
             ...guestEntry(inGuest.strrchr, COMPILED.strrchr, host),
         },
 
         /** In the guest */
         strpbrk: {
-            sig: 'char * strpbrk(const char *str, const char *accept)',
+            sig: 'char *strpbrk(const char *str, const char *accept)',
             ...guestEntry(inGuest.strpbrk, COMPILED.strpbrk, host),
         },
 
@@ -142,7 +142,7 @@ export function createStringFunctions(host){
 
         /** In the guest */
         strncat: {
-            sig: 'char * strncat(char *dest, const char *src, size_t count)',
+            sig: 'char *strncat(char *dest, const char *src, size_t count)',
             ...guestEntry(inGuest.strncat, COMPILED.strncat, host),
         },
 
@@ -153,20 +153,17 @@ export function createStringFunctions(host){
 
         /** In the guest */
         _strupr: {
-            sig: 'char * _strupr(char *str)',
+            sig: 'char *_strupr(char *str)',
             ...guestEntry(inGuest._strupr, COMPILED._strupr, host),
         },
 
         /** In the guest */
         _strlwr: {
-            sig: 'char * _strlwr(char *str)',
+            sig: 'char *_strlwr(char *str)',
             ...guestEntry(inGuest._strlwr, COMPILED._strlwr, host),
         },
 
-        _strrev: {
-            sig: 'char * _strrev(char *str)',
-            ...inPlace(text=>[...text].reverse().join('')),
-        },
+        _strrev: inPlace('char *_strrev(char *str)', text=>[...text].reverse().join('')),
 
         /**
          * It edits the string it is given, writing a terminator over each
@@ -336,7 +333,6 @@ export function createStringFunctions(host){
         _memicmp: signed(
             'int _memicmp(const void *left, const void *right, size_t count)',
             guestEntry(inGuest._memicmp, COMPILED._memicmp, host, {
-                argBytes: 12,
                 /** @param {number[]} args */
                 handler: ([left, right, count])=>{
                     const length = count >>> 0;
@@ -356,25 +352,26 @@ export function createStringFunctions(host){
 
         /** In the guest */
         memchr: {
-            sig: 'void * memchr(const void *buffer, int value, size_t count)',
+            sig: 'void *memchr(const void *buffer, int value, size_t count)',
             ...guestEntry(inGuest.memchr, COMPILED.memchr, host),
         },
 
         // The classifiers, under the C locale, in the guest (`inguest.js`):
         // 1 for a byte of the class, 0 for anything else, EOF included.
         ...Object.fromEntries(['isalpha', 'isdigit', 'isalnum', 'isspace', 'isupper', 'islower',
-            'ispunct', 'isxdigit', 'isprint', 'isgraph', 'iscntrl'].map(name=>[name, guestEntry(
-            /** @type {Function} */ (inGuest[/** @type {'isalpha'} */ (name)]),
-            COMPILED[/** @type {'isalpha'} */ (name)], host)])),
+            'ispunct', 'isxdigit', 'isprint', 'isgraph', 'iscntrl'].map(name=>[name, signed(
+            `int ${name}(int c)`,
+            guestEntry(/** @type {Function} */ (inGuest[/** @type {'isalpha'} */ (name)]),
+                COMPILED[/** @type {'isalpha'} */ (name)], host))])),
 
         /**
          * The case moved by the distance from 'A' to 'a' whatever `c` is:
          * unlike tolower they do not ask whether it is a letter - the caller
          * is meant to know - so `_tolower(0)` is 0x20.
          */
-        _tolower: { sig: 'int _tolower/_toupper(int c)',
+        _tolower: { sig: 'int _tolower(int c)',
             convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>((code | 0) + 0x20) | 0 },
-        _toupper: { sig: 'int _tolower/_toupper(int c)',
+        _toupper: { sig: 'int _toupper(int c)',
             convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>((code | 0) - 0x20) | 0 },
     };
 
@@ -412,15 +409,13 @@ export function createStringFunctions(host){
     }
 
     /**
-     * int _isctype(int c, int type)
-     *
      * Nonzero when `c` (an unsigned char, or EOF) has any of the classes
      * `type` names; outside that range it has none, the same as every other
      * classifier here.
      */
     table._isctype = {
+        sig: 'int _isctype(int c, int type)',
         convention: 'cdecl',
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([code, type])=>{
             const value = code | 0;
@@ -433,14 +428,12 @@ export function createStringFunctions(host){
     };
 
     /**
-     * int isleadbyte(int c)
-     *
      * `_isctype(c, _LEADBYTE)`: the table is the "C" locale's, which has no
      * lead bytes, so never.
      */
     table.isleadbyte = {
+        sig: 'int isleadbyte(int c)',
         convention: 'cdecl',
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([code])=>table._isctype.handler([code, CT_LEADBYTE]),
     };
@@ -488,8 +481,8 @@ export function createStringFunctions(host){
         data: ()=>pointerWidth(guest.pointerSize).bytes(publishedTable()),
     };
 
-    /** const unsigned short *__pctype_func(void): `_pctype`'s value, through a call. */
-    table.__pctype_func = { convention: 'cdecl', returns: 'pointer', argBytes: 0,
+    /** `_pctype`'s value, through a call. */
+    table.__pctype_func = { sig: 'const unsigned short *__pctype_func(void)', convention: 'cdecl',
         handler: publishedTable };
 
     return table;

@@ -439,3 +439,23 @@ test('SetDIBitsToDevice of part of a DIB draws what decoding all of it and copyi
         }
     }
 });
+
+test('an 8-bit picture into an 8-bit bitmap of its palette keeps every index', ()=>{
+    // A deeper one is looked up by five bits a channel; this one's colours are the table's.
+    const colors = Array.from({ length: 256 }, (_, index)=>index * 0x010101);
+    const bits = Uint8Array.from({ length: 256 }, (_, index)=>index);
+    const image = { header: { size: 40, width: 256, height: -1, planes: 1, bitCount: 8,
+        compression: 0, sizeImage: 0, clrUsed: 256 }, bits, colors };
+    const place = { image, xDest: 0, yDest: 0, xSrc: 0, ySrc: 0 };
+    for (const draw of [
+        (/** @type {any} */ dest)=>stretchDIBits({ ...place, dest, destWidth: 256, destHeight: 1,
+            srcWidth: 256, srcHeight: 1, rop: SRCCOPY, mode: 3 }),
+        (/** @type {any} */ dest)=>setDIBitsToDevice({ ...place, dest, width: 256, height: 1,
+            image: { ...image, startScan: 0, scanLines: 1 } }),
+    ])
+    {
+        const dest = createSurface({ width: 256, height: 1, bitCount: 8, palette: colors });
+        assert.equal(draw(dest), 1);
+        assert.deepEqual(dest.bytes, bits);
+    }
+});

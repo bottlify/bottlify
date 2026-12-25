@@ -129,8 +129,17 @@ export async function runCustomAction(engine, row){
     {
         if ((flags & ROLLBACK) !== 0 && (flags & COMMIT) === 0)
         {
-            // A rollback action runs only when the installation is undone,
-            // and nothing here is undone.
+            // Runs only when the installation is undone, with what it changed
+            // before this place in the script still there; its answer is not heard.
+            const given = session.getProperty(row.action);
+            if (session.scripting)
+            {
+                session.script.push({ name: row.action, run: async()=>{
+                    engine.rollback?.step(`what the action ${row.action} undoes`,
+                        ()=>execute(engine, row, kind, flags, given));
+                    return ERROR_SUCCESS;
+                } });
+            }
             return ERROR_SUCCESS;
         }
         const data = session.getProperty(row.action);

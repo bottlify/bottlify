@@ -11,6 +11,7 @@ import { grainsOf, NoRoom } from '@bottlify/cellar';
 import { createTexelStore } from './texel-store.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { channelSpace } from '../../cache/module.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** A body of a few grains, placed alone. */
 const KEPT_FROM = 4 * grainsOf(1);
@@ -241,7 +242,7 @@ test('a channel fill uses run memory until grant, drop, take, clear or a failed 
         const length = KEPT_FROM;
         /** @param {Uint8Array} into */
         const write = into=>{
-            assert.equal(into.buffer, run.memory.buffer);
+            assert.ok(liesIn(into, run.memory));
             into.fill(42);
         };
         assert.throws(()=>store.fill('failed', length, ()=>{ throw new Error('stop'); }), /stop/);
@@ -301,5 +302,26 @@ test('refused direct, staged and channel fills report one loss and keep no run b
     {
         await cache.close();
         run.close();
+    }
+});
+
+test('the line says what is kept now and how long ago the oldest of it was put', async()=>{
+    const cache = await owner();
+    try
+    {
+        const store = createTexelStore({ cache: cache.names });
+        assert.equal(store.line(), '0: 0.00 MiB of 0 put, 0.00 MiB in all');
+        store.put('forgotten', new Uint8Array(1 << 20));
+        for (let frame = 0; frame < 9; frame++)
+        {
+            store.put('upload', new Uint8Array(1 << 19));
+            store.drop('upload');
+        }
+        assert.equal(store.line(),
+            '1: 1.00 MiB of 10 put, 5.50 MiB in all; the oldest 9 puts ago');
+    }
+    finally
+    {
+        await cache.close();
     }
 });

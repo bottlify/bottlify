@@ -29,10 +29,12 @@
  */
 
 import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount,
-    keptRecords, recordsOf, slotsOf } from '../region.js';
+    keptRecords, lanesNumber, mixBytes, onlyRecordOf, readOf, slotsOf, startLanes }
+    from '../region.js';
 import { trackRegion } from '../emit/x87.js';
+import { PageSet } from '../page-set.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
-    hashOfWords, pagesBy, partAt, tableAt } from './region-words.js';
+    hashOfWords, pagesBy, partAt, tableAt, wordsHashTo } from './region-words.js';
 
 /** The header past the shared parts' places, how many of each: SOURCES, the bytes
  * forming read, as a table is named; CALLS, each direct call out of the region, the callee and
@@ -54,9 +56,11 @@ const X87 = 1, STACK = 2, OUTSIDE = 4;
 
 /**
  * A region that answers from its summary, and forms itself when asked for its blocks; or one
- * formed, with the summary last made of it (`made`) and the top that was for.
+ * formed, with the summary last made of it (`made`) and the top that was for. `looked`: the hash
+ * of all forming it read (`hashOfSources`).
  * @typedef {import('../region.js').Region & { summary?: RegionSummary, made?: RegionSummary,
- *     madeTop?: number }} SummedRegion
+ *     madeTop?: number, looked?: number, targets?: [number, number[]][],
+ *     stored?: boolean }} SummedRegion
  */
 
 /** Whether a region holds x87 code: what makes it a variant of its entry's top.
@@ -66,6 +70,15 @@ export const usesX87 = region=>{
     return summary === undefined ? region.blocks.some(block=>anyMarked(block, MARK_X87))
         : (summary[FLAGS] & X87) !== 0;
 };
+
+/** How many starts a region has. @param {SummedRegion} region @returns {number} */
+export const startsOf = region=>(region.summary === undefined ? region.entries.length
+    : region.summary[BLOCKS]);
+
+/** One of them, by its number, where it lies: no list is made of a stored or translated region.
+ * @param {SummedRegion} region @param {number} i @returns {number} */
+export const startAt = (region, i)=>(region.summary === undefined ? region.entries[i]
+    : region.summary[HEADER + WIDTHS[BLOCKS] * i]);
 
 /**
  * Whether a region's code reaches memory through esp alone (a push, a call,
@@ -87,18 +100,20 @@ export const outside = summary=>(summary[FLAGS] & OUTSIDE) !== 0;
  * @returns {ReturnType<typeof trackRegion>}
  */
 export function trackedAt(region, entryTop){
-    if (region !== tracked.region || entryTop !== tracked.entryTop)
+    if (region !== tracked.region || region.forming !== tracked.forming
+        || entryTop !== tracked.entryTop)
     {
         tracked.result = trackRegion(region, entryTop);
         tracked.region = region;
+        tracked.forming = region.forming;
         tracked.entryTop = entryTop;
     }
     return /** @type {ReturnType<typeof trackRegion>} */ (tracked.result);
 }
 
-/** @type {{ region: import('../region.js').Region | null, entryTop: number,
+/** @type {{ region: import('../region.js').Region | null, forming?: number, entryTop: number,
  *     result: ReturnType<typeof trackRegion> | null }} */
-const tracked = { region: null, entryTop: -1, result: null };
+const tracked = { region: null, forming: undefined, entryTop: -1, result: null };
 
 /** Where a summary is written before it is cut to its length. */
 let page = new Uint32Array(1 << 12);
@@ -167,19 +182,61 @@ export function summaryOf(region, entryTop){
     return region.made;
 }
 
+/** @type {never[]} */
+const NONE = [];
+const NO_SPANS = { words: new Int32Array(0), count: 0 };
+
+/** How many of a part's things were written since `from`.
+ * @param {number} part @param {number} from @param {number} width */
+function counted(part, from, width){
+    page[part] = (next - from) / width;
+}
+
+/** @typedef {import('../region.js').Region['pages']} Pages */
+
+/**
+ * The pages of a set, each with the sets it is in, those of the sets before it left out: the
+ * formable (`before` 0), those read (1), the region's own (2). With no iterator, an object a
+ * step, for a region formed here.
+ * @param {Pages} of @param {number} before @param {Pages} own @param {Pages} reads
+ * @param {Pages} formable
+ */
+function putPages(of, before, own, reads, formable){
+    if (!(of instanceof PageSet))
+    {
+        for (const at of of)
+        {
+            putPage(at, before, own, reads, formable);
+        }
+        return;
+    }
+    for (let i = 0; i < of.size; i++)
+    {
+        putPage(of.at(i), before, own, reads, formable);
+    }
+}
+
+/** @param {number} at @param {number} before @param {Pages} own @param {Pages} reads
+ * @param {Pages} formable */
+function putPage(at, before, own, reads, formable){
+    if (before > 0 && formable.has(at) || before > 1 && reads.has(at))
+    {
+        return;
+    }
+    put(at << PAGE_BITS | (before === 0 ? FORMABLE : 0) | (own.has(at) ? OWN : 0)
+        | (reads.has(at) ? READ : 0));
+}
+
 /** @param {import('../region.js').Region} region @param {number} entryTop */
 function summarise(region, entryTop){
-    const { blocks, pages: own, tables = [], sources = [] } = region;
+    const { blocks, pages: own, tables = NONE, sources = NONE,
+        spans = NO_SPANS } = region;
     const { reads = own, formable = own } = region;
     next = 0;
     for (let i = 0; i < HEADER; i++)
     {
         put(0);
     }
-    /** @param {number} part @param {number} from @param {number} width */
-    const counted = (part, from, width)=>{
-        page[part] = (next - from) / width;
-    };
     let flags = 0;
     for (let i = 0; i < blocks.length; i++)
     {
@@ -191,24 +248,9 @@ function summarise(region, entryTop){
     page[BLOCKS] = blocks.length;
     let from = next;
     // The formable first, in their own order, as a region formed again is told them.
-    for (const at of formable)
-    {
-        put(at << PAGE_BITS | FORMABLE | (own.has(at) ? OWN : 0) | (reads.has(at) ? READ : 0));
-    }
-    for (const at of reads)
-    {
-        if (!formable.has(at))
-        {
-            put(at << PAGE_BITS | READ | (own.has(at) ? OWN : 0));
-        }
-    }
-    for (const at of own)
-    {
-        if (!reads.has(at) && !formable.has(at))
-        {
-            put(at << PAGE_BITS | OWN);
-        }
-    }
+    putPages(formable, 0, own, reads, formable);
+    putPages(reads, 1, own, reads, formable);
+    putPages(own, 2, own, reads, formable);
     counted(PAGES, from, WIDTHS[PAGES]);
     from = next;
     // As `hashPlan` names them: a prediction's callees, and 0 for a quiet call.
@@ -249,6 +291,10 @@ function summarise(region, entryTop){
     for (let i = 0; i < sources.length; i++)
     {
         putTable(sources[i].start, sources[i].bytes.length);
+    }
+    for (let i = 0; i < spans.count; i += 2)
+    {
+        putTable(spans.words[i] >>> 0, spans.words[i + 1]);
     }
     counted(SOURCES, from, PAST[0]);
     from = next;
@@ -295,26 +341,29 @@ function putCalls({ blocks }, entryTop, tracking){
  * @param {import('../region.js').Region} region */
 function putEmpties(region){
     const { blocks } = region;
-    /** Only a block of one instruction is looked into: decoded again, formed without records.
-     * @param {number} at */
-    const blockAt = at=>{
-        const block = blockFrom(blocks, at);
-        return block === undefined || instructionCount(block) !== 1 ? block
-            : { ...block, instructions: recordsOf(region, block) };
-    };
+    through = region;
     for (let i = 0; i < blocks.length; i++)
     {
         const { start, exit } = blocks[i];
         // What does nothing is a return alone, or a jump alone to one.
         const code = instructionCount(blocks[i]) === 1
-            && (exit.kind === 'ret' || exit.kind === 'jump') ? emptyCode(blockAt, start) : 0;
+            && (exit.kind === 'ret' || exit.kind === 'jump')
+            ? emptyCode(lookedBlock, start, lookedRecord) : 0;
         if (code !== 0)
         {
             put(start);
             put(code);
         }
     }
+    through = null;
 }
+
+/** The region `putEmpties` looks through. @type {import('../region.js').Region | null} */
+let through = null;
+/** @param {number} at */
+const lookedBlock = at=>blockFrom(/** @type {NonNullable<typeof through>} */ (through).blocks, at);
+/** Decoded again, where formed without records. @param {import('../region.js').Block} block */
+const lookedRecord = block=>onlyRecordOf(/** @type {NonNullable<typeof through>} */ (through), block);
 
 /** The C runtime functions formed into a region, and how often each.
  * @param {import('../region.js').Block[]} blocks */
@@ -334,7 +383,11 @@ function putCrt(blocks){
             }
         }
     }
-    for (const [name, count] of named ?? [])
+    if (named === null)
+    {
+        return;
+    }
+    for (const [name, count] of named)
     {
         put(count);
         put(name.length);
@@ -346,19 +399,21 @@ function putCrt(blocks){
 }
 
 /** Where a part past the shared ones begins; FLAGS: where all end.
- * @param {RegionSummary} summary @param {number} part */
-function placeOf(summary, part){
-    let place = partAt(summary, 0, HEADER, SHARED);
+ * @param {Uint32Array} summary @param {number} part
+ * @param {number} [at]  where it begins in a record's words */
+function placeOf(summary, part, at = 0){
+    let place = partAt(summary, at, at + HEADER, SHARED);
     for (let before = SOURCES; before < part; before++)
     {
-        place += summary[before] * PAST[before - SOURCES];
+        place += summary[at + before] * PAST[before - SOURCES];
     }
     return place;
 }
 
-/** Whether words read from a record are a whole summary. @param {Uint32Array} words */
-export const wholeSummary = words=>words.length >= HEADER
-    && placeOf(words, FLAGS) === words.length;
+/** Whether a record's words from `at` on are a whole summary. @param {Uint32Array} words
+ * @param {number} at */
+export const wholeSummary = (words, at)=>words.length >= at + HEADER
+    && placeOf(words, FLAGS, at) === words.length;
 
 /** Where the parts a region's facts share begin. */
 export const SUMMARY_PARTS = HEADER;
@@ -375,6 +430,14 @@ export function eachCall(summary, entryTop, each){
     }
 }
 
+/** Where a summary's pages begin in it, `summary[PAGES]` of them (`ownPageAt`): walked where they
+ * lie, as a set of them made for each region met was garbage. @param {RegionSummary} summary */
+export const pagesFrom = summary=>partAt(summary, 0, HEADER, PAGES);
+
+/** The page at a place of those, or -1 for one the region has no code on.
+ * @param {RegionSummary} summary @param {number} i @returns {number} */
+export const ownPageAt = (summary, i)=>((summary[i] & OWN) !== 0 ? summary[i] >>> PAGE_BITS : -1);
+
 /** What `emptyCode` says of a block start: 0 for one that does something.
  * @param {RegionSummary} summary @param {number} start */
 export function emptyAt(summary, start){
@@ -389,9 +452,16 @@ export function emptyAt(summary, start){
     return 0;
 }
 
+/** @type {[string, number][]} */
+const NO_CRT = [];
+
 /** The C runtime functions formed into a region, and how often each.
  * @param {RegionSummary} summary @returns {[string, number][]} */
 export function crtOf(summary){
+    if (summary[CRT] === 0)
+    {
+        return NO_CRT;
+    }
     /** @type {[string, number][]} */
     const crt = [];
     const end = placeOf(summary, CRT) + summary[CRT];
@@ -408,7 +478,7 @@ export function crtOf(summary){
 const NONE_REFUSED = new Map();
 
 /**
- * What stands for a stored region: its summary and the bytes it read, each list of it made as
+ * What stands for a stored region: its summary, each list of it made as
  * it is asked for - most hits are published with no question of the pages they may form on -
  * and the region itself formed for the first that asks for an instruction.
  * @implements {SummedRegion}
@@ -416,19 +486,26 @@ const NONE_REFUSED = new Map();
 class StandingRegion {
     /**
      * @param {number} entry @param {string} hash @param {RegionSummary} summary
-     * @param {{ start: number, bytes: Uint8Array }[]} sources
-     * @param {() => import('../region.js').Region} form
+     * @param {{ start: number, bytes: Uint8Array }[] | undefined} sources  none where
+     *     `looked`, the hash of all of them, tells them from others
+     * @param {number | undefined} looked @param {Pick<StandsOver, 'read' | 'form'>} from
      */
-    constructor(entry, hash, summary, sources, form){
+    constructor(entry, hash, summary, sources, looked, { read, form }){
+        this.read = sources === undefined ? read : undefined;
         this.entry = entry;
         this.hash = hash;
         this.summary = summary;
         this.sources = sources;
+        this.looked = looked;
         /** @type {number[] | undefined} */
         this.stops = undefined;
         /** @type {[number, number][] | undefined} */
         this.bases = undefined;
-        this.form = form;
+        /** The callees its calls were formed with; whether a store's record tells of it.
+         * @type {[number, number[]][] | undefined} */
+        this.targets = undefined;
+        this.stored = false;
+        this.formWith = form;
         /** @type {import('../region.js').Region | null} */
         this.formed = null;
         /** @type {number[] | null} */
@@ -471,19 +548,36 @@ class StandingRegion {
         return new Set(pagesBy(this.summary, 0, HEADER, FORMABLE));
     }
 
+    /** @returns {import('../region.js').Region} */
+    whole(){
+        return this.formed ??= this.formWith(/** @type {any} */ (this));
+    }
+
     get blocks(){
-        return (this.formed ??= this.form()).blocks;
+        return this.whole().blocks;
     }
 
     get tables(){
-        return (this.formed ??= this.form()).tables;
+        return this.whole().tables;
     }
 
     /** With `blocks`, whose records are decoded in it. */
     get mode(){
-        return (this.formed ??= this.form()).mode;
+        return this.whole().mode;
     }
 }
+
+/**
+ * What a summary's region is looked at over, one object for all of a runtime's: `read` what the
+ * region keeps to be decoded by, `now` for this one look (`readsHere`); `copy` a span's bytes, the
+ * caller's own, given where another thread may write them (`copiesCode`): what is kept as read
+ * is then what was hashed; `formable` whether the region at an entry may form on an address;
+ * `form` the region formed as the record says, for what the summary does not hold.
+ * @typedef {{ read: (address: number) => number, now?: (address: number) => number,
+ *     copy?: (start: number, end: number) => Uint8Array,
+ *     formable: (address: number, entry: number) => boolean,
+ *     form: (region: SummedRegion) => import('../region.js').Region }} StandsOver
+ */
 
 /**
  * The region a record's summary stands for, as the bytes are now: null when
@@ -492,57 +586,65 @@ class StandingRegion {
  * then, as a region with no record is.
  *
  * @param {number} entry @param {string} hash @param {RegionSummary} summary
- * @param {{ read: (address: number) => number,
- *     bytesOf: (start: number, end: number) => Uint8Array | null,
- *     formable: (address: number) => boolean,
- *     form: () => import('../region.js').Region }} from
- *     `bytesOf` a span's bytes at once, null where they are not to be had so;
- *     `form` the region formed as the record says, for what the summary does not hold
+ * @param {StandsOver} from
  * @returns {SummedRegion | null}
  */
-export function regionOfSummary(entry, hash, summary, { read, bytesOf, formable, form }){
+export function regionOfSummary(entry, hash, summary, from){
+    const { read, now = read, copy } = from;
     const pages = partAt(summary, 0, HEADER, PAGES);
     for (let i = pages; i < pages + summary[PAGES]; i++)
     {
-        if ((summary[i] & FORMABLE) !== 0 && !formable((summary[i] >>> PAGE_BITS) * 4096))
+        if ((summary[i] & FORMABLE) !== 0
+            && !from.formable((summary[i] >>> PAGE_BITS) * 4096, entry))
         {
             return null;
         }
     }
-    /** @type {{ start: number, bytes: Uint8Array }[]} */
-    const sources = [];
-    const from = placeOf(summary, SOURCES);
-    for (let i = 0; i < summary[SOURCES]; i++)
-    {
-        const [start, length] = tableAt(summary, from + PAST[0] * i);
-        const now = bytesOf(start, start + length);
-        if (now === null)
-        {
-            return null;
-        }
-        sources.push({ start, bytes: now.slice() });
-    }
-    // The hash is taken over the copies: what is kept as read is what was hashed.
-    // The span read last, tried first: the hash reads a span's bytes in a run.
-    let last = sources[0];
-    const copied = (/** @type {number} */ address)=>{
-        if (last !== undefined && address >= last.start && address < last.start + last.bytes.length)
-        {
-            return last.bytes[address - last.start];
-        }
-        for (const source of sources)
-        {
-            if (address >= source.start && address < source.start + source.bytes.length)
-            {
-                last = source;
-                return source.bytes[address - source.start];
-            }
-        }
-        return read(address);
-    };
-    if (hashOfWords(copied, summary, 0, HEADER) !== hash)
+    const sources = copy === undefined ? undefined : sourcesOf(summary, copy);
+    const looks = sources === undefined ? now : readOf(sources, read);
+    if (!wordsHashTo(looks, summary, 0, HEADER, hash))
     {
         return null;
     }
-    return new StandingRegion(entry, hash, summary, sources, form);
+    return new StandingRegion(entry, hash, summary, sources,
+        sources === undefined ? hashOfSources(now, summary) : undefined, from);
+}
+
+/** The hash of the bytes a summary's region was formed of, as they are now.
+ * @param {(address: number) => number} read @param {RegionSummary} summary */
+export const hashOfSummary = (read, summary)=>hashOfWords(read, summary, 0, HEADER);
+
+/**
+ * The hash of all forming read, as it is now: past a region's blocks too, by which it chose what
+ * they are - a callee that is no leaf, where a table ends. What no other thread writes is told
+ * by it, with nothing copied.
+ *
+ * @param {(address: number) => number} read @param {RegionSummary} summary @returns {number}
+ */
+export function hashOfSources(read, summary){
+    const from = placeOf(summary, SOURCES);
+    startLanes();
+    for (let i = 0; i < summary[SOURCES]; i++)
+    {
+        const at = from + PAST[0] * i;
+        const start = summary[at] + (summary[at + 1] | 0) * 2 ** 32;
+        mixBytes(read, start, start + summary[at + 2]);
+    }
+    return lanesNumber();
+}
+
+/**
+ * What forming read of the guest, as it is now: kept of a region whose page is written, for the
+ * next store there to be judged by.
+ *
+ * @param {RegionSummary} summary
+ * @param {(start: number, end: number) => Uint8Array} bytesOf  a span's bytes, the caller's own
+ * @returns {{ start: number, bytes: Uint8Array }[]}
+ */
+export function sourcesOf(summary, bytesOf){
+    const from = placeOf(summary, SOURCES);
+    return Array.from({ length: summary[SOURCES] }, (_, i)=>{
+        const [start, length] = tableAt(summary, from + PAST[0] * i);
+        return { start, bytes: bytesOf(start, start + length) };
+    });
 }

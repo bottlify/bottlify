@@ -91,11 +91,38 @@ const floatFormat = count=>(count === 1 ? 'float32' : `float32x${count}`);
  * @property {number} blendWeights
  */
 
+/** The layouts read so far: a program draws with a few, each at every draw. @type {Map<number, VertexLayout>} */
+const layouts = new Map();
+/** More than any program names; past it they are read anew. */
+const LAYOUTS_KEPT = 256;
+
+/**
+ * What a vertex format says, each once: it is shared, and nobody's to change.
+ *
+ * @param {number} fvf
+ * @returns {Readonly<VertexLayout>}
+ */
+export function decodeFvf(fvf){
+    let layout = layouts.get(fvf);
+    if (!layout)
+    {
+        layout = Object.freeze(layoutOf(fvf));
+        layout.attributes.forEach(Object.freeze);
+        Object.freeze(layout.attributes);
+        if (layouts.size >= LAYOUTS_KEPT)
+        {
+            layouts.clear();
+        }
+        layouts.set(fvf, layout);
+    }
+    return layout;
+}
+
 /**
  * @param {number} fvf
  * @returns {VertexLayout}
  */
-export function decodeFvf(fvf){
+function layoutOf(fvf){
     const position = fvf & POSITION_MASK;
     if (position === 0)
     {

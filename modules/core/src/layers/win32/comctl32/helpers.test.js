@@ -122,8 +122,8 @@ test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a modu
             return 1;
         },
     }, undefined, 8);
-    for (const [instance, read] of [[0x1_4000_0000, 0x1_4000_0000], [0x9010_0000 | 0, 0x9010_0000],
-        [-1, -1]])
+    for (const [instance, read] of [[0x1_4000_0000, 0x1_4000_0000], [0x9010_0000, 0x9010_0000],
+        [0xffff_ffff, -1]])
     {
         m.fns.CreateToolbarEx.handler([0x100, 0, 7, 4, instance, 0x65, 0, 0, 0, 0, 0, 0, 20]);
         assert.deepEqual(given.splice(0), [read, 0x65, 0]);
@@ -186,8 +186,8 @@ test('LoadIconMetric and LoadIconWithScaleDown load an icon of the size asked fo
     assert.deepEqual(call('LoadIconWithScaleDown', 0x400000, 5, 8, 8), [0x80070715, 0],
         'ERROR_RESOURCE_TYPE_NOT_FOUND');
     seen.length = 0;
-    assert.deepEqual(call('LoadIconMetric', 0, 32512, 0), [0, 0x70], 'the system\'s, as it is');
-    assert.deepEqual(seen, ['load 0 32512 1 16 16 0'], 'neither copied nor destroyed');
+    assert.deepEqual(call('LoadIconMetric', 0, 32512, 0), [0, 0x71], 'the system\'s, a copy');
+    assert.deepEqual(seen, ['load 0 32512 1 16 16 0', 'size 112 1 16 16 0'], 'and not destroyed');
     assert.deepEqual(call('LoadIconMetric', 0, 0, 1), [0x80070057, 0]);
 });
 

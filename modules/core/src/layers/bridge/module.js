@@ -6,12 +6,13 @@
 
 import { Convention, calleeCleanup } from './internal/conventions.js';
 import { createParking } from './internal/parking.js';
-import { createDispatcher } from './internal/dispatch.js';
+import { createDispatcher, placedBytes, qualified } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
-import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
+import { driven, isDriven } from './internal/drive.js';
+import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
-import { shapeOf } from '../../system/signature.js';
+import { roomDenied } from '../../system/byte-range.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -132,6 +133,26 @@ export function createBridgeModule(){
 
             /** The thread `answering` names while its function runs, or null. @type {any} */
             let answeringFor = null;
+            /** How many calls were in flight as it was named: one begun inside has its own. */
+            let answeringAt = 0;
+            /** The thread named, unless a call has begun since. */
+            const namedThread = ()=>(answeringFor !== null && state.parking.depth === answeringAt
+                ? answeringFor : null);
+            /** @template T @param {any} thread @param {() => T} fn @returns {T} */
+            const answering = (thread, fn)=>{
+                const [before, at] = [answeringFor, answeringAt];
+                answeringFor = thread;
+                answeringAt = state.parking?.depth ?? 0;
+                try
+                {
+                    return fn();
+                }
+                finally
+                {
+                    answeringFor = before;
+                    answeringAt = at;
+                }
+            };
 
             /**
              * Everything this instance owns, and whether it is still open.
@@ -144,9 +165,9 @@ export function createBridgeModule(){
              *
              * @type {{ dispatcher: any, parking: any, callbacks: any, vtables: any,
              *          failure: Error | null, disposed: boolean,
-             *          drive: { steps: number, ms: number, worstMs: number, worst: string,
-             *              call: string, calls: number, callMs: number, worstCallMs: number,
-             *              worstCall: string, inPlace: number } }}
+             *          drive: { steps: number, parked: number, ms: number, worstMs: number,
+             *              worst: string, call: string, calls: number, callMs: number,
+             *              worstCallMs: number, worstCall: string, inPlace: number } }}
              */
             const state = {
                 dispatcher: null,
@@ -157,8 +178,8 @@ export function createBridgeModule(){
                 disposed: false,
                 // The steps run from the sentinel (`drive`): outside every
                 // crossing's phase, and so, unmeasured, taken for the guest's.
-                drive: { steps: 0, ms: 0, worstMs: 0, worst: '', call: '', calls: 0, callMs: 0,
-                    worstCallMs: 0, worstCall: '', inPlace: 0 },
+                drive: { steps: 0, parked: 0, ms: 0, worstMs: 0, worst: '', call: '', calls: 0,
+                    callMs: 0, worstCallMs: 0, worstCall: '', inPlace: 0 },
             };
             const driveProfiler = import.meta.BOTTLIFY_DIAGNOSTICS !== false
                 ? /** @type {any} */ (host.requireApi('log')) : null;
@@ -181,6 +202,7 @@ export function createBridgeModule(){
                 }
             };
 
+            kernel.answerCrossingsBy(answering);
             state.parking = createParking({
                 kernel,
                 onBegin: record === undefined
@@ -228,36 +250,111 @@ export function createBridgeModule(){
                     return;
                 }
                 const thread = kernel.currentThread();
-                const { name, zeroExtends } = frame;
+                const { name, zeroExtends, entry } = frame;
                 record?.({ t: 'park', name, thread: thread?.name });
                 // Where it returns to was read before the handler ran: a handler
                 // that called the guest back has since written over that part of
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
                 state.callbacks.suspended(thread, frame);
-                answer.then(
-                    value=>{
-                        record?.({ t: 'finish', name, thread: thread?.name });
-                        if (isContinuation(value))
+                settleLater(answer, thread, entry, zeroExtends);
+            };
+
+            /**
+             * Steps of a thread that is off the processor, their guest calls named by the
+             * host call they are of.
+             *
+             * @param {import('./internal/drive.js').Steps} steps @param {any} thread
+             * @param {string} name @param {Promise<any>} [waited]
+             */
+            const throughPromises = (steps, thread, name, waited)=>stepsThroughPromises(steps,
+                one=>state.callbacks.call({ thread, by: name, ...one }), waited);
+
+            /**
+             * What the answer of a suspended host call is met by, its functions made once: a
+             * call that waits is made at every frame, and one done with meets the next.
+             */
+            const createMeeting = ()=>{
+                const meeting = { thread: /** @type {any} */ (null),
+                    entry: /** @type {any} */ (null), zeroExtends: false, answered, refused };
+                /** Done with, for the next call to take. */
+                const leave = ()=>{
+                    meeting.thread = null;
+                    meeting.entry = null;
+                    meetings.push(meeting);
+                };
+                /** @param {any} value */
+                function answered(value){
+                    const { thread, entry, zeroExtends } = meeting;
+                    leave();
+                    // The process ended meanwhile, its threads' records given back.
+                    if (state.disposed)
+                    {
+                        return;
+                    }
+                    const { name } = entry;
+                    if (isDriven(value))
+                    {
+                        // Raised once the handler had waited: the thread is off the
+                        // processor, so the steps run as the rest of the wait.
+                        settleLater(throughPromises(value.steps, thread, name), thread, entry,
+                            zeroExtends);
+                        return;
+                    }
+                    record?.({ t: 'finish', name, thread: thread?.name });
+                    if (isContinuation(value))
+                    {
+                        state.callbacks.transfer(thread, value.registers, value.below);
+                        return;
+                    }
+                    if (isReturning(value))
+                    {
+                        state.callbacks.finish(thread, value.value | 0, value.registers);
+                        return;
+                    }
+                    // A quadword answered whole (an LRESULT handed on) goes
+                    // back whole; a dword as the function's type has it.
+                    state.callbacks.finish(thread, lateAnswer(value, zeroExtends));
+                }
+                /**
+                 * Nothing above is waiting on this promise, so a handler that
+                 * throws would otherwise vanish and leave the guest parked
+                 * forever. Whoever is driving the machine asks for this.
+                 *
+                 * @param {Error} error
+                 */
+                function refused(error){
+                    const { thread, entry, zeroExtends } = meeting;
+                    leave();
+                    if (roomDenied(error))
+                    {
+                        if (!state.disposed)
                         {
-                            state.callbacks.transfer(thread, value.registers, value.below);
-                            return;
+                            state.callbacks.finish(thread, lateAnswer(
+                                state.dispatcher.refuse(entry, thread, error), zeroExtends));
                         }
-                        if (isReturning(value))
-                        {
-                            state.callbacks.finish(thread, value.value | 0, value.registers);
-                            return;
-                        }
-                        // A quadword answered whole (an LRESULT handed on) goes
-                        // back whole; a dword as the function's type has it.
-                        state.callbacks.finish(thread, lateAnswer(value, zeroExtends));
-                    },
-                    // Nothing above is waiting on this promise, so a handler that
-                    // throws would otherwise vanish and leave the guest parked
-                    // forever. Whoever is driving the machine asks for this.
-                    (/** @type {Error} */ error)=>{
-                        state.failure ??= named(error, name);
-                    });
+                        return;
+                    }
+                    state.failure ??= named(error, entry.name);
+                }
+                return meeting;
+            };
+            /** Those no call waits by. @type {ReturnType<typeof createMeeting>[]} */
+            const meetings = [];
+
+            /**
+             * The answer of a suspended host call once it comes: the thread goes
+             * back with it, or on where it says. Refused memory is an answer too.
+             *
+             * @param {Promise<any>} answer @param {any} thread
+             * @param {any} entry  the function called @param {boolean} zeroExtends
+             */
+            const settleLater = (answer, thread, entry, zeroExtends)=>{
+                const meeting = meetings.pop() ?? createMeeting();
+                meeting.thread = thread;
+                meeting.entry = entry;
+                meeting.zeroExtends = zeroExtends;
+                answer.then(meeting.answered, meeting.refused);
             };
 
             /**
@@ -273,7 +370,7 @@ export function createBridgeModule(){
              */
             const driveNow = (token, frame)=>{
                 const thread = kernel.currentThread();
-                const { name, freeStack, zeroExtends } = frame;
+                const { name, freeStack, zeroExtends, entry } = frame;
                 record?.({ t: 'drive', name, thread: thread?.name });
                 state.drive.call = name;
                 // From the call's first guest routine to its answer: the steps'
@@ -281,25 +378,40 @@ export function createBridgeModule(){
                 const driveBegan = performance.now();
                 state.callbacks.suspended(thread, frame);
                 /**
-                 * @param {import('./internal/drive.js').GuestCall} call
+                 * @param {import('./internal/drive.js').GuestCall | Promise<any>} call
                  * @param {number} [stackAtRest]
                  */
-                const enter = (call, stackAtRest)=>state.callbacks.callNow({
-                    thread, entry: call.entry, args: call.args ?? [], stackAtRest, by: name,
-                    onReturn: step,
-                });
+                const enter = (call, stackAtRest)=>{
+                    if (isPromise(call))
+                    {
+                        // Not the guest's to answer: the thread is let go, and what is
+                        // left of the steps runs through promises.
+                        kernel.holdThread();
+                        settleLater(throughPromises(token.steps, thread, name, call), thread, entry,
+                            zeroExtends);
+                        return;
+                    }
+                    state.callbacks.callNow({
+                        thread, entry: call.entry, args: call.args ?? [],
+                        stackAtRest: call.stackAtRest ?? stackAtRest, registers: call.registers,
+                        by: name,
+                        /** @param {number} low @param {number} [high] */
+                        onReturn: (low, high)=>step(answerOf(call, low, high)),
+                    });
+                };
                 /**
                  * What a call's slot answers in place (`answerInPlace`): a
                  * device's setter, which the guest would only have written
                  * into its command ring, made here with no entry into the
                  * guest and no trap back. Undefined for a call that goes in.
                  *
-                 * @param {import('./internal/drive.js').GuestCall} call
+                 * @param {import('./internal/drive.js').GuestCall | Promise<any>} call
                  */
-                const inPlace = call=>state.vtables?.answerInPlace(call.entry, call.args ?? []);
-                /** @param {number} returned */
+                const inPlace = call=>(isPromise(call) || call.wide ? undefined
+                    : state.vtables?.answerInPlace(call.entry, call.args ?? []));
+                /** @param {number | bigint} returned */
                 function step(returned){
-                    /** @type {IteratorResult<import('./internal/drive.js').GuestCall, any>} */
+                    /** @type {IteratorResult<import('./internal/drive.js').GuestCall | Promise<any>, any>} */
                     let next;
                     try
                     {
@@ -312,10 +424,12 @@ export function createBridgeModule(){
                         }
                     }
                     catch (e){
-                        // As a promise's rejection: whoever drives the machine is
-                        // told, and the thread waits on an answer that never comes.
+                        // As a promise's rejection: raised in the program where it is
+                        // a guest access memory refused, else whoever drives the
+                        // machine is told, the thread waiting on no answer.
                         kernel.holdThread();
-                        state.failure ??= named(e, name);
+                        settleLater(Promise.resolve(token.raises?.(e) ?? Promise.reject(e)),
+                            thread, entry, zeroExtends);
                         return;
                     }
                     if (!next.done)
@@ -335,6 +449,12 @@ export function createBridgeModule(){
                     }
                     record?.({ t: 'finish', name, thread: thread?.name });
                     token.onDone?.(isReturning(value) ? value.value : value);
+                    if (isPromise(value))
+                    {
+                        kernel.holdThread();
+                        settleLater(value, thread, entry, zeroExtends);
+                        return;
+                    }
                     if (isContinuation(value) || isReturning(value))
                     {
                         // What else they set is applied where a promise's is: on
@@ -354,7 +474,8 @@ export function createBridgeModule(){
                 }
                 // The first call from where the call in flight left the stack;
                 // the rest from where it rests, as `callGuest` builds them.
-                const first = /** @type {import('./internal/drive.js').GuestCall} */ (token.first);
+                const first = /** @type {import('./internal/drive.js').GuestCall | Promise<any>} */ (
+                    token.first);
                 let answered;
                 try
                 {
@@ -362,7 +483,7 @@ export function createBridgeModule(){
                 }
                 catch (e){
                     kernel.holdThread();
-                    state.failure ??= named(e, name);
+                    settleLater(Promise.reject(e), thread, entry, zeroExtends);
                     return;
                 }
                 if (answered !== undefined)
@@ -383,6 +504,10 @@ export function createBridgeModule(){
             state.dispatcher = createDispatcher({
                 cpu, memory, parking: state.parking, suspend, lastError: config?.lastError,
                 inPlace: call=>{
+                    if (isPromise(call) || call.wide)
+                    {
+                        return undefined;
+                    }
                     const answered = state.vtables?.answerInPlace(call.entry, call.args ?? []);
                     if (answered !== undefined)
                     {
@@ -395,6 +520,7 @@ export function createBridgeModule(){
                 traceStrings: config?.traceStrings ?? false,
                 callPhases: config?.callPhases ?? false,
                 onCall: config?.onCall,
+                timed: ms=>kernel.noteHostTime(ms),
                 wantsCall: config?.wantsCall,
                 // Where the time a host call takes is accounted. Nested inside the
                 // guest phase the driver opens, so what is left as the guest's own
@@ -457,21 +583,16 @@ export function createBridgeModule(){
             /**
              * `register`'s work (below): the trap taken and the function put behind it.
              *
-             * @param {string} name @param {any} spec
+             * @param {string} name @param {any} spec @param {string} library
              * @returns {number}
              */
-            const registered = (name, spec)=>{
-                const {
-                    convention = Convention.STDCALL, handler,
-                    preserveResult = false, lastError = true,
-                } = spec;
-                const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
-                    numbers } = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
-                    // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) });
+            const registered = (name, spec, library)=>{
+                const { convention = Convention.STDCALL, preserveResult = false } = spec;
+                const argBytes = placedBytes(name, spec);
                 if (argBytes === undefined)
                 {
-                    throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                    throw new Error(`bridge: ${qualified(library, name)} declares neither sig`
+                        + ' nor argBytes');
                 }
                 if (convention === Convention.FASTCALL)
                 {
@@ -489,12 +610,7 @@ export function createBridgeModule(){
                 state.callbacks.reserve();
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
-                state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                    ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
-                    ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                    ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
-                    ...numbers ? { numbers } : {} });
-                state.dispatcher.placed(address, name);
+                state.dispatcher.place(id, address, library, name, spec);
                 return address;
             };
 
@@ -562,6 +678,8 @@ export function createBridgeModule(){
                  *     declares `argBytes`, `quadwords`, `floats`, `structs`, `addresses`,
                  *     `sizes` and `returns` (`shapeOf`, system/signature.js); a field
                  *     named beside it takes its place.
+                 * @param {number} [fn.noRoom]  What it answers when there is no memory for
+                 *     it, where its result's type does not tell (`HostFunction.noRoom`).
                  * @param {number} [fn.argBytes]
                  * @param {Function} fn.handler
                  * @param {boolean} [fn.preserveResult]
@@ -590,14 +708,16 @@ export function createBridgeModule(){
                  * @param {number[]} [fn.sizes]  The dwords that carry a size, which a
                  *     64-bit caller's past a dword makes the largest dword
                  *     (`HostFunction.sizes`).
+                 * @param {string} [library]  Whose export `name` is, kept apart from it:
+                 *     thousands are placed at a start, and few are ever named whole.
                  * @returns {number} the guest address that calls it, or 0 once
                  *     this instance is disposed -- there is no guest left to place
                  *     one in.
                  */
-                register(name, /** @type {any} */ spec){
+                register(name, /** @type {any} */ spec, library = ''){
                     try
                     {
-                        return registered(name, spec);
+                        return registered(name, spec, library);
                     }
                     catch (e){
                         // It ends the program that imports the function, so it is said here:
@@ -873,7 +993,7 @@ export function createBridgeModule(){
                     // silent where it happened and fatal much later, so a caller in
                     // that position is made to say whose call it is answering
                     // rather than being given a plausible wrong answer.
-                    const runOn = thread ?? answeringFor ?? frame?.thread ?? null;
+                    const runOn = thread ?? namedThread() ?? frame?.thread ?? null;
                     if (!runOn)
                     {
                         throw new Error('bridge: a guest callback made after an await must name'
@@ -881,7 +1001,7 @@ export function createBridgeModule(){
                     }
                     record?.({
                         t: 'guest', entry: entry >>> 0, thread: runOn?.name,
-                        by: state.parking.chain().at(-1) ?? null, named: thread !== undefined,
+                        by: state.parking.innermost(), named: thread !== undefined,
                     });
                     return state.callbacks.call({
                         thread: runOn,
@@ -889,7 +1009,7 @@ export function createBridgeModule(){
                         args,
                         // Which host call is sending the guest off, so a fault in
                         // what it runs has an author.
-                        by: state.parking.chain().at(-1) ?? 'somewhere',
+                        by: state.parking.innermost() ?? 'somewhere',
                         // Only a call still holding the processor describes this
                         // thread's stack; otherwise the thread's own suspended call
                         // is the record of where it came to rest.
@@ -900,7 +1020,7 @@ export function createBridgeModule(){
 
                 /**
                  * What a handler returns to call the guest step by step: `steps`
-                 * yields `{ entry, args }` for each call and is handed back what
+                 * yields a `GuestCall` for each call and is handed back what
                  * it returned (EAX, signed); what it returns is the call's
                  * answer. The bridge runs them in the slice the call came in
                  * (see `internal/drive.js`); with `driveGuestCalls` off, through
@@ -918,6 +1038,7 @@ export function createBridgeModule(){
                                 call.args ?? []);
                             if (answered === undefined)
                             {
+                                state.drive.parked++;
                                 return this.callGuest(call);
                             }
                             state.drive.inPlace++;
@@ -1135,7 +1256,7 @@ export function createBridgeModule(){
                  * there to take.
                  */
                 callerThread: ()=>live()
-                    ? (answeringFor ?? state.parking.current()?.thread ?? kernel.currentThread())
+                    ? (namedThread() ?? state.parking.current()?.thread ?? kernel.currentThread())
                     : null,
 
                 /**
@@ -1151,18 +1272,7 @@ export function createBridgeModule(){
                  * @param {any} thread @param {() => T} fn
                  * @returns {T}
                  */
-                answering(thread, fn){
-                    const before = answeringFor;
-                    answeringFor = thread;
-                    try
-                    {
-                        return fn();
-                    }
-                    finally
-                    {
-                        answeringFor = before;
-                    }
-                },
+                answering,
 
                 /** Where the guest was last sent by us, newest last. */
                 recentlyStarted: ()=>live() ? state.callbacks.recentlyStarted() : [],
@@ -1179,6 +1289,14 @@ export function createBridgeModule(){
                  */
                 callbackCaller: (thread, stack)=>(live() && thread
                     ? state.callbacks.callerOf(thread, stack >>> 0) : null),
+
+                /** Where a thread in a call the host has not answered goes on (`callback.js`). */
+                goesOnAt: (/** @type {any} */ thread)=>(live() && thread
+                    ? state.callbacks.goesOnAt(thread) : null),
+                /** @param {any} thread @param {any} where */
+                sendOn(thread, where){
+                    state.callbacks.sendOn(thread, where);
+                },
 
                 /**
                  * The recorded session: every event at this seam, in order.
@@ -1300,14 +1418,7 @@ export function createBridgeModule(){
                 version: '0.1.0',
                 status: 'ready',
                 metrics: {
-                    ...instance.dispatcher.diagnostics(),
-                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
-                    // The order calls arrived in, not just how many of each.
-                    // A program stuck between two functions, or one that took
-                    // a branch nobody expected, is legible here and nowhere
-                    // else: the histogram below says what it did, this says
-                    // what it was doing.
-                    sequence: instance.dispatcher.recent(80),
+                    ...instance.dispatcher.figures(),
                     // Per-hook, not folded into `hot`: a hook's own share of the
                     // trace is one line among thousands, and whether it is
                     // answering the call or falling through to the guest is
@@ -1317,6 +1428,8 @@ export function createBridgeModule(){
                     ...instance.callbacks.diagnostics(),
                     ...instance.vtables ? instance.vtables.diagnostics() : {},
                     driveSteps: instance.drive.steps,
+                    // Their guest calls made through promises instead (`driveGuestCalls` off).
+                    driveParked: instance.drive.parked,
                     // The steps answered in place, with no entry into the guest.
                     driveInPlace: instance.drive.inPlace,
                     driveMs: Math.round(instance.drive.ms),
@@ -1331,6 +1444,16 @@ export function createBridgeModule(){
                     driveWorstCall: instance.drive.worstCall,
                     failure: instance.failure ? instance.failure.message : null,
                 },
+                whole: ()=>({
+                    ...instance.dispatcher.diagnostics(),
+                    recentDetailed: instance.dispatcher.detailed(DETAILED_IN_TABLE),
+                    // The order calls arrived in, not just how many of each.
+                    // A program stuck between two functions, or one that took
+                    // a branch nobody expected, is legible here and nowhere
+                    // else: the histogram says what it did, this says what it
+                    // was doing.
+                    sequence: instance.dispatcher.recent(80),
+                }),
             };
         },
 

@@ -14,7 +14,7 @@ import {
     IID_IDXDIAG_CONTAINER, IID_IDXDIAG_PROVIDER, dxDiagTree, registerDxDiagClasses,
 } from './dxdiag.js';
 import { DIRECTX_RELEASES } from '../advapi32/registry.js';
-import { ADAPTER_NAME, ADAPTER_RAM } from './wbem.js';
+import { VIDEO_ADAPTER_NAME } from '../devices.js';
 
 const S_OK = 0;
 const E_POINTER = 0x80004003 | 0;
@@ -25,8 +25,11 @@ const VT_BSTR = 8;
 const VT_BOOL = 11;
 const VT_I4 = 3;
 
-/** @param {{ width: number, height: number, bitsPerPixel: number }} [screen] */
-function setup(screen){
+/**
+ * @param {{ width: number, height: number, bitsPerPixel: number }} [screen]
+ * @param {4 | 8} [pointerSize]
+ */
+function setup(screen, pointerSize = 4){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     /** @type {string[]} */
@@ -52,7 +55,7 @@ function setup(screen){
             },
         },
         heap: { allocate: size=>(nextBlock += size + 16) - size - 16 },
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         windows: windowsVersion('winxp'),
         screen,
         physicalMemory: 512 * 0x100000,
@@ -165,6 +168,25 @@ test('the SDK\'s way of asking which DirectX this is reads 9, 0 and c from DxDia
     assert.deepEqual(prop('nD3DDebugLevel'), { vt: VT_I4, value: 0 });
 });
 
+test('a 64-bit program\'s block, pointers and VARIANT are its width\'s', ()=>{
+    const host = setup(undefined, 8);
+    const call = provider(host);
+    assert.equal(call('Initialize', [initParams(host, 16, DXDIAG_DX9_SDK_VERSION)]), E_INVALIDARG,
+        'a 32-bit program\'s size');
+    assert.equal(call('Initialize', [initParams(host, 24, DXDIAG_DX9_SDK_VERSION)]), S_OK);
+    host.view.setUint32(OUT + 4, 0xcccccccc, true);
+    assert.equal(call('GetRootContainer', [OUT]), S_OK);
+    assert.equal(host.view.getUint32(OUT + 4, true), 0, 'a pointer, both its halves');
+    assert.equal(host.call(host.view.getUint32(OUT, true), 'GetChildContainer',
+        [host.wide('DxDiag_SystemInfo'), OUT]), S_OK);
+    const bytes = new Uint8Array(host.view.buffer, VARIANT, 32).fill(0xcc);
+    assert.equal(host.call(host.view.getUint32(OUT, true), 'GetProp',
+        [host.wide('szDirectXVersionLetter'), VARIANT]), S_OK);
+    assert.equal(host.view.getUint16(VARIANT, true), VT_BSTR);
+    assert.equal(host.wideAt(Number(host.view.getBigUint64(VARIANT + 8, true))), 'c');
+    assert.deepEqual([...bytes.subarray(16, 32)], [...Array(8).fill(0), ...Array(8).fill(0xcc)]);
+});
+
 test('Initialize wants the block\'s own size and the dx9 header, and the root waits for it', ()=>{
     const host = setup();
     const call = provider(host);
@@ -266,12 +288,12 @@ test('the display device says how much video memory there is, and the mode Initi
         const value = host.view.getUint32(VARIANT + 8, true);
         return vt === VT_BSTR ? host.wideAt(value) : value;
     };
-    assert.equal(prop('szDisplayMemoryEnglish'), `${(ADAPTER_RAM / 1048576).toFixed(1)} MB`,
+    assert.equal(prop('szDisplayMemoryEnglish'), '256.0 MB',
         'the figure WMI and GetAvailableTextureMem give');
     assert.equal(prop('szDisplayMemoryLocalized'), '256.0 MB');
     assert.equal(prop('szDisplayModeEnglish'), '1024 x 768 (32 bit) (60Hz)');
     assert.equal(prop('dwWidth'), 1024);
-    assert.equal(prop('szDescription'), ADAPTER_NAME);
+    assert.equal(prop('szDescription'), VIDEO_ADAPTER_NAME);
     assert.equal(prop('b3DAccelerationEnabled'), 0xffff);
     assert.equal(prop('bNoHardware'), 0);
 

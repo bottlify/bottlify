@@ -21,6 +21,7 @@ import {
 import * as blit from './blit.js';
 import { readPixel, writePixel } from './blit.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3tc.js';
 
 const BASE = 0x100;
 
@@ -38,10 +39,11 @@ function ram(size = 0x800){
         bytes,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.slice(at, at + length),
+        // A copy, as memory whose frames lie apart gives: what is written into it is lost.
         windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
-            bytes.subarray(at, at + length),
-        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-            bytes.set(value, at),
+            bytes.slice(at, at + length),
+        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value, from = 0,
+            length = value.length)=>bytes.set(value.subarray(from, from + length), at),
     };
 }
 
@@ -378,8 +380,9 @@ test('a fill, a copy and a source-keyed copy with nothing clipped land as the cl
                         bytes.slice(at, at + length),
                     windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
                         bytes.subarray(at, at + length),
-                    writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
-                        bytes.set(value, at),
+                    writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value,
+                        from = 0, length = value.length)=>
+                        bytes.set(value.subarray(from, from + length), at),
                 };
                 const dest = { ...surface(0x100, 13, 9, bytesPerPixel, 13 * bytesPerPixel + 3),
                     keyMask: trial % 3 === 0 ? 0x0f0f0f0f : undefined };
@@ -530,6 +533,75 @@ test('a copy into DXTn blocks encodes the blocks it touched and leaves the rest'
     // Texel (2,2) is index 10 of the block: its colour is pure blue.
     const picked = (indices >>> 20) & 3;
     assert.equal(picked === 0 ? c0 : picked === 1 ? c1 : -1, 0x001f);
+});
+
+test('a blit into DXTn blocks is the blit into their texels, encoded: seeded blits of every kind,'
+    + ' from every format, cut, stretched, mirrored, clipped and filled', ()=>{
+    let state = 7;
+    const below = (/** @type {number} */ n)=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 2 ** 32 * n);
+    };
+    const formats = [[2, 0xf800, 0x7e0, 0x1f, 0], [2, 0x7c00, 0x3e0, 0x1f, 0x8000],
+        [4, 0xff0000, 0xff00, 0xff, 0], [4, 0xff0000, 0xff00, 0xff, 0xff000000],
+        [4, 0xff, 0xff00, 0xff0000, 0xff000000]].map(([bytesPerPixel, red, green, blue, alpha])=>
+        ({ bytesPerPixel, channels: { red, green, blue, alpha } }));
+    const texels = formats[4];
+    const kinds = /** @type {const} */ (['dxt1', 'dxt3', 'dxt5']);
+    const rectIn = (/** @type {any} */ s)=>{
+        const [left, top] = [below(s.width), below(s.height)];
+        return below(4) === 0 ? null : { left, top, right: left + 1 + below(s.width - left),
+            bottom: top + 1 + below(s.height - top) };
+    };
+    const made = { whole: 0, mirrored: 0, clipped: 0, filled: 0, blocks: 0 };
+    for (let step = 0; step < 600; step++)
+    {
+        const memory = ram(0x4000);
+        memory.bytes.forEach((_, at)=>{
+            memory.bytes[at] = below(256);
+        });
+        const kind = kinds[below(3)];
+        // A lower level is of any size, down to a texel.
+        const [width, height] = [1 + below(17), 1 + below(17)];
+        const size = compressedBytes(kind, width, height);
+        const dest = { ...surface(BASE, width, height, 0, 0), compressed: kind };
+        const plain = { ...surface(0x1000, width, height, 4), ...texels };
+        const before = memory.bytes.slice(BASE, BASE + size);
+        memory.bytes.set(/** @type {Uint8Array} */ (decodeS3tc(before, kind, width, height)), 0x1000);
+        const from = kinds[below(12)];
+        const format = formats[below(formats.length)];
+        const [w, h] = [1 + below(17), 1 + below(17)];
+        const src = from ? { ...surface(0x2000, w, h, 0, 0), compressed: from }
+            : { ...surface(0x2000, w, h, format.bytesPerPixel,
+                w * format.bytesPerPixel + below(3) * 4), ...format };
+        const destRect = rectIn(dest);
+        const area = destRect ?? { left: 0, top: 0, right: width, bottom: height };
+        // Half of them of the size they land in, which goes a row at a time.
+        const [across, down] = [area.right - area.left, area.bottom - area.top];
+        const srcRect = below(2) && across <= w && down <= h
+            ? { left: w - across, top: h - down, right: w, bottom: h } : rectIn(src);
+        const fill = below(8) === 0;
+        const mirror = below(3) === 0;
+        const clip = below(4) === 0 ? rectIn(dest) : null;
+        const request = { src: fill ? null : src, destRect, srcRect: fill ? null : srcRect,
+            flags: fill ? DDBLT_COLORFILL : mirror ? DDBLT_DDFX : 0,
+            fx: { fillColor: below(2 ** 32), ddfx: 1 + below(3) << 1 },
+            clipList: clip ? [clip] : undefined };
+        const said = `step ${step}: ${JSON.stringify({ kind, width, height, ...request })}`;
+        assert.equal(blt({ memory, dest: plain, ...request }), 0, said);
+        assert.equal(blt({ memory, dest, ...request }), 0, said);
+        const expected = before.slice();
+        encodeS3tc(memory.bytes.slice(0x1000, 0x1000 + width * height * 4), kind, width, height,
+            expected, { left: area.left >> 2, top: area.top >> 2,
+                right: Math.ceil(area.right / 4), bottom: Math.ceil(area.bottom / 4) });
+        assert.deepEqual(memory.bytes.slice(BASE, BASE + size), expected, said);
+        made.whole += Number(!fill && !mirror && !clip && down > 1);
+        made.mirrored += Number(!fill && mirror);
+        made.clipped += Number(clip !== null);
+        made.filled += Number(fill);
+        made.blocks += Number(!fill && from !== undefined);
+    }
+    assert.ok(Object.values(made).every(count=>count > 40), JSON.stringify(made));
 });
 
 test('a copy between the same colours, the source without alpha, moves the bits as they are'

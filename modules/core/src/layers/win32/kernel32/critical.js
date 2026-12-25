@@ -222,14 +222,6 @@ export function createCriticalSections(host){
          * @returns {any} 1 with the section the caller's; parked, what `wake` answers
          */
         wait(address, again = false){
-            // The semaphore a contended entry waits on is made when first
-            // needed, and one there that names nothing fails the wait, which
-            // Windows raises (Wine's kernel32 sync.c test_crit_section).
-            const semaphore = guest.u32(address + cs.LockSemaphore);
-            if (semaphore !== 0 && host.isHandle && !host.isHandle(semaphore))
-            {
-                throw guestException(STATUS_INVALID_HANDLE, EXCEPTION_NONCONTINUABLE);
-            }
             const thread = host.currentThread();
             // One that was on its way is so no more.
             const was = change(address, word=>(word & LOCK.FREE ? word & ~LOCK.FREE
@@ -238,6 +230,15 @@ export function createCriticalSections(host){
             {
                 own(address, thread);
                 return 1;
+            }
+            // The semaphore a contended entry waits on is made when first
+            // needed, and one there that names nothing fails the wait, which
+            // Windows raises, the waiter counted (Wine's kernel32 sync.c
+            // test_crit_section).
+            const semaphore = guest.u32(address + cs.LockSemaphore);
+            if (semaphore !== 0 && host.isHandle && !host.isHandle(semaphore))
+            {
+                throw guestException(STATUS_INVALID_HANDLE, EXCEPTION_NONCONTINUABLE);
             }
             waits++;
             const before = again ? woken.get(thread) : undefined;

@@ -9,8 +9,9 @@ import assert from 'node:assert/strict';
 import { createMemory, RoomRefused } from '@bottlify/cellar';
 import {
     THREAD_CONTROL_WORD, THREAD_MXCSR, captureBlockContext, contextStore, freshThreadFpu,
-    releaseContext, setContextEflags, setThreadBase,
+    releaseContext, setContextEflags, setStackOf, setThreadBase, stackOf,
 } from './context.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /** A 32-bit state block's fields, where the engine's own layout puts them. */
 const LAYOUT = /** @type {any} */ (Object.freeze({
@@ -62,6 +63,22 @@ test('the thread base is part of the context, not the caller of the switch', ()=
     assert.equal(long.fsBase, 0x7ffde000, 'FS has no base of its own there');
 });
 
+test('a saved stack pointer is whole at both widths, a context given back read no more', ()=>{
+    const long = context({ ...LAYOUT, bits: 64 });
+    for (const at of [0x20fefd8, 0x1020fefd8, 0xfffffff8])
+    {
+        setStackOf(long, at);
+        assert.equal(stackOf(long), at);
+    }
+    setStackOf(long, 0x1020fefd8);
+    assert.equal(new DataView(long.block.buffer).getUint32(LAYOUT.regs + 36, true), 1);
+    long.block = new Uint8Array(0);
+    assert.equal(stackOf(long), 0x20fefd8, 'what its record still has');
+    const short = context();
+    setStackOf(short, 0xfffffff8);
+    assert.equal(stackOf(short), 0xfffffff8);
+});
+
 test('a context given a flags word whole keeps no arithmetic record beside it', ()=>{
     // The word, and its record of a region's last arithmetic cleared, as the
     // engine's own setter leaves them.
@@ -86,7 +103,7 @@ test('saved registers belong to the run until thread retirement or CPU teardown'
     const pending = store.prepare(host);
     const first = store.capture(host);
     assert.equal(first, pending);
-    assert.equal(first.block.buffer, run.memory.buffer);
+    assert.ok(liesIn(first.block, run.memory));
     assert.equal(first.block[18], 0x5a);
     cpu.block[18] = 77;
     const second = store.capture(host);

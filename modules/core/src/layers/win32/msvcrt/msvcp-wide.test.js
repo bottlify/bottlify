@@ -18,6 +18,8 @@ import assert from 'node:assert/strict';
 import { createMsvcp60Functions } from './msvcp60.js';
 import { createMsvcp80Functions } from './msvcp80.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { callArguments } from '../common/long-call.fixture.js';
+import { shapeOf } from '../../../system/signature.js';
 
 const STRING = '?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@';
 const SIZE = 0x10000;
@@ -49,15 +51,13 @@ function library(base){
     const quad = at=>view.getUint32(at - base, true)
         + view.getUint32(at - base + 4, true) * 2 ** 32;
     /**
-     * The arguments as the bridge hands a 64-bit call: an address the
-     * function declares whole where its high half names one past 4 GiB, any
-     * other its low dword, signed.
+     * A member called as the bridge calls it for a 64-bit program.
      *
-     * @param {{ addresses?: number[] }} spec @param {number[]} values
+     * @param {string} name @param {number[]} values
      */
-    const bridged = (spec, values)=>values.map((value, at)=>(spec.addresses?.includes(at)
-        && value >= 2 ** 32 ? value : value | 0));
-    return { table, put, quad, bridged };
+    const call = (name, values)=>Number(table[name].handler(callArguments(
+        shapeOf(table[name], { name }), values)));
+    return { table, put, quad, call };
 }
 
 for (const base of [0x90100000, 0x140100000])
@@ -65,29 +65,27 @@ for (const base of [0x90100000, 0x140100000])
     const where = `at 0x${base.toString(16)}`;
 
     test(`MSVCP80 at 64 bits ${where}: a string's text on the heap is a whole pointer`, ()=>{
-        const { table, put, quad, bridged } = library(base);
-        const make = table[`??0${STRING}QEAA@PEBD@Z`];
-        const text = table[`?c_str@${STRING}QEBAPEBDXZ`];
+        const { put, quad, call } = library(base);
         const self = base + 0x100;
         put(base + 0x400, 'a text longer than sixteen characters');
-        make.handler(bridged(make, [self, base + 0x400]));
+        call(`??0${STRING}QEAA@PEBD@Z`, [self, base + 0x400]);
         const pointer = quad(self + 8);
         assert.ok(pointer >= base + 0x8000 && pointer < base + SIZE,
             `the text's pointer 0x${pointer.toString(16)} is the block, both dwords`);
-        assert.equal(Number(text.handler(bridged(text, [self]))), pointer,
+        assert.equal(call(`?c_str@${STRING}QEBAPEBDXZ`, [self]), pointer,
             'c_str() reads it back whole');
     });
 
     test(`MSVCP80 at 64 bits ${where}: a member answering \`this\` answers it whole`, ()=>{
-        const { table, put, bridged } = library(base);
-        const make = table[`??0${STRING}QEAA@PEBD@Z`];
-        const append = table[`?append@${STRING}QEAAAEAV12@PEBD@Z`];
+        const { table, put, call } = library(base);
+        const name = `?append@${STRING}QEAAAEAV12@PEBD@Z`;
         const self = base + 0x100;
         put(base + 0x400, 'one');
         put(base + 0x440, ' and two');
-        make.handler(bridged(make, [self, base + 0x400]));
-        assert.equal(append.returns, 'pointer', 'RAX takes the answer zero-extended');
-        assert.equal(Number(append.handler(bridged(append, [self, base + 0x440]))), self);
+        call(`??0${STRING}QEAA@PEBD@Z`, [self, base + 0x400]);
+        assert.equal(shapeOf(table[name], { name }).returns, 'pointer',
+            'RAX takes the answer zero-extended');
+        assert.equal(call(name, [self, base + 0x440]), self);
     });
 }
 

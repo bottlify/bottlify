@@ -858,13 +858,22 @@ function createQuartz(host){
                     graph.soundMs += block.length / clip.channels * 1000 / clip.sampleRate;
                 }
                 graph.soundDone = what === 'end';
+                if (what === 'wait')
+                {
+                    break;
+                }
             }
             // Then the picture, decoded only as it is due. Last, because a frame
             // is a view into the decoder good until the next call into it.
             let decoded = 0;
             while (!graph.pictureDone && graph.shown < want && decoded < FRAMES_PER_TICK)
             {
-                if (clip.decode() === 'frame')
+                const what = clip.decode();
+                if (what === 'wait')
+                {
+                    break;
+                }
+                if (what === 'frame')
                 {
                     graph.shown++;
                     decoded++;

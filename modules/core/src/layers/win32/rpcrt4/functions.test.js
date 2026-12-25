@@ -129,19 +129,3 @@ test('sequential UUIDs of one millisecond differ in their time, node and sequenc
             [...memory.subarray(8, 16)], 'one clock sequence and node');
     }
 });
-
-test('the proxy/stub runtime and MIDL\'s stubs are bound in a 32-bit process only', ()=>{
-    // Their stub and RPC messages are laid out as a 32-bit process's: a
-    // 64-bit proxy/stub DLL finds its imports missing rather than misread.
-    /** @param {4 | 8} pointerSize */
-    const bound = pointerSize=>createRpcFunctions({
-        guest: guestOver(new Uint8Array(64), pointerSize), ...none,
-        runtime: /** @type {any} */ ({}), midl: /** @type {any} */ ({}),
-    });
-    for (const name of ['NdrProxyInitialize', 'NdrClientCall2', 'NdrDllGetClassObject'])
-    {
-        assert.ok(name in bound(4), `${name} at 32 bits`);
-        assert.ok(!(name in bound(8)), `no ${name} at 64 bits`);
-    }
-    assert.ok('UuidToStringW' in bound(8));
-});

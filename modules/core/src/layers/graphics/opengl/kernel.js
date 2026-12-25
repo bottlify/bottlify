@@ -33,6 +33,8 @@
  *     what the compatibility profile adds is refused
  * @property {(name: string, ...args: any[]) => boolean} enter  the call's arguments one by one
  * @property {(name: string, args: any[]) => boolean} enterList  the same, given as a list
+ * @property {() => boolean} listing  a display list is open: `enterList` reads its arguments
+ *     then alone, so a caller makes the list of them only where it is
  * @property {(work: () => void) => void} executed  runs `work` as made outside any
  *     list being compiled: for a call a list does not hold, whose draws are made now
  * @property {(code: number) => void} setError
@@ -43,8 +45,10 @@
  *     asks this before it hands `enter` its fractions, each a number made
  * @property {() => boolean} taken  the same of a call taken between glBegin and glEnd
  * @property {(value: number) => number[]} scalar  the value in a list the next call fills again
- * @property {(query: number, length: number, a: number, b?: number, c?: number, d?: number)
- *     => void} setNumbers  `setState` of up to four floats, written in place
+ * @property {(query: number, length: number, a: number, b: number, c?: number, d?: number)
+ *     => void} setNumbers  `setState` of two to four floats, written in place
+ * @property {import('./state-values.js').StateValues} states  what writes the values of the
+ *     state's records, and counts the changes of those a reader keeps (`counted`)
  * @property {(detail: string) => void} diverge
  * @property {(detail: string) => void} lose  what a program made that did not happen -- a draw,
  *     data -- said as a loss each time
@@ -65,6 +69,8 @@
  *           A draw straight from the arrays, when a renderer takes them as
  *           they lie: true when it did, false when the vertices are to be
  *           assembled here instead. Null in a build that draws on the processor.
+ * @property {((range: import('./kept-ranges.js').KeptRange, type: number, count: number)
+ *     => void) | null} takeKept  a range of indices handed is copied to the device
  * @property {((texture: import('./objects.js').TextureObject, level: number, face: number,
  *             xoffset: number, yoffset: number, x: number, y: number, width: number,
  *             height: number) => void) | null} copyToTexture
@@ -101,7 +107,8 @@
  *             => Promise<Uint8Array | null> | null) | null} [readData]
  *           A sized level's own bytes read back from the device that holds them
  *           alone (`gpu.js` readData): null where it holds them converted.
- * @property {((texture: import('./objects.js').TextureObject, alive: () => boolean) => void)
+ * @property {((texture: import('./objects.js').TextureObject,
+ *             alive: (texture: import('./objects.js').TextureObject) => boolean) => void)
  *             | null} [levelsGiven]
  *           A texture's levels given or changed by the call: the device takes
  *           them once the program goes on to another texture, swaps or draws
@@ -126,10 +133,15 @@
  *           Transform feedback captured on the device (`context-transform-feedback.js`,
  *           `gpu.js`): a capture begun, and the queries counting its primitives;
  *           null where nothing draws later
- * @property {{ begin: (query: any) => void, end: (query: any) => void, flush: () => void,
+ * @property {{ begin: (query: any) => void, end: (query: any) => void,
+ *     replay: (query: any) => void,
  *     condition: (query: any, inverted: boolean) => void } | null} [queries]
  *           Occlusion counted on the device and rendering conditional on it
  *           (`context-queries.js`, `gpu.js`); null where nothing draws later
+ * @property {boolean} twinCounts  what queries count is a twin's elsewhere to say
+ *           (`countTold`): nothing is known here at a query's end
+ * @property {(() => void) | null} countKnown  told of each count known, where a twin
+ *           elsewhere is to be told it (`countsKnown`)
  * @property {((rect: { x: number, y: number, width: number, height: number })
  *             => Promise<Uint8Array | null> | null) | null} [readBack]
  *           The read buffer's colour on the device, RGBA, its bottom row first:
@@ -143,6 +155,10 @@
  *           a buffer object deleted, for the renderer to let its copy go
  * @property {() => boolean} gpuBacked   whether the framebuffer's pixels live on
  *           a device rather than in `framebuffer()`, which then holds nothing
+ * @property {() => boolean} twinDraws  whether a twin elsewhere draws what is drawn here, and
+ *           a draw is made at once: no list compiled, no primitive open, no core profile
+ * @property {boolean} storesElsewhere  whether a twin draws and keeps the buffer objects'
+ *           bytes, this side only those asked about (`BufferObject.asked`)
  * @property {boolean} keepTexels  whether texture levels keep their texels and
  *           blocks (`GlContextOptions.keepTexels`)
  * @property {import('./processor-levels.js').ProcessorLevels | null} levels  where the

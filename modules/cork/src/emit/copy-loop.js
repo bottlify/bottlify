@@ -25,7 +25,7 @@ import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
-import { belowFourGiB, inFrame, leadOf, ramAt, takeFrames } from './memory.js';
+import { arm, belowFourGiB, leadOf, ramAt, takeFrames, unarm } from './memory.js';
 import { pageFlagsAt } from './bases.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 
@@ -125,7 +125,6 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
     const at = i32Local(e);
     const charge = i32Local(e);
     e.open('copyLoop', EMPTY);
-    const out = ()=>b.brIf(e.depthOf('copyLoop'));
     // The run's bytes: one to the limit, a whole number of elements, DF clear.
     b.localGet(registerLocal(e, loop.end)).localGet(registerLocal(e, loop.pointer)).op(I32.sub)
         .localTee(bytes).i32const(1).op(I32.sub).i32const(COPY_RUN_LIMIT).op(I32.geU);
@@ -134,26 +133,26 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
         b.localGet(bytes).i32const(size - 1).op(I32.and).op(I32.or);
     }
     b.localGet(Local.flags).i32const(DF).op(I32.and).op(I32.or);
-    out();
+    leave(e);
     // The budget after every turn, which must leave more than a back edge's
     // test leaves on (`spentTest`): the loop would have left before its end.
     b.localGet(Local.budget).localGet(bytes).i32const(shift).op(I32.shrU)
         .i32const(length).op(I32.mul).localTee(charge).op(I32.sub);
     e.spentLimit();
     b.op(I32.leS);
-    out();
+    leave(e);
     rangeFlags(e, esi, bytes);
     b.i32const(e.context.shut).op(I32.and);
     rangeFlags(e, edi, bytes);
     b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
-    out();
+    leave(e);
     takeFrames(e, esi, bytes);
     takeFrames(e, edi, bytes);
     b.op(I32.or);
     // Not 1 to 7 bytes ahead of the source.
     leadOf(e, edi, esi);
     b.i32const(1).op(I32.sub).i32const(7).op(I32.ltU).op(I32.or);
-    out();
+    leave(e);
     copyRun(e, edi, esi, bytes, at, left, size);
     b.localGet(esi).localGet(bytes).op(I32.add).localSet(esi);
     b.localGet(edi).localGet(bytes).op(I32.add).localSet(edi);
@@ -195,67 +194,86 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
  */
 export function indexedCopyOf(block){
     const list = block.instructions;
-    if ((list.length !== 5 && list.length !== 6) || block.exit.kind !== 'jcc'
-        || block.exit.targets[0] !== block.start
-        || list.some(({ prefixes })=>prefixes.lock || prefixes.rep || prefixes.repne
-            || prefixes.address || prefixes.segment !== -1))
+    const count = list.length;
+    if ((count !== 5 && count !== 6) || block.exit.kind !== 'jcc'
+        || block.exit.targets[0] !== block.start || !allPlain(list))
     {
         return null;
     }
-    const load = list[0], store = list[1];
-    const [branch, compare, step] = [list.at(-1), list.at(-2), list.at(-3)];
-    const move = list.length === 6 ? list[2] : null;
-    /** @param {import('../decode/decoder.js').Operand} operand @param {number} size */
-    const register = (operand, size)=>(operand?.kind === 'reg' && operand.size === size
-        && operand.high !== true ? /** @type {number} */ (operand.reg) : -1);
-    /** @param {import('../decode/decoder.js').Operand} operand */
-    const byteAt = operand=>operand?.kind === 'mem' && operand.size === 1 && operand.scale === 1
-        && (operand.base ?? -1) >= 0 && (operand.index ?? -1) >= 0 && operand.rip !== true
-        && operand.addressSize === 64;
-    if (branch?.op !== 'jne' || branch.cc !== NOT_EQUAL || load.op !== 'movzx'
-        || store.op !== 'mov' || !byteAt(load.operands[1]) || !byteAt(store.operands[0]))
+    const load = list[0], store = list[1], move = count === 6 ? list[2] : null;
+    const step = list[count - 3], compare = list[count - 2], branch = list[count - 1];
+    if (branch.op !== 'jne' || branch.cc !== NOT_EQUAL || load.op !== 'movzx'
+        || store.op !== 'mov' || !indexedByte(load.operands[1]) || !indexedByte(store.operands[0]))
     {
         return null;
     }
-    const value = Math.max(register(load.operands[0], 4), register(load.operands[0], 8));
-    const [from, to] = [load.operands[1], store.operands[0]];
+    const value = Math.max(wholeRegister(load.operands[0], 4), wholeRegister(load.operands[0], 8));
+    const from = load.operands[1], to = store.operands[0];
     const index = /** @type {number} */ (from.index);
-    if (value < 0 || register(store.operands[1], 1) !== value || to.index !== index
+    if (value < 0 || wholeRegister(store.operands[1], 1) !== value || to.index !== index
         || value === index)
     {
         return null;
     }
-    const copy = move === null ? -1 : register(move.operands[0], 8);
+    const copy = move === null ? -1 : wholeRegister(move.operands[0], 8);
     if (move !== null && (move.op !== 'mov' || copy < 0 || copy === index
-        || register(move.operands[1], 8) !== index))
+        || wholeRegister(move.operands[1], 8) !== index))
     {
         return null;
     }
-    const [i, one] = step?.operands ?? [];
-    if ((step?.op !== 'add' && step?.op !== 'sub') || register(i, 8) !== index
+    const one = step.operands[1];
+    if ((step.op !== 'add' && step.op !== 'sub') || wholeRegister(step.operands[0], 8) !== index
         || one?.kind !== 'imm' || one.value !== 1 || (one.upper ?? 0) !== 0)
     {
         return null;
     }
-    const [a, c] = compare?.operands ?? [];
-    const [x, y] = [register(a, 8), register(c, 8)];
-    if (compare?.op !== 'cmp' || x < 0 || y < 0)
+    const x = wholeRegister(compare.operands[0], 8), y = wholeRegister(compare.operands[1], 8);
+    if (compare.op !== 'cmp' || x < 0 || y < 0)
     {
         return null;
     }
-    const counted = new Set([index, copy].filter(r=>r >= 0));
-    const compared = counted.has(x) ? x : y;
+    // By register, a bit each: those that count the turns, and all the loop writes.
+    const counted = 1 << index | (copy >= 0 ? 1 << copy : 0);
+    const written = counted | 1 << value;
+    const compared = (counted >> x & 1) !== 0 ? x : y;
     const end = compared === x ? y : x;
-    const written = new Set([index, copy, value]);
-    if (!counted.has(compared) || written.has(end) || written.has(/** @type {number} */ (from.base))
-        || written.has(/** @type {number} */ (to.base)))
+    const source = /** @type {number} */ (from.base), target = /** @type {number} */ (to.base);
+    if ((counted >> compared & 1) === 0
+        || ((written >> end | written >> source | written >> target) & 1) !== 0)
     {
         return null;
     }
-    return { source: /** @type {number} */ (from.base), sourceDisp: /** @type {number} */ (from.disp),
-        target: /** @type {number} */ (to.base), targetDisp: /** @type {number} */ (to.disp), index,
-        step: step.op === 'add' ? 1 : -1, value, copy, compared, end, compare: list.length - 2 };
+    return { source, sourceDisp: /** @type {number} */ (from.disp),
+        target, targetDisp: /** @type {number} */ (to.disp), index,
+        step: step.op === 'add' ? 1 : -1, value, copy, compared, end, compare: count - 2 };
 }
+
+/** @typedef {import('../decode/decoder.js').Operand} Operand */
+
+/** Whether no instruction has a prefix the copy would have to follow.
+ * @param {Block['instructions']} list */
+function allPlain(list){
+    for (let k = 0; k < list.length; k++)
+    {
+        const { prefixes } = list[k];
+        if (prefixes.lock || prefixes.rep || prefixes.repne || prefixes.address
+            || prefixes.segment !== -1)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** The register an operand of `size` bytes is, or -1.
+ * @param {Operand | undefined} operand @param {number} size */
+const wholeRegister = (operand, size)=>(operand?.kind === 'reg' && operand.size === size
+    && operand.high !== true ? /** @type {number} */ (operand.reg) : -1);
+
+/** Whether an operand is a byte at a base and an index. @param {Operand | undefined} operand */
+const indexedByte = operand=>operand?.kind === 'mem' && operand.size === 1 && operand.scale === 1
+    && (operand.base ?? -1) >= 0 && (operand.index ?? -1) >= 0 && operand.rip !== true
+    && operand.addressSize === 64;
 
 /**
  * The indexed byte copy loop run whole, ahead of the loop's own code (as
@@ -290,7 +308,6 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     const charge = i32Local(e);
     const ram = e.layout.ramBase;
     e.open('copyLoop', EMPTY);
-    const out = ()=>b.brIf(e.depthOf('copyLoop'));
     // The turn whose compare finds the two equal, counted from 0: the
     // compared register is the index at the turn, or past it.
     const past = loop.compared === loop.index ? step : 0;
@@ -307,36 +324,24 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         b.i64const(1n).op(I64.sub);
     }
     b.localTee(Local.t64).i64const(COPY_RUN_LIMIT).op(I64.geU);
-    out();
+    leave(e);
     b.localGet(Local.t64).op(I64.wrap).i32const(1).op(I32.add).localSet(turns);
     // Each side's lowest byte, its whole run in the window: the first turn's
     // address, and for a loop going down the last turn's.
-    for (const [base, disp, lowest] of /** @type {const} */ ([
-        [loop.source, loop.sourceDisp, from], [loop.target, loop.targetDisp, to]]))
-    {
-        b.localGet(registerLocal(e, base)).localGet(index).op(I64.add)
-            .i64const(disp).op(I64.add);
-        if (step < 0)
-        {
-            b.localGet(turns).op(I64.extendU).op(I64.sub).i64const(1n).op(I64.add);
-        }
-        b.localTee(Local.t64).localGet(Local.t64).localGet(turns).op(I64.extendU).op(I64.add)
-            .i64const(1n).op(I64.sub).op(I64.or).i64const(32n).op(I64.shrU).op(I64.wrap);
-        out();
-        b.localGet(Local.t64).op(I64.wrap).localSet(lowest);
-    }
+    lowestByte(e, loop, loop.source, loop.sourceDisp, turns, from);
+    lowestByte(e, loop, loop.target, loop.targetDisp, turns, to);
     // The budget after every turn, which must leave more than a back edge's
     // test leaves on (`spentTest`): the loop would have left before its end.
     b.localGet(Local.budget).localGet(turns).i32const(block.instructions.length).op(I32.mul)
         .localTee(charge).op(I32.sub);
     e.spentLimit();
     b.op(I32.leS);
-    out();
+    leave(e);
     rangeFlags(e, from, turns);
     b.i32const(e.context.shut).op(I32.and);
     rangeFlags(e, to, turns);
     b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
-    out();
+    leave(e);
     // Both runs lie below 4 GiB, as tested above.
     belowFourGiB(e, ()=>{
         takeFrames(e, from, turns);
@@ -347,7 +352,7 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         b.localGet(turns).op(I32.add).i32const(1).op(I32.sub)
             .localGet(turns).i32const(1).op(I32.shl).i32const(1).op(I32.sub).op(I32.ltU)
             .op(I32.or);
-        out();
+        leave(e);
         copyRun(e, to, from, turns, at, left, 1);
     });
     // The registers as the last turn leaves them: the byte, the index's
@@ -359,7 +364,9 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         {
             b.localGet(turns).op(I32.add).i32const(1).op(I32.sub);
         }
-        inFrame(e, from, ()=>b.load('i32_8u', ramAt(ram)));
+        arm(e, from);
+        b.load('i32_8u', ramAt(ram));
+        unarm(e);
         b.op(I64.extendU).localSet(registerLocal(e, loop.value));
     }
     b.localGet(turns).op(I64.extendU).i64const(step).op(I64.mul).localGet(index)
@@ -376,6 +383,31 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     emitCompare();
     b.br(e.depthOf(doneLabel));
     e.close();
+}
+
+/**
+ * A side's lowest byte into the local `lowest`, its whole run tested to lie in the window.
+ *
+ * @param {E} e @param {IndexedCopy} loop @param {number} base @param {number} disp  the side's
+ * @param {number} turns @param {number} lowest  i32 locals
+ */
+function lowestByte(e, loop, base, disp, turns, lowest){
+    const { b } = e;
+    b.localGet(registerLocal(e, base)).localGet(registerLocal(e, loop.index)).op(I64.add)
+        .i64const(disp).op(I64.add);
+    if (loop.step < 0)
+    {
+        b.localGet(turns).op(I64.extendU).op(I64.sub).i64const(1n).op(I64.add);
+    }
+    b.localTee(Local.t64).localGet(Local.t64).localGet(turns).op(I64.extendU).op(I64.add)
+        .i64const(1n).op(I64.sub).op(I64.or).i64const(32n).op(I64.shrU).op(I64.wrap);
+    leave(e);
+    b.localGet(Local.t64).op(I64.wrap).localSet(lowest);
+}
+
+/** On to the loop's own code where what is on the stack is not zero. @param {E} e */
+function leave(e){
+    e.b.brIf(e.depthOf('copyLoop'));
 }
 
 /** A new i32 local of the region's function. @param {E} e */
@@ -431,7 +463,6 @@ function rangeFlags(e, pointer, bytes){
  */
 function copyRun(e, to, from, bytes, at, left, size){
     const { b } = e;
-    const ram = e.layout.ramBase;
     // Eight bytes at a time while eight are left: the first two moves ahead
     // of the loop, which a run of under 24 bytes then never enters. Its head
     // is the host's stack check, which V8 took out of a record swap's run by
@@ -440,22 +471,6 @@ function copyRun(e, to, from, bytes, at, left, size){
     // larger region).
     b.i32const(0).localSet(at);
     b.localGet(bytes).localSet(left);
-    /**
-     * An element moved, `at` bytes into the two runs, each in its frames.
-     * @param {'i64' | 'i32' | 'i32_16u' | 'i32_8u'} load
-     * @param {'i64' | 'i32' | 'i32_16' | 'i32_8'} store
-     */
-    const move = (load, store)=>{
-        b.localGet(to).localGet(at).op(I32.add);
-        inFrame(e, from, ()=>b.localGet(from).localGet(at).op(I32.add)
-            .load(load, { ...ramAt(ram), align: 0 }));
-        inFrame(e, to, ()=>b.store(store, { ...ramAt(ram), align: 0 }));
-    };
-    const word = ()=>{
-        move('i64', 'i64');
-        b.localGet(at).i32const(8).op(I32.add).localSet(at);
-        b.localGet(left).i32const(8).op(I32.sub).localSet(left);
-    };
     e.open('words', EMPTY);
     for (let k = 0; k < 3; k++)
     {
@@ -463,29 +478,63 @@ function copyRun(e, to, from, bytes, at, left, size){
         b.brIf(e.depthOf('words'));
         if (k < 2)
         {
-            word();
+            moveWord(e, to, from, at, left);
         }
     }
     e.openLoop('word');
-    word();
+    moveWord(e, to, from, at, left);
     b.localGet(left).i32const(8).op(I32.geU);
     b.brIf(e.depthOf('word'));
     e.close();
     e.close();
-    for (const [step, load, store] of /** @type {const} */ ([[4, 'i32', 'i32'],
-        [2, 'i32_16u', 'i32_16'], [1, 'i32_8u', 'i32_8']]))
+    for (let step = 4; step >= size; step >>= 1)
     {
-        if (step < size)
-        {
-            continue;
-        }
         b.localGet(left).i32const(step).op(I32.and);
         e.openIf('copyRest');
-        move(load, store);
+        moveElement(e, to, from, at, step);
         if (step > 1)
         {
             b.localGet(at).i32const(step).op(I32.add).localSet(at);
         }
         e.close();
     }
+}
+
+/**
+ * How an element of a size is loaded and stored.
+ *
+ * @type {Record<number, { load: 'i64' | 'i32' | 'i32_16u' | 'i32_8u',
+ *     store: 'i64' | 'i32' | 'i32_16' | 'i32_8' }>}
+ */
+const ELEMENTS = { 8: { load: 'i64', store: 'i64' }, 4: { load: 'i32', store: 'i32' },
+    2: { load: 'i32_16u', store: 'i32_16' }, 1: { load: 'i32_8u', store: 'i32_8' } };
+
+/** An access of any alignment, its offset written before each. */
+const UNALIGNED = { guest: true, offset: 0, align: 0 };
+
+/**
+ * An element moved, `at` bytes into the two runs, each in its frames.
+ *
+ * @param {E} e @param {number} to @param {number} from @param {number} at @param {number} bytes
+ */
+function moveElement(e, to, from, at, bytes){
+    const { b } = e;
+    const { load, store } = ELEMENTS[bytes];
+    UNALIGNED.offset = e.layout.ramBase;
+    b.localGet(to).localGet(at).op(I32.add);
+    arm(e, from);
+    b.localGet(from).localGet(at).op(I32.add).load(load, UNALIGNED);
+    unarm(e);
+    arm(e, to);
+    b.store(store, UNALIGNED);
+    unarm(e);
+}
+
+/** Eight bytes moved, and counted. @param {E} e @param {number} to @param {number} from
+ * @param {number} at @param {number} left */
+function moveWord(e, to, from, at, left){
+    const { b } = e;
+    moveElement(e, to, from, at, 8);
+    b.localGet(at).i32const(8).op(I32.add).localSet(at);
+    b.localGet(left).i32const(8).op(I32.sub).localSet(left);
 }

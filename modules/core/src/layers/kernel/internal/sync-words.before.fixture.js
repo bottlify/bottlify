@@ -67,7 +67,7 @@ export function createEventWords(memory){
 
     /** @param {any} event */
     const giveBack = event=>{
-        if (detached || !event.hostKeeps || event.waiters.length > 0 || event.remote)
+        if (detached || !event.hostKeeps || event.waiters.count > 0 || event.remote)
         {
             return;
         }
@@ -218,7 +218,7 @@ export function createMutexWords(memory, threadById){
 
     /** @param {any} mutex */
     const giveBack = mutex=>{
-        if (detached || !mutex.hostKeeps || mutex.abandoned || mutex.waiters.length > 0
+        if (detached || !mutex.hostKeeps || mutex.abandoned || mutex.waiters.count > 0
             || mutex.remote)
         {
             return;
@@ -337,8 +337,8 @@ export function createMutexWords(memory, threadById){
 // semaphore-words.js
 
 export const SEMAPHORE_WORD = Object.freeze({
-    HOST: 0x80000000,
-    COUNT: 0x7fffffff,
+    HOST: 0x1,
+    COUNT_SHIFT: 1,
     SIZE: 8,
 });
 
@@ -378,24 +378,25 @@ export function createSemaphoreWords(memory){
         semaphore.hostKeeps = true;
         kept.add(semaphore);
         given.delete(semaphore);
-        semaphore.heldCount = was & SEMAPHORE_WORD.COUNT;
+        semaphore.heldCount = was >>> SEMAPHORE_WORD.COUNT_SHIFT;
         counts.taken++;
     };
 
     /** @param {any} semaphore */
     const publish = semaphore=>{
         memory.compareExchangeU32(semaphore.word, memory.readU32(semaphore.word),
-            (SEMAPHORE_WORD.HOST | semaphore.heldCount) >>> 0);
+            (SEMAPHORE_WORD.HOST
+                | semaphore.heldCount << SEMAPHORE_WORD.COUNT_SHIFT) >>> 0);
     };
 
     /** @param {any} semaphore */
     const giveBack = semaphore=>{
-        if (detached || !semaphore.hostKeeps || semaphore.waiters.length > 0 || semaphore.remote)
+        if (detached || !semaphore.hostKeeps || semaphore.waiters.count > 0 || semaphore.remote)
         {
             return;
         }
         memory.compareExchangeU32(semaphore.word, memory.readU32(semaphore.word),
-            semaphore.heldCount);
+            (semaphore.heldCount << SEMAPHORE_WORD.COUNT_SHIFT) >>> 0);
         semaphore.hostKeeps = false;
         kept.delete(semaphore);
         given.add(semaphore);

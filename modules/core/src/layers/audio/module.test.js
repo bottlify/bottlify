@@ -19,8 +19,9 @@ import { audioModule } from './module.js';
 import { DSBPLAY_LOOPING } from './dsound/buffers.js';
 import {
     RATE as SLOT_RATE, resampleInto, mixBlock, KIND, KIND_DMA, BASE, LENGTH, PLAY, LOOPING,
-    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, ARENA_BYTES, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
+    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
     BLOCKS, tableViews, playedTable,
+    ARENA_STEP, RINGS_STEP, ARENA_UNIT,
 } from './output/mix.js';
 import {
     WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundNotify,
@@ -28,8 +29,11 @@ import {
 import { withPointers } from '../memory/pointers.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { testWin32 } from './win32.fixture.js';
+import { LAYER3_STATE_BYTES, decodeLayer3Frame } from './asi/layer3.js';
+import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
+import { liesIn } from '../../system/buffer-now.js';
 
 /**
  * A run's memory with room for one sound output (its table and arena, 21 MiB)
@@ -38,7 +42,7 @@ import { copyOf } from '../../system/seqlock-copy.js';
  */
 const oneOutputRun = ()=>createMemory({ memory: { hot: 32 << 20 }, threads: 4 });
 
-/** The runs of whole pages placed in `run`: an output's table and its arena are two. @param {any} run */
+/** The runs of whole pages placed in `run`: the steps of an output's two arenas. @param {any} run */
 const placed = run=>run.figures().places.runs;
 
 /**
@@ -62,11 +66,11 @@ const cursorOf = ({ engine, device })=>(engine[SEEK] !== device[SOUGHT] ? engine
  * One block of slot 0 as the device plays it, made afresh, as a worklet
  * connected now would.
  *
- * @param {Uint8Array} table @param {Float32Array} block @param {number} frames
+ * @param {any} run @param {Uint8Array} table @param {Float32Array} block @param {number} frames
  */
-function playSlot(table, block, frames){
-    const played = playedTable(table);
-    return resampleInto(played.slots[0], played.claims, block, frames, played.arena, 48000);
+function playSlot(run, table, block, frames){
+    const played = playedTable(table, run.memory);
+    return resampleInto(played.slots[0], played.ram, block, frames, 48000);
 }
 
 /** DSBCAPS_CTRLFREQUENCY, CTRLPAN and CTRLVOLUME together. */
@@ -247,12 +251,12 @@ function playingVoices(f){
  * The device reading the table for `ms` milliseconds, as the worklet does on
  * the audio thread: the cursors move where it reads.
  *
- * @param {{ api: any }} f @param {number} ms
+ * @param {{ api: any, run: any }} f @param {number} ms
  */
 function deviceReads(f, ms){
     const table = f.api.output().table;
     const outputRate = f.api.output().sampleRate;
-    const played = playedTable(table);
+    const played = playedTable(table, f.run.memory);
     const block = new Float32Array(128 * 2);
     for (let at = 0; at < Math.ceil(outputRate * ms / 1000 / 128); at++)
     {
@@ -269,11 +273,13 @@ test('the sound output is placed in the run\'s memory: its table and its arena\'
     assert.deepEqual(Object.keys(output.memory), ['table'],
         'what crosses to a worker: the table alone');
     assert.ok(table instanceof Uint8Array, 'a view of memory, not a buffer of its own');
-    assert.equal(table.byteLength, TABLE_BYTES, 'the table: its words and rings');
-    assert.equal(table.buffer, run.memory.buffer, 'in the run\'s memory');
-    assert.equal(placed(run), 2, 'the table and its arena, each a place of the run\'s');
-    const { arenaAt } = tableViews(table);
-    assert.equal(run.spansAt(arenaAt).bytes, ARENA_BYTES, 'an arena of 16 MiB of spans');
+    assert.equal(table.byteLength, TABLE_BYTES, 'the table: its words');
+    assert.ok(TABLE_BYTES < 32 << 10, `${TABLE_BYTES} bytes, whatever plays`);
+    assert.ok(liesIn(table, run.memory), 'in the run\'s memory');
+    assert.equal(placed(run), 2, 'a step of each arena, the table among the run\'s small places');
+    const { arenaAt, ringsAt } = tableViews(table);
+    assert.deepEqual([arenaAt, ringsAt].map(at=>run.spansAt(at).figures().bytes),
+        [ARENA_STEP, RINGS_STEP], 'as far as used');
     f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
     f.api.pump();
     assert.deepEqual(playingVoices(f), [BUFFER_BYTES], 'a voice in it, read where it lies');
@@ -322,7 +328,7 @@ test('with no room for the sound output in the run\'s memory the machine starts,
     + ' devices answer that there is none, as Windows does without one', async()=>{
     /** @type {string[]} */
     const said = [];
-    const f = await bare(await createMemory({ memory: { hot: 16 << 20 }, threads: 4 }),
+    const f = await bare(await createMemory({ memory: { hot: 2 << 20 }, threads: 4 }),
         { divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) });
     const DSERR_NODRIVER = 0x88780078 | 0;
@@ -386,8 +392,9 @@ test('with shared memory, a playing buffer is a sound card\'s voice over the buf
         assert.equal(words.engine[LENGTH], BUFFER_BYTES, 'the whole buffer');
         assert.equal(isPlaying(words), true);
         assert.equal(words.engine[LOOPING], 1);
-        const base = words.engine[BASE];
-        assert.ok(tableViews(table).arena.subarray(base, base + BUFFER_BYTES).every((/** @type {number} */ byte)=>byte === 0x40),
+        const base = words.engine[BASE] * ARENA_UNIT;
+        const mirror = new Uint8Array(loud.run.memory.buffer, base, BUFFER_BYTES);
+        assert.ok(mirror.every(byte=>byte === 0x40),
             'byte-equal to what the guest wrote');
     });
 
@@ -415,7 +422,7 @@ test('with shared memory, a buffer\'s pan reaches its voice', async()=>{
 
     const table = f.api.output().table;
     const block = new Float32Array(2 * 2);
-    playSlot(table, block, 2);
+    playSlot(f.run, table, block, 2);
     assert.equal(block[0], 0, 'DSBPAN_RIGHT leaves the left silent');
     assert.ok(block[1] > 0);
 });
@@ -428,7 +435,7 @@ test('with shared memory, a volume or a pan changed while the buffer plays reach
     const table = f.api.output().table;
     const heard = ()=>{
         const block = new Float32Array(2 * 2);
-        playSlot(table, block, 2);
+        playSlot(f.run, table, block, 2);
         return [...block.subarray(0, 2)];
     };
     const [left, right] = heard();
@@ -470,7 +477,7 @@ test('with shared memory, a stalled engine thread is not heard: the device plays
 
     const table = f.api.output().table;
     const outputRate = f.api.output().sampleRate;
-    const played = playedTable(table);
+    const played = playedTable(table, f.run.memory);
     const block = new Float32Array(128 * 2);
     // Three hundred milliseconds of device blocks, and not one pump.
     const blocks = Math.ceil(outputRate * 0.3 / 128);
@@ -501,7 +508,7 @@ test('with shared memory, what the device plays and nobody wrote is counted stal
     f.api.pump();
     const table = f.api.output().table;
     const outputRate = f.api.output().sampleRate;
-    const played = playedTable(table);
+    const played = playedTable(table, f.run.memory);
     const block = new Float32Array(128 * 2);
     for (let at = 0; at < Math.ceil(outputRate * 0.3 / 128); at++)
     {
@@ -543,7 +550,7 @@ test('with shared memory, a released DirectSound buffer frees its slot: 40 over 
         // Only the reader (a device block, standing in for the worklet) frees
         // the slot.
         const table = f.api.output().table;
-        mixBlock(playedTable(table), new Float32Array(2), 1);
+        mixBlock(playedTable(table, f.run.memory), new Float32Array(2), 1);
     }
     assert.equal(f.api.output().diagnostics().fallbackTracks, 0,
         'no fallback after releasing every buffer before the next one opened');
@@ -690,7 +697,7 @@ async function refillAcrossAStall(stallMs){
     const [held] = f.api.buffers();
     const table = f.api.output().table;
     const outputRate = f.api.output().sampleRate;
-    const device = playedTable(table);
+    const device = playedTable(table, f.run.memory);
     const block = new Float32Array(128 * 2);
     const bytesPerMs = RATE * CHANNELS * (BITS / 8) / 1000;
     const LOCK_AT = 0x380;
@@ -832,15 +839,18 @@ test('a program that writes the primary buffer itself is heard from it', async()
     }
 });
 
-test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
+test('the MP3 codec\'s region lies whole in one frame of the program\'s heap, so what it decodes'
+    + ' into the window of it is there after', async()=>{
     /** @type {any} */
     const win32 = testWin32();
     const heap = win32.heap();
-    const allocate = heap.allocate;
+    // The next block free would lie over a frame's edge.
+    let next = 0x4c000;
     /** @type {number[]} */
     const given = [];
-    heap.allocate = (/** @type {number} */ bytes)=>{
-        const at = allocate(bytes);
+    heap.allocate = (/** @type {number} */ bytes, { alignment = 16 } = {})=>{
+        const at = Math.ceil(next / alignment) * alignment;
+        next = at + bytes;
         given.push(at);
         return at;
     };
@@ -850,14 +860,41 @@ test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
         codec = made;
     };
     const f = fixture();
+    const bytes = new Uint8Array(0x100000);
+    const frameOf = (/** @type {number} */ at)=>Math.floor(at / 0x10000);
+    const memory = { ...f.memory,
+        // As a space's: frames apart are answered with a copy of them joined.
+        window: (/** @type {number} */ at, /** @type {number} */ length)=>
+            (length > 0 && frameOf(at) !== frameOf(at + length - 1) ? bytes.slice(at, at + length)
+                : bytes.subarray(at, at + length)),
+        writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
+            bytes.set(data, at) };
     await audioModule.create({ ...f.config }, {
         requireApi: (/** @type {string} */ name)=>({
-            bridge: { callGuest: async()=>0 }, win32, memory: f.memory,
+            bridge: { callGuest: async()=>0 }, win32, memory,
         })[name],
         provide: ()=>{},
     });
-    codec.open({ tag: 0x55, rate: 44100, channels: 2, bits: 0, averageBytes: 16000 });
+    const stream = codec.open({ tag: 0x55, rate: 22050, channels: 2, bits: 0,
+        averageBytes: 16000 });
     assert.equal(given.length, 1, 'its state in the program\'s heap');
+    const frames = makeStream({ version: 2, rate: 0, mode: 0, extension: 0, kind: 'long' }, 7, 3);
+    const state = new Uint8Array(LAYER3_STATE_BYTES + 8);
+    const pcm = new Int16Array(1152 * 2);
+    let source = 0x80000;
+    for (const { frame } of frames)
+    {
+        bytes.set(frame, source);
+        source += frame.length;
+    }
+    const { produced } = stream.convert(0x80000, source - 0x80000, 0xa0000, 0x10000);
+    const samples = 576 * 2 * 2;
+    assert.equal(produced, frames.length * samples);
+    frames.forEach(({ frame }, k)=>{
+        assert.ok(decodeLayer3Frame(state.subarray(0, LAYER3_STATE_BYTES), frame, pcm));
+        assert.deepEqual(bytes.slice(0xa0000 + k * samples, 0xa0000 + (k + 1) * samples),
+            new Uint8Array(pcm.buffer).slice(0, samples), `frame ${k}`);
+    });
 });
 
 test('a win32 refusing its class registry or the MP3 codec is a failure', async()=>{
@@ -882,3 +919,46 @@ test('a win32 refusing its class registry or the MP3 codec is a failure', async(
         throw new Error('the codec manager refused it');
     } })), /the codec manager refused it/);
 });
+
+for (const [why, held] of /** @type {const} */ ([['every slot of the output held', true],
+    ['the sound device standing', false]]))
+{
+    test(`a DirectSound buffer plays a second of sound in a second, ${why}, says it is not heard,`
+        + ' and is heard once it can be', async()=>{
+        /** @type {string[]} */
+        const said = [];
+        const f = await playing({ divergence: (/** @type {any[]} */ ...one)=>
+            said.push(one.join(' ')) });
+        const others = Array.from({ length: held ? SLOTS : 0 }, ()=>f.api.output().open({
+            sampleRate: 48000, channels: 2, bitsPerSample: 16 }));
+        f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
+        const BYTES_A_MS = BUFFER_BYTES / 1000;
+        let last = 0;
+        /** What the play cursor goes in `ms`, the device running or not. */
+        const goes = (/** @type {number} */ ms, /** @type {boolean} */ runs)=>{
+            let went = 0;
+            for (let at = 0; at < ms; at += 8)
+            {
+                f.advance(8);
+                runs && deviceReads(f, 8);
+                f.api.pump();
+                assert.equal(f.call(f.buffer, 'GetCurrentPosition', [OUT_AT + 8, 0]), DS_OK);
+                const play = f.view.getUint32(OUT_AT + 8, true);
+                const by = (play - last + BUFFER_BYTES) % BUFFER_BYTES;
+                assert.ok(by < BUFFER_BYTES / 2, `from ${last} to ${play}`);
+                went += by;
+                last = play;
+            }
+            return went / BYTES_A_MS;
+        };
+        goes(800, held);
+        const went = goes(2000, held);
+        assert.ok(went > 1960 && went < 2040, `${went} ms in 2000`);
+        assert.equal(said.filter(one=>/not heard.* loss$/.test(one)).length, 1, said.join('; '));
+        assert.deepEqual(playingVoices(f), []);
+        others.forEach(track=>track.close());
+        const after = goes(1000, true);
+        assert.ok(after > 900 && after < 1100, `${after} ms in 1000 as it comes back`);
+        assert.deepEqual(playingVoices(f), [BUFFER_BYTES], 'a voice of the device\'s');
+    });
+}

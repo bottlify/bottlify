@@ -9,6 +9,7 @@
  * brings back meanwhile, until told to stop, a fault or a halt.
  */
 
+import assert from 'node:assert/strict';
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
 import { testAccount } from '../testing.fixture.js';
@@ -17,7 +18,7 @@ import { keptIn } from './kept-frame.fixture.js';
 
 const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
 const run = await joined();
-const { engineUrl, config, code, stop, kept, tier } = run.extra;
+const { engineUrl, config, code, stop, kept, tier, looks } = run.extra;
 const engine = await import(engineUrl);
 await loadHostEngine({ ...config, engine, run });
 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
@@ -29,6 +30,7 @@ if (tier === 'translated')
     {
         // Every start the first region leaves for.
     }
+    assert.ok(host.cork().entryOf(code, 0) >= 0, 'the loop is translated');
 }
 else
 {
@@ -44,6 +46,15 @@ host.onHeldPage(()=>{
 const word = new Int32Array(stop);
 port.postMessage('ready');
 let slices = 0;
+// As a runtime made late looks over every frame, at the one that changes (`stop`'s second
+// word): nothing but looks.
+const goesOn = ()=>looks === true && Atomics.load(word, 0) === 0;
+while (goesOn())
+{
+    const frame = Atomics.load(word, 1);
+    host.cork().framesWritten(frame, frame + 1);
+    slices++;
+}
 host.writeReg32('eip', code);
 while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('esi') !== 1)
 {

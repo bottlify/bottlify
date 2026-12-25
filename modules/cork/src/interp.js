@@ -15,9 +15,9 @@
  * instruction named.
  */
 
-import { FRAME_OUT, FRAME_TRIMMED, deltaOf } from '@bottlify/cellar';
+import { FRAME_OUT, FRAME_TRIMMED, deltaOf, reaches } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
-import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
+import { Fault, Unsupported, asChange, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
 import { storeVector } from './ir-simd.js';
@@ -95,7 +95,9 @@ export function forgetRuns(state){
 
 /** @param {import('./decode/decoder.js').Instruction} instruction */
 const endsRun = ({ op, faults })=>faults === 'halt' || faults === 'trap' || faults === 'invalid'
-    || op === 'jmp' || op === 'call' || op === 'ret';
+    || op === 'jmp' || op === 'call' || op === 'ret'
+    // The host looks at TF before the next one.
+    || op === 'popf' || op === 'iret';
 
 /**
  * Decodes the instruction at the run's end onto it, with its bytes. The first
@@ -245,7 +247,7 @@ function runAt(state, cache){
 export function interpret(state, maxInstructions = 1, options = {}){
     const { shouldStop, onStep, force, entered, asked } = options;
     const before = state.retired;
-    const end = before + maxInstructions;
+    state.until = before + maxInstructions;
     const { memory } = state;
     // A growing memory may have grown since the last run (`fit`).
     /** @type {any} */ (memory).fit?.();
@@ -259,15 +261,18 @@ export function interpret(state, maxInstructions = 1, options = {}){
         cache = { met: new Map(), before: new Map() };
         runsBy.set(state, cache);
     }
+    /** @type {import('./decode/decoder.js').Instruction | null} */
+    let running = null;
     try
     {
-        while (state.retired < end && !state.halted)
+        while (state.retired < state.until && !state.halted)
         {
             if (!unasked && shouldStop !== undefined && shouldStop())
             {
                 break;
             }
             unasked = false;
+            running = null;
             const run = runAt(state, cache);
             if (run.refused !== null)
             {
@@ -287,10 +292,11 @@ export function interpret(state, maxInstructions = 1, options = {}){
             // that made it, so what follows is decoded again as written.
             memory.watch?.(run.start, run.start + run.bytes.length);
             const { starts, nexts, steps } = run;
-            for (let i = 0; state.retired < end; i++)
+            for (let i = 0; state.retired < state.until; i++)
             {
                 if (i === run.count)
                 {
+                    running = null;
                     if (alone || run.closed || !extendRun(state, run))
                     {
                         break;
@@ -299,6 +305,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
                 }
                 const next = nexts[i];
                 const step = steps[i];
+                running = run.decoded[i];
                 // The instruction's own address, for a page fault raised from
                 // inside the step after eip has moved to the next instruction.
                 state.faultEip = starts[i];
@@ -330,7 +337,8 @@ export function interpret(state, maxInstructions = 1, options = {}){
         {
             e.eip = state.faultEip;
         }
-        throw e;
+        // Of its own access, not of its fetch.
+        throw running === null ? e : asChange(e, running);
     }
     finally
     {
@@ -366,7 +374,8 @@ function pageRoom(address, size, down){
  * @param {WebAssembly.Memory} memory
  * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {((address: number, size: number) => void) | null} onCodeWrite
- * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null }} owner
+ * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null,
+ *     pageHeld?: ((address: number) => boolean) | null }} owner
  * @returns {BlockMemory}
  */
 export const blockMemoryOf = (memory, layout, onCodeWrite, owner)=>(layout.entryBytes === 8
@@ -378,7 +387,8 @@ export class BlockMemory {
      * @param {WebAssembly.Memory} memory
      * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
      * @param {((address: number, size: number) => void) | null} onCodeWrite
-     * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null }} owner
+     * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null,
+     *     pageHeld?: ((address: number) => boolean) | null }} owner
      *     the state whose instruction a fault names, and who faults a frame in
      */
     constructor(memory, layout, onCodeWrite, owner){
@@ -393,6 +403,8 @@ export class BlockMemory {
         this.growsWithFrames = layout.place !== undefined || (layout.ramFloor === undefined
             && layout.tables < layout.ramBase + layout.ramSize);
         this.ramBytes = new Uint8Array(0);
+        /** Where `ramBytes` ends, for a memory that grows with the frames; else past any place. */
+        this.seenEnd = 0;
         this.pageFlags = new Uint8Array(0);
         this.frames = new Uint32Array(0);
         /**
@@ -484,6 +496,7 @@ export class BlockMemory {
             // A space's frames lie anywhere in its memory (`place`): all of it.
             Math.min(layout.place !== undefined ? Infinity : layout.ramSize,
                 buffer.byteLength - layout.ramBase));
+        this.seenEnd = this.growsWithFrames ? this.ramBytes.byteLength : Infinity;
         // The page flags as bytes: every access tests one or two, and a typed
         // array is cheaper than a DataView call.
         this.pageFlags = new Uint8Array(buffer, pageFlagsAt(layout), Tables.PAGE_FLAGS_SIZE);
@@ -529,7 +542,23 @@ export class BlockMemory {
             this.faultFrameIn(address, write);
             entry = this.frames[frame];
         }
-        return (address + deltaOf(entry)) >>> 0;
+        const at = (address + deltaOf(entry)) >>> 0;
+        return at < this.seenEnd ? at : this.seen(at);
+    }
+
+    /**
+     * A place past the views: another thread gave the frame since they were made, in memory it
+     * grew, which this thread may not have been told of (`reaches`). A byte read there would be
+     * no number and one written lost.
+     *
+     * @param {number} at
+     */
+    seen(at){
+        if (reaches(this.memory, this.ramBase + at + 1))
+        {
+            this.fit();
+        }
+        return at;
     }
 
     /**
@@ -548,7 +577,8 @@ export class BlockMemory {
             entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
                 address >>> Tables.MMU_SHIFT);
         }
-        return this.blockBase + address + Number(entry - (entry & 0xffffn));
+        const at = this.blockBase + address + Number(entry - (entry & 0xffffn));
+        return at < this.seenEnd ? at : this.seen(at);
     }
 
     /**
@@ -604,10 +634,7 @@ export class BlockMemory {
      * @param {number} address @param {number} size
      */
     loadLocked(address, size){
-        if (this.inaccessible(address, size))
-        {
-            throw this.fault(address, size, true);
-        }
+        this.reach(address, size, true);
         const at = this.ramBase + this.place(address, true);
         if ((at & (size - 1)) === 0)
         {
@@ -678,10 +705,7 @@ export class BlockMemory {
      * @param {number} address @returns {bigint}
      */
     loadQword(address){
-        if (this.inaccessible(address, 8))
-        {
-            throw this.fault(address, 8, true);
-        }
+        this.reach(address, 8, true);
         if (this.crossesFrame(address, 8))
         {
             return BigInt(this.read(address, 4)) | BigInt(this.read(address + 4, 4)) << 32n;
@@ -698,10 +722,7 @@ export class BlockMemory {
      * @param {number} address @param {bigint} expected @param {bigint} value
      */
     exchangeQword(address, expected, value){
-        if (this.inaccessible(address, 8))
-        {
-            throw this.fault(address, 8, true);
-        }
+        this.reach(address, 8, true);
         const at = this.ramBase + this.place(address, true);
         let held;
         if ((at & 7) === 0)
@@ -765,14 +786,28 @@ export class BlockMemory {
 
     /** @param {number} address @param {number} size */
     probeStore(address, size){
-        if (this.inaccessible(address, size))
-        {
-            throw this.fault(address, size, true);
-        }
+        this.reach(address, size, true);
         this.place(address, true);
         if (this.crossesFrame(address, size))
         {
             this.place((address + size - 1) & ~0xffff, true);
+        }
+    }
+
+    /**
+     * The bytes open to the access, or its fault. A page the host holds for another thread's
+     * read is the program's still: the host opens it here, for a program that writes into one
+     * at every draw would throw and be run again at each.
+     *
+     * @param {number} address @param {number} size @param {boolean} write
+     */
+    reach(address, size, write){
+        while (this.inaccessible(address, size))
+        {
+            if (this.owner.pageHeld?.(this.closedFrom(address, size)) !== true)
+            {
+                throw this.fault(address, size, write);
+            }
         }
     }
 
@@ -804,28 +839,35 @@ export class BlockMemory {
     }
 
     /**
-     * The fault of an access to a page the program cannot reach: #GP here, as
-     * translated code raises it, carrying the first byte it could not reach and
-     * whether it wrote -- what a host reports as a page fault's address, and
-     * what a program's handler reads to commit the page and go on.
+     * The first byte an access could not reach: what a host reports as a page fault's address,
+     * and what a program's handler reads to commit the page and go on.
+     *
+     * @param {number} address @param {number} size
+     */
+    closedFrom(address, size){
+        // Of an access within one page its own address, though the page is open by now.
+        const last = (address + size - 1) >>> 0;
+        return (address >>> 12 === last >>> 12
+            || (this.pageFlags[address >>> 12] & PageFlag.INACCESSIBLE) !== 0
+            ? address : last & ~0xfff) >>> 0;
+    }
+
+    /**
+     * The fault of an access to a page the program cannot reach: #GP here, as translated code
+     * raises it, carrying where it could not reach and whether it wrote.
      *
      * @param {number} address @param {number} size @param {boolean} write
      */
     fault(address, size, write){
-        // Of an access within one page its own address, though the page is open by now.
-        const last = (address + size - 1) >>> 0;
-        const first = address >>> 12 === last >>> 12
-            || (this.pageFlags[address >>> 12] & PageFlag.INACCESSIBLE) !== 0
-            ? address : (last & ~0xfff) >>> 0;
         return Object.assign(new Fault(13, this.owner.faultEip),
-            { address: first >>> 0, write });
+            { address: this.closedFrom(address, size), write });
     }
 
     /**
      * An access within one page tests that page's flag once; one that crosses
      * a page tests both, as `inaccessible` does.
      *
-     * @param {number} address @param {number} size
+     * @param {number} address @param {number} size @returns {number}
      */
     read(address, size){
         if ((address & 0xfff) <= 0x1000 - size
@@ -850,13 +892,25 @@ export class BlockMemory {
                 : this.view.getUint32(this.ramBase + at, true);
     }
 
+    /** Whether the byte lies in a `readThrough` range. @param {number} at */
+    readsThrough(at){
+        for (let k = 0; k < this.readThrough.length; k++)
+        {
+            if (at >= this.readThrough[k][0] && at < this.readThrough[k][1])
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * A read that reaches a closed page: the RAM an untested translated read
      * finds for its bytes in a `readThrough` range, and what the rest hold
      * where it runs on to an open page; the fault if any byte it reads lies in
      * another closed page.
      *
-     * @param {number} address @param {number} size
+     * @param {number} address @param {number} size @returns {number}
      */
     readClosed(address, size){
         let value = 0;
@@ -869,14 +923,15 @@ export class BlockMemory {
                 const place = this.place(at);
                 byte = this.ramBytes[place];
             }
-            else if (this.readThrough.some(([from, to])=>at >= from && at < to))
+            else if (this.readsThrough(at))
             {
                 const place = this.place(this.wrapped(at));
                 byte = this.ramBytes[place];
             }
             else
             {
-                throw this.fault(address, size, false);
+                this.reach(address, size, false);
+                return this.read(address, size);
             }
             value = value * 256 + byte;
         }
@@ -889,12 +944,9 @@ export class BlockMemory {
             && (this.pageFlags[address >>> 12] & (PageFlag.INACCESSIBLE | STORE_FLAGS)) === 0;
         // A store within one page of plain memory -- neither inaccessible nor
         // holding translated code nor watched -- has nothing to test after its flag.
-        if (!plain && this.inaccessible(address, size))
-        {
-            throw this.fault(address, size, true);
-        }
         if (!plain)
         {
+            this.reach(address, size, true);
             this.markWritten(address, size);
         }
         this.poke(address, size, value);
@@ -1146,8 +1198,14 @@ class BlockState {
         this.x87Shadow = new BigInt64Array(8);
         this.halted = false;
         this.retired = 0;
+        /** The count of retired at which the run's budget is spent, and the work charged to
+         * budgets past what retired (`chargeWork` in `ir.js`), all told. */
+        this.until = Infinity;
+        this.work = 0;
         /** @type {number[]} */
         this.trapped = [];
+        this.stepping = false;
+        this.shadow = false;
         this.rdtsc = rdtsc;
         this.ports = ports;
         // The instruction's own address, kept by `interpret` for a fault's EIP.
@@ -1159,6 +1217,13 @@ class BlockState {
          * @type {((frame: number) => boolean) | null}
          */
         this.frameAway = null;
+        /**
+         * Asked of a closed page an access reaches: true once a hold of it for another
+         * thread's read is over and the access may go on, false for the access's fault.
+         *
+         * @type {((address: number) => boolean) | null}
+         */
+        this.pageHeld = null;
         this.view = view;
         this.layout = layout;
         // The x87 registers are one f64 every sixteen bytes in the block, which

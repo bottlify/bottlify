@@ -17,7 +17,7 @@ const serveGraphics = workerData.linked
     ? (await import(`${root}modules/core/src/host/graphics-service.js`)).joinGraphics
     : (await import(`${root}modules/core/src/layers/graphics/remote/worker.js`)).serveGraphics;
 const { createFakeDevice } = await import(
-    `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.js`);
+    `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js`);
 
 const gpu = createFakeDevice();
 // The fake keeps every call it was given; nothing reads the log here.

@@ -90,9 +90,13 @@ test('a cut holds the regions asked for as they were, and nothing of the others'
                 assert.ok(here.calls(to).every(call=>call < (at.get(names[0]) ?? 0)
                     || from === to), `${where}: ${name} moved, with calls of its own`);
             }
+            // The rest is as it was, of the regions left out the copies' exports gone too.
             const others = (/** @type {WebAssembly.Module} */ module)=>
-                WebAssembly.Module.exports(module).filter(one=>!/^r\d+$/.test(one.name));
+                WebAssembly.Module.exports(module).filter(({ name })=>!/^r\d+$/.test(name)
+                    && (!name.endsWith('-copies') || wanted.includes(name.split('-')[0])));
             assert.deepEqual(others(here.module), others(whole.module));
+            assert.ok(WebAssembly.Module.exports(here.module).every(({ name })=>
+                !name.endsWith('-copies') || wanted.includes(name.split('-')[0])), where);
             // A placed module's transfer function names every region's by index.
             assert.ok(place || wanted.length > 1 || here.count <= whole.count);
             cuts++;

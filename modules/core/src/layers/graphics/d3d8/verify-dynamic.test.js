@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDynamicVerify } from './verify-dynamic.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -169,7 +169,7 @@ test('through a backend: what a frame binds is copied out after its draws and re
     const memory = new Uint8Array(0x3000);
     const verify = createDynamicVerify(portOver(memory));
     const source = { base: 0x1000, length: 0x200, usage: DYNAMIC };
-    const vertices = backend.createDynamicBuffer({ size: 0x200, usage: 0, label: 'vertices' });
+    const vertices = backend.createDynamicBuffer({ size: 0x200, usage: 0x2c, label: 'vertices' });
     /** @param {number} fill @param {boolean} overwrite */
     const frameOf = async(fill, overwrite)=>{
         memory.fill(fill, 0x1000, 0x1200);

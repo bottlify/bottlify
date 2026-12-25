@@ -14,7 +14,7 @@ import { formRegion } from '../../modules/cork/src/region.js';
 import { emitBatch } from '../../modules/cork/src/runtime/emit-built.js';
 import { ownLayout } from '../../modules/cork/src/runtime/layout.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
-import { guestCode, kindOfName, linesOf, namedCounts, work } from './qemu-count.mjs';
+import { guestCode, kindOfName, linesOf, namedCounts, namedMisses, work } from './qemu-count.mjs';
 
 test('what V8 lists of a region, of a wasm function beside it, of our JavaScript and of its own'
     + ' builtins is each told as its kind', async()=>{
@@ -86,6 +86,19 @@ test('counts by address land in the kind listed there, mark by mark, and what is
     assert.throws(()=>guestCode(first.baseline ? { ...first, baseline: 0 } : first),
         /not measured: no translated code/);
     assert.equal(work({ ...last, compile: 1000 }), 257);
+});
+
+test('the helpers are told by name up to each mark, a jump V8 lists nowhere as one', ()=>{
+    /** @type {Map<string, number[]>} */
+    const helpers = new Map();
+    const listed = file('1000 100 JS:r00401e80-22-liftoff',
+        '2000 40 JS:wasm-function[7]-7-turbofan', '3000 40 JS:wasm-function[7]-7-liftoff',
+        '4000 40 JS:runInteger-20-turbofan');
+    const [, last] = namedCounts(file('0 2010 6 3', '0 4000 8 8', 'end 0', '1 3000 4 4',
+        '1 1200 2 1', '1 1000 9 9', 'end 1'), listed, 2, helpers);
+    assert.deepEqual([...helpers], [['wasm-function[7]', [6, 10]], ['runInteger', [8, 8]],
+        ['jump table', [0, 2]]]);
+    assert.equal(last.helpers, 20, 'all of them together');
 });
 
 test('code is found under what was listed inside it and let go', ()=>{
@@ -162,4 +175,20 @@ test('code V8\'s second compiler made in place is listed once the modules are ma
     {
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('misses the plugin models are told by kind and mark, with the lines the code lies in', ()=>{
+    // Two regions' blocks, the second over the end of a line, and a compiler's by its symbol.
+    const list = ['1000 80 r:r00401e80-0-turbofan', '2000 40 LazyCompile:*ours'];
+    const model = ['0 1000 40 9 - 1 1 0 2 5 3 1', '0 1050 20 1 - 1 0 0 0 0 0 0',
+        '0 9000 10 4 compile 7 0 0 0 0 0 0', 'end 0', '1 2000 8 1 - 0 0 0 0 0 0 1', 'end 1'];
+    const kinds = new Map(list.map(line=>[line, kindOfName(line.split(' ')[2])]));
+    assert.deepEqual([...kinds.values()], ['optimised', 'js']);
+    const [first, second] = namedMisses(model, list, 2);
+    assert.deepEqual(first.optimised, { whole: 128, touched: 128, hot: 64, code1: 2, code2: 1,
+        codePage: 0, target: 2, data1: 5, data2: 3, dataPage: 1 });
+    assert.equal(first.compile.code1, 7);
+    assert.deepEqual([second.optimised.touched, second.js.touched, second.js.dataPage], [0, 64, 1]);
+    assert.throws(()=>namedMisses(model.slice(0, 4), list, 2), /not measured: the model wrote 1/);
+    assert.throws(()=>namedMisses(['0 1000 40 9 - 1 1'], list, 1), /not measured: the plugin/);
 });

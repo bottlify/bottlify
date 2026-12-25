@@ -18,7 +18,6 @@ sequenceDiagram
   P->>E: new Worker(engine.worker.js)
   P->>K: new Worker(log.worker.js)
   P->>E: the canvas as an OffscreenCanvas, the start request
-  E->>E: WebGPU device
   E->>G: new Worker(graphics.worker.js)
   G-->>E: its own WebGPU device is open
   E->>S: WebSocket /relay, if networking is wanted
@@ -38,14 +37,15 @@ sequenceDiagram
   Note over E: the program's first instruction
   loop every frame
     E->>G: a batch of Direct3D and OpenGL calls
-    G-->>E: frame as ImageBitmap
-    E->>E: presenter: frame into the OffscreenCanvas
+    G->>G: frame into the OffscreenCanvas
   end
 ```
 
 The order matters in three places.
 
-- **The WebGPU device and the graphics thread open before the layers.** The engine's `createApp`
+- **The graphics thread opens before the layers, and with it the run's WebGPU device.** The engine
+  makes one of its own only where that thread does not open or does not show (SwiftShader), or a
+  Vulkan program makes its device. The engine's `createApp`
   receives the graphics thread in its device options (`device.worker`), so the `graphics` layer knows
   while it is being built where Direct3D and OpenGL will draw.
 - **The session is applied before the program's first instruction,** so the program sees its saves
@@ -65,7 +65,8 @@ The order matters in three places.
   `FreeLibrary` tell each image's TLS callbacks `DLL_PROCESS_DETACH` before its `DllMain`
   (`kernel32/dllentry.js`). A static import of a library found nowhere and carried by no Windows
   puts the loader's refusal in that stub's place: ExitProcess with STATUS_DLL_NOT_FOUND, nothing
-  attached and nothing of the program run (`roadmap/decisions.md` A256).
+  attached and nothing of the program run (`roadmap/decisions.md` A256). A function that came
+  with a later Windows than the run's does the same with STATUS_ENTRYPOINT_NOT_FOUND (A346).
 - **What the loader leaves in a process appears with its first instruction.** The engine maps and
   binds every image before the process exists for anyone to see, but the program's import slots,
   the module list, the process heap and the service pack in the process block are put in place
@@ -84,12 +85,10 @@ The order matters in three places.
   skips it. An install
   that registers no COM server itself leaves `regsvr32 /s` there (`roadmap/decisions.md` A261).
 
-With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead,
-without loading the layers only a process's machine has ([`layers/machine.js`](../../modules/core/src/layers/machine.js);
-`tools/checks/check-engine-thread.mjs` holds the list of what it does load):
-it mounts the bundle, lays the session and the page's files on the volume, makes the registry and
-opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
-the layers to the program's first instruction run in the program's process thread.
+With processes at once (`concurrency` 2 or 4) the first program starts the same way, on the engine
+thread. A child's worker takes these steps from the layers on, over the run's volume, registry and
+bundle, which it reaches across its link; `tools/checks/check-thread-loads.mjs` holds the list of
+what each thread loads.
 
 Where to look in the code: `ui/src/engine/session.js` (what the launcher passes),
 [`core/src/host/create.js`](../../modules/core/src/host/create.js) and `remote.js` (the page side), `serve.js` (the engine side),
@@ -99,7 +98,7 @@ libraries made modules, where `library-layout.js` puts them; `library-loader.js`
 `libraries.js`: the names a load is tried under, the directories searched, where a library is placed,
 and a library's file read by offset where it lies (`openImageFile`), never whole into a host array
 (a block it misses waited for across the link where the run's thread fetches the bundle);
-`system-host.js`: what a run's processes share, built once; `controller.js`: the object a process is
+`system-host.js`: the engine's modules by their place, a program's image read, the run's events in its journal; `controller.js`: the object a process is
 to whoever started it; `beside.js`: the processes a run starts beside its first, each in
 a worker of its own or in this thread; `memories.js`: each process's part of the machine's and the tab's accounts, held
 apart and given back when it is gone; `sound.js`: the sound output each process plays into; `servers.js`: the

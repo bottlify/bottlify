@@ -7,15 +7,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { argumentPlan, readLongArguments } from './arguments.js';
+import { argumentPlan, readLongArguments, typedArguments } from './arguments.js';
+import { halvesOf } from './long-machine.fixture.js';
 
 /*
  * The gate of the move to one decode by kind: the decode the dispatcher had
  * (`readLongCall` with `longSlotsOf`, `wholeAddresses` and `largestSizes`,
  * kept here as it was) and the one it has (`readLongArguments`) read the same
- * seeded registers, XMM lanes and stack for many declarations, and every
- * dword and high half a handler sees must be the same. A mutant of the new
- * decode must fail it.
+ * seeded registers, XMM lanes and stack for many declarations. What the old one
+ * left each handler to do at each use of an argument - an address and a DWORD
+ * made unsigned, a WORD cut to its sixteen bits (`patched`) - the new one has
+ * done, and every other dword and high half must be the same. So must a 32-bit
+ * call's, whose decode was the stack's dwords by their sign. A mutant of the
+ * new decode must fail it.
  */
 
 const REGS = ['rcx', 'r11', 'r8', 'r9'];
@@ -137,6 +141,31 @@ function oldDecode(d, cpu, memory, rsp, args, high){
     }
 }
 
+/**
+ * A handler's own patches of the old decode's arguments, by their kinds: `wholeAddress` of an
+ * address, `>>> 0` of a DWORD, a handle, a size, `& 0xffff` of a WORD.
+ *
+ * @param {any} d @param {any[]} args
+ */
+function patched(d, args){
+    const by = { u32: (/** @type {number} */ v)=>v >>> 0, handle: (/** @type {number} */ v)=>v >>> 0,
+        u16: (/** @type {number} */ v)=>v & 0xffff, i16: (/** @type {number} */ v)=>v << 16 >> 16,
+        u8: (/** @type {number} */ v)=>v & 0xff, i8: (/** @type {number} */ v)=>v << 24 >> 24 };
+    for (const [at, kind] of Object.entries(d.dwords ?? {}))
+    {
+        args[Number(at)] = by[/** @type {keyof typeof by} */ (kind)](args[Number(at)]);
+    }
+    for (const at of d.addresses ?? [])
+    {
+        args[at] = args[at] >= 2 ** 32 ? args[at] : args[at] >>> 0;
+    }
+    for (const at of [...d.sizes ?? [], ...Object.keys(d.numbers ?? {})
+        .filter(key=>d.numbers[key] === 'uptr')])
+    {
+        args[at] = typeof args[at] === 'number' && args[at] < 0 ? args[at] >>> 0 : args[at];
+    }
+}
+
 /** @param {number} seed */
 const random = seed=>()=>{
     seed = (seed + 0x6d2b79f5) | 0;
@@ -162,10 +191,10 @@ function declarationOf(next){
     const count = 1 + Math.floor(next() * 14);
     /** @type {any} */
     const d = { count, quadwords: [], floats: {}, structs: {}, addresses: [], sizes: [],
-        numbers: {} };
+        numbers: {}, dwords: {} };
     for (let word = 0; word < count;)
     {
-        const pick = Math.floor(next() * 9);
+        const pick = Math.floor(next() * 11);
         const left = count - word;
         // Each pick's dwords, or one plain dword where it does not fit.
         const size = pick === 4 && left >= 3 ? Math.min(left, 3 + Math.floor(next() * 3))
@@ -187,6 +216,10 @@ function declarationOf(next){
         {
             d.structs[word] = size;
         }
+        else if (pick >= 9)
+        {
+            d.dwords[word] = ['u32', 'handle', 'u16', 'i16', 'u8', 'i8'][Math.floor(next() * 6)];
+        }
         else if (pick >= 7)
         {
             d.numbers[word] = pick === 7 ? 'iptr' : 'uptr';
@@ -197,7 +230,8 @@ function declarationOf(next){
         }
         word += size;
     }
-    for (const key of ['quadwords', 'addresses', 'sizes', 'floats', 'structs', 'numbers'])
+    for (const key of ['quadwords', 'addresses', 'sizes', 'floats', 'structs', 'numbers',
+        'dwords'])
     {
         if (Object.keys(d[key]).length === 0)
         {
@@ -231,7 +265,8 @@ function machineOf(next, d){
             regs[slot] &= 0xffffffffn;
         }
     }
-    const cpu = { readReg64: (/** @type {string} */ name)=>regs[REGS.indexOf(name)],
+    const readReg64 = (/** @type {string} */ name)=>regs[REGS.indexOf(name)];
+    const cpu = { readReg64, readRegHalf: halvesOf(readReg64),
         readXmm: (/** @type {number} */ i)=>xmm[i] };
     const memory = { readU32: (/** @type {number} */ at)=>stack.get(at)
         ?? (Math.imul(at % 2 ** 32 ^ salt, 0x9e3779b1) ^ Math.floor(at / 2 ** 32)) >>> 0 };
@@ -253,6 +288,7 @@ function firstDifference(decode, plan, seed, cases){
         const was = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
         const is = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
         oldDecode(d, m.cpu, m.memory, m.rsp, was.args, was.high);
+        patched(d, was.args);
         decode(plan(d.count, d), m.cpu, m.memory, m.rsp, is.args, is.high);
         for (let i = 0; i < d.count; i++)
         {
@@ -273,6 +309,19 @@ test('the decode by kind hands every handler the dwords and high halves the old 
     }
 });
 
+test('a 32-bit call\'s arguments are its stack\'s dwords by the same kinds', ()=>{
+    const next = random(0x32);
+    for (let n = 0; n < 4000; n++)
+    {
+        const d = declarationOf(next);
+        const was = Array.from({ length: d.count }, ()=>dword(next) | 0);
+        const is = [...was];
+        patched(d, was);
+        typedArguments(argumentPlan(d.count, d), is);
+        assert.deepEqual(is, was, `case ${n} of ${JSON.stringify(d)}`);
+    }
+});
+
 /**
  * The decode with one change made to its source.
  *
@@ -290,21 +339,25 @@ test('the gate fails a decode that reads an unsigned high dword as signed', asyn
     const m = await mutant('upper = memory.readU32(stack + 4) >>> 0;',
         'upper = memory.readU32(stack + 4) | 0;');
     assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
-    const r = await mutant('upper = Number(BigInt.asUintN(32, value >> 32n));',
-        'upper = Number(BigInt.asIntN(32, value >> 32n));');
+    const r = await mutant('upper = cpu.readRegHalf(REGISTERS[slot], true) >>> 0;',
+        'upper = cpu.readRegHalf(REGISTERS[slot], true);');
     assert.notEqual(firstDifference(r.readLongArguments, r.argumentPlan, 1, 4000), null);
 });
 
 test('the gate fails a decode that truncates an address to its low dword', async()=>{
-    const m = await mutant('args[word] = kind === ArgumentKind.PTR ? addressOf(low, upper)',
-        'args[word] = kind === ArgumentKind.PTR ? low');
+    const m = await mutant('return addressOf(low, high);', 'return low >>> 0;');
+    assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
+});
+
+test('the gate fails a decode that keeps what a caller left above a WORD', async()=>{
+    const m = await mutant('return low & 0xffff;', 'return low >>> 0;');
     assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
 });
 
 test('a structure\'s copy past 4 GiB is read there, not 4 GiB below', ()=>{
     const plan = argumentPlan(4, { structs: { 0: 4 } });
     const base = 0x1_0000_2000;
-    const cpu = { readReg64: ()=>BigInt(base), readXmm: ()=>[0, 0] };
+    const cpu = { readRegHalf: halvesOf(()=>BigInt(base)), readXmm: ()=>[0, 0] };
     const memory = { readU32: (/** @type {number} */ at)=>(at >= 2 ** 32 ? at - base + 11 : 0) };
     const args = [0, 0, 0, 0];
     readLongArguments(plan, cpu, memory, 0x10000, args, [0, 0, 0, 0]);

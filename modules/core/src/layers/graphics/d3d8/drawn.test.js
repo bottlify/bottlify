@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createIndexRanges, namesRestart, reportDynamicReads } from './drawn.js';
+import { createIndexRanges, namesRestart, noIndexReads, reportDynamicReads } from './drawn.js';
 import { D3DFMT_INDEX } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -99,104 +99,83 @@ test('a declared range no larger than its indices is compared as it is', ()=>{
     assert.deepEqual(reported, [[8, 32]]);
 });
 
-/**
- * A write watch over a test's memory, as the engine's (`watchWrites`): a page
- * written since a watch last looked at it is answered once to that watch.
- */
-function testWatches(){
-    let tick = 0;
+/** The number of the last write to a range's pages, as the engine's clock gives it. */
+function testClock(){
+    let writes = 0;
     /** @type {Map<number, number>} */
     const writtenAt = new Map();
     return {
         /** @param {number} address @param {number} length */
         written(address, length){
-            tick++;
+            writes++;
             for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
             {
-                writtenAt.set(page, tick);
+                writtenAt.set(page, writes);
             }
         },
         /** @param {number} address @param {number} length */
-        watch(address, length){
-            const first = address >>> 12;
-            /** @type {number[]} */
-            const seen = new Array(((address + length - 1) >>> 12) - first + 1).fill(++tick);
-            return {
-                /** @param {number} from @param {number} bytes */
-                take(from, bytes){
-                    tick++;
-                    /** @type {number[]} */
-                    const changed = [];
-                    const low = Math.max(first, from >>> 12);
-                    const high = Math.min(first + seen.length - 1, (from + bytes - 1) >>> 12);
-                    for (let page = low; page <= high; page++)
-                    {
-                        if ((writtenAt.get(page) ?? 0) > seen[page - first])
-                        {
-                            changed.push(page);
-                        }
-                        seen[page - first] = tick;
-                    }
-                    return changed;
-                },
-            };
+        lastWrite(address, length){
+            let last = 0;
+            for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
+            {
+                last = Math.max(last, writtenAt.get(page) ?? 0);
+            }
+            return last;
         },
     };
 }
 
-test('kept ranges of a static index buffer report what reading it at every draw does', ()=>{
-    // The ranges kept between draws, forgotten at a write the watch reports --
-    // the next draw's look may take a page another range covers -- against the
-    // indices read at every draw, over random draws and writes of one buffer.
+test('kept ranges of index buffers report what reading them at every draw does', ()=>{
+    // Against the indices read at every draw, over random draws and writes of two buffers, one
+    // dynamic, that lie over one another as a freed one and the next do: the same address may
+    // hold indices of either size.
     const next = random(11);
+    const total = noIndexReads();
     for (let round = 0; round < 200; round++)
     {
         const memory = new Uint8Array(0x20000);
-        const watches = testWatches();
-        const ranges = createIndexRanges((address, length)=>watches.watch(address, length));
-        const wide = next() < 0.5;
-        const size = wide ? 4 : 2;
-        const indexBase = 0x2000 + Math.floor(next() * 4) * 2;
-        const indexTotal = 2000 + Math.floor(next() * 12000);
-        const indices = { usage: 0, base: indexBase, length: indexTotal * size,
-            format: wide ? D3DFMT_INDEX.INDEX32 : D3DFMT_INDEX.INDEX16 };
+        const clock = testClock();
+        const reads = noIndexReads();
+        const ranges = createIndexRanges(clock.lastWrite, reads);
+        const base = 0x2000 + Math.floor(next() * 4) * 4;
+        const bytes = 4 * (1000 + Math.floor(next() * 12000));
+        const buffers = [0, DYNAMIC].map(usage=>{
+            const wide = next() < 0.5;
+            return { usage, base, length: bytes, size: wide ? 4 : 2,
+                format: wide ? D3DFMT_INDEX.INDEX32 : D3DFMT_INDEX.INDEX16 };
+        });
         const stride = 32;
         const vertexBuffer = { usage: DYNAMIC, length: 60000 * stride };
-        /** @param {number} at @param {number} value */
-        const writeIndex = (at, value)=>{
-            for (let byte = 0; byte < size; byte++)
+        /** Indices of either size, small enough read as the other. @param {number} from @param {number} to */
+        const fill = (from, to)=>{
+            for (let at = from; at < to; at++)
             {
-                memory[indexBase + at * size + byte] = (value >>> (8 * byte)) & 0xff;
+                memory[base + at] = at % 4 < 2 ? Math.floor(next() * 200) : 0;
             }
         };
-        for (let k = 0; k < indexTotal; k++)
-        {
-            writeIndex(k, Math.floor(next() * 50000));
-        }
+        fill(0, bytes);
         // A few ranges a frame draws again and again, and some of their own.
-        const drawn = Array.from({ length: 6 }, ()=>{
+        const some = (/** @type {number} */ size)=>{
             const count = 3 * (1 + Math.floor(next() * 300));
-            return [Math.floor(next() * (indexTotal - count)), count];
-        });
+            return [Math.floor(next() * (bytes / size - count)), count];
+        };
+        const drawn = buffers.map(({ size })=>Array.from({ length: 6 }, ()=>some(size)));
         for (let step = 0; step < 120; step++)
         {
             if (next() < 0.15)
             {
                 // A write through a lock or through a pointer kept past one.
-                const at = Math.floor(next() * indexTotal);
-                const span = 1 + Math.floor(next() * 40);
-                for (let k = at; k < Math.min(indexTotal, at + span); k++)
-                {
-                    writeIndex(k, Math.floor(next() * 50000));
-                }
-                watches.written(indexBase + at * size, span * size);
+                const at = Math.floor(next() * bytes);
+                const end = Math.min(bytes, at + 1 + Math.floor(next() * 160));
+                fill(at, end);
+                clock.written(base + at, end - at);
                 continue;
             }
+            const which = next() < 0.5 ? 0 : 1;
+            const indices = buffers[which];
             const [startIndex, indexCount] = next() < 0.8
-                ? drawn[Math.floor(next() * drawn.length)]
-                : (count=>[Math.floor(next() * (indexTotal - count)), count])(
-                    3 * (1 + Math.floor(next() * 300)));
-            const base = Math.floor(next() * 8);
+                ? drawn[which][Math.floor(next() * 6)] : some(indices.size);
+            const first = Math.floor(next() * 8);
             /** @param {any} kept */
             const reported = kept=>{
                 /** @type {[number, number][]} */
@@ -206,15 +185,100 @@ test('kept ranges of a static index buffer report what reading it at every draw 
                     {
                         got.push([from, to]);
                     }
-                }, [{ buffer: vertexBuffer, offset: 0, stride }], base, 60000 - base, indices,
+                }, [{ buffer: vertexBuffer, offset: 0, stride }], first, 60000 - first, indices,
                 startIndex, indexCount,
-                { guest: portOver(memory), base, ranges: kept });
+                { guest: portOver(memory), base: first, ranges: kept });
                 return got;
             };
             assert.deepEqual(reported(ranges), reported(null),
                 `round ${round}, step ${step}: indices ${startIndex}+${indexCount}`);
         }
+        total.kept += reads.kept;
+        total.dynamicKept += reads.dynamicKept;
     }
+    assert.ok(total.kept - total.dynamicKept > 1000 && total.dynamicKept > 1000,
+        `both kinds are answered from what was kept: ${JSON.stringify(total)}`);
+});
+
+test('a kept range is taken for no other that shares its place, its address or its length', ()=>{
+    const next = random(5);
+    const memory = Uint8Array.from({ length: 0x20000 }, ()=>Math.floor(next() * 256));
+    const view = new DataView(memory.buffer);
+    const ranges = /** @type {import('./drawn.js').IndexRanges} */ (createIndexRanges(()=>1));
+    // Near one another, and as far apart as shares a place in any table of a power of two.
+    const starts = Array.from({ length: 40 }, ()=>4 * Math.floor(next() * 0x4000))
+        .flatMap(at=>[at, at + 2, (at + 0x4000) % 0x10000, (at + 0x8000) % 0x10000])
+        // Address 0 has one place for indices of either size.
+        .concat(new Array(20).fill(0));
+    let kept = 0;
+    for (let step = 0; step < 40000; step++)
+    {
+        const at = next() < 0.5 ? starts[Math.floor(next() * starts.length)]
+            : 2 * Math.floor(next() * 0x8000);
+        const size = next() < 0.5 ? 2 : 4;
+        const count = 3 * (1 + Math.floor(next() * 3));
+        const read = Array.from({ length: count }, (_, k)=>(size === 2
+            ? view.getUint16(at + k * size, true) : view.getUint32(at + k * size, true)));
+        const wanted = [Math.min(...read), Math.max(...read)];
+        if (ranges.named(at, count, size, false))
+        {
+            kept++;
+            assert.deepEqual([ranges.low, ranges.high], wanted, `step ${step}`);
+        }
+        else if (next() < 0.9)
+        {
+            // Now and then a draw reads nothing, and the place stays empty.
+            ranges.keep(wanted[0], wanted[1]);
+        }
+    }
+    assert.ok(kept > 1000, `${kept} answered from the table`);
+});
+
+test('the index reads say why a range was read: new, written since, or pushed out', ()=>{
+    const reads = noIndexReads();
+    let writes = 1;
+    const ranges = /** @type {import('./drawn.js').IndexRanges} */ (createIndexRanges(()=>writes,
+        reads));
+    /** @param {number} at @param {number} high */
+    const ask = (at, high)=>{
+        if (!ranges.named(at, 300, 2, true))
+        {
+            ranges.keep(10, high, 1000);
+        }
+    };
+    ask(0x1000, 59);
+    ask(0x1000, 59);
+    assert.deepEqual({ ...reads }, { asked: 2, kept: 1, dynamic: 2, dynamicKept: 1, read: 300,
+        again: 0, same: 0, pushedOut: 0, declared: 1000, named: 50 });
+    writes++;
+    ask(0x1000, 59);
+    writes++;
+    ask(0x1000, 69);
+    assert.deepEqual([reads.again, reads.same, reads.pushedOut], [2, 1, 0]);
+    assert.deepEqual([reads.declared, reads.named], [3000, 50 + 50 + 60]);
+    for (let at = 0; at < 20000; at++)
+    {
+        ask(0x10000 + at * 2, 59);
+    }
+    assert.equal(reads.again, 2);
+    assert.ok(reads.pushedOut >= 20000 - 4096 && reads.pushedOut < 20000, `${reads.pushedOut}`);
+});
+
+test('a write forgets the index ranges on its pages and no other', ()=>{
+    const memory = new Uint8Array(0x10000).fill(1);
+    const clock = testClock();
+    const reads = noIndexReads();
+    const ranges = createIndexRanges(clock.lastWrite, reads);
+    const indices = { usage: 0, base: 0x1000, length: 0xf000, format: D3DFMT_INDEX.INDEX16 };
+    const draw = (/** @type {number} */ page)=>{
+        const before = reads.read;
+        reportDynamicReads(()=>{}, [{ buffer: { usage: DYNAMIC, length: 1 << 20 }, stride: 32 }], 0,
+            30000, indices, page * 2048, 300, { guest: portOver(memory), base: 0, ranges });
+        return reads.read - before;
+    };
+    assert.deepEqual([0, 1, 2, 0, 1, 2].map(draw), [300, 300, 300, 0, 0, 0]);
+    clock.written(0x2010, 2);
+    assert.deepEqual([0, 1, 2, 1].map(draw), [0, 300, 0, 0]);
 });
 
 test('a lock that lets the program write any of the strips drawn looks through them all for the'

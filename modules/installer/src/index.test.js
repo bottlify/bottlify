@@ -6,7 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fakeDirectory } from './directory.fixture.js';
 import { collectFrom, placementOf, publish, saveBottle, saveLayer } from './index.js';
+import { collect } from './prefix.js';
+import { createRunRegistry } from '../../core/src/layers/win32/run-registry.js';
+import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** A prefix with one installed file, which is the least a bottle is made of. */
 const PREFIX = {
@@ -36,6 +40,24 @@ test('a bottle\'s Windows travels in its manifest', async()=>{
     assert.equal(JSON.parse(finished?.body).manifest.windows, 'win7');
 });
 
+test('a bottle whose manifest names no Windows is the one its setup ran on, or its program needs',
+    async()=>{
+        const registry = (/** @type {string} */ windows)=>
+            createRunRegistry(/** @type {any} */ ({ windows, machine: 'x86' })).toJSON();
+        const needing = buildExe({ imports: { 'KERNEL32.dll': ['GetTickCount64'] },
+            code: ()=>[0xc3] });
+        for (const [ran, program, windows] of /** @type {const} */ ([
+            ['winxp', PREFIX.files[0].bytes, 'winxp'], ['win7', PREFIX.files[0].bytes, 'win7'],
+            ['winxp', needing, 'win7']]))
+        {
+            const prefix = collect({ registry: registry(ran),
+                files: [{ path: 'C:\\Game\\game.exe', bytes: program }] });
+            const { manifest } = await saveBottle({ prefix, directory: /** @type {any} */ (
+                fakeDirectory()), id: 'a-title' });
+            assert.equal(manifest.windows, windows);
+        }
+    });
+
 test('a Windows that is not one of the four is refused before anything is sent', async()=>{
     // The engine would refuse it when the bottle first started, which is the
     // moment furthest from anybody able to correct the manifest.
@@ -43,6 +65,17 @@ test('a Windows that is not one of the four is refused before anything is sent',
     await assert.rejects(publish({ prefix: PREFIX, endpoint, id: 'a-title',
         manifest: { windows: 'win98' } }), /the choices are win2000, winxp, win7, win10/);
     assert.equal(sent.length, 0);
+});
+
+test('an installation that left no program of its own is no bottle', async()=>{
+    // What a failed setup leaves: a shared component, the registry.
+    const { sent, endpoint } = server();
+    const prefix = collect({ registry: {}, files: [{ bytes: new Uint8Array(9),
+        path: 'C:\\Program Files\\Common Files\\Microsoft Shared\\DW\\DW20.EXE' }] });
+    assert.equal(prefix.entry, null);
+    await assert.rejects(publish({ prefix, endpoint, id: 'a-title' }),
+        /the program to start, none, is not among the installed files/);
+    assert.equal(sent.length, 0, 'refused before anything is sent');
 });
 
 test('a bottle\'s manifest says where its installation put it', async()=>{
@@ -92,69 +125,6 @@ test('what an app finished with is collected whole, system32 too, the setup left
         'WINDOWS\\system32\\d3dx9_30.dll', 'WINDOWS\\system32\\ddraw.dll',
         '.bottlify\\registry.json']);
 });
-
-/**
- * The origin's file system as far as a bottle saved into it goes: directories
- * by name, files whose writable streams write at a position, seek and close.
- */
-function fakeDirectory(){
-    /** @type {Map<string, any>} */
-    const entries = new Map();
-    return {
-        entries,
-        async getDirectoryHandle(/** @type {string} */ name, { create = false } = {}){
-            if (!entries.has(name) && create)
-            {
-                entries.set(name, fakeDirectory());
-            }
-            return entries.get(name);
-        },
-        async getFileHandle(/** @type {string} */ name, { create = false } = {}){
-            if (!entries.has(name) && create)
-            {
-                let bytes = new Uint8Array(0);
-                entries.set(name, {
-                    bytes: ()=>bytes,
-                    async createWritable(){
-                        let next = new Uint8Array(0);
-                        let at = 0;
-                        /** @param {Uint8Array} data @param {number} position */
-                        const put = (data, position)=>{
-                            if (position + data.length > next.length)
-                            {
-                                const grown = new Uint8Array(position + data.length);
-                                grown.set(next);
-                                next = grown;
-                            }
-                            next.set(data, position);
-                            at = position + data.length;
-                        };
-                        return {
-                            async write(/** @type {any} */ chunk){
-                                if (chunk instanceof Uint8Array)
-                                {
-                                    put(chunk, at);
-                                }
-                                else if (chunk.type === 'seek')
-                                {
-                                    at = chunk.position;
-                                }
-                                else
-                                {
-                                    put(chunk.data, chunk.position ?? at);
-                                }
-                            },
-                            async close(){
-                                bytes = next;
-                            },
-                        };
-                    },
-                });
-            }
-            return entries.get(name);
-        },
-    };
-}
 
 test('a bottle saved in the browser is the bundle a server would assemble, its program beside it',
     async()=>{

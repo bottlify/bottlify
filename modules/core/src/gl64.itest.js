@@ -20,7 +20,7 @@ import { readFileSync } from 'node:fs';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/gl64.exe', import.meta.url);
 

@@ -32,7 +32,7 @@ import { PixelWork, bgraOf, checkedRect, clippedSource, conversionOf, convertedS
 import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.js';
 import { createInfos } from './info.js';
 import { withGuestBytes } from '../common/guest.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { statstgLayout, writeStreamStat } from '../common/statstg.js';
 import { keepBlock } from '../common/kept.js';
 import { NO_ROOM, readIntoHeap, withBytes, withFile } from '../kernel32/vfs.js';
@@ -1764,7 +1764,7 @@ export function createCodecs(host){
                 diverge('IWICImagingFactory::CreateDecoderFromFileHandle', 'not provided');
                 return E_NOTIMPL;
             }
-            const file = host.fileOf(handle);
+            const file = host.fileOf(lowDword(handle));
             const entry = file ? host.files.stat(file.path) : null;
             const decoder = file && entry ? await withBytes(host.files, { heap: host.heap, guest },
                 file.node, 0, entry.size, decoderFor) : null;

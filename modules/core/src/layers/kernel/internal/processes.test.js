@@ -99,6 +99,11 @@ test('a child started beside its parent is no longer the one waiting to take its
     assert.equal(table.pending(), null);
 });
 
+/** Where every span asked of the run lay, in order. @param {any} place */
+const placed = place=>place.mock.calls.map((/** @type {any} */ call)=>call.result).sort();
+/** Where every span given back lay, in order. @param {any} give */
+const given = give=>give.mock.calls.map((/** @type {any} */ call)=>call.arguments[0]).sort();
+
 test('the run keeps a child through disposal and replacement of its parent', async t=>{
     const run = await createMemory({ memory: { hot: 8 << 20 } });
     t.after(()=>run.close());
@@ -114,10 +119,8 @@ test('the run keeps a child through disposal and replacement of its parent', asy
     const next = createProcessTable(ids, run, directory);
     const other = next.create({ imagePath: 'b', commandLine: 'b' });
     assert.notEqual(other.id, child.id);
-    assert.equal(place.mock.callCount(), 1);
-    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    const slots = openTable({ buffer, at: place.mock.calls[0].result,
-        slots: true, local: true, rows: 16, columns: directory.rows.shape.columns });
+    // Any thread of the run opens the rows where they lie.
+    const slots = openTable(directory.rows.pages[0].table.memory);
     const row = slots.slot(slots.owned(child.id)[0]);
     assert.equal(slots.get(row, 3), 1);
     assert.equal(slots.get(row, 5), 1);
@@ -135,14 +138,15 @@ test('the run keeps a child through disposal and replacement of its parent', asy
     assert.equal(give.mock.callCount(), 0);
     directory.clear();
     directory.clear();
-    assert.equal(give.mock.callCount(), 1);
+    assert.deepEqual(given(give), placed(place), 'all of it is the run\'s again');
     assert.throws(()=>child.exitCode, /released/);
 });
 
-test('a process listed by its worker retains object identity and gives back overflow pages',
+test('a process listed by its worker retains object identity, its row\'s page there to the end',
     async t=>{
         const run = await createMemory({ memory: { hot: 8 << 20 } });
         t.after(()=>run.close());
+        const place = t.mock.method(run, 'place');
         const give = t.mock.method(run, 'give');
         const directory = new ProcessDirectory(run);
         for (let id = 1; id <= 17; id++)
@@ -155,10 +159,10 @@ test('a process listed by its worker retains object identity and gives back over
             assert.equal(directory.get(id).exitCode, id);
         }
         assert.equal(directory.delete(17), true);
-        assert.equal(give.mock.callCount(), 1);
+        assert.equal(give.mock.callCount(), 1, 'its path alone: a reader may stand in the page');
         assert.equal(directory.delete(17), false);
         directory.clear();
-        assert.equal(give.mock.callCount(), 2);
+        assert.deepEqual(given(give), placed(place), 'all of it is the run\'s again');
     });
 
 test('a standalone process table returns all of its own rows', async t=>{

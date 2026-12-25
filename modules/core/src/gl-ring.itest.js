@@ -18,6 +18,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import {
     bytesOfHex, call, dumpAndExit, floatBits, importsWith, setupCode, setupData, storeEax, u32,
@@ -144,12 +146,14 @@ test('the calls the ring carries reach the context in order, before anything rea
             assert.deepEqual([...out.subarray(OUT.buffer, OUT.buffer + 10)],
                 [1, 2, 3, 9, 10, 11, 12, 13, 9, 10], 'the data and the data over it');
             assert.equal(view.getUint32(OUT.bufferSize, true), 6, 'a store with no data');
-            const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
+            const graphics = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'graphics');
-            const carried = graphics?.metrics?.seam?.openglCommandCalls ?? 0;
-            assert.ok(carried >= ITERATIONS * 4 * 0.9,
+            const { openglCommandCalls: carried, openglRepeats: repeats } = graphics.metrics.seam;
+            // The parameter is given the same each time: one record or few, the rest none.
+            assert.ok(repeats.left >= ITERATIONS * 0.9, `${repeats.left} writes left out`);
+            assert.ok(carried + repeats.left >= ITERATIONS * 4 * 0.9,
                 `${carried} calls carried by the ring, of ${ITERATIONS * 4}`);
-            const bridge = app.diagnostics().find((/** @type {any} */ layer)=>
+            const bridge = app.debug.tables().find((/** @type {any} */ layer)=>
                 layer.name === 'bridge');
             /** @type {string[]} */
             const byFunction = bridge?.metrics?.byFunction ?? [];
@@ -161,3 +165,23 @@ test('the calls the ring carries reach the context in order, before anything rea
             await app.dispose();
         }
     });
+
+test('a frame of 1,700 texture priorities calls the host as one of none does', async()=>{
+    /** @param {number} priorities  before each of a frame's hundred draws */
+    const hostCalls = async priorities=>{
+        const gpu = createFakeDevice({ quiet: true });
+        Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
+            createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
+        const app = await createApp({
+            executable: glFramesProgram({ frames: 10, draws: 100, buffered: true, priorities }),
+            device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
+                canvas: gpu.canvas, adapter: {} } });
+        assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+        const { calls } = app.debug.tables().find((/** @type {any} */ one)=>
+            one.name === 'bridge').metrics;
+        await app.dispose();
+        return calls;
+    };
+    const [none, many] = [await hostCalls(0), await hostCalls(17)];
+    assert.ok(many - none < 50, `${none} calls of the host with none, ${many} with 17,000`);
+});

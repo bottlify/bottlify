@@ -22,7 +22,7 @@ import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createOpengl } from './exports.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -214,6 +214,7 @@ test('the exports write the device\'s answer into the program\'s memory once it 
                 return at;
             } },
             backend: ()=>backend,
+            createRenderer: createGpuRenderer,
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         });
         const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (

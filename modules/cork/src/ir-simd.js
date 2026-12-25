@@ -18,6 +18,8 @@
  */
 
 import { CF, OF, PF, SF, ZF } from './decode/table.js';
+import { flagsDefined } from './decode/flag-word.js';
+import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
 
 /**
  * The SSE instructions whose operands are a general or memory one only, so the
@@ -165,6 +167,22 @@ export function storeVector(at, width, value, memory){
     }
 }
 
+/** The line a `maskmov` stores to, which its encoding does not name: rewritten a use. */
+const line = { kind: /** @type {const} */ ('mem'), size: 16, base: 7, index: -1, segment: -1,
+    addressSize: /** @type {16 | 32 | 64} */ (32) };
+
+/**
+ * [edi], or [rdi] in long mode, as an operand like any other: an override of the segment or of
+ * the address's size is its own.
+ *
+ * @param {{ segment: number, address: boolean }} prefixes @param {boolean} long
+ */
+function lineOperand(prefixes, long){
+    line.segment = prefixes.segment;
+    line.addressSize = long ? (prefixes.address ? 32 : 64) : prefixes.address ? 16 : 32;
+    return line;
+}
+
 // --- lane access ---
 
 const scratch = new DataView(new ArrayBuffer(8));
@@ -282,8 +300,7 @@ function putLane(out, at, value, double, first, from, second = first, other = fr
         if (double)
         {
             const high = u32At(bytes, offset + 4);
-            if ((high & 0x7ff00000) === 0x7ff00000
-                && ((high & 0xfffff) !== 0 || u32At(bytes, offset) !== 0))
+            if (isDoubleNaN(u32At(bytes, offset), high))
             {
                 putU32(out, at, u32At(bytes, offset));
                 putU32(out, at + 4, high | 0x80000);
@@ -293,7 +310,7 @@ function putLane(out, at, value, double, first, from, second = first, other = fr
         else
         {
             const word = u32At(bytes, offset);
-            if ((word & 0x7fffffff) > 0x7f800000)
+            if (isSingleNaN(word))
             {
                 putU32(out, at, word | 0x00400000);
                 return;
@@ -309,6 +326,35 @@ function putLane(out, at, value, double, first, from, second = first, other = fr
     {
         putU32(out, at, F32_INDEFINITE);
     }
+}
+
+const widened = new Uint32Array(2);
+
+/** A single lane as a double. @param {Uint8Array} out @param {number} at
+ * @param {Uint8Array} source @param {number} from */
+function widenLane(out, at, source, from){
+    const word = u32At(source, from);
+    if (!isSingleNaN(word))
+    {
+        putF64(out, at, f32At(source, from));
+        return;
+    }
+    widenNaN(word, widened);
+    putU32(out, at, widened[0]);
+    putU32(out, at + 4, widened[1]);
+}
+
+/** A double lane as a single. @param {Uint8Array} out @param {number} at
+ * @param {Uint8Array} source @param {number} from */
+function narrowLane(out, at, source, from){
+    const low = u32At(source, from);
+    const high = u32At(source, from + 4);
+    if (isDoubleNaN(low, high))
+    {
+        putU32(out, at, narrowNaN(low, high));
+        return;
+    }
+    putF32(out, at, Math.fround(f64At(source, from)));
 }
 
 /** Rounds half to even, as the SSE control word's nearest mode does. @param {number} value */
@@ -1031,8 +1077,8 @@ function executeSimd(instruction, state, address){
         {
             const source = readVector(state, src, 8, address);
             const out = cleared();
-            putF64(out, 0, f32At(source, 0));
-            putF64(out, 8, f32At(source, 4));
+            widenLane(out, 0, source, 0);
+            widenLane(out, 8, source, 4);
             writeVector(state, dst, 16, address, out);
             return true;
         }
@@ -1040,22 +1086,22 @@ function executeSimd(instruction, state, address){
         {
             const source = readVector(state, src, 16, address);
             const out = cleared();
-            putF32(out, 0, Math.fround(f64At(source, 0)));
-            putF32(out, 4, Math.fround(f64At(source, 8)));
+            narrowLane(out, 0, source, 0);
+            narrowLane(out, 4, source, 8);
             writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'cvtss2sd':
         {
             const out = readVector(state, dst, 16, address);
-            putF64(out, 0, f32At(readVector(state, src, 4, address), 0));
+            widenLane(out, 0, readVector(state, src, 4, address), 0);
             writeVector(state, dst, 16, address, out);
             return true;
         }
         case 'cvtsd2ss':
         {
             const out = readVector(state, dst, 16, address);
-            putF32(out, 0, Math.fround(f64At(readVector(state, src, 8, address), 0)));
+            narrowLane(out, 0, readVector(state, src, 8, address), 0);
             writeVector(state, dst, 16, address, out);
             return true;
         }
@@ -1376,14 +1422,11 @@ function executeSimd(instruction, state, address){
         }
         case 'maskmovq': case 'maskmovdqu':
         {
-            if (instruction.prefixes.segment >= 0)
-            {
-                return false;
-            }
             const width = op === 'maskmovdqu' ? 16 : 8;
             const data = readVector(state, dst, 16, address);
             const mask = readVector(state, src, 16, address);
-            const at = state.reg[lowWord(state, 7)] >>> 0;
+            const at = address(lineOperand(instruction.prefixes, lowWord(state, 1) === 2));
+            state.memory.probeStore?.(at, width);
             for (let i = 0; i < width; i++)
             {
                 const old = state.memory.read(at + i, 1);
@@ -1535,7 +1578,7 @@ function stringCompare(a, b, imm, lengthA, lengthB){
 /** @param {import('./ir.js').EvalState} state
  * @param {import('./decode/decoder.js').Instruction} instruction @param {number} flags */
 function writeFlags(state, instruction, flags){
-    const written = instruction.flagsWritten & ~instruction.flagsUndefined;
+    const written = flagsDefined(instruction);
     state.eflags = (state.eflags & ~written | flags & written) >>> 0;
 }
 

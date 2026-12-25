@@ -41,11 +41,12 @@ const timeOf = record=>record.getFloat64(0, true);
 /**
  * A run's clock to tick, placed in its memory for the run's life.
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  */
 export function createFrameClock(run){
     const length = journalBytes(SHAPE);
-    const place = run.place(length);
+    const place = run.place(length, { name: 'clock' });
     const journal = openJournal(createJournalMemory({ ...SHAPE, memory: run.memory,
         at: place }));
     return {
@@ -62,16 +63,32 @@ export function createFrameClock(run){
 }
 
 /**
+ * The clock at `at` of a run's memory, ticked by the thread that shows its frames there.
+ *
+ * @param {ArrayBufferLike} buffer @param {number} at @param {number} length
+ */
+export function tickFrameClock(buffer, at, length){
+    const journal = openJournal({ buffer, at, bytes: length });
+    return {
+        /** @param {number} now */
+        tick(now){
+            journal.draft(RECORD).setFloat64(0, now, true);
+            journal.commit();
+        },
+    };
+}
+
+/**
  * A page's reader of a clock: the frames shown so far, and the times of the newest
  * of them into a caller's array, oldest first - at most `SLOTS - 1`, and only those
  * after the `since`-th frame. A time the presenter wrote over while it was read is
  * left out.
  *
- * @param {Uint8Array} memory  the clock's range (`frameClock()`)
+ * @param {Uint8Array} range  the clock's (`frameClock()`)
  */
-export function openFrameClock(memory){
-    const journal = openJournal({ buffer: memory.buffer, at: memory.byteOffset,
-        bytes: memory.byteLength });
+export function openFrameClock(range){
+    const journal = openJournal({ buffer: range.buffer, at: range.byteOffset,
+        bytes: range.byteLength });
     return {
         /**
          * @param {number} since  a count read before, or 0

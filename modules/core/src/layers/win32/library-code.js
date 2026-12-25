@@ -16,7 +16,7 @@
  * What a library is made of: `code`, its import; `needs`, the libraries its functions
  * call at once, brought with it; `ordinals`, the numbers its exports are imported by;
  * `classes`, the COM classes its making registers, by which a program may ask for it
- * without loading it; `since`, the first Windows with those, by major version.
+ * without loading it; `since`, the first Windows with those, by its number (5.1 is XP).
  *
  * @typedef {{ code?: () => Promise<any>, needs?: readonly string[],
  *     ordinals?: (code: any) => Record<number, string>,
@@ -96,6 +96,10 @@ const OWN_CODE = {
     'combase.dll': {
         code: ()=>import('./combase/functions.js'),
     },
+    'COMCTL32.dll': {
+        code: ()=>import('./comctl32/library.js'),
+        ordinals: (/** @type {any} */ code)=>code.COMCTL32_ORDINALS,
+    },
     'COMDLG32.dll': {
         code: ()=>import('./comdlg32/functions.js'),
     },
@@ -157,6 +161,11 @@ const OWN_CODE = {
     'IMM32.dll': {
         code: ()=>import('./imm32/functions.js'),
     },
+    'DNSAPI.dll': {
+        code: ()=>together(
+            import('./wsock32/names.js'),
+            import('./dnsapi/functions.js')),
+    },
     'IPHLPAPI.dll': {
         code: ()=>together(
             import('./wsock32/functions.js'),
@@ -183,6 +192,7 @@ const OWN_CODE = {
     'MSI.dll': {
         code: ()=>together(
             import('./msi/functions.js'),
+            import('./msi/machine.js'),
             import('./msi/ordinals.js')),
         ordinals: (/** @type {any} */ code)=>code.MSI_ORDINALS,
     },
@@ -191,6 +201,12 @@ const OWN_CODE = {
     },
     'MSVCIRT.dll': {
         code: ()=>import('./msvcirt/functions.js'),
+    },
+    'MSVCP120.dll': {
+        code: ()=>import('./msvcrt/msvcp120.js'),
+    },
+    'MSVCP140.dll': {
+        code: ()=>import('./msvcrt/msvcp140.js'),
     },
     'MSVFW32.dll': {
         code: ()=>import('./msvfw32/functions.js'),
@@ -202,6 +218,12 @@ const OWN_CODE = {
         code: ()=>together(
             import('./offline/functions.js'),
             import('./netapi32/workstation.js')),
+    },
+    'nvapi.dll': {
+        code: ()=>import('./nvapi/functions.js'),
+    },
+    'nvapi64.dll': {
+        code: ()=>import('./nvapi/functions.js'),
     },
     'ODBC32.dll': {
         code: ()=>import('./odbc32/functions.js'),
@@ -401,6 +423,25 @@ const OWN_CODE = {
         code: ()=>import('./ole32/mmdevapi.js'),
         since: 6,
         classes: ['{BCDE0395-E52F-467C-8E3D-C4579291692E}'],
+    },
+    // The firewall's manager came with XP's second service pack, the machine's XP has the third.
+    'hnetcfg.dll': {
+        code: ()=>import('./hnetcfg/functions.js'),
+        needs: ['OLEAUT32.dll'],
+        since: 5.1,
+        classes: ['{304CE942-6E39-40D8-943A-B913C40C9CD4}',
+            '{EC9846B3-2762-4A6B-A214-6ACB603462D2}', '{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}'],
+    },
+    // shell32's Shell.Application, apart from what every program of the shell's loads.
+    'shell32 automation': {
+        code: ()=>import('./shell32/automation.js'),
+        needs: ['OLEAUT32.dll', 'SHELL32.dll'],
+        classes: ['{13709620-C279-11CE-A49E-444553540000}'],
+    },
+    'gameux.dll': {
+        code: ()=>import('./gameux/functions.js'),
+        since: 6,
+        classes: ['{9A5EA990-3034-4D6F-9128-01F3C61022BC}'],
     },
     'jscript.dll': {
         code: ()=>import('./jscript/active-script.js'),

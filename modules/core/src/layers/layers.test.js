@@ -44,8 +44,8 @@ test('building the graph costs nothing: the engine is not started', async()=>{
 test('switching off a layer another requires fails the build, naming it', async()=>{
     // A layer something needs is never stood in for: a build without it would
     // answer its callers with refusals nobody learns of until they are met.
-    const config = await runConfig();
-    await assert.rejects(()=>assembleModules({ win32: false, ...config }),
+    const config = { ...await runConfig(), win32: false };
+    await assert.rejects(()=>assembleModules(config),
         /Module "win32" is required by "(graphics|audio|input)" and is switched off/);
 });
 

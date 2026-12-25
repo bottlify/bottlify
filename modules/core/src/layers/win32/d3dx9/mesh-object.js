@@ -73,6 +73,9 @@ function vertexBufferOf(options){
     return { usage, pool };
 }
 
+/** 1 as a float's bits. */
+const ONE_BITS = 0x3f800000;
+
 /**
  * One vertex's elements in another declaration's layout: each element of
  * `to` from the element of `from` with the same usage and index.
@@ -109,9 +112,10 @@ export function vertexConverter(from, to){
             steps.push((source, target, src, dst)=>{
                 for (let k = 0; k < want; k++)
                 {
-                    const value = k < have ? source.getFloat32(src + a + k * 4, true)
-                        : k === 3 ? 1 : 0;
-                    target.setFloat32(dst + b + k * 4, value, true);
+                    // Copied as a word: a NaN's bits do not outlive a number.
+                    const word = k < have ? source.getUint32(src + a + k * 4, true)
+                        : k === 3 ? ONE_BITS : 0;
+                    target.setUint32(dst + b + k * 4, word, true);
                 }
             });
         }

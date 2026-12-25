@@ -32,11 +32,11 @@ async function run(name, cpu, flat = false){
         executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
             import.meta.url))),
         commandLine: `"C:\\${name}.exe"`, ...flat ? { memorySize: 1024 * MiB,
-            cork: { config: { flatSpace: true } } } : { memorySize: 512 * MiB } });
+            cork: { config: { flatSpace: true } } } : { memorySize: 256 * MiB } });
     try
     {
         const code = await app.run({ timeoutMs: 60000 });
-        const found = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        const found = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         return { code, guest: found?.metrics?.guestMemory,
             oneRun: found?.metrics?.cork?.oneRun,
             callers: found?.metrics?.cork?.frameBacking?.callers };
@@ -128,7 +128,7 @@ test('a library unloaded gives the RAM under it back', async()=>{
         try
         {
             assert.equal(await app.run({ timeoutMs: 60000 }), 0);
-            const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+            const cpu = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu');
             return cpu.metrics.guestMemory.given;
         }
         finally

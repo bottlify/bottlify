@@ -49,5 +49,7 @@ for (const [exe, own, other] of [['hello.exe', '.x86.js', '.x64.js'],
         assert.ok(LIBRARY_MODULES.length > 70, `${LIBRARY_MODULES.length} modules named`);
         assert.deepEqual(loaded.filter(url=>LIBRARY_MODULES.some(path=>url.endsWith(path))),
             []);
+        // The common controls' classes are known to every process, by name alone.
+        assert.deepEqual(loaded.filter(url=>/\/comctl32\/(?!classes\.js)/.test(url)), []);
     });
 }

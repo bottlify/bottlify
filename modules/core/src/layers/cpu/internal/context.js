@@ -351,6 +351,34 @@ export function setContextEflags(context, value){
     }
 }
 
+/** ESP's place among the eight, RSP's among the sixteen. */
+const STACK_REGISTER = 4;
+
+/** Whether a context has a 64-bit thread's registers whole: none once released. @param {any} context */
+const isLong = ({ block, layout })=>layout?.bits === 64 && block instanceof Uint8Array
+    && block.length > 0;
+
+/** Where a saved thread's stack is, whole at either width. @param {any} context @returns {number} */
+export function stackOf(context){
+    const { block, layout, reg32 } = context;
+    const low = reg32[STACK_REGISTER] >>> 0;
+    return !isLong(context) ? low
+        : low + 2 ** 32 * new DataView(block.buffer, block.byteOffset, block.byteLength)
+            .getUint32(layout.regs + STACK_REGISTER * 8 + 4, true);
+}
+
+/** Moves a saved thread's stack there. @param {any} context @param {number} address */
+export function setStackOf(context, address){
+    const { block, layout, reg32 } = context;
+    reg32[STACK_REGISTER] = address | 0;
+    if (isLong(context))
+    {
+        new DataView(block.buffer, block.byteOffset, block.byteLength).setUint32(
+            layout.regs + STACK_REGISTER * 8 + 4,
+            address < 0 ? 0 : Math.floor(address / 2 ** 32), true);
+    }
+}
+
 /**
  * A long-mode thread's registers whole, as an x64 CONTEXT carries them: the
  * sixteen general registers in the encoding's order, and the XMM registers and
@@ -379,6 +407,7 @@ export function setContextLong(context, long){
         throw new Error('cpu: a long-mode context is set on a 64-bit thread only');
     }
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+    // One left out is passed over: a call's answer, set by itself.
     long.gpr?.forEach((value, index)=>{
         view.setBigUint64(layout.regs + index * 8, BigInt.asUintN(64, value), true);
         if (index < 8)

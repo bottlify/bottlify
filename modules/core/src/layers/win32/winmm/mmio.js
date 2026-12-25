@@ -41,13 +41,15 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { guestPut, writeAt } from '../kernel32/vfs.js';
 import { bufferPort, verifyGuestRange, writeRange } from '../../../system/port.js';
-import { signed } from '../../../system/signature.js';
+import { paired } from '../common/text.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
  * the 32 767 characters a path may have. A name cut shorter names another file.
  */
 const WHOLE_NAME = 32767;
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 const MMIO_READ = 0x0000;
 const MMIO_WRITE = 0x0001;
@@ -172,12 +174,12 @@ const PARSED_NAME = 128;
  */
 
 /**
- * A procedure a program's file goes through: its code, and whether it takes
- * the name MMIOM_OPEN hands it as UTF-16.
+ * A procedure a program's file goes through: its code, and the text it takes
+ * the name MMIOM_OPEN hands it in.
  *
  * @typedef {Object} Procedure
  * @property {number} entry
- * @property {boolean} wide
+ * @property {import('../common/text.js').Text} text
  */
 
 /**
@@ -857,9 +859,9 @@ export function createMmioFunctions(host){
      * the built-in ones.
      *
      * @param {string | null} path @param {number} record  The caller's MMIOINFO, or 0.
-     * @param {boolean} wide  The width of the call.
+     * @param {Text} text  The call's.
      */
-    const procedureFor = (path, record, wide)=>{
+    const procedureFor = (path, record, text)=>{
         const fcc = record === 0 ? 0 : guest.u32(record + MMIOINFO.fccIOProc);
         const proc = record === 0 ? 0 : guest.u32(record + MMIOINFO.pIOProc);
         const memory = fcc === FOURCC_MEM;
@@ -868,7 +870,7 @@ export function createMmioFunctions(host){
             : null;
         const named = fcc === 0 && compound !== null ? fourccOf(compound, true) : fcc;
         /** @type {Procedure | null} */
-        const procedure = proc !== 0 ? { entry: proc, wide }
+        const procedure = proc !== 0 ? { entry: proc, text }
             : named !== FOURCC_DOS && !memory ? procedures.get(named) ?? null : null;
         return { fcc, memory, named, procedure };
     };
@@ -878,11 +880,11 @@ export function createMmioFunctions(host){
      * file, which has none, and for one opened by a handle.
      *
      * @param {string | null} path @param {number} info @param {number} flags
-     * @param {boolean} wide  The width of the call, which a procedure handed
-     *                        in the MMIOINFO takes its name in.
+     * @param {Text} text  The call's, which a procedure handed in the MMIOINFO
+     *                     takes its name in.
      * @returns {number | Promise<number>}
      */
-    const openFile = (path, info, flags, wide)=>{
+    const openFile = (path, info, flags, text)=>{
         const record = info;
         /** @param {number} error */
         const refuse = error=>{
@@ -892,7 +894,7 @@ export function createMmioFunctions(host){
             }
             return 0;
         };
-        const { fcc, memory, named, procedure } = procedureFor(path, record, wide);
+        const { fcc, memory, named, procedure } = procedureFor(path, record, text);
         if (procedure === null && fcc !== 0 && fcc !== FOURCC_DOS && !memory)
         {
             return refuse(MMIOERR_CANNOTOPEN);
@@ -960,10 +962,9 @@ export function createMmioFunctions(host){
         if (procedure !== null)
         {
             own = (host.allocate?.(MMIOINFO.size) ?? 0) >>> 0;
-            const text = path === null ? null
-                : (procedure.wide ? guest.W : guest.A).encode(path, true);
-            name = own === 0 || text === null ? 0 : (host.allocate?.(text.length) ?? 0) >>> 0;
-            if (own === 0 || (text !== null && name === 0))
+            const taken = path === null ? null : procedure.text.encode(path, true);
+            name = own === 0 || taken === null ? 0 : (host.allocate?.(taken.length) ?? 0) >>> 0;
+            if (own === 0 || (taken !== null && name === 0))
             {
                 if (own !== 0)
                 {
@@ -972,9 +973,9 @@ export function createMmioFunctions(host){
                 return refuse(MMIOERR_OUTOFMEMORY);
             }
             guest.fill(own, 0, MMIOINFO.size);
-            if (text !== null)
+            if (taken !== null)
             {
-                guest.setBytes(name, text);
+                guest.setBytes(name, taken);
             }
         }
         /** Lets go of what was taken for a file that does not open after all. */
@@ -1106,46 +1107,41 @@ export function createMmioFunctions(host){
     };
 
     /**
-     * mmioInstallIOProc, for either width: a procedure installed by the wide
-     * call is handed a UTF-16 name.
+     * mmioInstallIOProc: a procedure installed by the wide call is handed a UTF-16 name.
      *
-     * @param {boolean} wide
+     * @type {import('../common/text.js').PairedHandler}
      */
-    const install = wide=>({
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [fcc, proc, flags])=>{
-            const code = fcc >>> 0;
-            const installed = procedures.get(code)?.entry ?? 0;
-            if (((flags >>> 0) & MMIO_INSTALLPROC) !== 0)
+    const install = ([fcc, proc, flags], text)=>{
+        const code = fcc >>> 0;
+        const installed = procedures.get(code)?.entry ?? 0;
+        if (((flags >>> 0) & MMIO_INSTALLPROC) !== 0)
+        {
+            if (!proc)
             {
-                if (!proc)
-                {
-                    return 0;
-                }
-                procedures.set(code, { entry: proc, wide });
-                return proc;
+                return 0;
             }
-            if (((flags >>> 0) & MMIO_REMOVEPROC) !== 0)
-            {
-                procedures.delete(code);
-                return installed;
-            }
-            return ((flags >>> 0) & MMIO_FINDPROC) !== 0 ? installed : 0;
-        },
-    });
+            procedures.set(code, { entry: proc, text });
+            return proc;
+        }
+        if (((flags >>> 0) & MMIO_REMOVEPROC) !== 0)
+        {
+            procedures.delete(code);
+            return installed;
+        }
+        return ((flags >>> 0) & MMIO_FINDPROC) !== 0 ? installed : 0;
+    };
 
     /**
      * mmioRename for either width, once the names are read: a file on the
      * volume renamed there, or the program's procedure sent MMIOM_RENAME
      * with both names, in an MMIOINFO of its own, its answer the call's.
      *
-     * @param {string} from @param {string} to @param {number} info @param {boolean} wide
+     * @param {string} from @param {string} to @param {number} info @param {Text} text
      * @returns {number | Promise<number>}
      */
-    const renameFile = (from, to, info, wide)=>{
+    const renameFile = (from, to, info, text)=>{
         const record = info;
-        const { fcc, memory, named, procedure } = procedureFor(from, record, wide);
+        const { fcc, memory, named, procedure } = procedureFor(from, record, text);
         if (procedure === null)
         {
             if (memory)
@@ -1171,7 +1167,7 @@ export function createMmioFunctions(host){
             return MMIOERR_CANNOTOPEN;
         }
         const blocks = [MMIOINFO.size, ...[from, to].map(name=>
-            (procedure.wide ? guest.W : guest.A).encode(name, true))]
+            procedure.text.encode(name, true))]
             .map(what=>{
                 const bytes = typeof what === 'number' ? new Uint8Array(what) : what;
                 const block = (host.allocate?.(bytes.length) ?? 0) >>> 0;
@@ -1261,27 +1257,26 @@ export function createMmioFunctions(host){
     };
 
     /**
-     * mmioOpen in either width: null when the file cannot be opened, with the
-     * reason in the caller's MMIOINFO when it passed one.
+     * A name as its call reads it: the ANSI one whole, the wide one as long as a path is; empty
+     * for none.
      *
-     * @param {string} sig @param {boolean} wide
+     * @param {number} address @param {Text} text
      */
-    const opener = (sig, wide)=>({
-        sig,
-        /** @param {number[]} args */
-        handler: ([name, info, flags])=>{
-            const text = !name ? null : guest.text(name, wide, wide ? MAX_PATH * 2 : WHOLE_NAME);
-            return text !== null && (flags & MMIO_PARSE) !== 0
-                ? parseName(name, text, info, wide ? guest.W : guest.A)
-                : openFile(text, info, flags >>> 0, wide);
-        },
-    });
+    const nameAt = (address, text)=>
+        text.optional(address, text.wide ? MAX_PATH : WHOLE_NAME) ?? '';
 
-    return {
-        mmioOpenA: opener('HMMIO mmioOpenA(LPSTR szFilename, LPMMIOINFO lpmmioinfo, '
-            + 'DWORD dwOpenFlags)', false),
-        mmioOpenW: opener('HMMIO mmioOpenW(LPWSTR szFilename, LPMMIOINFO lpmmioinfo, '
-            + 'DWORD dwOpenFlags)', true),
+    return paired(guest, {
+        /**
+         * Null when the file cannot be opened, with the reason in the caller's MMIOINFO when it
+         * passed one.
+         */
+        mmioOpen: {
+            text: true,
+            sig: 'HMMIO mmioOpen(LPTSTR szFilename, LPMMIOINFO lpmmioinfo, DWORD dwOpenFlags)',
+            handler: ([name, info, flags], text)=>(name && (flags & MMIO_PARSE) !== 0
+                ? parseName(name, nameAt(name, text), info, text)
+                : openFile(name ? nameAt(name, text) : null, info, flags >>> 0, text)),
+        },
 
         /**
          * A file opened by the program's own handle closes that handle too,
@@ -1745,42 +1740,22 @@ export function createMmioFunctions(host){
          * there, as MMIOM_RENAME is documented to answer, and
          * MMIOERR_ACCESSDENIED when the volume will not rename it.
          */
-        mmioRenameA: {
-            sig: 'MMRESULT mmioRenameA(LPCSTR pszFileName, LPCSTR pszNewFileName, '
+        mmioRename: {
+            text: true,
+            sig: 'MMRESULT mmioRename(LPCTSTR pszFileName, LPCTSTR pszNewFileName, '
                 + 'LPCMMIOINFO pmmioinfo, DWORD fdwRename)',
-            /** @param {number[]} args */
-            handler: ([from, to, info])=>renameFile(
-                !from ? '' : guest.cstr(from, WHOLE_NAME),
-                !to ? '' : guest.cstr(to, WHOLE_NAME), info, false),
-        },
-        mmioRenameW: {
-            sig: 'MMRESULT mmioRenameW(LPCWSTR, LPCWSTR, LPCMMIOINFO, DWORD)',
-            /** @param {number[]} args */
-            handler: ([from, to, info])=>renameFile(
-                !from ? '' : guest.wstr(from, MAX_PATH * 2),
-                !to ? '' : guest.wstr(to, MAX_PATH * 2), info, true),
+            handler: ([from, to, info], text)=>renameFile(nameAt(from, text), nameAt(to, text),
+                info, text),
         },
 
         /**
-         * Up to four characters, padded with spaces; MMIO_TOUPPER upper-cases
-         * them first.
+         * Up to four characters, padded with spaces, a wide string's narrowed into the ANSI
+         * page; MMIO_TOUPPER upper-cases them first.
          */
-        mmioStringToFOURCCA: {
-            sig: 'FOURCC mmioStringToFOURCCA(LPCSTR sz, UINT uFlags)',
-            /** @param {number[]} args */
-            handler: ([text, flags])=>fourccOf(!text ? ''
-                : guest.cstr(text, 4), ((flags >>> 0) & MMIO_TOUPPER) !== 0),
-        },
-
-        /**
-         * The same code from a UTF-16 string, whose characters are narrowed
-         * into the ANSI page first, as the ANSI spelling's are read in it.
-         */
-        mmioStringToFOURCCW: {
-            sig: 'FOURCC mmioStringToFOURCCW(LPCWSTR sz, UINT uFlags)',
-            /** @param {number[]} args */
-            handler: ([text,
-                flags])=>fourccOf(!text ? '' : guest.wstr(text, 4 * 2),
+        mmioStringToFOURCC: {
+            text: true,
+            sig: 'FOURCC mmioStringToFOURCC(LPCTSTR sz, UINT uFlags)',
+            handler: ([name, flags], text)=>fourccOf(text.optional(name, 4) ?? '',
                 ((flags >>> 0) & MMIO_TOUPPER) !== 0),
         },
 
@@ -1789,13 +1764,8 @@ export function createMmioFunctions(host){
          * finding and removing answer the one installed, or null. A file
          * already open keeps the procedure it was opened through.
          */
-        mmioInstallIOProcA: {
-            sig: 'LPMMIOPROC mmioInstallIOProcA(FOURCC fccIOProc, '
-                + 'LPMMIOPROC pIOProc, DWORD dwFlags)',
-            ...install(false),
-        },
-        mmioInstallIOProcW: signed(
-            'LPMMIOPROC mmioInstallIOProcW(FOURCC, LPMMIOPROC, DWORD)',
-            install(true)),
-    };
+        mmioInstallIOProc: { text: true, handler: install,
+            sig: 'LPMMIOPROC mmioInstallIOProc(FOURCC fccIOProc, LPMMIOPROC pIOProc, '
+                + 'DWORD dwFlags)' },
+    });
 }

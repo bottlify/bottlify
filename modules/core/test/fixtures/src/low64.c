@@ -165,7 +165,7 @@ void mainCRTStartup(void)
     low("a handle", CreateEventA(0, 0, 0, 0));
 
     block = CreateThread(0, 0, second, 0, 0, 0);
-    /* It prints too, a line in several writes: one thread's lines at a time. */
+    /* It prints too: waited for first, or the two lines mix. */
     WaitForSingleObject(block, 0xffffffff);
     low("a thread's handle", block);
 

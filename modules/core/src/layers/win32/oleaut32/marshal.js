@@ -30,7 +30,7 @@
  * on the caller's side before the new one is written over it.
  */
 
-import { HKEY_CLASSES_ROOT } from '../advapi32/registry.js';
+import { HKEY_CLASSES_ROOT } from '../advapi32/hkeys.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { formatGuid } from '../../../system/guid.js';
 import {
@@ -40,19 +40,19 @@ import {
     slotOf,
 } from './typelib.js';
 import { STDOLE_GUID, STDOLE_TYPES } from './sltg.js';
+import {
+    IID_ICLASSFACTORY, IID_IDISPATCH, IID_IOLECLIENTSITE, IID_IOLEWINDOW, IID_IUNKNOWN,
+    PROXIED_INTERFACES, PSDISPATCH,
+} from './proxied.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { DISPPARAMS as DISPPARAMS_LAYOUT, VARIANT as VARIANT_LAYOUT } from '../common/variant.js';
 
-export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
-export const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
-export const IID_ICLASSFACTORY = '{00000001-0000-0000-C000-000000000046}';
 export const IID_ITYPEINFO = '{00020401-0000-0000-C000-000000000046}';
 
 /** The proxy/stub classes whose interfaces a type library describes. */
 const PSOAINTERFACE = '{00020424-0000-0000-C000-000000000046}';
-const PSDISPATCH = '{00020420-0000-0000-C000-000000000046}';
 
 const VT_EMPTY = 0;
 const VT_NULL = 1;
@@ -273,7 +273,6 @@ const put32In = (bytes, at, value)=>bytes.set(le32(value), at);
  * @property {(bytes: Uint8Array, at: number) => number} read  A pointer where it is stored.
  * @property {(value: number) => Uint8Array} bytes  A pointer as it is stored.
  */
-
 
 /** @type {Map<number, Layout>} */
 const layouts = new Map();
@@ -562,8 +561,6 @@ const DISPATCH_METHODS = [
     ] },
 ];
 
-const IID_IOLEWINDOW = '{00000114-0000-0000-C000-000000000046}';
-const IID_IOLECLIENTSITE = '{00000118-0000-0000-C000-000000000046}';
 const IID_IMONIKER = '{0000000F-0000-0000-C000-000000000046}';
 const IID_IOLECONTAINER = '{0000011B-0000-0000-C000-000000000046}';
 
@@ -600,14 +597,12 @@ const OLE_CLIENT_SITE_METHODS = [
     { name: 'RequestNewObjectLayout', slot: 8, unsupported: null, parameters: [] },
 ];
 
-/** The interfaces every proxy knows without a library. */
-/** @type {Map<string, InterfaceDescription>} */
-const BUILT_IN = new Map([
-    [IID_IUNKNOWN, { iid: IID_IUNKNOWN, name: 'IUnknown', methods: [null, null, null] }],
-    [IID_IDISPATCH, { iid: IID_IDISPATCH, name: 'IDispatch',
-        methods: [null, null, null, ...DISPATCH_METHODS] }],
-    [IID_ICLASSFACTORY, { iid: IID_ICLASSFACTORY, name: 'IClassFactory', methods: [
-        null, null, null,
+/** How each interface known without a library is called: its own methods, after IUnknown's. */
+/** @type {Record<string, MethodDescription[]>} */
+const OWN_METHODS = {
+    [IID_IUNKNOWN]: [],
+    [IID_IDISPATCH]: DISPATCH_METHODS,
+    [IID_ICLASSFACTORY]: [
         { name: 'CreateInstance', slot: 3, unsupported: null, parameters: [
             { name: 'pUnkOuter', flags: PARAMFLAG_FIN, type: iface(IID_IUNKNOWN) },
             { name: 'riid', flags: PARAMFLAG_FIN, type: REFGUID },
@@ -617,12 +612,14 @@ const BUILT_IN = new Map([
         { name: 'LockServer', slot: 4, unsupported: null, parameters: [
             { name: 'fLock', flags: PARAMFLAG_FIN, type: integer(4) },
         ] },
-    ] }],
-    [IID_IOLEWINDOW, { iid: IID_IOLEWINDOW, name: 'IOleWindow',
-        methods: [null, null, null, ...OLE_WINDOW_METHODS] }],
-    [IID_IOLECLIENTSITE, { iid: IID_IOLECLIENTSITE, name: 'IOleClientSite',
-        methods: [null, null, null, ...OLE_CLIENT_SITE_METHODS] }],
-]);
+    ],
+    [IID_IOLEWINDOW]: OLE_WINDOW_METHODS,
+    [IID_IOLECLIENTSITE]: OLE_CLIENT_SITE_METHODS,
+};
+
+/** @type {Map<string, InterfaceDescription>} */
+const BUILT_IN = new Map(PROXIED_INTERFACES.map(({ iid, name })=>
+    [iid, { iid, name, methods: [null, null, null, ...OWN_METHODS[iid]] }]));
 
 /**
  * An interface's methods from the type that describes it: its bases' first,

@@ -10,7 +10,7 @@
  * region with given lists, for those that need a summary of a shape of their own.
  */
 
-import { MARK_STACK, MARK_X87, anyMarked, emptyCode, hashPlan, keptRecords, recordsOf }
+import { MARK_STACK, MARK_X87, anyMarked, emptyCode, hashPlan, keptRecords, recorded }
     from '../region.js';
 import { FORMABLE, HELPERS, NAMED, OWN, READ, TABLES, eachPiece, hashOfWords, listOf, one, pagesBy,
     partAt, spansOf, tableAt } from '../runtime/region-words.js';
@@ -45,8 +45,7 @@ export function listsOfBlocks(region, top){
             }
         }
     });
-    const whole = new Map(blocks.map(block=>
-        [block.start, { ...block, instructions: recordsOf(region, block) }]));
+    const whole = new Map(recorded(region).blocks.map(block=>[block.start, block]));
     return { x87, stack: blocks.some(block=>anyMarked(block, MARK_STACK)), outside: false,
         plan: { ...plan, named: plan.named.map(target=>target >>> 0) }, calls,
         code: [...plan.spans, ...plan.helpers.map(([address, length])=>

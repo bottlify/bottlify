@@ -52,10 +52,12 @@ test('every generated file of the checks is known: made, lowered or a person\'s'
  * in `base.json` and a page made from it, merged up to the conflicts.
  *
  * @param {import('node:test').TestContext} t @param {string} merged  the code as resolved
+ * @param {boolean} [beside]  merged in a second working tree of the repository
  */
-function conflicted(t, merged){
-    const root = mkdtempSync(join(tmpdir(), 'after-merge-'));
-    t.after(()=>rmSync(root, { recursive: true, force: true }));
+function conflicted(t, merged, beside = false){
+    const made = mkdtempSync(join(tmpdir(), 'after-merge-'));
+    let root = made;
+    t.after(()=>rmSync(made, { recursive: true, force: true }));
     const git = (/** @type {string[]} */ ...args)=>execFileSync('git', ['-c', 'user.name=t', '-c',
         'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
     { cwd: root, encoding: 'utf8', stdio: 'pipe' });
@@ -80,6 +82,11 @@ function conflicted(t, merged){
     git('checkout', '-q', 'main');
     put('x-main', 1);
     git('commit', '-qam', 'main');
+    if (beside)
+    {
+        git('worktree', 'add', '-q', '-b', 'beside', 'beside');
+        root = join(root, 'beside');
+    }
     assert.throws(()=>git('merge', 'other'));
     writeFileSync(join(root, 'code.txt'), merged);
     /** @type {string[]} */
@@ -100,6 +107,14 @@ test('conflicts in generated files are gone once the sources\' are', async t=>{
     assert.deepEqual(JSON.parse(readFileSync(join(root, 'base.json'), 'utf8')), { code: 0 });
     assert.equal(git('diff', '--name-only', '--diff-filter=U'), '');
     assert.ok(said.some(line=>line.includes('code: 1 -> 0')), said.join('\n'));
+});
+
+test('a merge open in a second working tree is seen, whose git directory lies elsewhere', async t=>{
+    const { git, run, said } = conflicted(t, '--', true);
+    git('add', 'code.txt');
+    assert.equal(await run(), true, said.join('\n'));
+    assert.ok(said.some(line=>line.includes('against HEAD')
+        && !line.includes('HEAD^1')), said.join('\n'));
 });
 
 test('a defect the merge brought back is not written into the baseline', async t=>{

@@ -9,7 +9,8 @@ import { argumentArray } from './dispatch.js';
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
-import { shapeOf as declaredBy } from '../../../system/signature.js';
+import { isDeclared, shapeOf as declaredBy } from '../../../system/signature.js';
+import { SmallMap } from '../../../system/small.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -68,6 +69,8 @@ const LONG_WORD = 8;
  * @property {string} name
  * @property {number} [argBytes]            Counting the interface pointer.
  * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
+ * @property {number} [noRoom]  What it answers when there is no memory for it, where its
+ *     result's type does not tell.
  * @property {Function} [invoke]          Called as (object, args) with `this` removed.
  * @property {((builder: GuestSlotBuilder) => number) & { wide?: boolean }} [guest]
  *           Guest code for the slot instead of a trap: given the method's own
@@ -81,6 +84,8 @@ const LONG_WORD = 8;
  *           device's setter's record written into its command ring -- or
  *           undefined, for a call the slot's code is to make itself.
  * @property {string} [builtin]           IUnknown's three, which we implement here.
+ * @property {boolean} [atTrap]  AddRef or Release is the host's at every call, not the guest
+ *           routine that counts through the pointer it is given.
  * @property {number} [stranger]
  *           What a call through a pointer nobody published answers, where the
  *           runtime has its own word for it; E_POINTER otherwise.
@@ -107,9 +112,7 @@ const LONG_WORD = 8;
  * @property {string} [returns]  The answer is an address: zero-extended into a
  *           64-bit caller's RAX (`HostFunction.returns`).
  * @property {number[]} [addresses]  The dwords, counting the interface pointer,
- *           that carry an address (`HostFunction.addresses`), read from `sig`. The
- *           method is handed each as the engine holds one (`wholeAddress`): unsigned,
- *           and whole past 4 GiB.
+ *           that carry an address (`HostFunction.addresses`), read from `sig`.
  */
 
 /**
@@ -318,14 +321,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         ? null
         : `${interfaceId}|${table.map(method=>{
             const declared = declaredBy(method, { method: true });
-            return `${declared.argBytes}:${method.builtin ?? ''}:${
-                declared.floats ? JSON.stringify(declared.floats) : ''}:${
-                declared.quadwords ? declared.quadwords.join('.') : ''}:${
-                declared.structs ? JSON.stringify(declared.structs) : ''}:${
-                declared.returns ?? ''}:${
-                declared.addresses ? declared.addresses.join('.') : ''}:${
-                declared.sizes ? declared.sizes.join('.') : ''}:${
-                declared.numbers ? Object.entries(declared.numbers).join('.') : ''}`;
+            return `${method.builtin ?? ''}${method.atTrap ? '!' : ''}:${JSON.stringify(declared)}`;
         }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own
@@ -412,30 +408,22 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 // A method receives the words after the interface pointer.
                 // A promise or a guest callback can outlive the next call.
                 let rest = argumentArray(((declared.argBytes ?? 0) >>> 2) - 1);
-                // Made once here, so that no method has to at each use of one.
-                const addresses = (declared.addresses ?? []).filter(at=>at > 0);
-                const unsigned = Object.entries(declared.numbers ?? {})
-                    .filter(([, kind])=>kind === 'uptr').map(([at])=>Number(at));
                 const fn = {
                     convention: Convention.STDCALL,
-                    argBytes: declared.argBytes,
+                    ...declared,
+                    sig: method.sig,
+                    noRoom: method.noRoom,
+                    undeclared: !isDeclared(method),
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
                     lastError: false,
-                    ...declared.floats ? { floats: declared.floats } : {},
-                    ...declared.quadwords ? { quadwords: declared.quadwords } : {},
-                    ...declared.structs ? { structs: declared.structs } : {},
-                    ...declared.returns ? { returns: declared.returns } : {},
-                    ...declared.addresses ? { addresses: declared.addresses } : {},
-                    ...declared.sizes ? { sizes: declared.sizes } : {},
-                    ...declared.numbers ? { numbers: declared.numbers } : {},
                     /** @param {number[]} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest
                         // called through, not the object. What it identifies is
                         // settled here so no implementation has to know how an
                         // interface is laid out.
-                        const owner = owners.get(wholeAddress(args[0]));
+                        const owner = owners.get(args[0]);
                         if (!owner)
                         {
                             // A pointer nobody published, or one whose object
@@ -449,7 +437,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                                 : method.stranger ?? 0x80004003;
                         }
                         if (method.checksTable === true
-                            && memory.readU32(wholeAddress(args[0])) !== owner.vtable)
+                            && memory.readU32(args[0]) !== owner.vtable)
                         {
                             return 0;
                         }
@@ -457,16 +445,6 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                         for (let i = 1; i < args.length; i++)
                         {
                             given[i - 1] = args[i];
-                        }
-                        for (let k = 0; k < addresses.length; k++)
-                        {
-                            given[addresses[k] - 1] = wholeAddress(args[addresses[k]]);
-                        }
-                        for (let k = 0; k < unsigned.length; k++)
-                        {
-                            // A 32-bit caller's dword came with a sign.
-                            const value = args[unsigned[k]];
-                            given[unsigned[k] - 1] = value < 0 ? value >>> 0 : value;
                         }
                         const answer = dispatch(owner.object, owner.interfaceId, index,
                             owner.methods[index] ?? method, given, declared.returns !== undefined);
@@ -493,7 +471,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 {
                     inPlace.set(trap, method.inPlace);
                 }
-                return method.builtin === 'addRef' || method.builtin === 'release'
+                return !method.atTrap
+                    && (method.builtin === 'addRef' || method.builtin === 'release')
                     ? countRoutine(method.builtin, trap)
                     : trap;
             });
@@ -539,7 +518,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         let byInterface = published.get(object);
         if (!byInterface)
         {
-            byInterface = new Map();
+            byInterface = new SmallMap();
             published.set(object, byInterface);
         }
         const already = byInterface.get(interfaceId);
@@ -710,8 +689,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     ? object.lastRelease()
                     : undefined;
                 return typeof owed?.then === 'function'
-                    ? owed.then(()=>release(object, interfaceId))
-                    : release(object, interfaceId);
+                    ? releaseAfter(owed, object, interfaceId) : release(object, interfaceId);
             }
             default:
                 if (!method.invoke)
@@ -725,6 +703,16 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 return thenableOrAnswer(method.invoke(object, args), address);
         }
     }
+
+    /**
+     * Apart, as `answerAfter` is: a closure in `dispatch` costs every COM call a scope in
+     * JavaScriptCore, though only an object that owes the program calls has it made.
+     *
+     * @param {Promise<unknown>} owed @param {any} object @param {string} interfaceId
+     */
+    const releaseAfter = (owed, object, interfaceId)=>owed.then(()=>release(object, interfaceId));
+    /** @param {Promise<unknown>} owed @param {number} left */
+    const answerAfter = (owed, left)=>owed.then(()=>left);
 
     /** @param {any} object @param {string} interfaceId */
     function release(object, interfaceId){
@@ -740,7 +728,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // What the objects that went owe the program -- their own calls into
         // it -- is made before it hears the answer.
         const owed = object.afterRelease?.();
-        return typeof owed?.then === 'function' ? owed.then(()=>left) : left;
+        return typeof owed?.then === 'function' ? answerAfter(owed, left) : left;
     }
 
     /** @param {any} answer */

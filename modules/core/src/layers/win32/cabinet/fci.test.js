@@ -12,6 +12,7 @@ import { COMPRESSION, decodeFolder, readCabinet } from './cabinet.js';
 import { writeCabinet as write } from './fci.js';
 import { createCabinetFunctions } from './functions.js';
 import { guestOver, testRange } from '../common/guest.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const writeCabinet = (/** @type {Parameters<typeof write>[0]} */ spec, output = testRange())=>
     write(spec, output);
@@ -256,7 +257,7 @@ test('a folder streams across file boundaries into one owned cabinet', async()=>
             }));
         const bytes = await writeCabinet({ setID: 1, iCabinet: 0,
             folders: [{ compression, files }] }, output);
-        assert.equal(bytes.buffer, run.memory.buffer);
+        assert.ok(liesIn(bytes, run.memory));
         assert.deepEqual(decodeFolder(readCabinet(bytes), 0), source);
         output.dispose();
         assert.equal(run.count(), 0);

@@ -127,9 +127,9 @@ import { createMemoryDirectory }
     from '../../modules/core/src/layers/cpu/internal/translation-store.js';
 import { createDirectoryTranslationStore }
     from '../../modules/core/src/process/directory-translation-store.js';
-import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
-import { archiveDisc, collectFrom, collectLayer, discOptions, placementOf, prefixOptions,
-    readZip } from '../../modules/installer/src/index.js';
+import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
+import { archiveMedia, collectFrom, collectLayer, discOptions, isDiscMedia, placementOf,
+    prefixOptions, readZip } from '../../modules/installer/src/index.js';
 import { bundleDir, hostFiles, number as numberOf, option, options } from '../lib/common.mjs';
 import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
@@ -214,7 +214,6 @@ const layerSpecs = await Promise.all(layerIds.map(async id=>{
     return {
         id,
         fetch: fileFetcher(handle),
-        store: diskDirectory(join(bundleDir(id), 'blocks')),
         prefetch: false,
     };
 }));
@@ -240,15 +239,13 @@ const mountBundle = async id=>{
         // over whatever session there is rather than as one.
         storage: null,
         files: seeded,
+        // The run's cache kept in a folder (`--blocks DIR`, the bundle's own by
+        // default) as a page keeps it in its origin's storage, so a second run
+        // finds the blocks the first one read.
+        pageFile: { root: diskDirectory(argv.includes('--blocks')
+            ? argv[argv.indexOf('--blocks') + 1] : join(directory, 'blocks')) },
         bundle: {
             fetch: fileFetcher(handle),
-            // The blocks read kept in a folder (`--blocks DIR`, the bundle's
-            // own by default) as a page keeps them in its origin's storage:
-            // in memory the pool holds 64 MiB, and a program whose libraries
-            // are larger than that fetches and inflates every block again on
-            // each pass the loader makes over them.
-            store: diskDirectory(argv.includes('--blocks')
-                ? argv[argv.indexOf('--blocks') + 1] : join(directory, 'blocks')),
             prefetch: false,
             prefix: placement.prefix,
             ...layerSpecs.length > 0 ? { layers: layerSpecs } : {},
@@ -264,7 +261,7 @@ const besideSetup = ()=>readdirSync(dirname(file), { withFileTypes: true })
 /**
  * A disc image, or a zip built into one as the page builds it, mounted as D:
  * with the program it names started from there -- the autorun's, or the one
- * `--entry PATH` names on it.
+ * `--entry PATH` names on it; a zip of one program is that program on C:.
  */
 /** What an install came from, for `--collect`: the setup, or the disc built for it. */
 /** @type {any} */
@@ -273,9 +270,9 @@ const discMedia = async()=>{
     const name = basename(file);
     const bytes = new Uint8Array(readFileSync(file));
     const read = /\.zip$/i.test(name) ? readZip : null;
-    const disc = read ? archiveDisc(name, await read(new Blob([bytes]))) : { name, disc: bytes };
+    const disc = read ? archiveMedia(name, await read(new Blob([bytes]))) : { name, disc: bytes };
     collectable = disc;
-    return discOptions(disc, argv.includes('--entry')
+    return !isDiscMedia(disc) ? prefixOptions(disc) : discOptions(disc, argv.includes('--entry')
         ? { entry: argv[argv.indexOf('--entry') + 1] } : {});
 };
 const isDisc = !bundleId && /\.(iso|zip)$/i.test(file);

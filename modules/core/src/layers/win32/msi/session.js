@@ -23,10 +23,9 @@
 
 import { MSICONDITION, evaluateCondition } from './condition.js';
 import { formatRecord } from './format.js';
-import { shellFolders } from '../advapi32/registry.js';
+import { machineProperties, slashed } from './machine.js';
 import { readSummary, PID } from './summary.js';
 import { createRecord } from './record.js';
-import { installerVersion } from './version.js';
 import { MSITYPE } from './database.js';
 
 /** INSTALLSTATE values. */
@@ -98,111 +97,6 @@ const FEATURE_UI_DISALLOW_ABSENT = 0x10;
  * @property {number} sequence
  * @property {string | null} target  Full path, once costed.
  */
-
-/**
- * The machine the installer describes in its properties.
- *
- * @typedef {Object} Machine
- * @property {import('../kernel32/versions.js').WindowsVersion} windows
- * @property {string} computerName
- * @property {string} userName
- * @property {string} userSid
- * @property {number} language
- * @property {number} screenWidth
- * @property {number} screenHeight
- * @property {number} colorBits
- * @property {number} memoryMegabytes
- * @property {string} tempFolder   With a trailing backslash.
- * @property {(name: string) => string | null} environment
- * @property {() => Date} now
- * @property {boolean} [amd64]  A 64-bit Windows: its system folder is the 64-bit one, the
- *     32-bit one SysWOW64.
- */
-
-/** @param {string} path */
-const slashed = path=>(path.endsWith('\\') ? path : `${path}\\`);
-
-/**
- * The properties the installer sets about the machine before the package's.
- *
- * @param {Machine} machine
- * @returns {Map<string, string>}
- */
-export function machineProperties(machine){
-    const { windows } = machine;
-    // The 32-bit components' folders, ProgramFilesFolder Program Files (x86) on a
-    // 64-bit Windows; the 64-bit ones' are the ...64Folder properties.
-    const folders = shellFolders(windows, { machine64: machine.amd64 === true });
-    const version = installerVersion(windows);
-    const now = machine.now();
-    /** @param {number} value */
-    const two = value=>String(value).padStart(2, '0');
-    const windowsFolder = slashed(folders.Windows);
-    // A 64-bit Windows names both widths' folders, as the installer service does:
-    // a component goes where its width's are, SystemFolder the 32-bit one there.
-    const amd64 = machine.amd64 === true;
-    /** @type {[string, string | number][]} */
-    const entries = [
-        ['VersionNT', windows.major * 100 + windows.minor],
-        ['WindowsBuild', windows.build],
-        ['ServicePackLevel', windows.servicePackMajor],
-        ['ServicePackLevelMinor', windows.servicePackMinor],
-        ['MsiNTProductType', windows.productType],
-        ['Intel', 6],
-        ['Msix64', amd64 ? 6 : ''],
-        ['VersionNT64', amd64 ? windows.major * 100 + windows.minor : ''],
-        ['VersionMsi', `${version[0]}.${two(version[1])}`],
-        ['WindowsFolder', windowsFolder],
-        ['WindowsVolume', windowsFolder.slice(0, 3)],
-        ['SystemFolder', amd64 ? `${windowsFolder}SysWOW64\\` : slashed(folders.System)],
-        ['System64Folder', amd64 ? slashed(folders.System) : ''],
-        ['System16Folder', `${windowsFolder}system\\`],
-        ['TempFolder', slashed(machine.tempFolder)],
-        ['ProgramFilesFolder', slashed(folders.ProgramFiles)],
-        ['CommonFilesFolder', slashed(folders.CommonFiles)],
-        ['ProgramFiles64Folder', amd64 ? slashed(folders.ProgramFiles64) : ''],
-        ['CommonFiles64Folder', amd64 ? slashed(folders.CommonFiles64) : ''],
-        ['FontsFolder', slashed(folders.Fonts)],
-        ['AppDataFolder', slashed(folders.AppData)],
-        ['LocalAppDataFolder', slashed(folders['Local AppData'])],
-        ['CommonAppDataFolder', slashed(folders['Common AppData'])],
-        ['PersonalFolder', slashed(folders.Personal)],
-        ['DesktopFolder', slashed(folders['Common Desktop'])],
-        ['ProgramMenuFolder', slashed(folders['Common Programs'])],
-        ['StartMenuFolder', slashed(folders['Common Start Menu'])],
-        ['StartupFolder', slashed(folders['Common Startup'])],
-        ['SendToFolder', `${slashed(folders.Profile)}SendTo\\`],
-        ['FavoritesFolder', `${slashed(folders.Profile)}Favorites\\`],
-        ['TemplateFolder', `${slashed(folders.Profile)}Templates\\`],
-        ['NetHoodFolder', `${slashed(folders.Profile)}NetHood\\`],
-        ['PrintHoodFolder', `${slashed(folders.Profile)}PrintHood\\`],
-        ['RecentFolder', `${slashed(folders.Profile)}Recent\\`],
-        ['MyPicturesFolder', `${slashed(folders.Personal)}My Pictures\\`],
-        ['AdminToolsFolder', `${slashed(folders['Common Programs'])}Administrative Tools\\`],
-        ['ROOTDRIVE', windowsFolder.slice(0, 3)],
-        ['Privileged', 1],
-        ['AdminUser', 1],
-        ['LogonUser', machine.userName],
-        ['UserSID', machine.userSid],
-        ['ComputerName', machine.computerName],
-        ['UserLanguageID', machine.language],
-        ['SystemLanguageID', machine.language],
-        ['ScreenX', machine.screenWidth],
-        ['ScreenY', machine.screenHeight],
-        ['ColorBits', machine.colorBits],
-        ['PhysicalMemory', machine.memoryMegabytes],
-        ['VirtualMemory', machine.memoryMegabytes * 2],
-        ['TTCSupport', 1],
-        ['ShellAdvtSupport', 1],
-        ['OLEAdvtSupport', 1],
-        ['Time', `${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}`],
-        ['Date', `${two(now.getMonth() + 1)}/${two(now.getDate())}/${now.getFullYear()}`],
-        ['ALLUSERS', ''],
-        ['INSTALLLEVEL', 1],
-    ];
-    return new Map(entries.filter(([, value])=>value !== '')
-        .map(([name, value])=>[name, String(value)]));
-}
 
 /**
  * Splits `target:source` and each half's `short|long`, `.` meaning the
@@ -277,7 +171,7 @@ export function parseCommandLine(text){
  * @typedef {Object} SessionOptions
  * @property {import('./database.js').Database} db
  * @property {string} packagePath   The package's full path.
- * @property {Machine} machine
+ * @property {import('./machine.js').Machine} machine
  * @property {string} [commandLine]
  * @property {(productCode: string) => boolean} [isInstalled]
  * @property {InstalledParts} [installed]
@@ -528,9 +422,10 @@ export function createSession(options){
 
     /**
      * MsiSetTargetPath: the directory moves, and every directory under it
-     * follows from its parent whatever its own property says; the rest stay.
-     * Before costing there is nothing resolved to move, and the property is
-     * what costing will read.
+     * follows from its parent whatever its own property says; the rest stay,
+     * and all of them do where the path is the one it has. Before costing
+     * there is nothing resolved to move, and the property is what costing
+     * will read.
      *
      * @param {string} key @param {string} path @returns {boolean} whether it is a directory
      */
@@ -541,8 +436,13 @@ export function createSession(options){
             setProperty(key, path);
             return Boolean(folder);
         }
-        folder.target = normalize(path);
-        setProperty(key, folder.target);
+        const target = normalize(path);
+        setProperty(key, target);
+        if (target === folder.target)
+        {
+            return true;
+        }
+        folder.target = target;
         /** @param {string} parent */
         const follow = parent=>{
             for (const child of folders.values())

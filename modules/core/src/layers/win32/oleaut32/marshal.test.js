@@ -10,8 +10,9 @@ import { readFileSync } from 'node:fs';
 import { HKEY_CLASSES_ROOT, createHive } from '../advapi32/registry.js';
 import { parseTypeLib } from './typelib.js';
 import { createAutomationFunctions } from './functions.js';
+import { IID_IDISPATCH, PROXIED_INTERFACES } from './proxied.js';
 import {
-    IID_IDISPATCH, PARAMFLAG_FIN, PARAMFLAG_FOUT, argumentBytes, argumentSlots,
+    PARAMFLAG_FIN, PARAMFLAG_FOUT, argumentBytes, argumentSlots,
     createInterfaceCatalog, describeType, layoutOf, marshalReply, marshalRequest, sizeOf,
     unmarshalReply,
     unmarshalRequest,
@@ -916,4 +917,14 @@ test('VARIANT, DISPPARAMS and SAFEARRAY have the SDK\'s sizes and offsets at bot
     assert.deepEqual([layoutOf(4).safeArray.DATA, layoutOf(4).safeArray.BOUNDS], [12, 16]);
     assert.deepEqual([layoutOf(8).safeArray.DATA, layoutOf(8).safeArray.BOUNDS], [16, 24]);
     assert.equal(layoutOf(8).safeArray.LOCKS, 8);
+});
+
+test('an interface known without a library has the methods its registered count says', async()=>{
+    const catalog = createInterfaceCatalog({ readLibrary: ()=>/** @type {any} */ (null) });
+    for (const { iid, name, methods } of PROXIED_INTERFACES)
+    {
+        const described = await catalog.describe(iid);
+        assert.deepEqual([described?.name, described?.methods.length], [name, methods]);
+        described?.methods.forEach((method, slot)=>assert.equal(method?.slot ?? slot, slot, name));
+    }
 });

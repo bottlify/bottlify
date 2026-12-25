@@ -78,6 +78,26 @@ const planted = (/** @type {{ name: string, kind: string, size: number }} */ { n
             : ['ptr', 'iptr'].includes(kind) ? Math.floor(EMPTY / 2 ** (8 * at)) & 0xff
                 : at === 0 && name !== 'iSubItem' ? 1 : 0));
 
+/**
+ * Whether [offset, offset + size) is one field after another, each whole: a rectangle is written
+ * in one store.
+ *
+ * @param {{ offset: number, size: number }[]} fields @param {number} offset @param {number} size
+ */
+const runOfFields = (fields, offset, size)=>{
+    let at = offset;
+    while (at < offset + size)
+    {
+        const field = fields.find(one=>one.offset === at);
+        if (!field)
+        {
+            return false;
+        }
+        at += field.size;
+    }
+    return at === offset + size;
+};
+
 for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
 {
     for (const [name, structures, build, ones = []] of CONTROLS)
@@ -106,10 +126,11 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                     assert.notEqual(touched.length, 0, `message 0x${message.toString(16)} read`);
                     /** @param {number} offset */
                     const at = offset=>touched.some(one=>one.offset === offset);
-                    // A field from its start; a wide one by its dwords, both of them - but of a
-                    // handle the low one alone may be read.
-                    const stray = touched.filter(({ offset, size })=>!fields.some(field=>
-                        (field.offset === offset && field.size >= size
+                    // A field from its start, or a run of whole ones; a wide one by its dwords,
+                    // both of them - but of a handle the low one alone may be read.
+                    const stray = touched.filter(({ offset, size })=>
+                        !runOfFields(fields, offset, size) && !fields.some(field=>
+                            (field.offset === offset && field.size >= size
                             && (field.size !== 8 || size === 8 || field.kind === 'handle'
                                 || at(offset + 4)))
                         || (field.size === 8 && field.offset + 4 === offset && size === 4

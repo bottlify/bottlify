@@ -4,8 +4,10 @@
  * See LICENSE for details
  */
 
+import { descriptorReader } from '../advapi32/descriptors.js';
 import { wholeAddress } from '../common/pointers.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
+import { blockLayouts } from '../kernel32/teb.js';
+import { partsOf } from '../../../system/signature.js';
 
 /**
  * The Rtl forms of the SID, ACL and security descriptor calls, over advapi32's.
@@ -23,11 +25,9 @@ const STATUS_UNSUCCESSFUL = 0xc0000001;
 const STATUS_INVALID_SID = 0xc0000078;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_UNKNOWN_REVISION = 0xc0000058;
-const SECURITY_DESCRIPTOR_REVISION = 1;
 /** SECURITY_DESCRIPTOR_CONTROL's bits these read. */
 const SE_OWNER_DEFAULTED = 0x0001;
 const SE_GROUP_DEFAULTED = 0x0002;
-const SE_SELF_RELATIVE = 0x8000;
 /** ACL_REVISION and ACL_REVISION_DS, the revisions an ACL has; and its header's size. */
 const MIN_ACL_REVISION = 2;
 const MAX_ACL_REVISION = 4;
@@ -43,9 +43,6 @@ const STATUS_OF_ERROR = new Map([
     [1338, 0xc0000079], // ERROR_INVALID_SECURITY_DESCR: STATUS_INVALID_SECURITY_DESCR
     [1344, 0xc0000099], // ERROR_ALLOTTED_SPACE_EXCEEDED: STATUS_ALLOTTED_SPACE_EXCEEDED
 ]);
-
-/** The TEB's LastErrorValue, 32-bit. */
-const LAST_ERROR = 0x34;
 
 /** The Rtl names that answer exactly what advapi32's do. */
 const SAME = {
@@ -63,16 +60,29 @@ const SAME = {
     RtlValidAcl: 'IsValidAcl',
 };
 
-/** The Rtl names that answer a status where advapi32's answers a BOOL, the arguments the same. */
+/**
+ * The Rtl calls that answer a status where advapi32's, by its name, answers a BOOL, the
+ * arguments the same.
+ */
 const AS_STATUS = {
-    RtlInitializeSid: 'InitializeSid',
-    RtlCopySid: 'CopySid',
-    RtlCreateSecurityDescriptor: 'InitializeSecurityDescriptor',
-    RtlMakeSelfRelativeSD: 'MakeSelfRelativeSD',
-    RtlAbsoluteToSelfRelativeSD: 'MakeSelfRelativeSD',
-    RtlCreateAcl: 'InitializeAcl',
-    RtlAddAccessAllowedAce: 'AddAccessAllowedAce',
-    RtlGetAce: 'GetAce',
+    InitializeSid:
+        'NTSTATUS RtlInitializeSid(PSID Sid, PSID_IDENTIFIER_AUTHORITY IdentifierAuthority, '
+            + 'UCHAR SubAuthorityCount)',
+    CopySid:
+        'NTSTATUS RtlCopySid(ULONG DestinationSidLength, PSID DestinationSid, PSID SourceSid)',
+    InitializeSecurityDescriptor:
+        'NTSTATUS RtlCreateSecurityDescriptor(PSECURITY_DESCRIPTOR SecurityDescriptor, '
+            + 'ULONG Revision)',
+    MakeSelfRelativeSD:
+        'NTSTATUS RtlAbsoluteToSelfRelativeSD(PSECURITY_DESCRIPTOR AbsoluteSecurityDescriptor, '
+            + 'PSECURITY_DESCRIPTOR SelfRelativeSecurityDescriptor, PULONG BufferLength)',
+    InitializeAcl:
+        'NTSTATUS RtlCreateAcl(PACL Acl, ULONG AclLength, ULONG AclRevision)',
+    AddAccessAllowedAce:
+        'NTSTATUS RtlAddAccessAllowedAce(PACL Acl, ULONG AceRevision, ACCESS_MASK AccessMask, '
+            + 'PSID Sid)',
+    GetAce:
+        'NTSTATUS RtlGetAce(PACL Acl, ULONG AceIndex, PVOID *Ace)',
 };
 
 /**
@@ -87,6 +97,8 @@ const AS_STATUS = {
  */
 export function createSecurityFunctions(host){
     const { advapi32, guest } = host;
+    const heldAt = descriptorReader(guest);
+    const { LAST_ERROR } = blockLayouts(guest.pointerSize).teb;
     /** @type {Record<string, Entry>} */
     const table = {};
     for (const [rtl, name] of Object.entries(SAME))
@@ -104,7 +116,7 @@ export function createSecurityFunctions(host){
      * @param {Entry} entry @param {number[]} args
      */
     const status = (entry, args)=>{
-        const slot = (host.teb() + LAST_ERROR) >>> 0;
+        const slot = host.teb() + LAST_ERROR;
         const kept = guest.u32(slot);
         try
         {
@@ -120,59 +132,63 @@ export function createSecurityFunctions(host){
             guest.set32(slot, kept);
         }
     };
-    for (const [rtl, name] of Object.entries(AS_STATUS))
+    for (const [name, sig] of Object.entries(AS_STATUS))
     {
         const entry = advapi32[name];
         if (entry)
         {
-            table[rtl] = {
-                argBytes: argBytesOf(entry),
+            table[partsOf(sig).name] = {
+                sig,
                 /** @param {number[]} args */
                 handler: args=>status(entry, args),
             };
         }
     }
+    if (table.RtlAbsoluteToSelfRelativeSD)
+    {
+        // The same call by a name no public header declares.
+        table.RtlMakeSelfRelativeSD = {
+            argBytes: 12, handler: table.RtlAbsoluteToSelfRelativeSD.handler,
+        };
+    }
 
     /**
-     * NTSTATUS RtlGetOwnerSecurityDescriptor(PSECURITY_DESCRIPTOR, PSID *Owner,
-     *   PBOOLEAN OwnerDefaulted) and the group's twin: the SID where the
+     * RtlGetOwnerSecurityDescriptor and the group's twin: the SID where the
      * descriptor keeps it (a pointer, or an offset in a self-relative one) and
      * its defaulted bit as a BOOLEAN - one byte where advapi32's is a BOOL.
      *
-     * @param {number} slot  the field's offset in the absolute layout
+     * @param {string} sig
+     * @param {'OWNER' | 'GROUP'} name
      * @param {number} defaultedBit  SE_OWNER_DEFAULTED or SE_GROUP_DEFAULTED
      */
-    const sidOf = (slot, defaultedBit)=>({
-        argBytes: 12,
+    const sidOf = (sig, name, defaultedBit)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([descriptor, out, defaulted])=>{
-            if ((descriptor >>> 0) === 0)
+            if (descriptor === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            if ((guest.u32(descriptor) & 0xff) !== SECURITY_DESCRIPTOR_REVISION)
+            const held = heldAt(descriptor);
+            if (held === null)
             {
                 return STATUS_UNKNOWN_REVISION;
             }
-            const control = guest.u16(descriptor + 2);
-            const value = guest.u32(descriptor + slot);
-            const sid = (control & SE_SELF_RELATIVE) === 0 || value === 0 ? value
-                : (descriptor + value) >>> 0;
+            const sid = held.part(name);
             guest.setPtr(out, sid);
             guest.set8(wholeAddress(defaulted),
-                sid !== 0 && (control & defaultedBit) !== 0 ? 1 : 0);
+                sid !== 0 && (held.control & defaultedBit) !== 0 ? 1 : 0);
             return STATUS_SUCCESS;
         },
     });
-    table.RtlGetOwnerSecurityDescriptor = signed(
-        'NTSTATUS RtlGetOwnerSecurityDescriptor(PSECURITY_DESCRIPTOR, '
-            + 'PSID *Owner, PBOOLEAN OwnerDefaulted)',
-        sidOf(4, SE_OWNER_DEFAULTED));
-    table.RtlGetGroupSecurityDescriptor = sidOf(8, SE_GROUP_DEFAULTED);
+    table.RtlGetOwnerSecurityDescriptor = sidOf('NTSTATUS RtlGetOwnerSecurityDescriptor('
+        + 'PSECURITY_DESCRIPTOR, PSID *Owner, PBOOLEAN OwnerDefaulted)', 'OWNER',
+    SE_OWNER_DEFAULTED);
+    table.RtlGetGroupSecurityDescriptor = sidOf('NTSTATUS RtlGetGroupSecurityDescriptor('
+        + 'PSECURITY_DESCRIPTOR SecurityDescriptor, PSID *Group, '
+        + 'PBOOLEAN GroupDefaulted)', 'GROUP', SE_GROUP_DEFAULTED);
 
     /**
-     * BOOLEAN RtlFirstFreeAce(PACL Acl, PVOID *FirstFree)
-     *
      * Where the next ACE would go, after the ACL's last: NULL with TRUE when
      * the ACL is full, FALSE for a revision no ACL has or ACEs that run past
      * its size.
@@ -210,15 +226,14 @@ export function createSecurityFunctions(host){
     {
         const entry = advapi32.AllocateAndInitializeSid;
         /**
-         * NTSTATUS RtlAllocateAndInitializeSid(PSID_IDENTIFIER_AUTHORITY, BYTE Count,
-         *   DWORD Sub0..Sub7, PSID *Sid)
-         *
          * More than eight subauthorities is no SID: STATUS_INVALID_SID.
          */
         table.RtlAllocateAndInitializeSid = {
-            sig: 'NTSTATUS RtlAllocateAndInitializeSid(PSID_IDENTIFIER_AUTHORITY, BYTE Count, '
-                + 'DWORD Sub0..Sub7, PSID *Sid)',
-            argBytes: argBytesOf(entry),
+            sig: 'NTSTATUS RtlAllocateAndInitializeSid('
+                + 'PSID_IDENTIFIER_AUTHORITY IdentifierAuthority, UCHAR SubAuthorityCount, '
+                + 'ULONG SubAuthority0, ULONG SubAuthority1, ULONG SubAuthority2, '
+                + 'ULONG SubAuthority3, ULONG SubAuthority4, ULONG SubAuthority5, '
+                + 'ULONG SubAuthority6, ULONG SubAuthority7, PSID *Sid)',
             /** @param {number[]} args */
             handler: args=>((args[1] & 0xff) > 8 ? STATUS_INVALID_SID : status(entry, args)),
         };

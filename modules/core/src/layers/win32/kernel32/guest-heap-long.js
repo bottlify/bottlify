@@ -133,10 +133,10 @@ function allocBody(p, zero){
             [0x57],                                          // push rdi
             [0x48, 0x89, 0xc7],                              // mov rdi, rax
             [0x49, 0x89, 0xc1],                              // mov r9, rax
-            [0x41, 0x8d, 0x48, 0x03],                        // lea ecx, [r8 + 3]
-            [0xc1, 0xe9, 0x02],                              // shr ecx, 2
+            [0x41, 0x8d, 0x48, 0x07],                        // lea ecx, [r8 + 7]: `zeroedTo`
+            [0xc1, 0xe9, 0x03],                              // shr ecx, 3
             [0x31, 0xc0],                                    // xor eax, eax
-            [0xf3, 0xab],                                    // rep stosd
+            [0xf3, 0x48, 0xab],                              // rep stosq
             [0x4c, 0x89, 0xc8],                              // mov rax, r9
             [0x5f],                                          // pop rdi
             [0xc3],                                          // ret
@@ -356,7 +356,8 @@ function resizeBody(zero){
             [0x45, 0x39, 0xca],                              // cmp r10d, r9d
             { jump: JBE, to: 'resized' },
             [0x57],                                          // push rdi
-            [0x44, 0x89, 0xd1],                              // mov ecx, r10d
+            [0x41, 0x8d, 0x4a, 0x07],                        // lea ecx, [r10 + 7]
+            [0x83, 0xe1, 0xf8],                              // and ecx, -8: `zeroedTo`
             [0x44, 0x29, 0xc9],                              // sub ecx, r9d: what it gained
             [0x43, 0x8d, 0x3c, 0x08],                        // lea edi, [r8 + r9]: the old end
             [0x31, 0xc0],                                    // xor eax, eax

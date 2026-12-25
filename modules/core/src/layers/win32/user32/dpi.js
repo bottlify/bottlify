@@ -96,7 +96,7 @@ export function createDpiFunctions(state, host){
             },
         },
         IsProcessDPIAware: {
-            argBytes: 0,
+            sig: 'BOOL IsProcessDPIAware(void)',
             handler: ()=>(KINDS[processKind()].awareness === UNAWARE ? 0 : 1),
         },
 

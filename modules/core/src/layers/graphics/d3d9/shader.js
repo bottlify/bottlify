@@ -36,6 +36,7 @@
 
 import { D3DERR_INVALIDCALL, D3D_OK } from './constants.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
+import { copyFloats } from '../../../system/floats.js';
 
 /** The two shader kinds, as the version token's high word spells them. */
 export const SHADER_KIND = Object.freeze({ VERTEX: 'vertex', PIXEL: 'pixel' });
@@ -190,79 +191,121 @@ export function versionToken(kind, major, minor){
  * @property {ShaderVersion} version
  * @property {Instruction[]} instructions
  * @property {string | null} error   Why parsing stopped, or null.
- * @property {ShaderFacts['samplers']} samplers
  */
-
-/**
- * What a draw asks of a shader beside its translation. `samplers` are those it reads, each
- * with the dimension it declares: a 1.x pixel shader's are its stages, of whatever dimension
- * is bound there, every other shader's are its `dcl`s.
- *
- * @typedef {{ version: ShaderVersion,
- *     samplers: { index: number, dimension: string | null }[] }} ShaderFacts
- */
-
-/** The stages a 1.x pixel shader samples: four below 1.4, six in it. */
-export const LEGACY_STAGES = 6;
-
-/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
-const DECLARED_DIMENSION = /** @type {Readonly<Record<number, string>>} */ (
-    Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' }));
-
-/** @param {ShaderVersion} version @param {Instruction[]} instructions @returns {ShaderFacts['samplers']} */
-const samplersOf = (version, instructions)=>(version.kind === SHADER_KIND.PIXEL && version.major < 2
-    ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
-    : instructions.filter(({ opcode, dest })=>opcode === OPCODE.DCL
-        && dest?.type === REGISTER.SAMPLER).map(({ dest, declaration })=>({
-        index: /** @type {Operand} */ (dest).index,
-        dimension: DECLARED_DIMENSION[/** @type {any} */ (declaration).samplerType] ?? '2d',
-    })));
 
 const RELATIVE_BIT = 1 << 13;
-
-/**
- * @param {number} token
- * @param {Operand | null} relative
- * @returns {Operand}
- */
-function operandOf(token, relative){
-    return {
-        type: ((token >>> 28) & 7) | ((token >>> 8) & 0x18),
-        index: token & 0x7ff,
-        relative,
-        writeMask: (token >>> 16) & 0xf,
-        swizzle: (token >>> 16) & 0xff,
-        modifier: (token >>> 24) & 0xf,
-        resultModifier: (token >>> 20) & 0xf,
-        shift: (token >>> 24) & 0xf,
-    };
-}
 
 /** The x swizzle on all four components, which is what a 1.x relative address reads. */
 const SWIZZLE_XXXX = 0x00;
 
+/** An instruction of a room, with what a shader's next in its place is told in. */
+class RoomInstruction {
+    constructor(){
+        this.opcode = 0;
+        this.name = '';
+        this.control = 0;
+        this.predicated = false;
+        /** @type {Operand | undefined} */
+        this.predicate = undefined;
+        this.coissue = false;
+        /** @type {Operand | null} */
+        this.dest = null;
+        /** The lists of sources by how many: one cut and grown again is made anew.
+         * @type {Operand[][]} */
+        this.lists = [];
+        /** @type {Operand[]} */
+        this.sources = [];
+        /** @type {number[] | undefined} */
+        this.literals = undefined;
+        /** @type {Instruction['declaration']} */
+        this.declaration = undefined;
+    }
+
+    /** @param {number} token @param {string} name */
+    begin(token, name){
+        this.opcode = token & 0xffff;
+        this.name = name;
+        this.control = (token >>> 16) & 0xff;
+        this.predicated = (token & (1 << 28)) !== 0;
+        this.coissue = (token & (1 << 30)) !== 0;
+        this.dest = null;
+        this.sources = NO_SOURCES;
+        this.predicate = this.literals = this.declaration = undefined;
+        return this;
+    }
+
+    /** @param {Operand[]} from @param {number} count  of them, copied to the list of as many */
+    take(from, count){
+        this.sources = this.lists[count] ??= new Array(count);
+        for (let at = 0; at < count; at++)
+        {
+            this.sources[at] = from[at];
+        }
+    }
+}
+/** @type {Operand[]} */
+const NO_SOURCES = [];
+
+/**
+ * What a shader is read into, written over by the next one read into it: a game's load reads each
+ * of a thousand some four times, and every instruction and operand was an object each time.
+ */
+export class ShaderRoom {
+    constructor(){
+        /** @type {RoomInstruction[]} */
+        this.made = [];
+        /** @type {Operand[]} */
+        this.operands = [];
+        this.operandCount = 0;
+        /** Those of the shader read last. @type {RoomInstruction[]} */
+        this.instructions = [];
+        /** The sources of the instruction being read. @type {Operand[]} */
+        this.sources = [];
+    }
+
+    clear(){
+        this.instructions.length = 0;
+        this.operandCount = 0;
+    }
+
+    /** @param {number} token @param {string} name */
+    instruction(token, name){
+        const at = this.instructions.length;
+        const one = (this.made[at] ??= new RoomInstruction()).begin(token, name);
+        return one;
+    }
+
+    /** @param {number} token @param {Operand | null} relative @returns {Operand} */
+    operand(token, relative){
+        const one = this.operands[this.operandCount++] ??= { type: 0, index: 0, relative: null,
+            writeMask: 0, swizzle: 0, modifier: 0, resultModifier: 0, shift: 0 };
+        one.type = ((token >>> 28) & 7) | ((token >>> 8) & 0x18);
+        one.index = token & 0x7ff;
+        one.relative = relative;
+        one.writeMask = (token >>> 16) & 0xf;
+        one.swizzle = (token >>> 16) & 0xff;
+        one.modifier = (token >>> 24) & 0xf;
+        one.resultModifier = (token >>> 20) & 0xf;
+        one.shift = (token >>> 24) & 0xf;
+        return one;
+    }
+}
+/** The room of who is done with a shader before another is read. */
+const passing = new ShaderRoom();
+
 /**
  * Reads one shader from its tokens.
  *
- * Never throws: a stream that cannot be read reports where it stopped and what
- * it had read up to there, because a program that hands over a malformed
- * shader is refused with a return code, and the refusal has to come from here.
+ * Never throws: a stream that cannot be read reports where it stopped, as a program that hands
+ * over a malformed shader is refused with a return code.
  *
  * @param {Uint32Array | ArrayLike<number>} tokens
+ * @param {ShaderRoom} [room]  a caller's that is done with the last shader read into it
  * @returns {ParsedShader}
  */
-export function parseShader(tokens){
-    const { version, instructions, error } = readShader(tokens);
-    return { version, instructions, error, samplers: samplersOf(version, instructions) };
-}
-
-/**
- * @param {Uint32Array | ArrayLike<number>} tokens
- * @returns {Pick<ParsedShader, 'version' | 'instructions' | 'error'>}
- */
-function readShader(tokens){
-    /** @type {Instruction[]} */
-    const instructions = [];
+export function parseShader(tokens, room = new ShaderRoom()){
+    room.clear();
+    const { instructions } = room;
     const version = tokens.length > 0 ? versionOf(tokens[0]) : null;
     if (!version)
     {
@@ -299,17 +342,16 @@ function readShader(tokens){
                 {
                     return null;
                 }
-                relative = operandOf(tokens[at++] >>> 0, null);
+                relative = room.operand(tokens[at++] >>> 0, null);
             }
             else
             {
-                relative = {
-                    type: REGISTER.ADDR, index: 0, relative: null, writeMask: 0,
-                    swizzle: SWIZZLE_XXXX, modifier: 0, resultModifier: 0, shift: 0,
-                };
+                relative = room.operand(0, null);
+                relative.type = REGISTER.ADDR;
+                relative.swizzle = SWIZZLE_XXXX;
             }
         }
-        return operandOf(token, relative);
+        return room.operand(token, relative);
     };
 
     while (at < tokens.length && !ended)
@@ -330,10 +372,7 @@ function readShader(tokens){
         if (opcode === OPCODE.PHASE)
         {
             at++;
-            instructions.push({
-                opcode, name: 'phase', control: 0, predicated: false, coissue: false,
-                dest: null, sources: [],
-            });
+            instructions.push(room.instruction(opcode, 'phase'));
             continue;
         }
         const info = OPCODE_INFO[opcode];
@@ -344,16 +383,8 @@ function readShader(tokens){
         const start = at;
         at++;
         const length = modelTwo ? (token >>> 24) & 0xf : 0;
-        /** @type {Instruction} */
-        const instruction = {
-            opcode,
-            name: info.name,
-            control: (token >>> 16) & 0xff,
-            predicated: (token & (1 << 28)) !== 0,
-            coissue: (token & (1 << 30)) !== 0,
-            dest: null,
-            sources: [],
-        };
+        const instruction = room.instruction(token, info.name);
+        let sourceCount = 0;
 
         if (opcode === OPCODE.DCL)
         {
@@ -429,7 +460,7 @@ function readShader(tokens){
                 {
                     return stop(`${info.name} has a malformed source`, start);
                 }
-                instruction.sources.push(source);
+                room.sources[sourceCount++] = source;
                 remaining -= at - before;
             }
         }
@@ -448,9 +479,10 @@ function readShader(tokens){
                 {
                     return stop(`${info.name} is short of a source`, start);
                 }
-                instruction.sources.push(source);
+                room.sources[sourceCount++] = source;
             }
         }
+        instruction.take(room.sources, sourceCount);
         instructions.push(instruction);
     }
     return { version, instructions, error: ended ? null : 'no end token' };
@@ -471,7 +503,7 @@ function readShader(tokens){
  * @returns {number} D3D_OK or D3DERR_INVALIDCALL
  */
 export function validateShader(tokens, kind, supported){
-    const parsed = parseShader(tokens);
+    const parsed = parseShader(tokens, passing);
     if (parsed.error || parsed.version.kind !== kind)
     {
         return D3DERR_INVALIDCALL;
@@ -501,17 +533,27 @@ export function validateShader(tokens, kind, supported){
         {
             return D3DERR_INVALIDCALL;
         }
-        for (const operand of [instruction.dest, ...instruction.sources])
+        if (pastLimit(instruction.dest, limits))
         {
-            const limit = operand ? limits[operand.type] : undefined;
-            if (operand && limit !== undefined && operand.relative === null
-                && operand.index >= limit)
+            return D3DERR_INVALIDCALL;
+        }
+        for (let at = 0; at < instruction.sources.length; at++)
+        {
+            if (pastLimit(instruction.sources[at], limits))
             {
                 return D3DERR_INVALIDCALL;
             }
         }
     }
     return D3D_OK;
+}
+
+/** Whether an operand names a constant past its version's last.
+ * @param {Operand | null} operand @param {Record<number, number>} limits */
+function pastLimit(operand, limits){
+    const limit = operand ? limits[operand.type] : undefined;
+    return limit !== undefined && /** @type {Operand} */ (operand).relative === null
+        && /** @type {Operand} */ (operand).index >= limit;
 }
 
 /**
@@ -560,7 +602,8 @@ export function functionOf(tokens){
  * @property {string} kind
  * @property {ShaderVersion} version
  * @property {Uint32Array} tokens   The function, end token included.
- * @property {ParsedShader} parsed
+ * @property {ShaderFacts} facts
+ * @property {() => ParsedShader} read
  * @property {number} refCount
  * @property {boolean} destroyed  whether its last reference has gone for good
  * @property {any} counter  its count, which guest code may keep (`ReferenceCount.place`)
@@ -570,11 +613,128 @@ export function functionOf(tokens){
  *           GetFunction
  */
 
+/** The stages a 1.x pixel shader samples: four below 1.4, six in it. */
+export const LEGACY_STAGES = 6;
+
+/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
+const DECLARED_DIMENSION = /** @type {Readonly<Record<number, string>>} */ (
+    Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' }));
+
+/**
+ * What a draw asks of a shader beside its translation. `samplers` are those it reads, each
+ * with the dimension it declares: a 1.x pixel shader's are its stages, of whatever dimension
+ * is bound there, every other shader's are its `dcl`s. `writesFog`: a vertex shader's oFog.
+ *
+ * @typedef {{ version: ShaderVersion, writesFog: boolean,
+ *     samplers: { index: number, dimension: string | null }[] }} ShaderFacts
+ */
+
+/** @param {ParsedShader} parsed @returns {ShaderFacts} */
+const factsOf = ({ version, instructions })=>({
+    version,
+    writesFog: instructions.some(({ dest })=>dest?.type === REGISTER.RASTOUT && dest.index === 1),
+    samplers: version.kind === SHADER_KIND.PIXEL && version.major < 2
+        ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
+        : instructions.filter(({ opcode, dest })=>opcode === OPCODE.DCL
+            && dest?.type === REGISTER.SAMPLER).map(({ dest, declaration })=>({
+            index: /** @type {Operand} */ (dest).index,
+            dimension: DECLARED_DIMENSION[/** @type {any} */ (declaration).samplerType] ?? '2d',
+        })),
+});
+
+/** A shader read for whoever is done with it before the next.
+ * @param {Uint32Array | ArrayLike<number>} tokens */
+export const readPassing = tokens=>parseShader(tokens, passing);
+
+/**
+ * A shader's function and what every draw through it asks. Its instructions are read again
+ * for each translation and not kept: they are ten times the function's size, 21 MB in each
+ * thread of a game with 1209 shaders, and reading them costs less than a tenth of a
+ * millisecond beside a module the GPU then compiles.
+ */
+export class ShaderFunction {
+    /** @type {ShaderFacts | null} */
+    #facts = null;
+    #read;
+
+    /**
+     * @param {Uint32Array} tokens  end token included
+     * @param {(tokens: Uint32Array) => ParsedShader} [read]
+     */
+    constructor(tokens, read = readPassing){
+        this.tokens = tokens;
+        this.version = /** @type {ShaderVersion} */ (versionOf(tokens[0]));
+        this.#read = read;
+    }
+
+    get facts(){
+        return this.#facts ??= factsOf(this.read());
+    }
+
+    /** Its instructions, until the next shader's are read. @returns {ParsedShader} */
+    read(){
+        return this.#read(this.tokens);
+    }
+}
+
 /** Shader ids are never reused: a pipeline keyed by one must not find another. */
 let lastShaderId = 0;
 
+class Shader9 extends ShaderFunction {
+    /** @param {string} kind @param {Uint32Array} tokens @param {any} count */
+    constructor(kind, tokens, count){
+        super(tokens);
+        this.id = ++lastShaderId;
+        this.kind = kind;
+        this.madeAt = performance.now();
+        // Where guest code may count its references (`ReferenceCount.place`),
+        // as a declaration's: set before every draw, as a declaration is.
+        this.counter = count;
+    }
+
+    get refCount(){
+        return this.counter.value;
+    }
+
+    get destroyed(){
+        return this.counter.destroyed;
+    }
+
+    addRef(){
+        return this.counter.addRef();
+    }
+
+    release(){
+        return this.counter.release();
+    }
+
+    /**
+     * The bytecode, and how many bytes it is.
+     *
+     * `room` is the caller's buffer size in bytes, or null for a caller
+     * only asking the size. A buffer too small is refused, and the size is
+     * reported either way so the caller can come back with enough.
+     *
+     * @param {{ bytes?: number, tokens?: Uint32Array }} out
+     * @param {number | null} [room]
+     */
+    GetFunction(out, room = null){
+        out.bytes = this.tokens.length * 4;
+        if (room === null)
+        {
+            return D3D_OK;
+        }
+        if (room < this.tokens.length * 4)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        out.tokens = this.tokens;
+        return D3D_OK;
+    }
+}
+
 /**
- * A shader object: the bytecode it was made from, read once.
+ * A shader object over the bytecode it was made from.
  *
  * @param {Object} options
  * @param {string} options.kind
@@ -582,52 +742,8 @@ let lastShaderId = 0;
  * @param {import('./resources.js').ReferenceCount} options.count
  * @returns {Shader}
  */
-export function createShader(options){
-    const tokens = functionOf(options.tokens);
-    const parsed = parseShader(tokens);
-    return {
-        id: ++lastShaderId,
-        kind: options.kind,
-        version: parsed.version,
-        tokens,
-        parsed,
-        get refCount(){
-            return options.count.value;
-        },
-        get destroyed(){
-            return options.count.destroyed;
-        },
-        // Where guest code may count its references (`ReferenceCount.place`),
-        // as a declaration's: set before every draw, as a declaration is.
-        counter: options.count,
-        addRef: ()=>options.count.addRef(),
-        release: ()=>options.count.release(),
-
-        /**
-         * The bytecode, and how many bytes it is.
-         *
-         * `room` is the caller's buffer size in bytes, or null for a caller
-         * only asking the size. A buffer too small is refused, and the size is
-         * reported either way so the caller can come back with enough.
-         *
-         * @param {{ bytes?: number, tokens?: Uint32Array }} out
-         * @param {number | null} [room]
-         */
-        GetFunction(out, room = null){
-            out.bytes = tokens.length * 4;
-            if (room === null)
-            {
-                return D3D_OK;
-            }
-            if (room < tokens.length * 4)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.tokens = tokens;
-            return D3D_OK;
-        },
-    };
-}
+export const createShader = options=>
+    new Shader9(options.kind, functionOf(options.tokens), options.count);
 
 /**
  * @typedef {Object} ConstantFile
@@ -646,6 +762,9 @@ export function createShader(options){
  * @property {(start: number, count: number, out: { values?: Uint32Array }) => number} getB
  * @property {() => ConstantFile} copy
  * @property {(other: ConstantFile) => void} assign
+ * @property {() => void} clear  every register zero, as a new device has them
+ * @property {number} sets  raised by each of the above that writes: the files hold what they
+ *           held while it stands. Whoever writes them writes them so.
  */
 
 /**
@@ -679,9 +798,9 @@ export function createConstantFile(sizes){
 
     /**
      * @template {Float32Array | Int32Array | Uint32Array} T
-     * @param {T} file @param {number} width @param {number} limit
+     * @param {T} registers @param {number} width @param {number} limit
      */
-    const accessors = (file, width, limit)=>({
+    const accessors = (registers, width, limit)=>({
         /**
          * @param {number} start @param {ArrayLike<number>} values @param {number} count
          */
@@ -690,9 +809,15 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
+            file.sets++;
+            if (registers instanceof Float32Array)
+            {
+                copyFloats(registers, start * width, values, 0, count * width);
+                return D3D_OK;
+            }
             for (let index = 0; index < count * width; index++)
             {
-                file[start * width + index] = values[index];
+                registers[start * width + index] = values[index];
             }
             return D3D_OK;
         },
@@ -704,7 +829,7 @@ export function createConstantFile(sizes){
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.values = file.slice(start * width, (start + count) * width);
+            out.values = registers.slice(start * width, (start + count) * width);
             return D3D_OK;
         },
     });
@@ -719,6 +844,7 @@ export function createConstantFile(sizes){
         bools,
         intBits: new Float32Array(ints.buffer),
         boolBits: new Float32Array(bools.buffer),
+        sets: 0,
         setF: f.set,
         getF: f.get,
         setI: i.set,
@@ -735,6 +861,13 @@ export function createConstantFile(sizes){
             floats.set(other.floats);
             ints.set(other.ints);
             bools.set(other.bools);
+            file.sets++;
+        },
+        clear(){
+            file.sets++;
+            floats.fill(0);
+            ints.fill(0);
+            bools.fill(0);
         },
     };
     return file;

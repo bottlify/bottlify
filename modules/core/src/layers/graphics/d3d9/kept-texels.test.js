@@ -25,7 +25,7 @@ import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK, surfaceBytes } from './constant
 import { D3DCLEAR, D3DFMT_INDEX, D3DPT } from '../d3d8/constants.js';
 import { createDirect3D9 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { createScratches } from '../../cache/scratch.js';

@@ -26,7 +26,6 @@ import { x65599Step } from '../../../system/hash.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits, utf16, utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 
 const SOME_NOT_MAPPED = 0x00000107;
 const NOT_FOUND = 0xc0000225;
@@ -239,10 +238,11 @@ export function createStringOperations(host){
      * A wide counted string upper- or lower-cased, into the caller's buffer or
      * one allocated for it.
      *
+     * @param {string} sig
      * @param {(unit: number) => number} fold
      */
-    const recase = fold=>({
-        argBytes: 12,
+    const recase = (sig, fold)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([destination, source, allocate])=>{
             const units = wideUnits(source).map(fold);
@@ -273,10 +273,11 @@ export function createStringOperations(host){
      * whole characters as the destination holds, and how many bytes were
      * written. They are SBCS code pages here, a byte a character.
      *
+     * @param {string} sig
      * @param {number} page @param {boolean} wideOut @param {boolean} [upcase]
      */
-    const plain = (page, wideOut, upcase = false)=>({
-        argBytes: 20,
+    const plain = (sig, page, wideOut, upcase = false)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([destination, maximum, written, source, length])=>{
             const unitIn = wideOut ? 1 : 2;
@@ -465,15 +466,11 @@ export function createStringOperations(host){
             },
         },
 
-        RtlUpcaseUnicodeString: signed(
-            'NTSTATUS RtlUpcaseUnicodeString(PUNICODE_STRING, '
-                + 'PCUNICODE_STRING, BOOLEAN)',
-            recase(upcaseUnit)),
+        RtlUpcaseUnicodeString: recase('NTSTATUS RtlUpcaseUnicodeString(PUNICODE_STRING, '
+            + 'PCUNICODE_STRING, BOOLEAN)', upcaseUnit),
 
-        RtlDowncaseUnicodeString: signed(
-            'NTSTATUS RtlDowncaseUnicodeString(PUNICODE_STRING, '
-                + 'PCUNICODE_STRING, BOOLEAN)',
-            recase(downcaseUnit)),
+        RtlDowncaseUnicodeString: recase('NTSTATUS RtlDowncaseUnicodeString(PUNICODE_STRING, '
+            + 'PCUNICODE_STRING, BOOLEAN)', downcaseUnit),
 
         RtlCompareString: {
             sig: 'LONG RtlCompareString(const STRING *, const STRING *, BOOLEAN CaseInSensitive)',
@@ -920,29 +917,18 @@ export function createStringOperations(host){
             },
         },
 
-        RtlMultiByteToUnicodeN: signed(
-            'NTSTATUS RtlMultiByteToUnicodeN(PWCH, ULONG, '
-                + 'PULONG, const CHAR *, ULONG)',
-            plain(ANSI_PAGE, true)),
-        RtlOemToUnicodeN: signed(
-            'NTSTATUS RtlOemToUnicodeN(PWCH, ULONG, PULONG, PCCH, ULONG)',
-            plain(OEM_PAGE, true)),
-        RtlUnicodeToMultiByteN: signed(
-            'NTSTATUS RtlUnicodeToMultiByteN(PCHAR, ULONG, '
-                + 'PULONG, PCWCH, ULONG)',
-            plain(ANSI_PAGE, false)),
-        RtlUnicodeToOemN: signed(
-            'NTSTATUS RtlUnicodeToOemN(PCHAR, ULONG, PULONG, PCWCH, '
-                + 'ULONG)',
-            plain(OEM_PAGE, false)),
-        RtlUpcaseUnicodeToMultiByteN: signed(
-            'NTSTATUS RtlUpcaseUnicodeToMultiByteN(PCHAR, '
-                + 'ULONG, PULONG, PCWCH, ULONG)',
-            plain(ANSI_PAGE, false, true)),
-        RtlUpcaseUnicodeToOemN: signed(
-            'NTSTATUS RtlUpcaseUnicodeToOemN(PCHAR, ULONG, '
-                + 'PULONG, PCWCH, ULONG)',
-            plain(OEM_PAGE, false, true)),
+        RtlMultiByteToUnicodeN: plain('NTSTATUS RtlMultiByteToUnicodeN(PWCH, ULONG, PULONG, '
+            + 'const CHAR *, ULONG)', ANSI_PAGE, true),
+        RtlOemToUnicodeN: plain('NTSTATUS RtlOemToUnicodeN(PWCH, ULONG, PULONG, PCCH, '
+            + 'ULONG)', OEM_PAGE, true),
+        RtlUnicodeToMultiByteN: plain('NTSTATUS RtlUnicodeToMultiByteN(PCHAR, ULONG, PULONG, '
+            + 'PCWCH, ULONG)', ANSI_PAGE, false),
+        RtlUnicodeToOemN: plain('NTSTATUS RtlUnicodeToOemN(PCHAR, ULONG, PULONG, PCWCH, '
+            + 'ULONG)', OEM_PAGE, false),
+        RtlUpcaseUnicodeToMultiByteN: plain('NTSTATUS RtlUpcaseUnicodeToMultiByteN(PCHAR, ULONG, '
+            + 'PULONG, PCWCH, ULONG)', ANSI_PAGE, false, true),
+        RtlUpcaseUnicodeToOemN: plain('NTSTATUS RtlUpcaseUnicodeToOemN(PCHAR, ULONG, PULONG, '
+            + 'PCWCH, ULONG)', OEM_PAGE, false, true),
 
         RtlMultiByteToUnicodeSize: {
             sig: 'NTSTATUS RtlMultiByteToUnicodeSize(PULONG Bytes, const CHAR *Source, '

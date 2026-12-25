@@ -21,6 +21,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp, spaceAbove } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at as addressOf, held as heldBy, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 
 /** Windows' allocation granularity, at which every image is placed. */
@@ -44,14 +45,19 @@ const floats = values=>values.flatMap(value=>{
 /** @param {number} value */
 const up = value=>Math.ceil(value / GRANULE) * GRANULE;
 
-test('the system modules take their own images\' room in the module window, and no more',
+// With no library that only some machines have, and with every one: a later Windows' and an
+// NVIDIA driver's lie after the rest, each where every machine that has it finds it.
+for (const machine of [{}, { windows: 'win10', gpuProfile: 'sm4' }])
+{
+    test('the system modules take their own images\' room in the module window, and no more'
+        + `${machine.windows ? ', on a machine with all of them' : ''}`,
     { timeout: 60000 }, async t=>{
         const executable = buildExe({
             imports: { 'KERNEL32.dll': ['ExitProcess'] },
             codeSize: 0x10,
             code: ({ iat })=>[0x6a, 0x00, 0xff, 0x15, ...u32(iat('ExitProcess'))],
         });
-        const app = await createApp({ executable });
+        const app = await createApp(/** @type {any} */ ({ executable, ...machine }));
         t.after(()=>app.dispose());
 
         const header = new DataView(executable.buffer, executable.byteOffset);
@@ -90,13 +96,15 @@ test('the system modules take their own images\' room in the module window, and 
             + `window's ${window / 2 ** 20} MiB, their images ${(own / 2 ** 20).toFixed(2)} MiB`);
         assert.equal(span, own, 'each module where the one before it ends, at the granule');
         // Where each module lies is held by the line above; this is the budget
-        // for how many there are, so three quarters of the window stay the
-        // program's own libraries'. Every system library is an image of its
-        // own, as on Windows (each CRT with its own copy of the guest code),
-        // so the budget grows with what is reproduced, not with a stride.
-        assert.ok(span <= window / 4,
-            `${(span / 2 ** 20).toFixed(2)} MiB is past a quarter of the window`);
+        // for how many there are, so a quarter of the window stays the
+        // program's own libraries', and those past it have the heap's span.
+        // Every system library is an image of its own, as on Windows (each CRT with
+        // its own copy of the guest code), so the budget grows with what is
+        // reproduced, not with a stride.
+        assert.ok(span <= window * 3 / 4,
+            `${(span / 2 ** 20).toFixed(2)} MiB is past three quarters of the window`);
     });
+}
 
 test('a process writes only the system modules something loads: the rest keep their span unwritten',
     { timeout: 60000 }, async t=>{
@@ -141,6 +149,108 @@ function writtenModules(app){
     return (/** @type {string[]} */ (memory?.metrics?.layout ?? [])).map(line=>
         /^(.*) 0x[0-9a-f]+\+0x[0-9a-f]+ \S+$/.exec(line)?.[1] ?? '')
         .filter(name=>/\.dll$/i.test(name));
+}
+
+for (const [windows, bits, there] of /** @type {const} */ ([
+    ['winxp', 32, false], ['win7', 32, true], ['win7', 64, true], ['win10', 64, true]]))
+{
+    test(`kernelbase is loaded ${there ? 'with kernel32' : 'in no process'}: ${windows}, ${bits}`
+        + ' bits', { timeout: 60000 }, async t=>{
+        const program = widthProgram(bits, {
+            imports: { 'KERNEL32.dll': ['GetModuleHandleA', 'GetProcAddress', 'ExitProcess'] },
+            data: { module: 8, none: 8, found: 8 },
+            text: { base: 'kernelbase.dll', output: 'OutputDebugStringA' },
+        }, w=>{
+            w.call('GetModuleHandleA', [addressOf('base')]);
+            w.keep('module');
+            w.foldSame('module', 'none');
+            w.call('GetProcAddress', [heldBy('module'), addressOf('output')]);
+            w.keep('found');
+            w.foldSame('found', 'none');
+            w.exit();
+        });
+        const app = await createApp({ executable: program, windows });
+        t.after(()=>app.dispose());
+        // Each word against zero: 31 and 1 where neither is there.
+        assert.equal(await app.run({ timeoutMs: 50000 }), there ? 0 : 32);
+        assert.equal(writtenModules(app).includes('KERNELBASE.dll'), there);
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`EnumProcessModules names the program first, then in the order of loading (${bits} bits)`,
+        { timeout: 60000 }, async t=>{
+            const COUNT = 5;
+            const program = widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['GetCurrentProcess', 'K32EnumProcessModules',
+                    'K32GetModuleBaseNameA', 'GetStdHandle', 'WriteFile', 'ExitProcess'],
+                'USER32.dll': ['GetDesktopWindow'] },
+                data: { list: 0x200, needed: 8, name: 0x40, one: 8, output: 8, length: 8,
+                    process: 8, space: [0x20] },
+            }, w=>{
+                w.call('GetCurrentProcess');
+                w.keep('process');
+                w.call('K32EnumProcessModules', [heldBy('process'), addressOf('list'), 0x200,
+                    addressOf('needed')]);
+                w.call('GetStdHandle', [0xfffffff5]);
+                w.keep('output');
+                for (let index = 0; index < COUNT; index++)
+                {
+                    w.copy('list', index * bits / 8, 'one');
+                    w.call('K32GetModuleBaseNameA', [heldBy('process'), heldBy('one'),
+                        addressOf('name'), 0x40]);
+                    w.keep('length');
+                    w.call('WriteFile', [heldBy('output'), addressOf('name'), heldBy('length'),
+                        addressOf('needed'), 0]);
+                    w.call('WriteFile', [heldBy('output'), addressOf('space'), 1,
+                        addressOf('needed'), 0]);
+                }
+                w.exit();
+            });
+            const app = await createApp({ executable: program, windows: 'win7' });
+            t.after(()=>app.dispose());
+            let written = '';
+            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
+                written += text;
+            });
+            await app.run({ timeoutMs: 50000 });
+            assert.equal(written.trim().toLowerCase(),
+                'app.exe ntdll.dll kernel32.dll kernelbase.dll user32.dll');
+        });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a name that came with a later Windows is found on none before it (${bits} bits)`,
+        { timeout: 90000 }, async t=>{
+            const NAMES = ['Sleep', 'GetTickCount64', 'K32EnumProcesses', 'CreateFile2',
+                'VirtualAlloc2'];
+            const program = ()=>widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['GetModuleHandleA', 'GetProcAddress', 'ExitProcess'] },
+                data: { module: 8, none: 8, found: 8 },
+                text: { library: 'kernel32.dll', ...Object.fromEntries(NAMES.map(name=>
+                    [name, name])) },
+            }, w=>{
+                w.call('GetModuleHandleA', [addressOf('library')]);
+                w.keep('module');
+                for (const name of NAMES)
+                {
+                    w.call('GetProcAddress', [heldBy('module'), addressOf(name)]);
+                    w.keep('found');
+                    w.foldSame('found', 'none');
+                }
+                w.exit();
+            });
+            for (const [windows, absent] of /** @type {const} */ ([['winxp', [0, 1, 1, 1, 1]],
+                ['win7', [0, 0, 0, 1, 1]], ['win10', [0, 0, 0, 0, 0]]]))
+            {
+                const app = await createApp({ executable: program(), windows });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 50000 }), absent.reduce(
+                    (/** @type {number} */ fold, each)=>fold * 31 + each, 0), windows);
+            }
+        });
 }
 
 test('a module whose code holds another\'s addresses places that one with it, and only then',

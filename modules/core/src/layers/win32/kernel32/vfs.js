@@ -21,8 +21,9 @@
  */
 
 import { writeRange } from '../../../system/port.js';
-import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { ByteRange, ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
+import { putAt } from '../../../system/put.js';
 
 /**
  * The volume as it is here: a block not here yet is thrown (`whenHere`).
@@ -46,17 +47,24 @@ export const viewsOver = new WeakMap();
 const viewsOf = node=>(node?.tree ? viewsOver.get(node.tree) ?? null : null);
 
 /**
- * A file read may borrow one guest range at a time, never across a wait.
- * @param {import('../common/guest.js').Guest} guest
- * @param {number | { address: (at: number, length: number) => number | null,
- *     copy: (bytes: Uint8Array, at: number) => void }} target
- * @param {(active: boolean) => void} [writing]  Distinguish a guest fault from a device error.
- * @returns {import('../../filesystem/internal/memory-store.js').Put}
+ * Where a read's bytes go in guest memory: an address, or what names one for a part.
+ *
+ * @typedef {number | { address: (at: number, length: number) => number | null,
+ *     copy: (bytes: Uint8Array, at: number) => void }} GuestTarget
  */
-export function guestPut(guest, target, writing){
+
+/**
+ * A file read into guest memory, aimed again at each read. It may borrow one guest range at a
+ * time, never across a wait.
+ *
+ * @param {import('../common/guest.js').Guest} guest
+ */
+export function guestTarget(guest){
+    /** @type {GuestTarget} */
+    let target = 0;
     /** @type {ReturnType<NonNullable<typeof guest.writable>>} */
     let loan = null;
-    /** @param {Uint8Array} bytes @param {number} at */
+    /** @type {import('../../filesystem/internal/memory-store.js').Put} */
     const put = (bytes, at)=>{
         if (typeof target !== 'number')
         {
@@ -64,29 +72,49 @@ export function guestPut(guest, target, writing){
         }
         else if (bytes.length)
         {
-            writing?.(true);
+            to.inGuest = true;
             guest.setBytes(target + at, bytes);
-            writing?.(false);
+            to.inGuest = false;
         }
     };
-    return Object.assign(put, {
-        /** @param {number} at @param {number} length */
-        into(at, length){
-            writing?.(true);
-            const start = typeof target === 'number' ? target + at : target.address(at, length);
-            loan = start === null ? null : guest.writable?.(start, length) ?? null;
-            writing?.(false);
-            return loan?.bytes ?? null;
-        },
-        /** @param {number} at @param {number} length */
-        adopted(at, length){
-            const taken = loan;
+    put.into = (at, length)=>{
+        to.inGuest = true;
+        const start = typeof target === 'number' ? target + at : target.address(at, length);
+        loan = start === null ? null : guest.writable?.(start, length) ?? null;
+        to.inGuest = false;
+        return loan?.bytes ?? null;
+    };
+    put.adopted = (at, length)=>{
+        const taken = loan;
+        loan = null;
+        to.inGuest = true;
+        taken?.close(length > 0);
+        to.inGuest = false;
+    };
+    const to = {
+        put,
+        /** Whether what was thrown came of the write into the guest, not of the device. */
+        inGuest: false,
+        /** @param {GuestTarget} next */
+        aim(next){
+            target = next;
             loan = null;
-            writing?.(true);
-            taken?.close(length > 0);
-            writing?.(false);
+            to.inGuest = false;
         },
-    });
+    };
+    return to;
+}
+
+/**
+ * `guestTarget` for one read.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {GuestTarget} target
+ * @returns {import('../../filesystem/internal/memory-store.js').Put}
+ */
+export function guestPut(guest, target){
+    const to = guestTarget(guest);
+    to.aim(target);
+    return to.put;
 }
 
 /**
@@ -113,6 +141,40 @@ export const ERROR_DISK_FULL = 112;
 
 /** @param {unknown} error */
 export const diskFull = error=>/** @type {{code?: string}} */ (error)?.code === 'DISK_FULL';
+
+/** A device that failed: here, blocks of a bundle that could not be fetched. */
+export const ERROR_IO_DEVICE = 1117;
+
+/**
+ * A file's length set, as every call that sets one answers it: 0, ERROR_DISK_FULL, or a promise
+ * of either while the blocks a copy up needs are fetched. One that fails is a loss, which `lost`
+ * says, and ERROR_IO_DEVICE.
+ *
+ * @param {() => unknown} set @param {(why: string) => void} lost
+ * @returns {number | Promise<number>}
+ */
+export const lengthSet = (set, lost)=>{
+    try
+    {
+        const done = /** @type {any} */ (set());
+        return typeof done?.then !== 'function' ? 0
+            : done.then(()=>0, (/** @type {any} */ e)=>{
+                if (diskFull(e))
+                {
+                    return ERROR_DISK_FULL;
+                }
+                lost(String(e?.message ?? e));
+                return ERROR_IO_DEVICE;
+            });
+    }
+    catch (e){
+        if (diskFull(e))
+        {
+            return ERROR_DISK_FULL;
+        }
+        throw e;
+    }
+};
 
 /**
  * A synchronous volume write keeps its short count. Refusal by the page
@@ -604,12 +666,27 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             return operation();
         }
         catch (e){
-            const error = /** @type {any} */ (e);
-            if (!error?.code || !(error.code in ErrorCode))
-            {
-                throw error;
-            }
-            return fallback;
+            return refusedAs(e, fallback);
+        }
+    };
+    /** What stands for a refusal of the volume's; any other error is thrown on.
+     * @template T @param {any} error @param {T} fallback */
+    const refusedAs = (error, fallback)=>{
+        if (!error?.code || !(error.code in ErrorCode))
+        {
+            throw error;
+        }
+        return fallback;
+    };
+    /** `fs.stat`, null where it refuses: with no function made for a look at a name.
+     * @param {string} path */
+    const statAt = path=>{
+        try
+        {
+            return fs.stat(path);
+        }
+        catch (e){
+            return refusedAs(e, null);
         }
     };
 
@@ -626,6 +703,22 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         catch (e){
             refused = /** @type {any} */ (e)?.code ?? null;
             throw e;
+        }
+    };
+
+    /**
+     * The file the volume opens, or null and why as `refused`.
+     *
+     * @param {string} path @param {any} request @returns {any}
+     */
+    const opened = (path, request)=>{
+        try
+        {
+            return fs.open(path, request);
+        }
+        catch (e){
+            refused = /** @type {any} */ (e)?.code ?? null;
+            return refusedAs(e, null);
         }
     };
 
@@ -656,7 +749,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         const fetched = new Set();
         // Counted only when the operation asks again for nothing but blocks
         // it had fetched: one that misses blocks it never asked for has gone
-        // further - a copy up stops at each piece it lacks (`tree.js`) and
+        // further - a session's file brought in stops at each piece it lacks (`tree.js`) and
         // goes on from there - and would otherwise fail at its fifth piece.
         for (let fetches = 1; ;)
         {
@@ -716,14 +809,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const wanted = Math.min(FETCHED_PIECE_BYTES, length - from);
             const piece = ()=>{
                 fs.seek(node, offset + from, SeekFrom.BEGIN);
-                /** @type {typeof put} */
-                const part = (bytes, at)=>put(bytes, from + at);
-                if (put.into && put.adopted)
-                {
-                    part.into = (at, size)=>put.into?.(from + at, size) ?? null;
-                    part.adopted = (at, size)=>put.adopted?.(from + at, size);
-                }
-                return fs.readInto(node, wanted, part);
+                return fs.readInto(node, wanted, putAt(put, from));
             };
             let count;
             try
@@ -838,35 +924,44 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     };
 
     /**
-     * What sets a name apart from an ordinary file: it is on read-only media,
-     * or the media records it as hidden. Said only when it is so.
+     * What the surface is told of a file or a folder, made of the volume's own word of it. Said
+     * only where it is so: that it is on read-only media, that the media records it as hidden,
+     * where a reparse point leads and its tag, how many names it has and what it is known by
+     * where more than its own, and the attributes a program set, which every name of it has.
      *
-     * @param {any} entry
+     * @param {any} entry @param {any} told  the object it is told in
      */
-    const marks = entry=>({
-        ...entry.readOnly ? { readOnly: true } : {},
-        ...entry.hidden ? { hidden: true } : {},
-        ...entry.junction ? { junction: entry.junction } : {},
-        ...entry.reparseTag ? { reparseTag: entry.reparseTag } : {},
-    });
-
-    /**
-     * A file with more than one name says how many and what it is known by;
-     * one with its own alone says nothing of either.
-     *
-     * @param {any} entry
-     * @returns {{ links?: number, identity?: string }}
-     */
-    const linked = entry=>(entry.links > 1 ? { links: entry.links, identity: entry.identity } : {});
-
-    /**
-     * The attributes a program set on the file, which the volume keeps for
-     * every name it has; none recorded leaves it as the volume reports it.
-     *
-     * @param {any} entry
-     */
-    const setBy = entry=>(typeof entry.attributes === 'number'
-        ? { attributes: entry.attributes } : {});
+    const tell = (entry, told)=>{
+        told.isDirectory = Boolean(entry.directory);
+        told.size = entry.size;
+        told.modified = entry.modified ?? 0;
+        if (entry.links > 1)
+        {
+            told.links = entry.links;
+            told.identity = entry.identity;
+        }
+        if (entry.readOnly)
+        {
+            told.readOnly = true;
+        }
+        if (entry.hidden)
+        {
+            told.hidden = true;
+        }
+        if (entry.junction)
+        {
+            told.junction = entry.junction;
+        }
+        if (entry.reparseTag)
+        {
+            told.reparseTag = entry.reparseTag;
+        }
+        if (typeof entry.attributes === 'number')
+        {
+            told.attributes = entry.attributes;
+        }
+        return told;
+    };
 
     /**
      * The watches FindFirstChangeNotification set, each a directory, whether
@@ -969,7 +1064,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
     const moved = (from, to)=>{
         if (watches.size > 0)
         {
-            const kind = attempt(()=>fs.stat(to), null)?.directory
+            const kind = statAt(to)?.directory
                 ? CHANGE_DIR_NAME : CHANGE_FILE_NAME;
             changed([from, to], kind,
                 [FILE_ACTION_RENAMED_OLD_NAME, FILE_ACTION_RENAMED_NEW_NAME]);
@@ -998,13 +1093,19 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *             junction?: string, reparseTag?: number } | null}
          */
         stat(path){
-            const entry = attempt(()=>fs.stat(path), null);
-            return entry
-                ? { exists: true, isDirectory: Boolean(entry.directory), size: entry.size,
-                    modified: entry.modified ?? 0, ...linked(entry), ...marks(entry),
-                    ...setBy(entry) }
-                : null;
+            const entry = statAt(path);
+            // With the fields every entry has: one added to an object made without it is kept
+            // in a store of its own.
+            return entry ? tell(entry, { exists: true, isDirectory: false, size: 0,
+                modified: 0 }) : null;
         },
+
+        /**
+         * An open file's size now, by its node: no name is looked up.
+         *
+         * @param {any} node @returns {number | undefined}
+         */
+        sizeOf: node=>attempt(()=>fs.size(node), undefined),
 
         /**
          * Records the attributes a program set on a name, or forgets them
@@ -1014,16 +1115,20 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean} whether the name is there to carry them
          */
         setAttributes(path, attributes){
-            if (!attempt(()=>fs.stat(path), null))
+            if (!statAt(path))
             {
                 return false;
             }
             changed(path, CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
             // The attributes are the file's: every name it has shows them.
-            return attempt(()=>{
+            try
+            {
                 fs.setAttributes(path, attributes === null ? null : attributes >>> 0);
                 return true;
-            }, false);
+            }
+            catch (e){
+                return refusedAs(e, false);
+            }
         },
 
         /**
@@ -1178,9 +1283,9 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         open(path, mode){
             const existed = watches.size > 0 && (mode.create || mode.truncate)
-                ? attempt(()=>fs.stat(path), null) !== null : null;
+                ? statAt(path) !== null : null;
             refused = null;
-            const node = attempt(()=>refusing(()=>fs.open(path, {
+            const node = opened(path, {
                 read: mode.read !== false,
                 write: Boolean(mode.write),
                 shareRead: mode.shareRead !== false,
@@ -1192,7 +1297,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 shareDelete: mode.shareDelete !== false,
                 disposition: dispositionOf(mode),
                 inherited: mode.inherited === true,
-            })), null);
+            });
             if (node && watches.size > 0)
             {
                 openedAt.set(node, path);
@@ -1266,7 +1371,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const settling = viewsOf(node)?.settle(node, offset, length);
             if (settling)
             {
-                return settling.then(()=>this.readInto(node, offset, length, put));
+                return this.readSettled(settling, node, offset, length, put);
             }
             try
             {
@@ -1281,6 +1386,19 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 // blocks are here.
             }
             return readIntoInPieces(node, offset, length, put);
+        },
+
+        /**
+         * `readInto` once the file's views are in it. A function of its own, as every rare road
+         * here that needs a closure: one written in `readInto` has JavaScriptCore make a scope
+         * at each of its calls.
+         *
+         * @param {Promise<any>} settling @param {any} node @param {number} offset
+         * @param {number} length @param {(bytes: Uint8Array, at: number) => void} put
+         * @returns {Promise<number>}
+         */
+        readSettled(settling, node, offset, length, put){
+            return settling.then(()=>this.readInto(node, offset, length, put));
         },
 
         /**
@@ -1308,11 +1426,30 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                     this.sayFull(node);
                     throw e;
                 }
-                return outside(()=>{
-                    node.tree?.roomAhead?.(runs, bytes.length);
-                    return this.writeOnce(node, offset, bytes, true);
-                });
+                return this.writeWithRoom(node, offset, bytes);
             }
+        },
+
+        /** `write` again after a full disk, room made first. @param {any} node
+         * @param {number} offset @param {Uint8Array} bytes @returns {number} */
+        writeWithRoom(node, offset, bytes){
+            return outside(()=>{
+                for (let tries = 0; tries < ROOM_TRIES
+                    && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                {
+                    try
+                    {
+                        return this.writeOnce(node, offset, bytes);
+                    }
+                    catch (e){
+                        if (!diskFull(e))
+                        {
+                            throw e;
+                        }
+                    }
+                }
+                return this.writeOnce(node, offset, bytes, true);
+            });
         },
 
         /**
@@ -1382,6 +1519,26 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         },
 
         /**
+         * placeOf for a view of a file the program wrote: its pieces as they are now, which
+         * no write after changes, kept until `release`. Null for any other, for a volume
+         * another thread keeps, and where they are not to be had at once.
+         *
+         * @param {any} node
+         * @returns {{ place: import('../../filesystem/internal/memory-store.js').FilePlace,
+         *     release: () => void } | null}
+         */
+        placeNow(node){
+            const paged = attempt(()=>node.tree?.contentsOf?.(node.components), null)?.paged;
+            const place = paged?.place?.() ?? null;
+            if (place === null)
+            {
+                paged?.release();
+                return null;
+            }
+            return { place, release: ()=>paged.release() };
+        },
+
+        /**
          * write for a caller that can park: a write into a file the bundle
          * holds copies the file up first, and the copy needs the blocks under
          * it, so absent ones are fetched and the answer is a promise -- as read
@@ -1404,15 +1561,21 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 }
                 // The guest's buffer may change while it is parked; what it
                 // asked to write is what it passed at the call.
-                const held = bytes.slice();
-                return fetchedAgain(()=>this.write(node, offset, held), miss,
-                    `${held.length} bytes at ${offset} not written`);
+                return this.writeFetched(node, offset, bytes.slice(), miss);
             }
+        },
+
+        /** `writeOrFetch` with the blocks under it missing: once they came.
+         * @param {any} node @param {number} offset @param {Uint8Array} held @param {any} miss
+         * @returns {Promise<number>} */
+        writeFetched(node, offset, held, miss){
+            return fetchedAgain(()=>this.write(node, offset, held), miss,
+                `${held.length} bytes at ${offset} not written`);
         },
 
         /**
          * truncate for a caller that can park: a file the bundle holds is
-         * copied up first, as for a write, and absent blocks under it are
+         * laid over it first, as for a write, and absent blocks under it are
          * fetched; the answer is then a promise.
          *
          * @param {any} node @param {number} size
@@ -1477,12 +1640,13 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean}
          */
         remove(path){
-            const entry = attempt(()=>fs.stat(path), null);
+            const entry = statAt(path);
             if (!entry)
             {
                 return false;
             }
-            return attempt(()=>{
+            try
+            {
                 if (entry.directory)
                 {
                     fs.removeDirectory(path);
@@ -1494,7 +1658,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 changed(path, entry.directory ? CHANGE_DIR_NAME : CHANGE_FILE_NAME,
                     FILE_ACTION_REMOVED);
                 return true;
-            }, false);
+            }
+            catch (e){
+                return refusedAs(e, false);
+            }
         },
 
         /**
@@ -1530,7 +1697,15 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *
          * @param {string} path @returns {string | null}
          */
-        deviceOf: path=>attempt(()=>fs.resolve?.(path)?.device ?? null, null),
+        deviceOf(path){
+            try
+            {
+                return fs.resolve?.(path)?.device ?? null;
+            }
+            catch (e){
+                return refusedAs(e, null);
+            }
+        },
 
         /**
          * How a section maps the file, or null.
@@ -1575,7 +1750,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean | Promise<boolean>}
          */
         renameOrFetch(from, to, options = {}){
-            const existed = attempt(()=>fs.stat(to), null) !== null;
+            const existed = statAt(to) !== null;
             try
             {
                 return this.rename(from, to, options);
@@ -1586,23 +1761,36 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 {
                     throw miss;
                 }
-                if (!existed && attempt(()=>fs.stat(to), null)?.directory)
-                {
-                    return fetchBlocks(miss.blocks).then(()=>this.moveRest(from, to))
-                        .then(done=>{
-                            if (done)
-                            {
-                                moved(from, to);
-                            }
-                            return done;
-                        });
-                }
-                if (!existed)
-                {
-                    attempt(()=>fs.deleteFile(to), null);
-                }
-                return fetchBlocks(miss.blocks).then(()=>this.renameOrFetch(from, to, options));
+                return this.renameFetched(from, to, options, existed,
+                    fetchBlocks(miss.blocks));
             }
+        },
+
+        /**
+         * `renameOrFetch` once the move met blocks not here yet.
+         *
+         * @param {string} from @param {string} to @param {{ held?: boolean }} options
+         * @param {boolean} existed  whether `to` was there before it
+         * @param {Promise<any>} fetched
+         * @returns {Promise<boolean>}
+         */
+        async renameFetched(from, to, options, existed, fetched){
+            if (!existed && statAt(to)?.directory)
+            {
+                await fetched;
+                const done = await this.moveRest(from, to);
+                if (done)
+                {
+                    moved(from, to);
+                }
+                return done;
+            }
+            if (!existed)
+            {
+                attempt(()=>fs.deleteFile(to), null);
+            }
+            await fetched;
+            return this.renameOrFetch(from, to, options);
         },
 
         /**
@@ -1618,7 +1806,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             {
                 const leaving = `${from}\\${child.name}`;
                 const arriving = `${to}\\${child.name}`;
-                const there = attempt(()=>fs.stat(arriving), null);
+                const there = statAt(arriving);
                 if (child.directory && there?.directory)
                 {
                     if (!await this.moveRest(leaving, arriving))
@@ -1676,15 +1864,8 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {{ name: string, isDirectory: boolean, size: number }[]}
          */
         list: (path, pattern)=>attempt(
-            ()=>fs.list(path, pattern).map((/** @type {any} */ entry)=>({
-                name: entry.name,
-                isDirectory: Boolean(entry.directory),
-                size: entry.size,
-                modified: entry.modified ?? 0,
-                ...linked(entry),
-                ...marks(entry),
-                ...setBy(entry),
-            })), []),
+            ()=>fs.list(path, pattern).map((/** @type {any} */ entry)=>tell(entry,
+                { name: entry.name })), []),
 
         /**
          * Whether a path is on read-only media. Asked by the surface before a

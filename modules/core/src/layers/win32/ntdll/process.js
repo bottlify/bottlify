@@ -29,6 +29,7 @@ import { threadBasic } from '../kernel32/thread-info.js';
 import { processInformationLayout, startupInfoLayout } from '../kernel32/startup-info.js';
 import { struct } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
+import { afterWait } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 
@@ -131,6 +132,8 @@ const DOS_DEVICES = '\\??\\';
  * @property {Record<string, { handler: Function } | undefined>} kernel32
  * @property {() => number} teb
  * @property {(bytes: number) => number} allocate  The process heap.
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(address: number) => boolean} free
  * @property {() => { id: number, threads: number[] }[]} [processes]
  *           This process first, its threads by id: the ones NtTerminateProcess
@@ -152,6 +155,7 @@ const DOS_DEVICES = '\\??\\';
 export function createProcessFunctions(host){
     const { guest } = host;
     const { kernel32 } = host;
+    const andThen = afterWait(host);
     const width = guest.pointerSize;
     const { teb: TEB, peb: PEB } = blockLayouts(width);
     const PARAMETERS = processParameters.at(width);
@@ -253,11 +257,12 @@ export function createProcessFunctions(host){
      * @param {string} name @param {number} handle @param {number} context
      */
     const threadContextStatus = (name, handle, context)=>{
-        const { result, error } = quietly(name, [handle, context]);
-        /** @param {number} done */
-        const settle = done=>(done !== 0 ? STATUS.SUCCESS
+        // Of the caller's own thread SetThreadContext answers where it goes on, the status in it.
+        const { result, error } = quietly(name, [handle, context, STATUS.SUCCESS]);
+        /** @param {any} done */
+        const settle = done=>(typeof done === 'object' ? done : done !== 0 ? STATUS.SUCCESS
             : ERROR_TO_STATUS.get(error) ?? STATUS.UNSUCCESSFUL);
-        return result instanceof Promise ? result.then(settle) : settle(result);
+        return andThen(result, settle);
     };
 
     /**
@@ -526,7 +531,7 @@ export function createProcessFunctions(host){
             release();
             return child;
         };
-        return created instanceof Promise ? created.then(settle) : settle(created);
+        return andThen(created, settle);
     };
 
     /**
@@ -565,7 +570,7 @@ export function createProcessFunctions(host){
             }
             return { handle: handle >>> 0, id };
         };
-        return result instanceof Promise ? result.then(settle) : settle(result);
+        return andThen(result, settle);
     };
 
     /**
@@ -666,7 +671,7 @@ export function createProcessFunctions(host){
                     }
                     return STATUS.SUCCESS;
                 };
-                return result instanceof Promise ? result.then(settle) : settle(result);
+                return andThen(result, settle);
             },
         },
 
@@ -690,7 +695,7 @@ export function createProcessFunctions(host){
                     }
                     return STATUS.SUCCESS;
                 };
-                return result instanceof Promise ? result.then(settle) : settle(result);
+                return andThen(result, settle);
             },
         },
 
@@ -800,7 +805,7 @@ export function createProcessFunctions(host){
                     guest.setPtr(out, thread.handle);
                     return STATUS.SUCCESS;
                 };
-                return made instanceof Promise ? made.then(settle) : settle(made);
+                return andThen(made, settle);
             },
         },
 
@@ -841,7 +846,7 @@ export function createProcessFunctions(host){
                     }
                     return STATUS.SUCCESS;
                 };
-                return made instanceof Promise ? made.then(settle) : settle(made);
+                return andThen(made, settle);
             },
         },
 
@@ -1029,9 +1034,12 @@ export function createProcessFunctions(host){
          * process's are.
          */
         RtlCreateProcessParametersEx: {
-            sig: 'NTSTATUS RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *pProcess'
-                + 'Parameters, ..., PUNICODE_STRING RuntimeData, ULONG Flags)',
-            argBytes: 44,
+            sig: 'NTSTATUS RtlCreateProcessParametersEx('
+                + 'PRTL_USER_PROCESS_PARAMETERS *pProcessParameters, '
+                + 'PUNICODE_STRING ImagePathName, PUNICODE_STRING DllPath, '
+                + 'PUNICODE_STRING CurrentDirectory, PUNICODE_STRING CommandLine, '
+                + 'PWSTR Environment, PUNICODE_STRING WindowTitle, PUNICODE_STRING DesktopInfo, '
+                + 'PUNICODE_STRING ShellInfo, PUNICODE_STRING RuntimeData, ULONG Flags)',
             /** @param {number[]} args */
             handler: args=>createParameters(args.slice(0, 10),
                 ((args[10] >>> 0) & PROCESS_PARAMS_FLAG_NORMALIZED) !== 0),
@@ -1089,7 +1097,7 @@ export function createProcessFunctions(host){
                     guest.setBytes(wholeAddress(information), answer);
                     return STATUS.SUCCESS;
                 };
-                return made instanceof Promise ? made.then(settle) : settle(made);
+                return andThen(made, settle);
             },
         },
 
@@ -1156,7 +1164,7 @@ export function createProcessFunctions(host){
                     }
                     return STATUS.SUCCESS;
                 };
-                return made instanceof Promise ? made.then(settle) : settle(made);
+                return andThen(made, settle);
             },
         },
     };

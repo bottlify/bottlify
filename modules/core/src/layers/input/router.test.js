@@ -269,17 +269,6 @@ test('the keyboard-state table has a held key down and a toggle toggled', ()=>{
     assert.equal(state[0x14], 0x01);
 });
 
-test('SetKeyboardState makes the table GetKeyboardState would read', ()=>{
-    const h = harness();
-    const table = new Uint8Array(256);
-    table[0x41] = 0x80;
-    table[0x14] = 0x01;
-    h.router.setKeyboardState(table);
-    assert.equal(h.router.keyState(0x41), 0x8000);
-    assert.equal(h.router.keyState(0x42), 0);
-    assert.equal(h.router.keyboardState()[0x14], 0x01);
-});
-
 test('GetKeyState\'s low bit is the toggle, as GetKeyboardState\'s is', ()=>{
     // "If the low-order bit is 1, the key is toggled": CapsLock on reads 0x0001
     // with the key up, and the two calls agree on it.
@@ -291,11 +280,6 @@ test('GetKeyState\'s low bit is the toggle, as GetKeyboardState\'s is', ()=>{
     h.send({ kind: 'key', code: 'CapsLock', down: true });
     h.send({ kind: 'key', code: 'CapsLock', down: false });
     assert.equal(h.router.keyState(0x14), 0, 'the second press turns it off');
-
-    const table = new Uint8Array(256);
-    table[0x90] = 0x01;
-    h.router.setKeyboardState(table);
-    assert.equal(h.router.keyState(0x90), 0x0001, 'a toggle set through the table is read back');
 });
 
 test('the mouse buttons are virtual keys the key state reads', ()=>{
@@ -316,22 +300,6 @@ test('the mouse buttons are virtual keys the key state reads', ()=>{
 
     h.send({ kind: 'pointerButton', button: 'x2', down: true });
     assert.equal(h.router.keyState(VK_XBUTTON2), 0x8000);
-});
-
-test('SetKeyboardState is the logical state only: GetAsyncKeyState still reads the keys', ()=>{
-    // A table set with A down does not make A physically down, and one set
-    // with A up while A is held does not lift it.
-    const h = harness();
-    const table = new Uint8Array(256);
-    table[0x41] = 0x80;
-    h.router.setKeyboardState(table);
-    assert.equal(h.router.keyState(0x41), 0x8000, 'the logical state is what was set');
-    assert.equal(h.router.asyncKeyState(0x41) & 0x8000, 0, 'the key is not down');
-
-    h.send({ kind: 'key', code: 'KeyA', down: true });
-    h.router.setKeyboardState(new Uint8Array(256));
-    assert.equal(h.router.keyState(0x41), 0);
-    assert.equal(h.router.asyncKeyState(0x41) & 0x8000, 0x8000, 'and a held key stays held');
 });
 
 test('the async low bit is a press the next read clears', ()=>{

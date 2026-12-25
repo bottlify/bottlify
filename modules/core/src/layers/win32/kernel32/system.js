@@ -22,18 +22,21 @@
  * than one that flatters the host.
  */
 
-import { guestFields, verifyGuestRange } from '../../../system/port.js';
+import { struct, union } from '../../../system/layout.js';
+import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { lstrcpyCode, lstrcpyLongCode, lstrlenCode, lstrlenLongCode } from './lstr.js';
 import { assemble } from '../msvcrt/guest-code.js';
 import { createWin9xFunctions } from './win9x.js';
 import { askChild, isChildThread, threadArg } from './cross-process.js';
 import { accessibleSpan } from './process-memory.js';
+import { createProgramGuest } from '../common/guest.js';
 import { blockLayouts } from './teb.js';
 import { setSystemTime, systemTimeToMs } from './filetime.js';
 import { formatMessageText, messageArguments } from './format-message.js';
 import { systemMessage } from './system-messages.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
+import { probed } from '../ntdll/probe.js';
 import { STATUS } from '../ntdll/status.js';
 import { countOf, highestUserAddress, wholeAddress } from '../common/pointers.js';
 
@@ -42,9 +45,8 @@ const STATUS_ACCESS_VIOLATION = STATUS.ACCESS_VIOLATION;
 const STATUS_NOT_IMPLEMENTED = STATUS.NOT_IMPLEMENTED;
 import { HANDLE_STDERR, HANDLE_STDIN } from './console.js';
 import {
-    PROCESSOR_CACHES, PROCESSOR_FEATURES, PROCESSOR_LEVEL, PROCESSOR_REVISION,
+    GROUP_AFFINITY, PROCESSOR_CACHES, PROCESSOR_FEATURES, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
-import { argBytesOf, signed } from '../../../system/signature.js';
 
 /** Error codes this file can produce. */
 const ERROR_CALL_NOT_IMPLEMENTED = 120;
@@ -76,20 +78,13 @@ const systemInfoLayout = size=>({
 });
 
 /**
- * SYSTEM_LOGICAL_PROCESSOR_INFORMATION on x86: the processor mask, the
- * relationship, and a 16-byte union -- a core's flags, a node's number, or a
- * CACHE_DESCRIPTOR of level, associativity, line size, size and type.
+ * SYSTEM_LOGICAL_PROCESSOR_INFORMATION: the processor mask, the relationship, and a 16-byte
+ * union - a core's flags, a node's number, or a cache's CACHE_DESCRIPTOR.
  */
-const LOGICAL_PROCESSOR = Object.freeze({
-    PROCESSOR_MASK: 0,
-    RELATIONSHIP: 4,
-    LEVEL: 8,
-    ASSOCIATIVITY: 9,
-    LINE_SIZE: 10,
-    SIZE: 12,
-    TYPE: 16,
-    BYTES: 24,
-});
+const CACHE_FIELDS = /** @type {const} */ ([['LEVEL', 'u8'], ['ASSOCIATIVITY', 'u8'],
+    ['LINE_SIZE', 'u16'], ['CACHE_SIZE', 'u32'], ['TYPE', 'u32']]);
+const logicalProcessor = struct([['PROCESSOR_MASK', 'ptr'], ['RELATIONSHIP', 'u32'],
+    [null, union([CACHE_FIELDS, [null, 'u64', 2]])]]);
 /** LOGICAL_PROCESSOR_RELATIONSHIP. */
 const RELATION_PROCESSOR_CORE = 0;
 const RELATION_NUMA_NODE = 1;
@@ -99,13 +94,17 @@ const RELATION_GROUP = 4;
 /** RelationAll, which the extended form takes for every kind. */
 const RELATION_ALL = 0xffff;
 /**
- * SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX's records as a 32-bit program lays
- * them out: Relationship and Size, then the kind's structure, each ending in
- * one GROUP_AFFINITY (a 4-byte mask, its group, three reserved words) but the
- * group's, which ends in one PROCESSOR_GROUP_INFO.
+ * SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX's records: Relationship and Size, then the kind's
+ * structure, a core's, package's and node's alike to their mask.
  */
-const PROCESSOR_EX = Object.freeze({ CORE: 44, NUMA: 44, CACHE: 52, GROUP: 76,
-    BODY: 8, GROUP_COUNT: 22, CACHE_GROUP_COUNT: 30, MASK: 24, CACHE_MASK: 32 });
+const RECORD_HEAD = /** @type {const} */ ([['RELATIONSHIP', 'u32'], ['SIZE_OF', 'u32']]);
+const affineRecord = struct([...RECORD_HEAD, [null, 'u8', 22], ['GROUP_COUNT', 'u16'],
+    [null, GROUP_AFFINITY]]);
+const cacheRecord = struct([...RECORD_HEAD, [null, struct(CACHE_FIELDS)], [null, 'u8', 18],
+    ['GROUP_COUNT', 'u16'], [null, GROUP_AFFINITY]]);
+const groupRecord = struct([...RECORD_HEAD, ['MAXIMUM_GROUPS', 'u16'],
+    ['ACTIVE_GROUPS', 'u16'], [null, 'u8', 20], ['MAXIMUM_PROCESSORS', 'u8'],
+    ['ACTIVE_PROCESSORS', 'u8'], [null, 'u8', 38], ['ACTIVE_MASK', 'ptr']]);
 /** PROCESSOR_CACHE_TYPE, by the kind leaf 4 names. */
 const CACHE_TYPES = Object.freeze({ unified: 0, instruction: 1, data: 2 });
 
@@ -188,6 +187,35 @@ export const MULDIV_CODE = assemble([
     'fail',
     [0x83, 0xc8, 0xff],                             // or eax, -1
     [0x5e, 0x5b, 0xc2, 0x0c, 0x00],
+]);
+
+/**
+ * MulDiv's x86-64: the same rounding over the whole product in a register, whose
+ * magnitude of at most 2^62 and half the divisor cannot overflow one.
+ */
+export const MULDIV_LONG_CODE = assemble([
+    [0x45, 0x85, 0xc0],                             // test r8d, r8d: the divisor
+    { jump: [0x74], to: 'fail', short: true },      // jz
+    [0x48, 0x63, 0xc1, 0x48, 0x63, 0xd2],           // movsxd rax, ecx; movsxd rdx, edx
+    [0x48, 0x0f, 0xaf, 0xc2],                       // imul rax, rdx
+    [0x49, 0x63, 0xc8],                             // movsxd rcx, r8d
+    [0x49, 0x89, 0xc1, 0x49, 0x31, 0xc9],           // mov r9, rax; xor r9, rcx: the sign
+    [0x48, 0x89, 0xc2],                             // mov rdx, rax
+    [0x48, 0xf7, 0xd8, 0x48, 0x0f, 0x48, 0xc2],     // neg rax; cmovs rax, rdx: its magnitude
+    [0x48, 0x89, 0xca],                             // mov rdx, rcx
+    [0x48, 0xf7, 0xd9, 0x48, 0x0f, 0x48, 0xca],     // neg rcx; cmovs rcx, rdx
+    [0x48, 0x89, 0xca, 0x48, 0xd1, 0xea],           // mov rdx, rcx; shr rdx, 1: the half
+    [0x48, 0x01, 0xd0],                             // add rax, rdx
+    [0x31, 0xd2, 0x48, 0xf7, 0xf1],                 // xor edx, edx; div rcx
+    [0x48, 0x3d, 0xff, 0xff, 0xff, 0x7f],           // cmp rax, 2^31 - 1
+    { jump: [0x77], to: 'fail', short: true },      // ja
+    [0x4d, 0x85, 0xc9],                             // test r9, r9
+    { jump: [0x79], to: 'done', short: true },      // jns
+    [0x48, 0xf7, 0xd8],                             // neg rax
+    'done',
+    [0xc3],                                         // ret
+    'fail',
+    [0x48, 0x83, 0xc8, 0xff, 0xc3],                 // or rax, -1; ret
 ]);
 
 /**
@@ -286,7 +314,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  *     { base: number, size: number, access?: string } | null | undefined} [regionAt]
  *        The memory layer's region at an address: what IsBadWritePtr asks a
  *        region's declared access of.
- * @property {(address: number) => { state: number, protect: number }} [pageState]
+ * @property {import('./process-memory.js').PageState} [pageState]
  *        VirtualQuery's state and protection of the page at an address
  *        (heap.js `PAGE_STATE`): an image's read-only section, a page
  *        VirtualProtect took write access from.
@@ -306,7 +334,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  * @property {boolean} [machine64]  The machine is a 64-bit Windows (`roadmap/x64.md`,
  *           WOW64): a 32-bit process on it runs under WOW64, and the WOW64
  *           directory is there. Absent, a 32-bit Windows.
- * @property {{ disabled: () => boolean, set: (disabled: boolean) => void }} [fsRedirection]
+ * @property {{ disabled: () => number, set: (disabled: number) => void }} [fsRedirection]
  *           The calling thread's file system redirection under WOW64
  *           (`wow64-files.js`): whether it turned it off, and turning it.
  * @property {(process: any) => number | null | Promise<number | null>} [imageBitsOf]
@@ -350,6 +378,10 @@ const pick = (table, names)=>/** @type {Partial<T>} */ (
  */
 export function createSystemFunctions(host){
     const { guest } = host;
+    const { pageState } = host;
+    /** What a handler that survives a fault reads and writes through. */
+    const program = pageState ? createProgramGuest(guest, (address, length, write)=>
+        accessibleSpan(pageState, address, length, write)) : { ...guest, begin: ()=>{} };
     const processors = host.processors;
 
     /**
@@ -371,6 +403,7 @@ export function createSystemFunctions(host){
      * @returns {(args: A) => number}
      */
     const survivesFault = handler=>args=>{
+        program.begin();
         try
         {
             return handler(args);
@@ -397,7 +430,7 @@ export function createSystemFunctions(host){
              */
             code(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', sig: this.sig, argBytes: argBytesOf(this),
+                    convention: 'stdcall', sig: this.sig,
                     handler: this.handler,
                 });
                 const code = make(0, 0, /** @type {number} */ (host.ramTop));
@@ -410,7 +443,7 @@ export function createSystemFunctions(host){
              */
             long(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', sig: this.sig, argBytes: argBytesOf(this),
+                    convention: 'stdcall', sig: this.sig,
                     handler: this.handler,
                 });
                 const code = makeLong(/** @type {number} */ (host.ramTop));
@@ -429,16 +462,15 @@ export function createSystemFunctions(host){
      */
     const copyString = (to, from, wide, count = MAX_STRING)=>{
         const size = wide ? 2 : 1;
-        const length = Math.min(guest.stringByteLength(from, wide, MAX_STRING * size),
-            count * size);
-        guest.copy(to, from, length);
+        const length = program.stringByteLength(from, wide, Math.min(MAX_STRING, count) * size);
+        program.copy(to, from, length);
         if (wide)
         {
-            guest.set16(to + length, 0);
+            program.set16(to + length, 0);
         }
         else
         {
-            guest.set8(to + length, 0);
+            program.set8(to + length, 0);
         }
         return length / size;
     };
@@ -478,17 +510,18 @@ export function createSystemFunctions(host){
     /**
      * lstrcmp in one form: the sign of CompareString's answer.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {number} flags
      */
-    const lstrcmpOf = (wide, flags)=>({
-        argBytes: 8,
+    const lstrcmpOf = (sig, wide, flags)=>({
+        sig,
         /** @param {number[]} args */
         handler: survivesFault(([first, second])=>{
             if ((first >>> 0) === 0 || (second >>> 0) === 0)
             {
                 return Math.sign((first >>> 0 === 0 ? 0 : 1) - (second >>> 0 === 0 ? 0 : 1));
             }
-            const read = (/** @type {number} */ address)=>guest.text(address, wide,
+            const read = (/** @type {number} */ address)=>program.text(address, wide,
                 MAX_STRING * (wide ? 2 : 1));
             return compareStrings(read(wholeAddress(first)), read(wholeAddress(second)),
                 flags) - 2;
@@ -529,7 +562,7 @@ export function createSystemFunctions(host){
             const allocating = (asked & FORMAT_MESSAGE_ALLOCATE_BUFFER) !== 0;
             if (allocating && buffer !== 0)
             {
-                guest.setPtr(buffer, 0);
+                program.setPtr(buffer, 0);
             }
             if ((asked & (FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_FROM_HMODULE
                 | FORMAT_MESSAGE_FROM_SYSTEM)) === 0)
@@ -556,7 +589,7 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                format = guest.text(wholeAddress(source), wide, MAX_STRING * (wide ? 2 : 1));
+                format = program.text(wholeAddress(source), wide, MAX_STRING * (wide ? 2 : 1));
             }
             else
             {
@@ -578,20 +611,20 @@ export function createSystemFunctions(host){
             }
 
             const array = (asked & FORMAT_MESSAGE_ARGUMENT_ARRAY) !== 0;
-            const list = given === 0 || array ? given : guest.ptr(given);
+            const list = given === 0 || array ? given : program.ptr(given);
             const room = allocating ? Infinity : (size >>> 0) - 1;
             const { text, error, reads } = formatMessageText(format, {
                 wide,
                 ignoreInserts: (asked & FORMAT_MESSAGE_IGNORE_INSERTS) !== 0,
                 width: asked & FORMAT_MESSAGE_MAX_WIDTH_MASK,
-                args: given === 0 ? null : messageArguments(guest, list, array),
-                readString: (address, wideString)=>guest.text(address, wideString,
+                args: given === 0 ? null : messageArguments(program, list, array),
+                readString: (address, wideString)=>program.text(address, wideString,
                     MAX_STRING * (wideString ? 2 : 1)),
                 room: wide ? room : Infinity,
             });
             if (!array && given !== 0 && reads > 0)
             {
-                guest.setPtr(given, list + reads * guest.pointerSize);
+                program.setPtr(given, list + reads * program.pointerSize);
             }
 
             const unit = wide ? 2 : 1;
@@ -601,7 +634,7 @@ export function createSystemFunctions(host){
              *
              * @param {number} address @param {number} count @param {boolean} terminated
              */
-            const put = (address, count, terminated)=>guest.setText(address, text, wide,
+            const put = (address, count, terminated)=>program.setText(address, text, wide,
                 count + (terminated ? 1 : 0), terminated);
             if (error === ERROR_INVALID_PARAMETER || (!wide && length >= ANSI_MESSAGE_LIMIT))
             {
@@ -626,7 +659,7 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 put(address, length, true);
-                guest.setPtr(buffer, address);
+                program.setPtr(buffer, address);
                 return length;
             }
             if (error === ERROR_INSUFFICIENT_BUFFER || length + 1 > (size >>> 0))
@@ -796,10 +829,11 @@ export function createSystemFunctions(host){
      * under WOW64: there the machine beneath is the x64 one, in the 32-bit
      * process's layout.
      *
+     * @param {string} sig
      * @param {boolean} native
      */
-    const systemInfoOf = native=>({
-        argBytes: 4,
+    const systemInfoOf = (sig, native)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [info])=>{
             const wide = host.pointerSize === 8;
@@ -829,6 +863,19 @@ export function createSystemFunctions(host){
     });
 
     /**
+     * @param {import('../../../system/port.js').Port} image @param {number} at
+     * @param {import('../../../system/layout.js').Table} layout  either form's of a cache
+     * @param {typeof PROCESSOR_CACHES[number]} cache
+     */
+    const describeCache = (image, at, layout, cache)=>{
+        image.set8(at + layout.LEVEL, cache.level);
+        image.set8(at + layout.ASSOCIATIVITY, cache.ways);
+        image.set16(at + layout.LINE_SIZE, cache.lineSize);
+        image.set32(at + layout.CACHE_SIZE, cache.size);
+        image.set32(at + layout.TYPE, CACHE_TYPES[cache.type]);
+    };
+
+    /**
      * The machine's processors as GetLogicalProcessorInformation lists them:
      * each a core of its own with its caches -- every processor has caches of
      * its own, as CPUID's leaf 4 says -- then the one package and the one
@@ -838,15 +885,16 @@ export function createSystemFunctions(host){
         const count = processors.count();
         const all = processors.systemMask();
         const caches = PROCESSOR_CACHES.length;
-        const bytes = new Uint8Array((count * (1 + caches) + 2) * LOGICAL_PROCESSOR.BYTES);
-        const view = new DataView(bytes.buffer);
+        const layout = logicalProcessor.at(host.pointerSize);
+        const bytes = new Uint8Array((count * (1 + caches) + 2) * layout.SIZE);
+        const image = bufferPort(bytes);
         let at = 0;
         /** @param {number} mask @param {number} relationship */
         const entry = (mask, relationship)=>{
-            view.setUint32(at + LOGICAL_PROCESSOR.PROCESSOR_MASK, mask, true);
-            view.setUint32(at + LOGICAL_PROCESSOR.RELATIONSHIP, relationship, true);
+            image.set32(at + layout.PROCESSOR_MASK, mask);
+            image.set32(at + layout.RELATIONSHIP, relationship);
             const start = at;
-            at += LOGICAL_PROCESSOR.BYTES;
+            at += layout.SIZE;
             return start;
         };
         for (let index = 0; index < count; index++)
@@ -856,12 +904,7 @@ export function createSystemFunctions(host){
             entry(mask, RELATION_PROCESSOR_CORE);
             for (const cache of PROCESSOR_CACHES)
             {
-                const start = entry(mask, RELATION_CACHE);
-                view.setUint8(start + LOGICAL_PROCESSOR.LEVEL, cache.level);
-                view.setUint8(start + LOGICAL_PROCESSOR.ASSOCIATIVITY, cache.ways);
-                view.setUint16(start + LOGICAL_PROCESSOR.LINE_SIZE, cache.lineSize, true);
-                view.setUint32(start + LOGICAL_PROCESSOR.SIZE, cache.size, true);
-                view.setUint32(start + LOGICAL_PROCESSOR.TYPE, CACHE_TYPES[cache.type], true);
+                describeCache(image, entry(mask, RELATION_CACHE), layout, cache);
             }
         }
         entry(all, RELATION_PROCESSOR_PACKAGE);
@@ -888,20 +931,22 @@ export function createSystemFunctions(host){
         const all = processors.systemMask();
         /** @type {Uint8Array[]} */
         const records = [];
-        /** @param {number} kind @param {number} size */
-        const record = (kind, size)=>{
-            const bytes = new Uint8Array(size);
-            const view = new DataView(bytes.buffer);
-            view.setUint32(0, kind, true);
-            view.setUint32(4, size, true);
+        const affineLayout = affineRecord.at(host.pointerSize);
+        const cacheLayout = cacheRecord.at(host.pointerSize);
+        /** @param {number} kind @param {import('../../../system/layout.js').Table} layout */
+        const record = (kind, layout)=>{
+            const bytes = new Uint8Array(layout.SIZE);
+            const image = bufferPort(bytes);
+            image.set32(layout.RELATIONSHIP, kind);
+            image.set32(layout.SIZE_OF, layout.SIZE);
             records.push(bytes);
-            return view;
+            return image;
         };
         /** @param {number} kind @param {number} mask */
         const affine = (kind, mask)=>{
-            const view = record(kind, PROCESSOR_EX.CORE);
-            view.setUint16(PROCESSOR_EX.BODY + PROCESSOR_EX.GROUP_COUNT, 1, true);
-            view.setUint32(PROCESSOR_EX.BODY + PROCESSOR_EX.MASK, mask, true);
+            const image = record(kind, affineLayout);
+            image.set16(affineLayout.GROUP_COUNT, 1);
+            image.set32(affineLayout.MASK, mask);
         };
         for (let index = 0; index < count; index++)
         {
@@ -914,15 +959,10 @@ export function createSystemFunctions(host){
             {
                 for (const cache of PROCESSOR_CACHES)
                 {
-                    const view = record(RELATION_CACHE, PROCESSOR_EX.CACHE);
-                    const body = PROCESSOR_EX.BODY;
-                    view.setUint8(body, cache.level);
-                    view.setUint8(body + 1, cache.ways);
-                    view.setUint16(body + 2, cache.lineSize, true);
-                    view.setUint32(body + 4, cache.size, true);
-                    view.setUint32(body + 8, CACHE_TYPES[cache.type], true);
-                    view.setUint16(body + PROCESSOR_EX.CACHE_GROUP_COUNT, 1, true);
-                    view.setUint32(body + PROCESSOR_EX.CACHE_MASK, mask, true);
+                    const image = record(RELATION_CACHE, cacheLayout);
+                    describeCache(image, 0, cacheLayout, cache);
+                    image.set16(cacheLayout.GROUP_COUNT, 1);
+                    image.set32(cacheLayout.MASK, mask);
                 }
             }
         }
@@ -937,13 +977,13 @@ export function createSystemFunctions(host){
         }
         if (wants(RELATION_GROUP))
         {
-            const view = record(RELATION_GROUP, PROCESSOR_EX.GROUP);
-            const body = PROCESSOR_EX.BODY;
-            view.setUint16(body, 1, true);
-            view.setUint16(body + 2, 1, true);
-            view.setUint8(body + 24, count);
-            view.setUint8(body + 25, count);
-            view.setUint32(body + 64, all, true);
+            const layout = groupRecord.at(host.pointerSize);
+            const image = record(RELATION_GROUP, layout);
+            image.set16(layout.MAXIMUM_GROUPS, 1);
+            image.set16(layout.ACTIVE_GROUPS, 1);
+            image.set8(layout.MAXIMUM_PROCESSORS, count);
+            image.set8(layout.ACTIVE_PROCESSORS, count);
+            image.set32(layout.ACTIVE_MASK, all);
         }
         const bytes = new Uint8Array(records.reduce((sum, one)=>sum + one.length, 0));
         let at = 0;
@@ -965,7 +1005,7 @@ export function createSystemFunctions(host){
      * @param {boolean} wide  the W form
      */
     const wow64Directory = wide=>({
-        argBytes: 8,
+        sig: 'UINT GetSystemWow64Directory(LPSTR lpBuffer, UINT uSize)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size])=>{
             if (host.machine64 !== true)
@@ -983,12 +1023,13 @@ export function createSystemFunctions(host){
     });
 
     /**
-     * The calling thread's redirection under WOW64: whether it turned it off.
-     * The value Wow64DisableWow64FsRedirection hands back, and Revert and
-     * RtlWow64EnableFsRedirectionEx take, is that flag, as Wine's are.
+     * The calling thread's redirection under WOW64: the word it was turned
+     * off by, zero where it is on. The value Wow64DisableWow64FsRedirection
+     * hands back, and Revert and RtlWow64EnableFsRedirectionEx take, is that
+     * word, kept as it was given (Wine's ntdll directory test).
      */
-    const redirectionOff = ()=>(host.fsRedirection?.disabled() ? 1 : 0);
-    /** @param {boolean} off */
+    const redirectionOff = ()=>host.fsRedirection?.disabled() ?? 0;
+    /** @param {number} off */
     const turnRedirection = off=>host.fsRedirection?.set(off);
 
     /**
@@ -999,10 +1040,10 @@ export function createSystemFunctions(host){
      * was through its pointer; Revert puts that state back; Enable sets it
      * from its BOOLEAN.
      *
-     * @param {'disable' | 'revert' | 'enable'} kind
+     * @param {string} sig @param {'disable' | 'revert' | 'enable'} kind
      */
-    const redirection = kind=>({
-        argBytes: 4,
+    const redirection = (sig, kind)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [argument])=>{
             if (!wow64)
@@ -1016,15 +1057,15 @@ export function createSystemFunctions(host){
                 {
                     guest.set32(wholeAddress(argument), redirectionOff());
                 }
-                turnRedirection(true);
+                turnRedirection(1);
             }
             else if (kind === 'revert')
             {
-                turnRedirection((argument >>> 0) !== 0);
+                turnRedirection((argument >>> 0) !== 0 ? 1 : 0);
             }
             else
             {
-                turnRedirection((argument & 0xff) === 0);
+                turnRedirection((argument & 0xff) === 0 ? 1 : 0);
             }
             return 1;
         },
@@ -1045,9 +1086,7 @@ export function createSystemFunctions(host){
             handler: ([feature])=>PROCESSOR_FEATURES.get(feature >>> 0) === true ? 1 : 0,
         },
 
-        GetSystemInfo: signed(
-            'VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo)',
-            systemInfoOf(false)),
+        GetSystemInfo: systemInfoOf('VOID GetSystemInfo(LPSYSTEM_INFO lpSystemInfo)', false),
 
         /**
          * Zero: the processor here has no large pages to give, which is how
@@ -1063,9 +1102,8 @@ export function createSystemFunctions(host){
          * What the machine is beneath WOW64; with no WOW64 on a 32-bit
          * system, the same machine GetSystemInfo reports.
          */
-        GetNativeSystemInfo: signed(
-            'VOID GetNativeSystemInfo(LPSYSTEM_INFO lpSystemInfo)',
-            systemInfoOf(true)),
+        GetNativeSystemInfo: systemInfoOf(
+            'VOID GetNativeSystemInfo(LPSYSTEM_INFO lpSystemInfo)', true),
 
         /**
          * A ULONG64 of idle cycles for each processor. Nothing here counts the
@@ -1259,8 +1297,8 @@ export function createSystemFunctions(host){
          * program takes for "this is not a 64-bit system".
          */
         Wow64DisableWow64FsRedirection: {
-            sig: 'BOOL Wow64DisableWow64FsRedirection(PVOID *OldValue)',
-            ...redirection('disable'),
+            ...redirection('BOOL Wow64DisableWow64FsRedirection('
+            + 'PVOID *OldValue)', 'disable'),
             // The native forms, over the same answer: on a 32-bit system
             // there is no redirection to turn off (STATUS_NOT_IMPLEMENTED).
             natives: {
@@ -1272,14 +1310,14 @@ export function createSystemFunctions(host){
                         {
                             return STATUS_NOT_IMPLEMENTED;
                         }
-                        turnRedirection((enable & 0xff) === 0);
+                        turnRedirection((enable & 0xff) === 0 ? 1 : 0);
                         return STATUS_SUCCESS;
                     },
                 },
                 RtlWow64EnableFsRedirectionEx: {
                     sig: 'NTSTATUS RtlWow64EnableFsRedirectionEx(ULONG Disable, PULONG OldValue)',
-                    /** @param {number[]} args */
-                    handler: ([disable, old])=>{
+                    // A place it cannot write is the answer, not a fault.
+                    handler: probed((/** @type {number[]} */ [disable, old])=>{
                         if (!wow64)
                         {
                             return STATUS_NOT_IMPLEMENTED;
@@ -1289,26 +1327,18 @@ export function createSystemFunctions(host){
                             return STATUS_ACCESS_VIOLATION;
                         }
                         guest.set32(wholeAddress(old), redirectionOff());
-                        turnRedirection((disable >>> 0) !== 0);
+                        turnRedirection(disable >>> 0);
                         return STATUS_SUCCESS;
-                    },
+                    }),
                 },
             },
         },
-        Wow64RevertWow64FsRedirection: signed(
-            'BOOL Wow64RevertWow64FsRedirection(PVOID OldValue)',
-            redirection('revert')),
-        Wow64EnableWow64FsRedirection: signed(
-            'BOOLEAN Wow64EnableWow64FsRedirection(BOOLEAN Wow64FsEnableRedirection)',
-            redirection('enable')),
-        GetSystemWow64DirectoryA: signed(
-            'UINT GetSystemWow64DirectoryA(LPSTR lpBuffer, '
-                + 'UINT uSize)',
-            wow64Directory(false)),
-        GetSystemWow64DirectoryW: signed(
-            'UINT GetSystemWow64DirectoryW(LPWSTR lpBuffer, '
-                + 'UINT uSize)',
-            wow64Directory(true)),
+        Wow64RevertWow64FsRedirection: redirection('BOOL Wow64RevertWow64FsRedirection('
+            + 'PVOID OldValue)', 'revert'),
+        Wow64EnableWow64FsRedirection: redirection('BOOLEAN Wow64EnableWow64FsRedirection('
+            + 'BOOLEAN Wow64FsEnableRedirection)', 'enable'),
+        GetSystemWow64DirectoryA: wow64Directory(false),
+        GetSystemWow64DirectoryW: wow64Directory(true),
 
         /**
          * Rounded rather than truncated, and computed at full width: the whole
@@ -1323,6 +1353,7 @@ export function createSystemFunctions(host){
         MulDiv: {
             sig: 'int MulDiv(int nNumber, int nNumerator, int nDenominator)',
             code: ()=>MULDIV_CODE,
+            long: ()=>MULDIV_LONG_CODE,
             /** @param {number[]} args */
             handler: ([number, numerator, denominator])=>mulDiv(number, numerator, denominator),
         },
@@ -1672,7 +1703,6 @@ export function createSystemFunctions(host){
         },
 
         /**
-         * DWORD GetThreadErrorMode(void) and
          * The calling thread's own mode, kept where Windows keeps it, in its
          * block, in ntdll's bits (RtlGetThreadErrorMode reads the same word).
          * Only SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX and
@@ -1833,22 +1863,14 @@ export function createSystemFunctions(host){
          * longer the buffer but a pointer to where the address of one goes, and
          * a caller that passes it will call LocalFree on what it finds there.
          */
-        FormatMessageA: signed(
-            'DWORD FormatMessageA(DWORD dwFlags, LPCVOID lpSource, '
-                + 'DWORD dwMessageId, DWORD dwLanguageId, LPSTR lpBuffer, DWORD nSize, '
-                + 'va_list *Arguments)',
-            formatMessage(false)),
+        FormatMessageA: formatMessage(false),
 
         /**
          * The A form in UTF-16: the source string and a bare `%n` insert are
          * wide, nSize and the answer count characters, and an allocated
          * buffer is sized for them.
          */
-        FormatMessageW: signed(
-            'DWORD FormatMessageW(DWORD dwFlags, LPCVOID lpSource, '
-                + 'DWORD dwMessageId, DWORD dwLanguageId, LPWSTR lpBuffer, DWORD nSize, '
-                + 'va_list *Arguments)',
-            formatMessage(true)),
+        FormatMessageW: formatMessage(true),
 
         /**
          * Appends in place, and cannot check the destination has room -- the
@@ -1866,7 +1888,7 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringByteLength(wholeAddress(first), false, MAX_STRING);
+                const head = program.stringByteLength(wholeAddress(first), false, MAX_STRING);
                 copyString(wholeAddress(first) + head, wholeAddress(second), false);
                 return wholeAddress(first);
             }),
@@ -1881,7 +1903,7 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
+                const head = program.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
                 copyString(wholeAddress(first) + head, wholeAddress(second), true);
                 return wholeAddress(first);
             }),
@@ -1935,7 +1957,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringByteLength(wholeAddress(text), false, MAX_STRING))),
+                : program.stringByteLength(wholeAddress(text), false, MAX_STRING))),
             ...lstrCode((at, trap, top)=>lstrlenCode(1, at, trap, top),
                 top=>lstrlenLongCode(1, top)),
         },
@@ -1945,7 +1967,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
+                : program.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
             ...lstrCode((at, trap, top)=>lstrlenCode(2, at, trap, top),
                 top=>lstrlenLongCode(2, top)),
         },
@@ -1991,10 +2013,12 @@ export function createSystemFunctions(host){
          * form under NORM_IGNORECASE; a NULL string is less than any other,
          * the empty one among them.
          */
-        lstrcmpA: signed('int lstrcmpA(LPCSTR, LPCSTR)', lstrcmpOf(false, 0)),
-        lstrcmpiA: lstrcmpOf(false, NORM_IGNORECASE),
-        lstrcmpW: signed('int lstrcmpW(LPCSTR, LPCSTR)', lstrcmpOf(true, 0)),
-        lstrcmpiW: lstrcmpOf(true, NORM_IGNORECASE),
+        lstrcmpA: lstrcmpOf('int lstrcmpA(LPCSTR, LPCSTR)', false, 0),
+        lstrcmpiA: lstrcmpOf('int lstrcmpiA(LPCSTR lpString1, '
+            + 'LPCSTR lpString2)', false, NORM_IGNORECASE),
+        lstrcmpW: lstrcmpOf('int lstrcmpW(LPCSTR, LPCSTR)', true, 0),
+        lstrcmpiW: lstrcmpOf('int lstrcmpiW(LPCWSTR lpString1, '
+            + 'LPCWSTR lpString2)', true, NORM_IGNORECASE),
     };
 
     // The undecorated names are kernel32's own exports beside the ANSI ones

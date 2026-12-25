@@ -12,7 +12,6 @@ import { FMT, encodeTexels, halve, isCompressed, isSupported, layoutOf, resample
     from './pixels.js';
 import { D3DXFloat32To16Array } from './inguest-vector.js';
 import { wholeAddress } from '../common/pointers.js';
-import { floatBits } from '../../../system/floats.js';
 
 /**
  * D3DX's textures made empty: D3DXCheckTextureRequirements's corrections of a
@@ -161,6 +160,8 @@ const FLOATS = new Map([[111, [2, 1]], [112, [2, 2]], [113, [2, 4]], [114, [4, 1
  */
 function fillPlane(guest, color, format, width, height, work){
     const rgba = new Float32Array(4);
+    /** The same, as the callback's words: a float is given to a texel as it is. */
+    const words = new Int32Array(rgba.buffer);
     const floats = FLOATS.get(format);
     if (floats)
     {
@@ -168,13 +169,13 @@ function fillPlane(guest, color, format, width, height, work){
         const out = work.allocate(width * height * bytes * channels);
         const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
         const pixels = {
-            u32: (/** @type {number} */ at)=>floatBits(rgba[at / 4]),
+            u32: (/** @type {number} */ at)=>words[at / 4] >>> 0,
             setU16: (/** @type {number} */ at, /** @type {number} */ value)=>
                 view.setUint16(at, value, true),
         };
         /** @param {number} index */
         const put = index=>{
-            guest.f32s(color, 4, rgba);
+            guest.i32s(color, 4, words);
             const at = index * channels * bytes;
             if (bytes === 2)
             {
@@ -183,7 +184,7 @@ function fillPlane(guest, color, format, width, height, work){
             }
             for (let c = 0; c < channels; c++)
             {
-                view.setFloat32(at + c * bytes, rgba[c], true);
+                view.setInt32(at + c * bytes, words[c], true);
             }
         };
         return { put, packed: ()=>out };
@@ -195,7 +196,7 @@ function fillPlane(guest, color, format, width, height, work){
     const unorm = v=>Math.round(Math.min(1, Math.max(0, v)) * 255);
     /** @param {number} index */
     const put = index=>{
-        guest.f32s(color, 4, rgba);
+        guest.i32s(color, 4, words);
         const at = index * 4;
         bgra[at] = unorm(rgba[2]);
         bgra[at + 1] = unorm(rgba[1]);
@@ -844,15 +845,13 @@ export function createTextureTools(host){
     };
 
     /**
-     * LPCSTR D3DXGetVertexShaderProfile / D3DXGetPixelShaderProfile(LPDIRECT3DDEVICE9)
+     * D3DXGetVertexShaderProfile and D3DXGetPixelShaderProfile: the highest profile of that
+     * kind the device's caps say it runs, or NULL for a NULL device or none.
      *
-     * The highest profile of that kind the device's caps say it runs, or NULL
-     * for a NULL device or none.
-     *
-     * @param {'vs' | 'ps'} kind
+     * @param {string} sig @param {'vs' | 'ps'} kind
      */
-    const profileOf = kind=>({
-        argBytes: 4,
+    const profileOf = (sig, kind)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([device])=>{
             if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
@@ -876,8 +875,10 @@ export function createTextureTools(host){
     });
 
     return {
-        D3DXGetVertexShaderProfile: profileOf('vs'),
-        D3DXGetPixelShaderProfile: profileOf('ps'),
+        D3DXGetVertexShaderProfile: profileOf('LPCSTR D3DXGetVertexShaderProfile('
+            + 'LPDIRECT3DDEVICE9 pDevice)', 'vs'),
+        D3DXGetPixelShaderProfile: profileOf('LPCSTR D3DXGetPixelShaderProfile('
+            + 'LPDIRECT3DDEVICE9 pDevice)', 'ps'),
 
         D3DXCheckTextureRequirements: {
             sig: 'HRESULT D3DXCheckTextureRequirements(LPDIRECT3DDEVICE9 pDevice, UINT *pWidth, '

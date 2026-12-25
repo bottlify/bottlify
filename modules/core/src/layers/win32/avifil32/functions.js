@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-
 /**
  * avifil32 - the AVIFile library: reading and writing AVI files through the
  * file and stream handlers COM registers for them.
@@ -17,7 +16,6 @@
  * so.
  */
 
-import { signed } from '../../../system/signature.js';
 
 /** MAKE_AVIERR(n): SEVERITY_ERROR, FACILITY_ITF, 0x4000 + n. */
 const avierr = (/** @type {number} */ n)=>(0x80044000 + n) >>> 0;
@@ -44,41 +42,31 @@ export function createAvifilFunctions(host){
         if (at !== 0)
             host.guest.set32(at, 0);
     };
-    /** HRESULT AVIFileOpen(PAVIFILE *ppfile, LPCSTR szFile, UINT uMode, LPCLSID lpHandler) */
-    const open = { argBytes: 16, handler: (/** @type {number[]} */ [out])=>{
+    const open = { sig: 'HRESULT AVIFileOpen(PAVIFILE *ppfile, LPCSTR szFile, UINT uMode, '
+        + 'LPCLSID lpHandler)',
+    handler: (/** @type {number[]} */ [out])=>{
         clear(out);
         return AVIERR_FILEOPEN;
     } };
-    /** HRESULT AVIFileCreateStream(PAVIFILE pfile, PAVISTREAM *ppavi, AVISTREAMINFO *psi) */
-    const createStream = { argBytes: 12, handler: (/** @type {number[]} */ [, out])=>{
+    const createStream = { sig: 'HRESULT AVIFileCreateStream(PAVIFILE pfile, PAVISTREAM *ppavi, '
+        + 'AVISTREAMINFO *psi)',
+    handler: (/** @type {number[]} */ [, out])=>{
         clear(out);
         return AVIERR_BADHANDLE;
     } };
     return {
         /** Nothing to load or unload. */
         AVIFileInit: { sig: 'void AVIFileInit(void)', handler: ()=>0 },
-        AVIFileExit: { argBytes: 0, handler: ()=>0 },
+        AVIFileExit: { sig: 'void AVIFileExit(void)', handler: ()=>0 },
 
-        AVIFileOpenA: signed(
-            'HRESULT AVIFileOpenA(PAVIFILE *ppfile, LPCSTR szFile, '
-                + 'UINT uMode, LPCLSID lpHandler)',
-            open),
-        AVIFileOpenW: signed(
-            'HRESULT AVIFileOpenW(PAVIFILE *ppfile, LPCSTR szFile, '
-                + 'UINT uMode, LPCLSID lpHandler)',
-            open),
-        AVIFileCreateStreamA: signed(
-            'HRESULT AVIFileCreateStreamA(PAVIFILE pfile, '
-                + 'PAVISTREAM *ppavi, AVISTREAMINFO *psi)',
-            createStream),
-        AVIFileCreateStreamW: signed(
-            'HRESULT AVIFileCreateStreamW(PAVIFILE pfile, '
-                + 'PAVISTREAM *ppavi, AVISTREAMINFO *psi)',
-            createStream),
+        AVIFileOpenA: open,
+        AVIFileOpenW: open,
+        AVIFileCreateStreamA: createStream,
+        AVIFileCreateStreamW: createStream,
 
         /** The remaining reference count; nothing is held, so zero. */
         AVIFileRelease: { sig: 'ULONG AVIFileRelease(PAVIFILE pfile)', handler: ()=>0 },
-        AVIStreamRelease: { argBytes: 4, handler: ()=>0 },
+        AVIStreamRelease: { sig: 'ULONG AVIStreamRelease(PAVISTREAM pavi)', handler: ()=>0 },
 
         /** No stream exists to write to; the counts written are zero. */
         AVIStreamWrite: { sig: 'HRESULT AVIStreamWrite(PAVISTREAM pavi, LONG lStart, '
@@ -96,7 +84,6 @@ export function createAvifilFunctions(host){
             clear(out);
             return AVIERR_BADHANDLE;
         } },
-        /** HRESULT AVIFileInfoA(PAVIFILE pfile, AVIFILEINFOA *pfi, LONG lSize), */
         AVIFileInfoA: {
             sig: 'HRESULT AVIFileInfoA(PAVIFILE pfile, AVIFILEINFOA *pfi, LONG lSize)',
             handler: ()=>AVIERR_BADHANDLE,
@@ -123,11 +110,9 @@ export function createAvifilFunctions(host){
 
         /** -1 is the documented answer when the stream cannot say. */
         AVIStreamStart: { sig: 'LONG AVIStreamStart(PAVISTREAM pavi)', handler: ()=>-1 },
-        AVIStreamLength: { argBytes: 4, handler: ()=>-1 },
+        AVIStreamLength: { sig: 'LONG AVIStreamLength(PAVISTREAM pavi)', handler: ()=>-1 },
 
         /**
-         * PGETFRAME AVIStreamGetFrameOpen(PAVISTREAM pavi, LPBITMAPINFOHEADER lpbiWanted),
-         * LPVOID AVIStreamGetFrame(PGETFRAME pg, LONG lPos),
          * No decompressor to open one with: NULL, and NULL is not a frame object.
          */
         AVIStreamGetFrameOpen: {

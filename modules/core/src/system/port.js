@@ -84,7 +84,7 @@ import { lowDword } from './address.js';
  * @property {(address: number, value: number, length: number) => void} fillBytes
  * @property {(to: number, from: number, length: number, checked?: boolean) => void} [copyBytes]
  *     memmove in place, optionally checking both spans first.
- * @property {(address: number, count: number, into: Float32Array | number[]) => void}
+ * @property {(address: number, count: number, into: number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
  * @property {(address: number, length: number, into: Uint8Array, at: number) => number}
  *     [readInto]  Copy the full span into `into` at `at` and return its length.
@@ -113,12 +113,11 @@ import { lowDword } from './address.js';
  * @property {(address: number) => bigint} i64
  * @property {(address: number) => number} f32
  * @property {(address: number) => number} f64
- * @property {<T extends Float32Array | number[]>(address: number, count: number, into: T)
- *     => T} f32s
- *     `count` floats decoded into `into` from its start, which is answered: a
- *     fixed-count vector (a matrix, a shader constant) a hot handler reads
- *     into a scratch of its own, its span checked once where the memory
- *     layer can, at a third of the cost of a float at a time.
+ * @property {(address: number, count: number, into: number[]) => number[]} f32s
+ *     `count` floats as numbers to compute with, into `into` from its start, which is
+ *     answered; the span is checked once where the memory layer can. Floats only kept or
+ *     handed on are read by `i32s` into an Int32Array over them: JavaScriptCore keeps no
+ *     bits of a NaN that became a number.
  * @property {<T extends Int32Array | number[]>(address: number, count: number, into: T)
  *     => T} i32s
  *     `count` dwords, signed, into `into` from its start, which is answered: a
@@ -184,6 +183,11 @@ import { lowDword } from './address.js';
 const word = new DataView(new ArrayBuffer(8));
 /** The same word's bytes, a quadword stored whole. */
 const wordBytes = new Uint8Array(word.buffer);
+
+/** Dwords stored in one write (`set32s`): each by itself was a check and a number an address. */
+const RUN_BYTES = 256;
+const run = new DataView(new ArrayBuffer(RUN_BYTES));
+const runBytes = new Uint8Array(run.buffer);
 
 /**
  * Capacity of the shared write scratch, a multiple of eight. A consumer
@@ -413,13 +417,27 @@ export function createPort(memory, pointerSize = 4){
             }
             : (address, value)=>writeU32(address, lowDword(value)),
         set32s: (address, values)=>{
-            for (let at = 0; at < values.length; at++)
+            const bytes = values.length * 4;
+            for (let from = 0; from < bytes;)
             {
-                // Carry a mask such as all ones as -1 across the call.
-                // The store takes the low dword either way.
-                writeU32(address + at * 4, values[at] | 0);
+                // No run leaves its page, so none faults with a part of it written.
+                const room = 0x1000 - (address + from) % 0x1000;
+                const length = Math.min(RUN_BYTES, bytes - from, room & ~3);
+                if (length <= 4)
+                {
+                    // A mask such as all ones goes as -1: whole it is a number made to pass it.
+                    writeU32(address + from, values[from / 4] | 0);
+                    from += 4;
+                    continue;
+                }
+                for (let at = 0; at < length; at += 4)
+                {
+                    run.setInt32(at, values[(from + at) / 4] | 0, true);
+                }
+                store(address + from, runBytes, 0, length);
+                from += length;
             }
-            return address + values.length * 4;
+            return address + bytes;
         },
         snapshot: (address, length, into, at = 0)=>{
             if (!into)
@@ -498,7 +516,7 @@ const unseen = ()=>{};
  * @returns {PortMemory}
  */
 export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
-    const { readInto } = port;
+    const { readInto, assertRange } = port;
     /** @type {Port['setBytes']} */
     const store = (address, bytes, from = 0, length = bytes.length - from)=>{
         writing(address, length);
@@ -557,6 +575,14 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.view(address, length);
         },
+        // Whoever checks a range it does not copy has another side read it (`verifyGuestRange`).
+        assert: assertRange && ((address, length, mode)=>{
+            if (mode !== 'write')
+            {
+                read(address, length);
+            }
+            assertRange(address, length, mode);
+        }),
         writeBytes: store,
         writeFrom: store,
         writeInto: (address, length, make, preserve)=>{
@@ -905,7 +931,7 @@ function copyPart(out, offset, bytes){
  * @param {Uint8Array} out @param {number} at @param {Uint8Array} bytes
  */
 export function writeRange(out, at, bytes){
-    if (out.buffer === bytes.buffer && at >= 0 && at + bytes.length <= out.length
+    if (out.buffer === bytes.buffer && at >= 0 && at + bytes.byteLength <= out.byteLength
         && out.byteOffset + at === bytes.byteOffset)
     {
         return;
@@ -956,6 +982,16 @@ export function bufferPort(bytes, pointerSize = 4){
             }
         },
         writeBytes: (at, data)=>writeRange(bytes, at, data),
+        writeFrom: (at, data, from, length)=>{
+            if (at < 0 || at + length > bytes.length)
+            {
+                throw new RangeError('write outside the supplied bytes');
+            }
+            for (let k = 0; k < length; k++)
+            {
+                bytes[at + k] = data[from + k];
+            }
+        },
         fillBytes: (at, value, length)=>void bytes.fill(value, at, at + length),
         copyBytes: (to, from, length)=>void bytes.copyWithin(to, from, from + length),
     }, pointerSize);

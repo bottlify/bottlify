@@ -71,7 +71,7 @@ test('a routine takes each address of its method\'s signature whole, past 4 GiB 
         assert.equal(params[0], 'ptr', `${name}: the interface`);
     }
     assert.deepEqual(shared.sort(), ['counted', 'letGo', 'mapStorage', 'one', 'publish',
-        'reserve', 'slots', 'unmapStorage', 'updateBuffer']);
+        'reserve', 'slots', 'touch', 'unmapStorage', 'updateBuffer']);
 });
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{
@@ -159,11 +159,6 @@ for (const [pointer, judged] of WIDTHS)
         const next = random(10);
         for (const [name, argsOf] of Object.entries(SHAPES))
         {
-            if (pointer === 8 && name === 'ClearDepthStencilView')
-            {
-            // A FLOAT by value in XMM3: a trap in a 64-bit process (d3d10.js NARROW).
-                continue;
-            }
             assert.ok(COMPILED[name]?.at(pointer === 8 ? 64 : 32),
                 `${name} is compiled`);
             for (let round = 0; round < 150; round++)

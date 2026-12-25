@@ -21,12 +21,17 @@
  * run a library's own registration leaves here - in this process and on this
  * thread, each with its own command line; a command naming any other program
  * is not run, said (decisions.md, the RunOnce pass).
+ *
+ * On a 64-bit Windows the machine's key is two, one in each view, and each view's
+ * commands are run by its width (`SysWOW64\runonce.exe` for the 32-bit one): the
+ * system folder a command names is its writer's, whichever process runs it here.
  */
 
 import { dwordBytes } from '../shlwapi/text.js';
 import { SYSTEM_PROGRAMS } from './table.js';
 import { argumentsOf, splitArguments } from './command-line.js';
 import { parseRegsvr32 } from './regsvr32.js';
+import { KEY_WOW64_32KEY, KEY_WOW64_64KEY } from '../advapi32/wow64-registry.js';
 
 /** The key, below either root. */
 export const RUN_ONCE_KEY = 'Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce';
@@ -63,17 +68,22 @@ const wideText = bytes=>{
  * @param {(commandLine: string) => import('./msiexec.js').ProgramContext} contextFor
  *        The same thread's context for a program run with that command line.
  * @param {(api: string, detail: string) => void} divergence
+ * @param {{ machine64: boolean, bits: 32 | 64 }} width  a 64-bit Windows, and this process's width
  * @returns {Promise<number>} how many commands ran
  */
-export async function runOnceAtLogon(context, contextFor, divergence){
+export async function runOnceAtLogon(context, contextFor, divergence, { machine64, bits }){
     /** @param {string} name @param {number[]} args */
     const advapi32 = (name, args)=>context.call('ADVAPI32.dll', name, args);
     let ran = 0;
-    for (const root of [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER])
+    const views = machine64 ? /** @type {const} */ ([64, 32]) : [bits];
+    const keys = /** @type {[root: number, view: 32 | 64][]} */ (
+        [...views.map(view=>[HKEY_LOCAL_MACHINE, view]), [HKEY_CURRENT_USER, bits]]);
+    for (const [root, view] of keys)
     {
         const opened = context.block(8);
         if (await advapi32('RegOpenKeyExW', [root, context.wide(RUN_ONCE_KEY), 0,
-            KEY_QUERY_AND_SET, opened]) !== ERROR_SUCCESS)
+            KEY_QUERY_AND_SET | (view === 64 ? KEY_WOW64_64KEY : KEY_WOW64_32KEY), opened])
+            !== ERROR_SUCCESS)
         {
             continue;
         }
@@ -101,8 +111,9 @@ export async function runOnceAtLogon(context, contextFor, divergence){
             }
         }
         values.sort((a, b)=>a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-        for (const { name: value, command } of values)
+        for (const { name: value, command: written } of values)
         {
+            const command = view === bits ? written : systemFolderOf(written, view);
             const program = programOf(command);
             // Windows' 64-bit regsvr32 starts the 32-bit one for a 32-bit
             // library; here the command runs in this process, which loads only
@@ -183,6 +194,15 @@ async function otherWidth(context, path){
     const own = image ? machineOf(context.read(image, HEAD)) : 0;
     return library !== 0 && own !== 0 && library !== own;
 }
+
+/**
+ * A command of the other width's view as this process reaches the same files: its
+ * system32 is Sysnative to a 32-bit process, or SysWOW64 to a 64-bit one.
+ *
+ * @param {string} command @param {32 | 64} view  whose command it is
+ */
+const systemFolderOf = (command, view)=>command.replace(/(\\windows\\)system32(?=\\)/gi,
+    `$1${view === 64 ? 'Sysnative' : 'SysWOW64'}`);
 
 /**
  * The system program a command line starts, by its argv[0]'s file name, with

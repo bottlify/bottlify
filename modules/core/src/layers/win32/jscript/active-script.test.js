@@ -22,6 +22,8 @@ const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
 const TEST_CLSID = '{11111111-2222-3333-4444-555555555555}';
 
+/** IUnknown's. */
+const RELEASE = 2;
 /** IActiveScript's slots. */
 const SET_SCRIPT_SITE = 3;
 const SET_SCRIPT_STATE = 5;
@@ -322,4 +324,18 @@ testAtWidths('with no site, the caller\'s EXCEPINFO is filled', async pointerSiz
     assert.equal(thrown.hr, DISP_E_EXCEPTION);
     assert.equal(memory.i32(excepinfo + 7 * P), 7);
     assert.equal(guest.readBstr(port.ptr(excepinfo + 2 * P)), 'seven');
+});
+
+testAtWidths('an engine let go of unclosed closes inside its last Release', async pointerSize=>{
+    const t = setup(pointerSize);
+    const { guest, script, site, states } = t;
+    const parse = await t.query(script, t.parseIid);
+    await guest.callMethod(parse, INIT_NEW, []);
+    await guest.callMethod(script, SET_SCRIPT_SITE, [site.pointer]);
+    await guest.callMethod(script, SET_SCRIPT_STATE, [SCRIPTSTATE_STARTED]);
+    await guest.callMethod(parse, RELEASE, []);
+    states.length = 0;
+    assert.equal(await guest.callMethod(script, RELEASE, []), 0);
+    assert.deepEqual([states, site.refs], [[SCRIPTSTATE_CLOSED], 1],
+        'the site heard of it and is let go of by the time Release answers');
 });

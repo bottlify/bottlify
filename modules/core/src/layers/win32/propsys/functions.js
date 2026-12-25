@@ -228,10 +228,10 @@ export function createPropsysFunctions(host){
      * PropVariantTo<integer>(REFPROPVARIANT, <integer> *): the value written
      * only when it converts.
      *
-     * @param {bigint[]} range @param {number} bytes
+     * @param {string} sig @param {bigint[]} range @param {number} bytes
      */
-    const toInteger = (range, bytes)=>({
-        argBytes: 8,
+    const toInteger = (sig, range, bytes)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([pv, out])=>{
             if (!pv || !out)
@@ -259,10 +259,10 @@ export function createPropsysFunctions(host){
      * PropVariantTo<integer>WithDefault(REFPROPVARIANT, <integer>): the
      * default on any failure.
      *
-     * @param {bigint[]} range
+     * @param {string} sig @param {bigint[]} range
      */
-    const withDefault = range=>({
-        argBytes: 8,
+    const withDefault = (sig, range)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([pv, fallback])=>{
             if (!pv)
@@ -500,14 +500,23 @@ export function createPropsysFunctions(host){
                                     + 'PROPVAR_COMPARE_UNIT, PROPVAR_COMPARE_FLAGS)',
         handler: (/** @type {number[]} */ [a, b, , flags])=>compare(a, b, flags) },
 
-        PropVariantToInt16: toInteger(RANGE.I16, 2),
-        PropVariantToUInt16: toInteger(RANGE.U16, 2),
-        PropVariantToInt32: toInteger(RANGE.I32, 4),
-        PropVariantToUInt32: toInteger(RANGE.U32, 4),
-        PropVariantToInt64: toInteger(RANGE.I64, 8),
-        PropVariantToUInt64: toInteger(RANGE.U64, 8),
-        PropVariantToInt32WithDefault: withDefault(RANGE.I32),
-        PropVariantToUInt32WithDefault: withDefault(RANGE.U32),
+        PropVariantToInt16: toInteger(
+            'HRESULT PropVariantToInt16(REFPROPVARIANT propvarIn, SHORT *piRet)', RANGE.I16, 2),
+        PropVariantToUInt16: toInteger(
+            'HRESULT PropVariantToUInt16(REFPROPVARIANT propvarIn, USHORT *puiRet)', RANGE.U16, 2),
+        PropVariantToInt32: toInteger(
+            'HRESULT PropVariantToInt32(REFPROPVARIANT propvarIn, LONG *plRet)', RANGE.I32, 4),
+        PropVariantToUInt32: toInteger(
+            'HRESULT PropVariantToUInt32(REFPROPVARIANT propvarIn, ULONG *pulRet)', RANGE.U32, 4),
+        PropVariantToInt64: toInteger(
+            'HRESULT PropVariantToInt64(REFPROPVARIANT propvarIn, LONGLONG *pllRet)', RANGE.I64, 8),
+        PropVariantToUInt64: toInteger(
+            'HRESULT PropVariantToUInt64(REFPROPVARIANT propvarIn, ULONGLONG *pullRet)',
+            RANGE.U64, 8),
+        PropVariantToInt32WithDefault: withDefault('LONG PropVariantToInt32WithDefault('
+            + 'REFPROPVARIANT propvarIn, LONG lDefault)', RANGE.I32),
+        PropVariantToUInt32WithDefault: withDefault('ULONG PropVariantToUInt32WithDefault('
+            + 'REFPROPVARIANT propvarIn, ULONG ulDefault)', RANGE.U32),
 
         PropVariantToDouble: { sig: 'HRESULT PropVariantToDouble(REFPROPVARIANT, DOUBLE *)',
             handler: (/** @type {number[]} */ [pv, out])=>{

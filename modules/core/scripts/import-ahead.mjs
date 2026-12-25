@@ -10,15 +10,15 @@
  * each has behind it, written into them from what esbuild says it made.
  */
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
 /** The modules whose lazy imports happen while a program runs or waits to. */
-const IMPORTERS = ['layers/index.js', 'layers/win32/library-code.js',
-    'layers/graphics/remote/apis.js'];
+const IMPORTERS = Object.freeze(['layers/index.js', 'layers/win32/library-code.js',
+    'layers/graphics/api-code.js', 'layers/graphics/remote/apis.js']);
 
 /** What stands for an import's files until the chunks have their names. */
 const PLACE = /["'`]@chunks-behind:([^"'`]+)@["'`]/g;
@@ -51,22 +51,24 @@ export function importsAhead(){
 }
 
 /**
- * The files behind each such import, by the chunk that has it and the module imported:
- * what the module's chunk imports, all the way, less what every thread that may ask has
- * from its start, and the guest code it declares.
+ * The files behind the import of one module: what its chunk imports, all the way, and the
+ * guest code it declares, less what every worker of the family has from its start.
  *
- * @param {import('esbuild').Metafile} metafile
- * @returns {Map<string, Map<string, import('../src/ahead.js').ChunksBehind>>}
+ * @param {Pick<import('esbuild').Metafile, 'outputs'>} metafile  of a family (`families.mjs`)
+ * @param {string} module  from `src/`
+ * @param {string[]} workers  the workers' own files among the outputs
+ * @param {(output: string) => string} renamed  a file's name in the end
+ * @returns {import('../src/ahead.js').ChunksBehind}
  */
-export function chunksBehind({ outputs }){
+export function chunksBehind({ outputs }, module, workers, renamed){
     /** Everything `start` imports at once, itself included. @param {string} start */
     const closure = start=>{
         const all = new Set([start]);
         for (const output of all)
         {
-            for (const { path, kind, external } of outputs[output].imports)
+            for (const { path, kind } of outputs[output].imports)
             {
-                if (kind === 'import-statement' && !external)
+                if (kind === 'import-statement' && Object.hasOwn(outputs, path))
                 {
                     all.add(path);
                 }
@@ -74,69 +76,30 @@ export function chunksBehind({ outputs }){
         }
         return all;
     };
-    const written = Object.keys(outputs);
     /** @param {string} output @returns {string} */
     const sourceOf = output=>slashed(outputs[output]?.entryPoint ?? '').replace(/^.*?src\//, '');
-    /** @param {Iterable<string>} some @param {Set<string>[]} without */
-    const files = (some, ...without)=>[...some].filter(one=>!without.some(set=>set.has(one)))
-        .map(one=>`./${posix.basename(one)}`);
-    /** @type {ReturnType<typeof chunksBehind>} */
-    const behind = new Map();
-    for (const importer of IMPORTERS)
+    const start = Object.keys(outputs).find(output=>sourceOf(output) === module);
+    if (start === undefined)
     {
-        const holder = written.find(output=>Object.keys(outputs[output].inputs)
-            .some(input=>slashed(input).endsWith(`src/${importer}`)));
-        if (holder === undefined)
-        {
-            throw new Error(`imports ahead: no chunk has ${importer}`);
-        }
-        const starts = written.filter(output=>outputs[output].entryPoint)
-            .map(closure).filter(all=>all.has(holder));
-        const here = new Set([...starts[0]].filter(one=>starts.every(all=>all.has(one))));
-        const own = behind.get(holder) ?? new Map();
-        behind.set(holder, own);
-        for (const { path, kind } of outputs[holder].imports)
-        {
-            if (kind !== 'dynamic-import' || sourceOf(path) === '')
-            {
-                continue;
-            }
-            const all = closure(path);
-            const guest = (/** @type {RegExp} */ width)=>new Set([...all].flatMap(output=>
-                outputs[output].imports.filter(one=>one.kind === 'dynamic-import'
-                    && width.test(sourceOf(one.path))).flatMap(one=>[...closure(one.path)])));
-            own.set(sourceOf(path), { any: files(all, here),
-                32: files(guest(/\.x86\.js$/), here, all),
-                64: files(guest(/\.x64\.js$/), here, all) });
-        }
+        // The family has it from the start: there is nothing to ask for.
+        return { any: [], 32: [], 64: [] };
     }
-    return behind;
+    const starts = workers.map(closure);
+    const here = new Set([...starts[0]].filter(one=>starts.every(all=>all.has(one))));
+    const all = closure(start);
+    const files = (/** @type {Iterable<string>} */ some, /** @type {Set<string>} */ ...without)=>
+        [...some].filter(one=>!without.some(set=>set.has(one))).map(one=>`./${renamed(one)}`);
+    const guest = (/** @type {RegExp} */ width)=>new Set([...all].flatMap(output=>
+        outputs[output].imports.filter(one=>one.kind === 'dynamic-import'
+            && width.test(sourceOf(one.path))).flatMap(one=>[...closure(one.path)])));
+    return { any: files(all, here), 32: files(guest(/\.x86\.js$/), here, all),
+        64: files(guest(/\.x64\.js$/), here, all) };
 }
 
 /**
- * A chunk's text with the files of each of its imports in their places.
+ * A file's text with the files of each of its imports in their places.
  *
- * @param {string} text @param {Map<string, import('../src/ahead.js').ChunksBehind>} behind
+ * @param {string} text @param {(module: string) => import('../src/ahead.js').ChunksBehind} behind
  */
-export const withChunks = (text, behind)=>text.replace(PLACE, (_, module)=>{
-    const files = behind.get(module);
-    if (files === undefined)
-    {
-        throw new Error(`imports ahead: nothing is known of ${module}`);
-    }
-    return JSON.stringify(files);
-});
-
-/**
- * Writes every import's files into its chunk. Its name stays good for a cache that keeps
- * files by name: it holds the names of the chunks it imports, and each of those its own.
- *
- * @param {string} dir @param {import('esbuild').Metafile} metafile
- */
-export async function writeChunksBehind(dir, metafile){
-    for (const [output, behind] of chunksBehind(metafile))
-    {
-        const path = join(dir, posix.basename(slashed(output)));
-        await writeFile(path, withChunks(await readFile(path, 'utf8'), behind));
-    }
-}
+export const withChunks = (text, behind)=>text.replace(PLACE, (_, module)=>
+    JSON.stringify(behind(module)));

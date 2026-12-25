@@ -4,12 +4,18 @@
  * See LICENSE for details
  */
 
-import { calleeCleanup, registerArgumentCount } from './conventions.js';
+import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
+    answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import {
+    argBytesOf, isDeclared, noRoomFor, placesByHand, shapeOf,
+} from '../../../system/signature.js';
+
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 
 /**
  * A trap becomes a host call.
@@ -26,12 +32,18 @@ import { isDriven } from './drive.js';
  * @property {string} name
  * @property {string} [convention]  Unused, and may be omitted, by a `site` entry.
  * @property {number} [argBytes]    Unused, and may be omitted, by a `site` entry.
+ * @property {any} [spec]  Its declaration, for what it says of the arguments: read at the first
+ *     call (`shapeOf`), and none of it kept here before.
  * @property {Function} handler
  * @property {boolean} [forwards]  The call goes on into guest code afterwards,
  *     so the handler's answer is not the call's answer.
  * @property {number} [saved]  Bytes of registers the stub pushed below the
  *     caller's frame before trapping, to be restored and dropped afterwards:
  *     a forwarding stub keeps the registers the real function will read.
+ * @property {string} [sig]  The signature, whose result's type says what the function answers
+ *     when there is no memory for it (`refuse`).
+ * @property {number} [noRoom]  That answer where the type does not tell it: 0 and -1 with the
+ *     last error set, any other a code of its own.
  * @property {boolean} [lastError]  Whether the function can leave a thread
  *     error behind, so the trace reads it afterwards. Default true; a COM
  *     method answers with an HRESULT and never touches it.
@@ -61,6 +73,10 @@ import { isDriven } from './drive.js';
  * @property {Record<number, 'iptr' | 'uptr'>} [numbers]  The dwords that carry any other
  *     pointer-sized integer (a LONG_PTR, a WPARAM), by its sign: a 64-bit caller's comes
  *     whole, a bigint where a number would drop its low bits.
+ * @property {import('../../../system/signature.js').Shape['dwords']} [dwords]  Each dword that is
+ *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
+ *     sixteen bits, whatever the caller left above them.
+ * @property {boolean} [undeclared]  Its arguments are known by their bytes alone.
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -157,9 +173,8 @@ import { isDriven } from './drive.js';
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
  * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
  *     dwords of `args` it fills (`argumentPlan`).
- * @property {Set<number> | null} cutSkip  Its dwords that are no address of their own
- *     (`skippedWords`), made at its first watched call.
- * @property {boolean} cutSaid  An address past 4 GiB it took as its low dword was said.
+ * @property {boolean} undeclared  Nothing is known of its arguments but their bytes, and no
+ *     64-bit caller of it was said yet.
  */
 
 /**
@@ -174,6 +189,7 @@ import { isDriven } from './drive.js';
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
+ * @property {Entry | null} entry   The function called.
  */
 
 /**
@@ -311,6 +327,8 @@ const TRAP_SAMPLE = 32;
  * @returns {number | null}
  */
 const estimatedMs = (ms, timed, calls)=>(timed === 0 ? null : ms * calls / timed);
+/** @type {readonly never[]} */
+const NO_HOOKS = Object.freeze([]);
 /** How many return addresses each function's sampled crossings are counted at. */
 const CALLERS_KEPT = 64;
 
@@ -324,29 +342,6 @@ const CALLERS_KEPT = 64;
 const chainCounts = chains=>[...chains].flatMap(([first, below])=>[...below].map(
     ([second, count])=>/** @type {[string, number]} */ ([first === 0 ? ''
         : `0x${first.toString(16)}${second === 0 ? '' : `<0x${second.toString(16)}`}`, count])));
-
-/**
- * The dwords of a 64-bit call that are not an address in their own slot: every
- * dword of a slot declared as more than a dword - an address or a size read
- * as one, a quadword's, a float's or a structure's, which hold their high half
- * or their bits as their own. The slot after one is its own.
- *
- * @param {Entry} entry
- * @returns {Set<number>}
- */
-const skippedWords = entry=>{
-    const { kinds, word, words } = entry.plan;
-    /** @type {Set<number>} */
-    const skipped = new Set();
-    for (let slot = 0; slot < kinds.length; slot++)
-    {
-        for (let k = 0; kinds[slot] !== ArgumentKind.WORD && k < words[slot]; k++)
-        {
-            skipped.add(word[slot] + k);
-        }
-    }
-    return skipped;
-};
 
 /**
  * Give a call exactly its argument words. A non-number first
@@ -452,7 +447,10 @@ const NO_ERROR = ()=>0;
  *        Where a host call's time is accounted. Optional: this layer is
  *        testable without one, and a phase nobody reads is work nobody asked
  *        for.
- * @param {(call: { entry: number, args?: number[] }) => number | undefined} [deps.inPlace]
+ * @param {(ms: number) => void} [deps.timed]  Told the host ms each timed crossing stands for:
+ *        its own, for the calls between two timed ones.
+ * @param {(call: import('../../../system/steps.js').GuestCall | Promise<any>) =>
+ *        number | undefined} [deps.inPlace]
  *        What a driven step's guest call is answered with in place, with no
  *        entry into the guest (`answerInPlace` of the vtables), or undefined
  *        for one that goes in.
@@ -463,8 +461,8 @@ const NO_ERROR = ()=>0;
  *        is the only way to see a string a program built on its own stack,
  *        which by the end of a run is somebody else's stack.
  * @param {(api: string, detail: string, kind?: string) => void} [deps.divergence]
- *        Where a call that lost part of what it was handed is said: an address
- *        past 4 GiB a handler took as its low dword (`watchCut`).
+ *        Where a 64-bit call to a function with no signature is said, once: an
+ *        address past 4 GiB among its arguments is taken as its low dword.
  * @param {(name: string) => boolean} [deps.wantsCall]
  *        Whether `onCall` wants the calls of a function, asked once for each
  *        and again only when the journal's revision moves (`revisionCell`):
@@ -484,6 +482,49 @@ const NO_ERROR = ()=>0;
  */
 export function createDispatcher(deps){
     return new Dispatcher(deps);
+}
+
+/** `library!export`, or a name that is whole without one.
+ * @param {string} library @param {string} exported */
+export const qualified = (library, exported)=>library === '' ? exported
+    : `${library}!${exported}`;
+
+/**
+ * The bytes an export's arguments fill, by its spec, or by its name where that is a
+ * declaration (`library!export`, a C++ one's decorated).
+ *
+ * @param {string} name @param {any} spec
+ */
+export const placedBytes = (name, spec)=>argBytesOf(spec, {
+    thiscall: spec.convention === Convention.THISCALL,
+    name: spec.sig === undefined ? name.slice(name.indexOf('!') + 1) : undefined });
+
+/** An export placed as the function `register` takes. @param {string} name @param {any} spec */
+const functionOf = (name, spec)=>{
+    const { convention = Convention.STDCALL, handler, lastError = true } = spec;
+    return { name, convention, argBytes: placedBytes(name, spec), handler, lastError, spec };
+};
+
+/**
+ * What a function's spec says of its arguments, read onto it (`shapeOf`), once.
+ *
+ * @param {any} fn
+ */
+function declare(fn){
+    if (fn.spec === undefined)
+    {
+        return;
+    }
+    const { spec, name } = fn;
+    // `library!export`: a C++ export's decorated name is a declaration.
+    const form = { thiscall: fn.convention === Convention.THISCALL,
+        name: name.slice(name.indexOf('!') + 1) };
+    Object.assign(fn, shapeOf(spec, form));
+    fn.sig = spec.sig;
+    fn.noRoom = spec.noRoom;
+    // The engine's own traps, which no program's name reaches, aside.
+    fn.undeclared = spec.undeclared ?? (name.includes('!') && !isDeclared(spec, form));
+    fn.spec = undefined;
 }
 
 /**
@@ -539,15 +580,12 @@ class Dispatcher {
 
         /** @type {Parameters<typeof createDispatcher>[0]['journal'] | null} */
         this.journal = deps.journal ?? null;
-        /** Where a lost argument is said (`watchCut`). */
+        /** Where a 64-bit call to a function that does not declare its arguments is said. */
         this.divergence = deps.divergence ?? null;
-        /**
-         * The call whose arguments past 4 GiB are watched while its handler runs:
-         * those it was handed, by index, and the ones it read whole.
-         *
-         * @type {{ entry: Entry, at: number[], read: Set<number>, high: number[] } | null}
-         */
-        this.cutWatch = null;
+        /** @type {((ms: number) => void) | null} */
+        this.timed = deps.timed ?? null;
+        /** The calls refused for want of memory, by function (`refuse`). @type {Map<string, number>} */
+        this.refused = new Map();
 
         /** The clock the call rates are measured by (`chatty`). */
         this.now = deps.now ?? (()=>performance.now());
@@ -668,11 +706,19 @@ class Dispatcher {
         this.spans = [];
         /**
          * Functions registered and not yet called, by id: their records are
-         * made at their first call (`entry`).
+         * made at their first call (`entry`). An export placed (`place`) lies here
+         * as its own spec, which says all but its name.
          *
          * @type {any[]}
          */
         this.pending = [];
+        /** By id, of an export placed: its library ('' where its name is whole), its name
+         * there, where its stub is. @type {string[]} */
+        this.placedIn = [];
+        /** @type {string[]} */
+        this.placedNames = [];
+        /** @type {number[]} */
+        this.placedAt = [];
         this.implemented = 0;
         /**
          * Frames by depth of nesting, reused: a guest callback can trap into
@@ -865,6 +911,24 @@ class Dispatcher {
     }
 
     /**
+     * The same for a 64-bit call: memory whose words between the end of the
+     * stack `rsp` is in and the call's last slot read as zero.
+     *
+     * @param {number} rsp @param {number} slots @param {unknown} failure
+     */
+    withinStack(rsp, slots, failure){
+        const region = this.memory.find(rsp);
+        if (!region)
+        {
+            throw failure;
+        }
+        const end = region.base + region.size;
+        const last = rsp + 8 + slots * 8;
+        return { readU32: (/** @type {number} */ address)=>(address >= end && address < last
+            ? 0 : this.memory.readU32(address)) };
+    }
+
+    /**
      * The most-called names in the ring, with their counts, commonest first.
      *
      * @param {number} count
@@ -916,7 +980,20 @@ class Dispatcher {
             return null;
         }
         const span = Math.min(PEEK_LIMIT, region.base + region.size - address);
-        const bytes = this.memory.window(address, span);
+        let bytes;
+        try
+        {
+            bytes = this.memory.window(address, span);
+        }
+        catch (e){
+            if (!isGuestRaise(e))
+            {
+                throw e;
+            }
+            // Backed, and its page cannot be brought back: a report of a run that ended for
+            // want of memory is not lost for a line of it.
+            return null;
+        }
         // A printable character and a zero is how a UTF-16 string starts: the
         // W functions' paths and messages are read as that.
         const step = span >= 4 && bytes[1] === 0 && bytes[0] !== 0 ? 2 : 1;
@@ -1108,72 +1185,23 @@ class Dispatcher {
      *     past 4 GiB is not its low dword
      */
     readLongCall(entry, rsp){
+        if (entry.undeclared)
+        {
+            entry.undeclared = false;
+            this.divergence?.(entry.name, 'has no signature: a 64-bit caller\'s arguments are'
+                + ' taken as dwords, an address past 4 GiB as its low one');
+        }
         const args = entry.args;
         const high = args.high ??= argumentArray(entry.plan.count);
-        readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
-        this.watchCut(entry, args, high, entry.plan.count);
+        try
+        {
+            readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        }
+        catch (e){
+            const within = this.withinStack(rsp, entry.plan.kinds.length, e);
+            readLongArguments(entry.plan, this.cpu, within, rsp, args, high);
+        }
         return this.longReturn(rsp);
-    }
-
-    /**
-     * An argument whose high half names an address past 4 GiB that the function
-     * does not declare whole (`addresses`, `sizes`, a quadword's slot): its
-     * handler reads it whole through `args.high` (`pointerArg`), or takes the
-     * low dword, which is other memory - a block a space gave out past
-     * 4 GiB read or written 4 GiB below. Such a call's `args.high` is watched
-     * while the handler runs, and a high half it never read is a loss said once
-     * a function (`settleCut`). A call with none costs a look at its halves.
-     *
-     * @param {Entry} entry @param {any} args @param {number[]} high @param {number} count
-     */
-    watchCut(entry, args, high, count){
-        if (this.divergence === null || entry.cutSaid)
-        {
-            return;
-        }
-        /** @type {number[] | null} */
-        let at = null;
-        for (let i = 0; i < count; i++)
-        {
-            const upper = high[i];
-            if (upper !== 0 && upper < ADDRESS_HIGH && args[i] !== -1 && args[i] < 2 ** 32
-                && !(entry.cutSkip ??= skippedWords(entry)).has(i))
-            {
-                (at ??= []).push(i);
-            }
-        }
-        if (at === null)
-        {
-            return;
-        }
-        /** @type {Set<number>} */
-        const read = new Set();
-        this.cutWatch = { entry, at, read, high };
-        args.high = new Proxy(high, {
-            get: (target, key)=>{
-                if (typeof key === 'string')
-                {
-                    read.add(Number(key));
-                }
-                return target[/** @type {any} */ (key)];
-            },
-        });
-    }
-
-    /** The watched call's handler is done: a high half it did not read is said. */
-    settleCut(){
-        const watch = /** @type {NonNullable<Dispatcher['cutWatch']>} */ (this.cutWatch);
-        this.cutWatch = null;
-        watch.entry.args.high = watch.high;
-        const lost = watch.at.filter(i=>!watch.read.has(i));
-        if (lost.length > 0)
-        {
-            watch.entry.cutSaid = true;
-            const i = lost[0];
-            /** @type {NonNullable<Dispatcher['divergence']>} */ (this.divergence)(watch.entry.name,
-                `argument ${i}, 0x${(watch.high[i] * 2 ** 32 + (watch.entry.args[i] >>> 0))
-                    .toString(16)}, an address past 4 GiB taken as its low dword`, 'loss');
-        }
     }
 
     /**
@@ -1208,7 +1236,7 @@ class Dispatcher {
         journal.write(journal.Level.TRACE, HOOK_AREA, '{0} {1} eip={2} esp={3}',
             entry.name, kind,
             `0x${(this.cpu.readReg32('eip') >>> 0).toString(16)}`,
-            `0x${(this.cpu.readReg32('esp') >>> 0).toString(16)}`);
+            `0x${this.cpu.stackPointer().toString(16)}`);
     }
 
     /**
@@ -1239,7 +1267,7 @@ class Dispatcher {
                 cpu.writeReg32('ebp', r.ebp >>> 0);
                 cpu.writeReg32('esi', r.esi >>> 0);
                 cpu.writeReg32('edi', r.edi >>> 0);
-                cpu.writeReg32('esp', (r.esp + entry.stackAdjust) >>> 0);
+                cpu.setStackPointer((r.esp + entry.stackAdjust) >>> 0);
                 cpu.writeReg32('eip', entry.resume);
             }
             else
@@ -1258,7 +1286,7 @@ class Dispatcher {
                 cpu.writeReg32('ebp', args[5] >>> 0);
                 cpu.writeReg32('esi', args[6] >>> 0);
                 cpu.writeReg32('edi', args[7] >>> 0);
-                cpu.writeReg32('esp', esp);
+                cpu.setStackPointer(esp);
                 cpu.writeReg32('eip', entry.trampoline);
             }
             return;
@@ -1276,7 +1304,7 @@ class Dispatcher {
             // the CPU to run on its own.
             const returnTo = this.memory.readU32(esp);
             cpu.writeReg32('eax', 0);
-            cpu.writeReg32('esp', esp + 4 + entry.cleanup);
+            cpu.setStackPointer(esp + 4 + entry.cleanup);
             cpu.writeReg32('eip', returnTo);
         }
         else
@@ -1285,7 +1313,7 @@ class Dispatcher {
             // the guest's own function exactly as its caller made it
             // -- the return address and stack arguments untouched,
             // now that ECX/EDX are restored.
-            cpu.writeReg32('esp', esp);
+            cpu.setStackPointer(esp);
             cpu.writeReg32('eip', entry.target);
         }
     }
@@ -1348,6 +1376,72 @@ class Dispatcher {
     }
 
     /**
+     * Steps a handler answered with: the first runs here, in the call. Those that
+     * enter the guest for nothing answer now; the rest the bridge runs in this slice.
+     *
+     * @param {import('./drive.js').Driven} driven @param {number} at  Its slot in the ring.
+     * @param {Entry | null} entry  Null for the steps an exception is raised by.
+     * @returns {any} the answer, or what it is to come from, as `kinds` says of the call
+     */
+    begin(driven, at, entry){
+        let first = driven.steps.next();
+        const inPlace = this.inPlace;
+        if (inPlace)
+        {
+            for (let answered; !first.done && (answered = inPlace(first.value)) !== undefined;)
+            {
+                first = driven.steps.next(answered | 0);
+            }
+        }
+        this.kinds[at] = WAITING;
+        if (!first.done)
+        {
+            if (entry !== null && this.guestFault !== null && !entry.hook)
+            {
+                driven.raises = entry.raisesLate ??= this.lateRaise(entry.name);
+            }
+            driven.first = first.value;
+            return driven;
+        }
+        if (typeof first.value === 'object')
+        {
+            // Where the thread goes on, or a promise: taken as a promise's answer is.
+            return Promise.resolve(first.value);
+        }
+        this.kinds[at] = ANSWERED;
+        this.answers[at] = Number(first.value);
+        return first.value;
+    }
+
+    /**
+     * The answer of a call there was no memory for, as Windows gives it, and never the end
+     * of the run: by the function's type or its `noRoom`, the last error saying why where
+     * the answer does not. Said once a function and counted (`diagnostics`); a function
+     * that tells neither way what it answers is a loss, and answers 0.
+     *
+     * @param {Entry} entry @param {any} thread  whose call it is @param {Error} error
+     * @returns {number}
+     */
+    refuse(entry, thread, error){
+        const { fn, name } = entry;
+        const said = this.refused.get(name) ?? 0;
+        this.refused.set(name, said + 1);
+        const told = noRoomFor(fn);
+        if (said === 0)
+        {
+            this.divergence?.(name, `no memory for the call: ${error.message}`,
+                told === null ? 'loss' : undefined);
+        }
+        const block = this.errorOffset < 0 || fn.lastError === false ? 0
+            : thread?.tebAddress ?? 0;
+        if (block !== 0 && (told === 0 || told === -1))
+        {
+            this.memory.writeU32(block + this.errorOffset, ERROR_NOT_ENOUGH_MEMORY);
+        }
+        return (told ?? 0) | 0;
+    }
+
+    /**
      * What raises a guest fault met after a function's handler waited, as one met at once:
      * made once a function, and not in `cross`, where a variable a closure holds costs a
      * context at every call, whether the closure is made or not.
@@ -1401,7 +1495,7 @@ class Dispatcher {
         // here) and its calls follow the x64 convention (`readLongCall`).
         const long = this.cpu.bits() === 64;
         const regs = long ? null : this.registers();
-        const pushed = regs === null ? this.cpu.readReg32('esp') : regs[ESP] >>> 0;
+        const pushed = regs === null ? this.cpu.stackPointer() : regs[ESP] >>> 0;
         const esp = pushed + entry.saved;
         const args = entry.args;
         if (long && (entry.site || entry.saved !== 0 || entry.hook))
@@ -1413,6 +1507,10 @@ class Dispatcher {
             : entry.site
                 ? this.readSite(entry, pushed, esp)
                 : this.readCall(entry, regs, pushed, esp);
+        if (!long)
+        {
+            typedArguments(entry.plan, args);
+        }
 
         this.callCount++;
         const at = this.ringSkip.has(id) ? CALL_RING : this.ringCount++ & CALL_RING - 1;
@@ -1434,9 +1532,10 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, at: 0,
+            zeroExtends: false, thread: null, entry: null, at: 0,
         };
         frame.name = entry.name;
+        frame.entry = entry;
         frame.freeStack = pushed;
         frame.callerStack = esp;
         // Past the return address: a quadword in long mode, where the caller
@@ -1568,10 +1667,6 @@ class Dispatcher {
             // the mutable object built above, not `args` (which stays the
             // pristine reading a fallthrough restores from).
             result = entry.handler(entry.site ? entry.registers : args, frame);
-            if (this.cutWatch !== null)
-            {
-                this.settleCut();
-            }
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && entry.hookStats !== null)
             {
                 entry.hookStats.ms += hookClock() - hookStart;
@@ -1600,32 +1695,8 @@ class Dispatcher {
             }
             else if (isDriven(result))
             {
-                // Steps: the first runs here, while the call still holds the
-                // processor. Steps that call the guest for nothing answer now,
-                // as a plain handler does -- those whose every call is answered
-                // in place too; the rest the bridge runs on in this slice.
-                let first = result.steps.next();
-                const inPlace = this.inPlace;
-                if (inPlace)
-                {
-                    for (let answered; !first.done
-                        && (answered = inPlace(first.value)) !== undefined;)
-                    {
-                        first = result.steps.next(answered | 0);
-                    }
-                }
-                if (first.done)
-                {
-                    result = first.value;
-                    kinds[at] = ANSWERED;
-                    this.answers[at] = Number(result);
-                }
-                else
-                {
-                    result.first = first.value;
-                    kinds[at] = WAITING;
-                    late = true;
-                }
+                result = this.begin(result, at, entry);
+                late = kinds[at] === WAITING;
             }
             else if (typeof (/** @type {any} */ (result))?.then === 'function')
             {
@@ -1651,13 +1722,26 @@ class Dispatcher {
             // does an exception the handler raises as Windows' function
             // does. Nothing else is turned: any other error here is ours,
             // and stops the run.
-            if (this.guestFault === null || entry.hook || !isGuestRaise(e))
+            if (roomDenied(e) && !entry.hook && !entry.forwards)
+            {
+                result = this.refuse(entry, frame.thread, /** @type {Error} */ (e));
+                kinds[at] = ANSWERED;
+                this.answers[at] = result;
+            }
+            else if (this.guestFault === null || entry.hook || !isGuestRaise(e))
             {
                 throw e;
             }
-            result = this.guestFault(Object.assign(e, { call: entry.name }));
-            kinds[at] = WAITING;
-            late = true;
+            else
+            {
+                result = this.guestFault(Object.assign(e, { call: entry.name }));
+                kinds[at] = WAITING;
+                if (isDriven(result))
+                {
+                    result = this.begin(result, at, null);
+                }
+                late = kinds[at] === WAITING;
+            }
         }
         finally
         {
@@ -1737,7 +1821,7 @@ class Dispatcher {
             // the registers exactly as its caller set them.
             this.cpu.writeReg32('eax', this.memory.readU32(pushed + 28));
             this.cpu.writeReg32('edx', this.memory.readU32(pushed + 20));
-            this.cpu.writeReg32('esp', esp);
+            this.cpu.setStackPointer(esp);
             return;
         }
         if (long)
@@ -1746,8 +1830,15 @@ class Dispatcher {
             // zero-extended, any other dword sign-extended - a handle of -1 is
             // INVALID_HANDLE_VALUE whole. A quadword answered the 32-bit way,
             // its high half for EDX, is the two halves whole.
-            this.cpu.writeReg64('rax', longAnswer(/** @type {number | bigint} */ (result),
-                this.wideHigh, entry.zeroExtends));
+            if (typeof result === 'bigint')
+            {
+                this.cpu.writeReg64('rax', longAnswer(result, null, false));
+            }
+            else
+            {
+                this.cpu.writeRegHalves('rax', result | 0,
+                    answerHigh(result, this.wideHigh, entry.zeroExtends));
+            }
             return;
         }
         // Asked again rather than reusing `regs`: the handler may have
@@ -1772,8 +1863,8 @@ class Dispatcher {
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
-        // Checked now, made when first called (`entry`): a process registers
-        // every export of every system library, and calls a few hundred.
+        // Checked now, made when first called (`entry`).
+        declare(fn);
         const { hook } = this.shape(fn);
         this.pending[id] = fn;
         this.implemented++;
@@ -1797,14 +1888,15 @@ class Dispatcher {
         {
             return ready;
         }
-        const fn = this.pending[id];
-        if (fn === undefined)
+        const fn = this.waiting(id);
+        if (fn === null)
         {
             return undefined;
         }
         this.pending[id] = undefined;
+        declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, words } = this.shape(fn);
+            addresses, sizes, numbers, dwords, words } = this.shape(fn);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1832,12 +1924,11 @@ class Dispatcher {
             sizes,
             zeroExtends: zeroExtendsOf(fn),
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
-                numbers }),
+                numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
-            cutSkip: null,
-            cutSaid: false,
+            undeclared: fn.undeclared === true && words > 0,
             writer: this.memory.writer(fn.name),
             raisesLate: null,
             sinkRevision: -1,
@@ -1940,12 +2031,52 @@ class Dispatcher {
             }
         }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, words };
+            addresses, sizes, numbers, dwords: fn.dwords ?? null, words };
     }
 
     /** @param {number} id */
     lookup(id){
-        return this.functions[id]?.fn ?? this.pending[id] ?? null;
+        return this.functions[id]?.fn ?? this.waiting(id);
+    }
+
+    /** A function registered and not called yet, null for none. @param {number} id */
+    waiting(id){
+        const held = this.pending[id];
+        const name = this.placedName(id);
+        return held === undefined ? null : name === null ? held : functionOf(name, held);
+    }
+
+    /** The whole name of an export placed, null for any other. @param {number} id */
+    placedName(id){
+        const library = this.placedIn[id];
+        return library === undefined ? null : qualified(library, this.placedNames[id]);
+    }
+
+    /**
+     * An export placed: what `register` takes, and its stub's address, of which nothing is
+     * made before its first call. A start places thousands, each kept for the run.
+     *
+     * @param {number} id @param {number} address
+     * @param {string} library @param {string} exported @param {any} spec
+     */
+    place(id, address, library, exported, spec){
+        if (this.functions[id] !== undefined || this.pending[id] !== undefined)
+        {
+            throw new Error('bridge: trap '
+                + `${id} is already implemented by ${this.lookup(id)?.name}`);
+        }
+        if (placesByHand(spec))
+        {
+            // What is named by hand is refused where it is written.
+            const fn = functionOf(qualified(library, exported), spec);
+            declare(fn);
+            this.shape(fn);
+        }
+        this.pending[id] = spec;
+        this.implemented++;
+        this.placedIn[id] = library;
+        this.placedNames[id] = exported;
+        this.placedAt[id] = address;
     }
 
     /**
@@ -1960,6 +2091,11 @@ class Dispatcher {
         if (named !== undefined)
         {
             return named;
+        }
+        const stub = this.placedAt.indexOf(at);
+        if (stub >= 0)
+        {
+            return this.placedName(stub);
         }
         for (const span of this.spans)
         {
@@ -2047,12 +2183,14 @@ class Dispatcher {
         }
         finally
         {
+            const took = this.now() - began;
             const entry = this.functions[id];
             if (entry !== undefined)
             {
-                entry.sampledMs += this.now() - began;
+                entry.sampledMs += took;
                 entry.sampledCalls++;
             }
+            this.timed?.(took * TRAP_SAMPLE);
             this.innerWeight = outer;
             profiler?.end('trap', TRAP_WEIGHT);
         }
@@ -2166,14 +2304,27 @@ class Dispatcher {
         }
     }
 
+    /** What is counted as calls come, no function looked at. */
+    figures(){
+        return {
+            implemented: this.implemented,
+            calls: this.callCount,
+            // Calls there was no memory for, answered as Windows answers them.
+            refusedRoom: Object.fromEntries(this.refused),
+            lastCall: this.ringCount === 0 ? null
+                : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
+            // The functions going to the host too often or for too long a
+            // second, over the last whole second measured (`measureRates`).
+            chatty: this.chatty,
+        };
+    }
+
+    /** And what every function is walked for, for a report. */
     diagnostics(){
         this.measureRates();
         const entries = /** @type {Entry[]} */ (this.functions.filter(Boolean));
         return {
-            implemented: this.implemented,
-            calls: this.callCount,
-            lastCall: this.ringCount === 0 ? null
-                : this.nameAt((this.ringCount - 1) & CALL_RING - 1),
+            ...this.figures(),
             // What the guest has been doing, rather than the one thing it did
             // last. A program stuck in a loop says so here in a line; a stack
             // trace only shows where the loop was when it was interrupted.
@@ -2181,9 +2332,6 @@ class Dispatcher {
             // Where the host's time went, by function, since the start: the
             // calls made and the ms the timed ones stand for, the heaviest
             // first.
-            // The functions going to the host too often or for too long a
-            // second, over the last whole second measured (`measureRates`).
-            chatty: this.chatty,
             hostMs: Math.round(entries.reduce((sum, entry)=>sum + entry.sampledMs, 0)
                 * TRAP_SAMPLE),
             byFunction: entries
@@ -2223,7 +2371,8 @@ class Dispatcher {
         const length = Math.max(this.functions.length, this.pending.length);
         for (let id = 0; id < length; id++)
         {
-            const name = this.functions[id]?.name ?? this.pending[id]?.name;
+            const name = this.functions[id]?.name ?? this.placedName(id)
+                ?? this.pending[id]?.name;
             const bare = name?.slice(name.indexOf('!') + 1) ?? '';
             if (name && (wanted.has(bare) || wanted.has(bare.replace(/[AW]$/, ''))))
             {
@@ -2341,13 +2490,18 @@ class Dispatcher {
     }
 
     /**
-     * Every hook's own counters, for a frame report: how often it ran,
-     * how often it answered the call itself, how often the guest's own
-     * code ran instead, how often -- in oracle mode -- the two
-     * disagreed, and the wall time spent inside the handler call itself
-     * (every call, not sampled -- unlike the `trap` phase).
+     * Every hook's own counters, for a frame report: its calls, those it answered itself, those
+     * the guest's own code ran instead, those the two disagreed over in oracle mode, and the
+     * time inside the handler, every call's. One empty list where nothing is hooked.
+     *
+     * @returns {readonly { name: string, calls: number, handled: number,
+     *     fellThrough: number, mismatches: number, ms: number }[]}
      */
     hooks(){
+        if (this.hooksByName.size === 0)
+        {
+            return NO_HOOKS;
+        }
         /** @type {{ name: string, calls: number, handled: number,
          *   fellThrough: number, mismatches: number, ms: number }[]} */
         const out = [];

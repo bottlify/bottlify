@@ -28,23 +28,16 @@
  * its worker, as before.
  */
 
+import { SERVER_DIED, SERVER_GONE } from './system/com-gone.js';
 import { takeBytes } from './system/owned-bytes.js';
 
-const RPC_E_DISCONNECTED = 0x80010108 | 0;
-const RPC_E_SERVER_DIED = 0x80010007 | 0;
-
-/** What a call to an endpoint that is gone answers. */
-const GONE = Object.freeze({ hr: RPC_E_DISCONNECTED, disconnected: true });
-
 /**
- * What a call answers whose server's process ended while it was delivered:
- * its link closed, and nothing will answer it. A proxy takes it as a server
- * gone (`disconnected`).
+ * A call whose server's process ended while it was delivered: its link closed,
+ * and nothing will answer it.
+ *
+ * @param {Promise<any>} delivered
  */
-const DIED = Object.freeze({ hr: RPC_E_SERVER_DIED, disconnected: true });
-
-/** @param {Promise<any>} delivered */
-const orDied = delivered=>delivered.catch(()=>DIED);
+const orDied = delivered=>delivered.catch(()=>SERVER_DIED);
 
 /**
  * The link's handlers that answer for the run's class table, for one process
@@ -99,7 +92,7 @@ export function comHandlers(table, side){
             /** @param {number} id @param {any} message */
             deliver(id, message){
                 const endpoint = table.endpoint(id);
-                return endpoint?.alive ? endpoint.deliver(message) : GONE;
+                return endpoint?.alive ? endpoint.deliver(message) : SERVER_GONE;
             },
             /** @param {any} entry */
             register: entry=>table.register(entry),
@@ -229,7 +222,7 @@ export function remoteClassTable(link, hooks = {}){
     // every endpoint of every machine on the link.
     link.handlers.com = {
         /** @param {number} id @param {any} message */
-        deliver: (id, message)=>local.get(id)?.deliver(message) ?? GONE,
+        deliver: (id, message)=>local.get(id)?.deliver(message) ?? SERVER_GONE,
     };
     return {
         hooks: {

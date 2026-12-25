@@ -53,6 +53,8 @@ const NOT_ANSWERED = new Map(/** @type {[string, string[]][]} */ ([
     ['IMoniker', ['Load', 'Save', 'GetSizeMax', 'ComposeWith', 'Enum', 'IsRunning',
         'GetTimeOfLastChange', 'Inverse', 'CommonPrefixWith', 'RelativePathTo',
         'ParseDisplayName']],
+    ['INetFwMgr', ['IsIcmpTypeAllowed']],
+    ['INetFwProfile', ['get_RemoteAdminSettings', 'get_IcmpSettings', 'get_Services']],
     ['IVideoWindow', [...DISPATCH, 'get_Caption']],
 ]));
 

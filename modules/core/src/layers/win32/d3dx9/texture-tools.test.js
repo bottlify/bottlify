@@ -15,6 +15,7 @@ import { readLevel, textureWork } from './texture-work.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { NoRoom } from '@bottlify/cellar';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const POW2 = 0x2;
@@ -447,7 +448,7 @@ test('fragmented and pitched levels decode into a single run plane', async()=>{
             }
             assert.equal(await textureWork(guest, async work=>{
                 const level = readLevel(guest, work, at, pitch, { width, height, format });
-                assert.equal(level.buffer, run.memory.buffer);
+                assert.ok(liesIn(level, run.memory));
                 assert.equal(run.count(), 1);
                 assert.deepEqual(level, decodeTexels(format, packed, width, height));
                 return 0;
@@ -476,7 +477,7 @@ test('filter unlocks and releases its plane on refusal or a failed destination w
     guest.setBytes = (at, bytes)=>{
         if (at === r.objects.get(next).data)
         {
-            assert.equal(bytes.buffer, run.memory.buffer);
+            assert.ok(liesIn(bytes, run.memory));
             assert.equal(run.count(), 1);
             throw new Error('forced write failure');
         }

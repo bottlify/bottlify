@@ -454,3 +454,18 @@ test('a modal call can span several paint turns without racing its reply again',
     assert.equal(stopped, 1);
     assert.equal(races.mock.callCount(), 0);
 });
+
+test('the report names each object lent and each held, by the endpoint and number both sides know',
+    async()=>{
+        const iid = '{00020400-0000-0000-C000-000000000046}';
+        const { remoting, OBJECT } = channel({ exporter: 'main', publish: ()=>0x3000 });
+        await remoting.registerClass('{5B0DE3A1-24C7-4D11-9A36-0F71C2884E1D}', OBJECT, 1, 9);
+        await remoting.importReference({ endpoint: 123, object: 4 }, iid);
+        const { endpoint, heldBy, holds } = remoting.diagnostics();
+        assert.equal(typeof endpoint, 'number');
+        assert.deepEqual(heldBy, [{ object: 1, refs: 1, classObject: true, interfaces: [] }]);
+        assert.deepEqual(holds, [{ endpoint: 123, object: 4, refs: 1, local: 1,
+            interfaces: ['{00000000-0000-0000-C000-000000000046}', iid] }]);
+        await remoting.revokeClass(9);
+        assert.deepEqual(remoting.diagnostics().heldBy, []);
+    });

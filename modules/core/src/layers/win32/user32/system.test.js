@@ -27,7 +27,10 @@ import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
+import { videoCard, videoHardwareId } from '../devices.js';
 
 const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
 const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
@@ -188,7 +191,6 @@ function fakeContexts(){
  * @param {(key: number) => number} [options.keyState]
  * @param {(key: number) => number} [options.asyncKeyState]
  * @param {() => Uint8Array | null} [options.keyboardState]
- * @param {(bytes: Uint8Array) => void} [options.setKeyboardState]
  * @param {(instance: number, type: number, name: number | string) => unknown}
  *        [options.findResource]
  *        Which resources the program's own image carries.
@@ -207,6 +209,7 @@ function fakeContexts(){
  *        The bitmap a packed DIB in guest memory is made into.
  * @param {(width: number, height: number, depth: number, pixels: Uint8Array) => number}
  *     [options.bitmapFromBits]  The bitmap made of an icon's plane.
+ * @param {Record<string, (...args: any[]) => any>} [options.gdi]  Any other of GDI's calls.
  * @param {4 | 8} [options.pointerSize]
  * @param {any} [options.files]  The volume, for an image loaded from a file.
  * @param {(bytes: number) => number} [options.allocate]
@@ -219,10 +222,10 @@ function fakeContexts(){
  * @param {number} [options.memorySize]  Bytes of guest memory.
  */
 function setup(
-    { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
+    { cursor, keyState, asyncKeyState, keyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
-        processExists, registry, memorySize, pointerSize, bitmapFromBits } = {})
+        processExists, registry, memorySize, pointerSize, bitmapFromBits, gdi } = {})
 {
     screen ??= { ...SCREEN, displayWidth: SCREEN.width, displayHeight: SCREEN.height };
     const memory = fakeMemory(memorySize, pointerSize);
@@ -246,7 +249,7 @@ function setup(
     /** What SendInput handed to the input layer, oldest first. */
     /** @type {any[]} */
     const sent = [];
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         regionAt: address=>memory.regionAt?.(address) ?? null,
         handles: fakeHandles(),
@@ -260,11 +263,11 @@ function setup(
         keyState,
         asyncKeyState,
         keyboardState,
-        setKeyboardState,
         findResource,
         moduleBase,
         bitmapFromDib,
         bitmapFromBits,
+        ...gdi,
         files,
         allocate,
         release,
@@ -1233,8 +1236,8 @@ test('the display device enumeration names the adapter and the monitor on it', (
         'on the desktop, and the one the desktop is on');
     assert.ok(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceString, 128).length > 0,
         'a description a program may show');
-    assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceID, 128), '',
-        'no plug-and-play path: a card database keyed by one asks Direct3D instead');
+    assert.equal(memory.readCString(DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceID, 128),
+        videoHardwareId(videoCard()), 'the card SetupAPI and Direct3D name');
     assert.equal(memory.bytes[DEVICE_BUFFER + DISPLAY_DEVICEA.DeviceName + 31], 0,
         'the field is written whole, so the caller\'s own stack cannot answer through it');
 
@@ -1446,6 +1449,29 @@ test('a bitmap resource is made from its packed DIB, past the header and its col
         'IMAGE_BITMAP, by name');
     assert.deepEqual(made[1], [base + 0x800, base + 0x800 + 40]);
     assert.equal(fns.LoadBitmapA.handler([HINSTANCE, 999]), 0, 'and one it does not carry is null');
+});
+
+test('LoadImage with LR_CREATEDIBSECTION loads the DIB as a section, at the size asked for', ()=>{
+    /** @type {any[][]} */
+    const calls = [];
+    const { memory, fns } = setup({
+        findResource: ()=>({ rva: 0x100 }), moduleBase: ()=>0x8000,
+        bitmapFromDib: ()=>assert.fail('a device bitmap has lost the colours'),
+        gdi: {
+            sectionFromDib: (info, bits)=>calls.push(['section', info, bits]) && 0x7001,
+            bitmapSize: ()=>({ width: 16, height: 8 }),
+            copyBitmap: (...args)=>calls.push(['copy', ...args]) && 0x7002,
+            deleteObject: handle=>calls.push(['delete', handle]),
+        },
+    });
+    memory.putU32s(0x8100, [40, 16, 8, 8 << 16 | 1]);
+    const [IMAGE_BITMAP, SECTION] = [0, 0x2000];
+    const made = ['section', 0x8100, 0x8100 + 40 + 256 * 4];
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 0, SECTION]), 0x7001);
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 16, 0, SECTION]), 0x7001);
+    assert.deepEqual(calls.splice(0), [made, made], 'its own size');
+    assert.equal(fns.LoadImageW.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 4, SECTION]), 0x7002);
+    assert.deepEqual(calls, [made, ['copy', 0x7001, 16, 4, SECTION], ['delete', 0x7001]]);
 });
 
 /**
@@ -1835,6 +1861,22 @@ test('wvsprintfA reads its arguments through the list it was handed', ()=>{
     assert.equal(written, 'Player scored 42 of 100'.length);
     assert.equal(argBytesOf(fns.wvsprintfA), 12,
         'stdcall: three pointers, and the callee pops them');
+});
+
+test('a 64-bit caller\'s wsprintf and wvsprintf take a slot of eight bytes an argument', async()=>{
+    // The list was read four bytes at a time: from its second argument on, another's half.
+    const { memory, fns } = setup({ pointerSize: 8 });
+    memory.putString(FORMAT_BUFFER, '%s scored %d of %d');
+    memory.putString(TEXT_BUFFER, 'Player');
+    const given = [TEXT_BUFFER, -42, 100];
+    memory.putU32s(RECT_BUFFER, given.flatMap(value=>[value, value < 0 ? -1 : 0]));
+    for (const [name, args] of /** @type {[string, number[]][]} */ ([
+        ['wsprintfA', given], ['wvsprintfA', [RECT_BUFFER]]]))
+    {
+        memory.putString(OUT_BUFFER, '');
+        assert.equal(await longCall(fns[name], [OUT_BUFFER, FORMAT_BUFFER, ...args]), 24n, name);
+        assert.equal(memory.readCString(OUT_BUFFER, 64), 'Player scored -42 of 100', name);
+    }
 });
 
 test('wvsprintfA stops its va_list window at the end of its region', ()=>{
@@ -3012,13 +3054,15 @@ test('SetTimer reaches the queue a message loop reads', ()=>{
 // --- input state ---
 
 test('GetCursorPos answers from the host rather than inventing a position', ()=>{
-    const { memory, fns } = setup({ cursor: { x: 320, y: 240 } });
+    const { memory, fns, errors } = setup({ cursor: { x: 320, y: 240 } });
     memory.fill(OUT_BUFFER, 2);
 
     assert.equal(fns.GetCursorPos.handler([OUT_BUFFER]), 1);
     assert.deepEqual([memory.u32(OUT_BUFFER), memory.u32(OUT_BUFFER + 4)], [320, 240]);
 
+    // Wine's test_SetCursorPos: Windows fails a null point with ERROR_NOACCESS.
     assert.equal(fns.GetCursorPos.handler([0]), 0, 'and a null point is a failure');
+    assert.deepEqual(errors, [998]);
 });
 
 test('SetCursorPos puts the cursor where the program says, and says so', ()=>{
@@ -3205,7 +3249,6 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     const router = createInputRouter({ post: ()=>{}, device: ()=>{} });
     const { memory, fns } = setup({
         keyboardState: ()=>router.keyboardState(),
-        setKeyboardState: bytes=>router.setKeyboardState(bytes),
     });
 
     const table = new Uint8Array(256);
@@ -3218,6 +3261,8 @@ test('SetKeyboardState becomes the state GetKeyboardState reads back', ()=>{
     assert.equal(fns.GetKeyboardState.handler([OUT_BUFFER]), 1);
     assert.equal(memory.bytes[OUT_BUFFER + 0x41], 0x80);
     assert.equal(memory.bytes[OUT_BUFFER + 0x14], 0x01, 'the CapsLock toggle');
+    assert.deepEqual([router.keyState(0x41), router.keyState(0x14)], [0, 0],
+        'the thread\'s own table: the keyboard has not moved');
 });
 
 test('GetKeyboardState writes the queue directly and keeps its table independent', ()=>{
@@ -3235,8 +3280,7 @@ test('GetKeyboardState writes the queue directly and keeps its table independent
 });
 
 test('the keyboard-state calls refuse a null pointer', ()=>{
-    const { fns } = setup({ keyboardState: ()=>new Uint8Array(256),
-        setKeyboardState: ()=>{} });
+    const { fns } = setup({ keyboardState: ()=>new Uint8Array(256) });
 
     assert.equal(fns.GetKeyboardState.handler([0]), 0);
     assert.equal(fns.SetKeyboardState.handler([0]), 0);

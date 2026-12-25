@@ -5,6 +5,7 @@
  */
 
 import { build } from 'esbuild';
+import { bareGlobals } from './lib/bare-globals.mjs';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -12,7 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
-import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
+import { buildFamily } from './families.mjs';
+import { handlersOfBundle } from './handler-arguments.mjs';
+import { importsAhead } from './import-ahead.mjs';
+import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -155,6 +159,8 @@ async function copyVendor(){
     return Object.keys(artifacts).length;
 }
 
+// Before anything is written: a dist of another Cellar's looks like any other.
+refuseWrongCellar(cellarStanding({ root: REPO }), console.warn);
 await mkdir(DIST, { recursive: true });
 // The runtime functions written as @guestCode are compiled to x86 again before
 // anything is bundled: the committed modules are what the source tree runs,
@@ -194,10 +200,14 @@ if (keepDiagnostics)
 {
     console.log('diagnostics: kept in the bundle');
 }
+/** What a bundle takes from the host's global object once, in place of every use: here and not
+ * in the sources, as it is one engine's fault and every reading of the clock would have to know. */
+const HOST_GLOBALS = join(ROOT, 'scripts', 'lib', 'host-globals.js');
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
-    plugins: [importsAhead(), binaryGuestCode(compiled)],
+    // The one form a bundle has otherwise than the sources: a handler's arguments.
+    plugins: [importsAhead(), binaryGuestCode(compiled), handlersOfBundle()],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
@@ -212,54 +222,56 @@ const ENGINE_BUILD = {
     sourcemap: false,
     // The built module's own directory holds the translator (below), so the
     // engine finds it without being told.
+    inject: [HOST_GLOBALS],
     define: {
         ...DIAGNOSTICS_OFF,
         'import.meta.env.BOTTLIFY_CORK': '"./cork/index.js"',
     },
-    outdir: DIST,
-    entryNames: '[name]',
-    logLevel: /** @type {const} */ ('info'),
 };
-// The module a page imports and the workers, one build split where it imports
-// lazily: a thread loads the entry it starts from and the chunks its program
-// uses (one width of guest code; for a page whose program runs in a worker, the
-// side that talks to it), and what two threads share is one file. The workers
-// are the ones the page starts -- the engine and the log keeper -- and the ones
-// the engine starts: the one Direct3D draws in, a child process's own, and a
-// process's further executors. The chunks sit in dist/ beside them, because the
-// engine finds its workers, the translator and the vendor directory beside the
-// module it runs from.
+// The module a page imports and the workers, by family (`families.mjs`): what each loads from
+// its start in one file, and beside it what its program may ask for later - a library's code,
+// one width of guest code, a drawing API. No browser shares a script's text between threads,
+// so what two families both have is in the file of each. The files sit in dist/ beside the
+// entries, because the engine finds its workers, the translator and the vendor directory
+// beside the module it runs from.
 await removeChunks(DIST);
-const { metafile } = await build({
-    ...ENGINE_BUILD,
-    entryPoints: [
-        join(SRC, 'index.js'),
-        join(SRC, 'host', 'engine.worker.js'),
-        join(SRC, 'host', 'program.engine.worker.js'),
-        join(SRC, 'host', 'log.worker.js'),
-        join(SRC, 'host', 'graphics.worker.js'),
-        join(SRC, 'host', 'process.worker.js'),
-        join(SRC, 'layers', 'cpu', 'internal', 'executor.worker.js'),
-    ],
-    splitting: true,
-    chunkNames: 'core-[name]-[hash]',
-    metafile: true,
+/**
+ * Builds families into a folder.
+ *
+ * @param {string} dir @param {string} from  the entries' folder
+ * @param {import('esbuild').BuildOptions} options
+ * @param {Record<string, Record<string, string[]>>} families  by name, each its layers' entries
+ */
+const writeFamilies = async(dir, from, options, families)=>{
+    for (const [name, layers] of Object.entries(families))
+    {
+        for (const [file, text] of await buildFamily({ name, options, layers: Object.fromEntries(
+            Object.entries(layers).map(([layer, entries])=>
+                [layer, entries.map(at=>join(from, at))])) }))
+        {
+            await writeFile(join(dir, file), text);
+        }
+    }
+};
+await writeFamilies(DIST, SRC, ENGINE_BUILD, {
+    core: {
+        page: ['index.js'],
+        // A process's thread, the run's first or a child's: a machine's layers and libraries.
+        engine: ['host/engine.worker.js', 'host/process.worker.js'],
+    },
+    'core-graphics': { worker: ['host/graphics.worker.js'] },
+    'core-executor': { worker: ['layers/cpu/internal/executor.worker.js'] },
+    'core-log': { worker: ['host/log.worker.js'] },
+    'core-unpacker': { worker: ['process/unpacker.worker.js'] },
 });
-await writeChunksBehind(DIST, metafile);
-// `index.js` is the package's entry and `core.js` is the file the exports map
-// names; esbuild names an output after its entry, and puts what entries share
-// into a chunk, so none imports the entry by name.
+// The package's entry by the name its exports map gives it.
 await rename(join(DIST, 'index.js'), join(DIST, 'core.js'));
 // The translator, which the cpu layer loads by URL rather than imports: its
 // engine module and the translation worker it opens from beside itself, under
 // the same define. Node's worker and zlib are for a test process, never a page.
 await mkdir(join(DIST, 'cork'), { recursive: true });
 await removeChunks(join(DIST, 'cork'));
-await build({
-    entryPoints: [
-        join(CORK_SRC, 'index.js'),
-        join(CORK_SRC, 'runtime', 'translator.worker.js'),
-    ],
+await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     bundle: true,
     format: 'esm',
     platform: 'browser',
@@ -267,13 +279,28 @@ await build({
     external: ['node:worker_threads', 'node:zlib'],
     minify: !readable,
     sourcemap: false,
+    inject: [HOST_GLOBALS],
     define: DIAGNOSTICS_OFF,
-    outdir: join(DIST, 'cork'),
-    entryNames: '[name]',
-    splitting: true,
-    chunkNames: 'cork-[name]-[hash]',
-    logLevel: 'info',
-});
+}, { 'cork-engine': { page: ['index.js'] },
+    'cork-translator': { worker: ['runtime/translator.worker.js'] } });
+// The worklet, built below, is a script of its own on the browser's audio thread.
+if (!readable)
+{
+    const built = new Map();
+    for (const dir of [DIST, join(DIST, 'cork')])
+    {
+        for (const name of (await readdir(dir)).filter(file=>file.endsWith('.js')
+            && file !== 'worklet.js'))
+        {
+            built.set(name, await readFile(join(dir, name), 'utf8'));
+        }
+    }
+    const bare = bareGlobals(built);
+    if (built.size === 0 || bare.length > 0)
+    {
+        throw new Error(`build: ${built.size} bundles; ${bare.join('; ')}`);
+    }
+}
 const vendored = await copyVendor();
 // The audio worklet runs on the browser's audio thread, loaded by URL rather
 // than imported, so it ships as a file of its own beside the module: bundled
@@ -295,7 +322,7 @@ for (const name of LEGAL)
     await copyFile(join(REPO, name), join(ROOT, name));
 }
 await writeChecksums();
-console.log('dist: core.js + engine.worker.js + program.engine.worker.js'
+console.log('dist: core.js + engine.worker.js'
     + ' + log.worker.js + graphics.worker.js'
-    + ' + process.worker.js + executor.worker.js + cork/ + '
+    + ' + process.worker.js + executor.worker.js + unpacker.worker.js + cork/ + '
     + `${vendored} vendor artifacts + checksums.json`);

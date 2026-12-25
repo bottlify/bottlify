@@ -34,12 +34,12 @@
  * ceiling, and the upgrade is a per-triangle level from the coordinate span.
  */
 
-import { writeRange } from '../../../system/port.js';
 import { GL } from './constants.js';
-import { visitRecords } from '../internal/guest-records.js';
-import { GuestSpan, sourceAt } from '../internal/guest-span.js';
+import { visitRecordRanges, visitRecords } from '../internal/guest-records.js';
+import { GuestSpan, putBytes, sourceAt } from '../internal/guest-span.js';
 import {
     compressedBytes as s3tcCompressedBytes, createS3tcDecoder, decodeS3tc as decodeS3tcOf,
+    encodeS3tc as encodeS3tcOf,
 } from '../../media/internal/s3tc.js';
 
 /**
@@ -104,6 +104,8 @@ const PACKED_TYPES = new Map([
     [GL.UNSIGNED_INT_2_10_10_10_REV, { bytes: 4, widths: [2, 10, 10, 10], reversed: true }],
 ]);
 
+/** @typedef {{ stride: number, pixelBytes: number, componentBytes: number }} RowLayout */
+
 /**
  * Bytes from the start of one row to the start of the next, as the pixel
  * store state defines it.
@@ -112,10 +114,13 @@ const PACKED_TYPES = new Map([
  * @param {number} format
  * @param {number} type
  * @param {UnpackState} unpack
- * @returns {{ stride: number, pixelBytes: number, componentBytes: number } | null}
+ * @param {RowLayout} [into]  filled and answered, for a caller that keeps no answer
+ * @returns {RowLayout | null}
  *          null when the format and type do not describe pixels this reads
  */
-export function rowLayout(width, format, type, unpack){
+export function rowLayout(width, format, type, unpack,
+    into = { stride: 0, pixelBytes: 0, componentBytes: 0 })
+{
     const components = FORMAT_COMPONENTS.get(format);
     if (components === undefined)
     {
@@ -148,11 +153,16 @@ export function rowLayout(width, format, type, unpack){
     const groups = unpack.rowLength > 0 ? unpack.rowLength : width;
     const unaligned = groups * pixelBytes;
     const alignment = Math.max(1, unpack.alignment);
-    const stride = componentBytes >= alignment
+    into.stride = componentBytes >= alignment
         ? unaligned
         : Math.ceil(unaligned / alignment) * alignment;
-    return { stride, pixelBytes, componentBytes };
+    into.pixelBytes = pixelBytes;
+    into.componentBytes = componentBytes;
+    return into;
 }
+
+/** The layout `imageBytes` reads, filled again by each. @type {RowLayout} */
+const measured = { stride: 0, pixelBytes: 0, componentBytes: 0 };
 
 /**
  * How many bytes an image of this shape occupies in the guest, skips
@@ -166,7 +176,7 @@ export function rowLayout(width, format, type, unpack){
  * @returns {number} zero for a layout this cannot read
  */
 export function imageBytes(width, height, format, type, unpack){
-    const layout = rowLayout(width, format, type, unpack);
+    const layout = rowLayout(width, format, type, unpack, measured);
     if (!layout || width === 0 || height === 0)
     {
         return 0;
@@ -211,82 +221,123 @@ function readComponent(view, at, type, swap){
 }
 
 /**
- * The components of one packed pixel, as bytes, most significant field first.
+ * The components of one packed pixel into `fields`, as bytes, most significant field first.
  *
  * @param {number} word
  * @param {{ bytes: number, widths: number[], reversed: boolean }} packed
- * @returns {number[]}
  */
 function unpackWord(word, packed){
-    const total = packed.bytes * 8;
-    const fields = [];
-    let shift = total;
-    for (const width of packed.widths)
+    const { widths } = packed;
+    let shift = packed.bytes * 8;
+    for (let k = 0; k < widths.length; k++)
     {
-        shift -= width;
-        const max = (1 << width) - 1;
-        fields.push(Math.round(((word >>> shift) & max) / max * 255));
+        shift -= widths[k];
+        const max = (1 << widths[k]) - 1;
+        // A reversed type stores the first component in the low bits, so the
+        // fields come out in the opposite order from the format's.
+        fields[packed.reversed ? widths.length - 1 - k : k]
+            = Math.round(((word >>> shift) & max) / max * 255);
     }
-    // A reversed type stores the first component in the low bits, so the
-    // fields come out in the opposite order from the format's.
-    return packed.reversed ? fields.reverse() : fields;
 }
 
 /**
- * Turns the components a format carries into r, g, b, a.
+ * The components of `fields` a format carries, as the r, g, b, a of the texel at `at`.
  *
- * @param {number} format
- * @param {readonly number[]} c
- * @returns {number[]}
+ * @param {number} format @param {Uint8Array} into @param {number} at
  */
-function expand(format, c){
+function expand(format, into, at){
+    const c0 = fields[0];
+    const c1 = fields[1];
+    const c2 = fields[2];
+    const c3 = fields[3];
     switch (format)
     {
         case GL.RGBA:
-            return [c[0], c[1], c[2], c[3]];
+            put4(into, at, c0, c1, c2, c3);
+            return;
         case GL.BGRA:
-            return [c[2], c[1], c[0], c[3]];
+            put4(into, at, c2, c1, c0, c3);
+            return;
         case GL.RGB:
-            return [c[0], c[1], c[2], 255];
+            put4(into, at, c0, c1, c2, 255);
+            return;
         case GL.BGR:
-            return [c[2], c[1], c[0], 255];
-        case GL.LUMINANCE:
-            return [c[0], c[0], c[0], 255];
+            put4(into, at, c2, c1, c0, 255);
+            return;
         case GL.LUMINANCE_ALPHA:
-            return [c[0], c[0], c[0], c[1]];
+            put4(into, at, c0, c0, c0, c1);
+            return;
         // Intensity is the one component read as all four: the colour and the
         // alpha are the same channel, which is what makes an additive glow
         // fade the way its texel says.
         case GL.INTENSITY:
-            return [c[0], c[0], c[0], c[0]];
+            put4(into, at, c0, c0, c0, c0);
+            return;
         case GL.ALPHA:
-            return [0, 0, 0, c[0]];
+            put4(into, at, 0, 0, 0, c0);
+            return;
         case GL.RED:
-            return [c[0], 0, 0, 255];
+            put4(into, at, c0, 0, 0, 255);
+            return;
         case GL.GREEN:
-            return [0, c[0], 0, 255];
+            put4(into, at, 0, c0, 0, 255);
+            return;
         case GL.BLUE:
-            return [0, 0, c[0], 255];
+            put4(into, at, 0, 0, c0, 255);
+            return;
         default:
-            return [c[0], c[0], c[0], 255];
+            put4(into, at, c0, c0, c0, 255);
     }
+}
+
+/**
+ * @param {Uint8Array} into @param {number} at
+ * @param {number} r @param {number} g @param {number} b @param {number} a
+ */
+function put4(into, at, r, g, b, a){
+    into[at] = r;
+    into[at + 1] = g;
+    into[at + 2] = b;
+    into[at + 3] = a;
 }
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
 /** @typedef {ByteSource | ((offset: number, length: number) => ByteSource)} ImageSource */
 
+/** A guest image's rows, each read where it lies: `count` from `from` (`imageRows`). */
+class ImageRows {
+    source = /** @type {ImageSource} */ (new Uint8Array(0));
+    layout = { stride: 0, pixelBytes: 0, componentBytes: 0 };
+    count = 0;
+    from = 0;
+    rowBytes = 0;
+
+    /** @param {number} y @returns {ByteSource} */
+    rowOf(y){
+        const { source, rowBytes } = this;
+        const at = this.from + y * this.layout.stride;
+        return typeof source === 'function' ? source(at, rowBytes)
+            : source instanceof GuestSpan ? sourceAt(source.guest, source.address + at, rowBytes)
+                : source.subarray(at, at + rowBytes);
+    }
+}
+
+/** Held by no image: what one read into is let go of with it. */
+const NO_TEXELS = new Uint8Array(0);
+/** The one image being read: a load reads thousands, one after another. */
+const imageRead = new ImageRows();
+
 /**
- * A guest image's rows, each read where it lies: null when the layout is not
- * one this reads or the bytes given fall short of it.
+ * A guest image's rows, until the next image's: null when the layout is not one this reads or
+ * the bytes given fall short of it.
  *
  * @param {ImageSource} source
  * @param {number} width @param {number} height @param {number} format @param {number} type
  * @param {UnpackState} unpack
- * @returns {{ layout: NonNullable<ReturnType<typeof rowLayout>>,
- *     count: number, rowOf: (y: number) => ByteSource } | null}
+ * @returns {ImageRows | null}
  */
 export function imageRows(source, width, height, format, type, unpack){
-    const layout = rowLayout(width, format, type, unpack);
+    const layout = rowLayout(width, format, type, unpack, imageRead.layout);
     if (!layout || (typeof source !== 'function'
         && source.length < imageBytes(width, height, format, type, unpack)))
     {
@@ -295,14 +346,80 @@ export function imageRows(source, width, height, format, type, unpack){
     // Adjacent rows are one range, even when it spans several guest frames.
     // A callback may only lend one row at a time.
     const together = typeof source !== 'function' && layout.stride === width * layout.pixelBytes;
-    const rowBytes = width * layout.pixelBytes * (together ? height : 1);
-    return { layout, count: together && height > 0 ? 1 : height, rowOf: y=>{
-        const at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
-        return typeof source === 'function' ? source(at, rowBytes)
-            : source instanceof GuestSpan ? sourceAt(source.guest, source.address + at, rowBytes)
-                : source.subarray(at, at + rowBytes);
-    } };
+    imageRead.source = source;
+    imageRead.count = together && height > 0 ? 1 : height;
+    imageRead.from = unpack.skipRows * layout.stride + unpack.skipPixels * layout.pixelBytes;
+    imageRead.rowBytes = width * layout.pixelBytes * (together ? height : 1);
+    return imageRead;
 }
+
+/**
+ * The image being unpacked, where the one taker of its runs reads it. `base`: the pixel its row
+ * begins at.
+ */
+const unpacking = { texels: /** @type {Uint8Array} */ (NO_TEXELS), base: 0, format: 0, type: 0, swap: false,
+    packed: /** @type {ReturnType<typeof PACKED_TYPES.get>} */ (undefined),
+    layout: imageRead.layout };
+/** Past it V8 makes an object of an offset at each step of a loop: a view is one for the run. */
+const SMALL_OFFSETS = 2 ** 30;
+/** A pixel's components, filled again by each. @type {number[]} */
+const fields = [0, 0, 0, 0];
+
+/**
+ * Whole pixels of the image where they lie: `length` bytes from `from`, the row's from `first`.
+ *
+ * @param {Uint8Array} bytes @param {number} from @param {number} length @param {number} first
+ */
+const unpackRun = (bytes, from, length, first)=>{
+    const { texels, base, format, type, packed, layout, swap } = unpacking;
+    const size = layout.pixelBytes;
+    const end = from + length;
+    // Whole again after the division `first` came of, or each step makes a number.
+    let out = (base + first) * 4 | 0;
+    if (type === GL.UNSIGNED_BYTE && format === GL.RGBA)
+    {
+        putBytes(texels, out, bytes, from, length);
+        return;
+    }
+    if (from > SMALL_OFFSETS)
+    {
+        unpackRun(bytes.subarray(from, end), 0, length, first);
+        return;
+    }
+    if (type === GL.UNSIGNED_BYTE && (format === GL.BGRA || format === GL.RGB
+        || format === GL.BGR))
+    {
+        const red = format === GL.RGB ? 0 : 2;
+        const opaque = format !== GL.BGRA;
+        for (let at = from; at < end; at += size, out += 4)
+        {
+            texels[out] = bytes[at + red];
+            texels[out + 1] = bytes[at + 1];
+            texels[out + 2] = bytes[at + 2 - red];
+            texels[out + 3] = opaque ? 255 : bytes[at + 3];
+        }
+        return;
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const components = size / layout.componentBytes;
+    for (let at = from; at < end; at += size, out += 4)
+    {
+        if (packed)
+        {
+            unpackWord(packed.bytes === 1 ? view.getUint8(at)
+                : packed.bytes === 2 ? view.getUint16(at, !swap)
+                    : view.getUint32(at, !swap), packed);
+        }
+        else
+        {
+            for (let k = 0; k < components; k++)
+            {
+                fields[k] = readComponent(view, at + k * layout.componentBytes, type, swap);
+            }
+        }
+        expand(format, texels, out);
+    }
+};
 
 /**
  * Reads a guest image into RGBA texels.
@@ -324,111 +441,35 @@ export function unpackImage(source, width, height, format, type, unpack, into){
     {
         return null;
     }
-    const { layout, rowOf } = rows;
-    const packed = PACKED_TYPES.get(type);
-    const components = /** @type {number} */ (FORMAT_COMPONENTS.get(format));
+    const { layout } = rows;
     const texels = into ?? new Uint8Array(width * height * 4);
-    const fast = type === GL.UNSIGNED_BYTE && (format === GL.RGBA || format === GL.BGRA
-        || format === GL.RGB || format === GL.BGR);
-    const reversed = format === GL.BGRA || format === GL.BGR;
-    const opaque = format === GL.RGB || format === GL.BGR;
-    const size = layout.pixelBytes;
-    const componentBytes = layout.componentBytes;
-
-    /** @param {number} out @param {Uint8Array} bytes */
-    function consume(out, bytes){
-        if (fast)
+    unpacking.texels = texels;
+    unpacking.format = format;
+    unpacking.type = type;
+    unpacking.packed = PACKED_TYPES.get(type);
+    unpacking.swap = unpack.swapBytes;
+    try
+    {
+        for (let y = 0; y < rows.count; y++)
         {
-            if (format === GL.RGBA)
+            const row = rows.rowOf(y);
+            const count = row.length / layout.pixelBytes | 0;
+            unpacking.base = y * width;
+            if (row instanceof GuestSpan)
             {
-                writeRange(texels, out, bytes);
-                return out + bytes.length;
-            }
-            for (let at = 0; at < bytes.length; at += size)
-            {
-                texels[out] = bytes[reversed ? at + 2 : at];
-                texels[out + 1] = bytes[at + 1];
-                texels[out + 2] = bytes[reversed ? at : at + 2];
-                texels[out + 3] = opaque ? 255 : bytes[at + 3];
-                out += 4;
-            }
-            return out;
-        }
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        for (let at = 0; at < bytes.length; at += size)
-        {
-            /** @type {number[]} */
-            let fields;
-            if (packed)
-            {
-                const word = packed.bytes === 1
-                    ? view.getUint8(at)
-                    : packed.bytes === 2
-                        ? view.getUint16(at, !unpack.swapBytes)
-                        : view.getUint32(at, !unpack.swapBytes);
-                fields = unpackWord(word, packed);
+                visitRecordRanges(row.guest.foldRuns, row.address, count, layout.pixelBytes,
+                    unpackRun);
             }
             else
             {
-                fields = [];
-                for (let k = 0; k < components; k++)
-                {
-                    fields.push(readComponent(view, at + k * componentBytes, type,
-                        unpack.swapBytes));
-                }
-            }
-            texels.set(expand(format, fields), out);
-            out += 4;
-        }
-        return out;
-    }
-
-    // Only a pixel split between frames needs storage. Straight RGBA
-    // writes to the destination even when the frame ends inside a pixel.
-    /** @type {Uint8Array | undefined} */
-    let edge;
-    /** @param {number} out @param {number} offset @param {Uint8Array} part */
-    function piece(out, offset, part){
-        if ((fast && format === GL.RGBA) || (offset % size === 0 && part.length % size === 0))
-        {
-            return consume(out, part);
-        }
-        edge ??= new Uint8Array(size);
-        const pending = offset % size;
-        let at = 0;
-        if (pending)
-        {
-            at = Math.min(part.length, size - pending);
-            writeRange(edge, pending, part.subarray(0, at));
-            if (at + pending === size)
-            {
-                out = consume(out, edge);
+                unpackRun(row, 0, row.length, 0);
             }
         }
-        const end = part.length - (part.length - at) % size;
-        if (end > at)
-        {
-            out = consume(out, part.subarray(at, end));
-        }
-        if (end < part.length)
-        {
-            writeRange(edge, 0, part.subarray(end));
-        }
-        return out;
     }
-
-    for (let y = 0; y < rows.count; y++)
+    finally
     {
-        const row = rowOf(y);
-        const out = y * width * 4;
-        if (row instanceof GuestSpan)
-        {
-            row.guest.foldBytes(row.address, row.length, piece, out);
-        }
-        else
-        {
-            consume(out, row);
-        }
+        unpacking.texels = NO_TEXELS;
+        rows.source = NO_TEXELS;
     }
     return texels;
 }
@@ -628,6 +669,19 @@ export function decodeS3tc(bytes, format, width, height, into){
         }
     }
     return texels;
+}
+
+/**
+ * An S3TC image of RGBA texels: the blocks the GPU makes of them (`webgpu/internal/
+ * block-encoder.js`).
+ *
+ * @param {Uint8Array} texels @param {number} format  an S3TC one
+ * @param {number} width @param {number} height
+ */
+export function encodeS3tc(texels, format, width, height){
+    const blocks = new Uint8Array(compressedBytes(format, width, height));
+    encodeS3tcOf(texels, S3TC_KIND[format], width, height, blocks);
+    return blocks;
 }
 
 /**

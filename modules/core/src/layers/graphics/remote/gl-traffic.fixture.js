@@ -17,15 +17,17 @@ import assert from 'node:assert/strict';
 import { createOpengl } from '../opengl/exports.js';
 import { GL } from '../opengl/constants.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
+import { gpuReads } from '../seam/frames-contract.itest.js';
 import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
 import { GL_COMMANDS, playRing } from '../opengl/commands.js';
 import { keptLooks } from '../opengl/kept-ranges.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { COMMAND } from '../seam/block.js';
 
 /** @param {number} value */
@@ -49,6 +51,16 @@ const floatBits = value=>{
  */
 
 /**
+ * What a scene plays with: the exports, the memory, a ring's draw of indices at an address, the
+ * swap played to its end, the device and its backend.
+ *
+ * @typedef {{ gl: (name: string, ...args: number[]) => any, view: DataView,
+ *     writing: (address: number, length: number) => void,
+ *     ringDraw: (address: number, count: number, mode?: number) => void,
+ *     swap: () => Promise<void>, gpu: any, backend: any }} Stage
+ */
+
+/**
  * @param {Object} [options]
  * @param {number} [options.textures]  how many 256x256 levels, half RGBA, half DXT5
  * @param {number} [options.frames]
@@ -60,17 +72,30 @@ const floatBits = value=>{
  *     played device's levels no draw needs yet wait: the run's cache, whatever its ceiling
  * @param {number} [options.idleSwaps]  frames swapped between the load and the first draw, so
  *     the device's periodic spill (`SPILL_SWAPS`) finds the whole load undrawn
+ * @param {number} [options.restSwaps]  and before the last, in which nothing is drawn
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
  * @param {number} [options.ringIndices]  each frame also draws the static buffer by this
  *     many 32-bit indices out of the program's memory, never written again, as the
  *     command ring plays a draw whose routine copied them (`playRing`)
- * @returns {Promise<Traffic>}
+ * @param {{ scratches: (name: string) => import('../../cache/scratch.js').Scratch,
+ *     holds: (name: string, length: number, whole?: boolean) =>
+ *         import('../../cache/scratch.js').Held,
+ *     lose: (detail: string, severity?: 'loss') => void }} [options.rooms]  the played device's
+ *     rooms and its backend's, and who is told of its losses
+ * @param {(detail: string, severity?: 'loss') => void} [options.lose]  told what the played
+ *     contexts say
+ * @param {Uint8Array | Uint8Array[] | null} [options.passed]  the ring's draws the engine leaves
+ *     to the worker (`PASSED`)
+ * @param {(stage: Stage) => Promise<void>} [options.scene]  plays its own frames after the load
+ * @returns {Promise<Traffic & { drawn: string[] }>}  `drawn`: what each frame's
+ *     draws read (`gpuReads`), with `rooms`
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, stillBytes = 1 << 20, remote = true,
         loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
-        ringIndices = 0 } = options;
+        restSwaps = 0, ringIndices = 0, rooms = undefined, lose = undefined, passed = null,
+        scene = undefined } = options;
     // The RAM lies in a run's memory beside the lending, as a process's in a space.
     const shared = await sharedGuest({ ramBytes: 64 << 20,
         lost: detail=>assert.fail(detail) });
@@ -78,9 +103,10 @@ export async function glTraffic(options = {}){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     // Quiet: the device keeps one copy of what it is handed, as a GPU does, and no log.
-    const gpu = createFakeDevice({ quiet: true });
-    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
-        presentTo: ()=>{}, now: ()=>0 });
+    const gpu = createFakeDevice({ quiet: !rooms });
+    const reads = rooms ? gpuReads(gpu) : null;
+    const backend = createBackend({ scratches: rooms?.scratches ?? testScratch,
+        device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {(() => void)[]} */
     const ends = [];
     /** @type {ReturnType<typeof createSender> | null} */
@@ -108,6 +134,7 @@ export async function glTraffic(options = {}){
         screen: ()=>({ width: 64, height: 64 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: (/** @type {PromiseLike<unknown> | null | undefined} */ settled)=>{
             // An immediate replay is on the queue already.
@@ -121,7 +148,10 @@ export async function glTraffic(options = {}){
                 playedSide = factory(made);
                 return playedSide;
             }, { ...services, texelCache,
+                ...rooms ? { holds: rooms.holds, divergence: rooms.lose } : {},
+                ...lose ? { divergence: lose } : {},
                 writeBack: services.guest.setBytes,
+                unkept: ()=>receiver.post({ type: 'unkept' }),
                 borrower });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const made = createSender({ rings, lending: shared.lent,
@@ -196,17 +226,45 @@ export async function glTraffic(options = {}){
         const loadBytes = published();
         await loaded?.(()=>playedSide?.diagnostics());
 
-        for (let swap = 0; swap < idleSwaps; swap++)
-        {
-            gl('glClear', GL.COLOR_BUFFER_BIT);
+        /** The frame shown, and played to its end. */
+        const swap = async()=>{
+            const shown = queued.length;
             await gl('wglSwapBuffers', 0x900d);
-            while (queued.length <= swap)
+            while (queued.length <= shown)
             {
                 await new Promise(resolve=>setTimeout(resolve, 0));
             }
-            await queued[swap];
-        }
-        const settled = queued.length;
+            await queued[shown];
+        };
+        /** @param {number} swaps */
+        const rest = async swaps=>{
+            for (let k = 0; k < swaps; k++)
+            {
+                gl('glClear', GL.COLOR_BUFFER_BIT);
+                await swap();
+            }
+        };
+        await rest(idleSwaps);
+
+        /**
+         * The record as the routine leaves it: the arguments, the indices copied after; the ring
+         * read after the last frame's.
+         *
+         * @param {number} address @param {number} count @param {number} [mode]
+         */
+        const ringDraw = (address, count, mode = GL.TRIANGLES)=>{
+            const since = keptLooks();
+            // A routine that is asked for less than none copies none.
+            const copied = Math.max(0, count);
+            const words = new Uint32Array(COMMAND.ARGS / 4 + 4 + copied);
+            words.set([GL_COMMANDS.commandSlot('glDrawElements'), words.byteLength,
+                mode, count, GL.UNSIGNED_INT, address]);
+            words.set(new Uint32Array(bytes.buffer, bytes.byteOffset + address, copied),
+                COMMAND.ARGS / 4 + 4);
+            opengl.withContext(context=>playRing(context, new Uint8Array(words.buffer), since,
+                { kept: 0, handed: 0, written: 0 }, passed));
+        };
+        await scene?.({ gl, view, writing: shared.writing, ringDraw, swap, gpu, backend });
 
         const clientBytes = 3 * 8 * 1024;
         // The ring draw's indices: 0, 1, 2, ... into the static buffer.
@@ -218,8 +276,12 @@ export async function glTraffic(options = {}){
         }
         /** @type {number[]} */
         const frameBytes = [];
+        /** @type {string[]} */
+        const draws = [];
+        let called = reads?.length ?? 0;
         for (let frame = 0; frame < frames; frame++)
         {
+            await rest(frame === frames - 1 ? restSwaps : 0);
             const before = published();
             gl('glClear', GL.COLOR_BUFFER_BIT);
             gl('glEnableClientState', GL.VERTEX_ARRAY);
@@ -231,7 +293,7 @@ export async function glTraffic(options = {}){
             gl('glDrawArrays', GL.TRIANGLES, 0, dynamicBytes / 8);
             // A buffer it maps and writes every frame.
             gl('glBindBufferARB', GL.ARRAY_BUFFER, mapped);
-            const at = gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
+            const at = await gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
             assert.notEqual(at, 0);
             fill(frame + 2, at, at + dynamicBytes);
             assert.equal(gl('glUnmapBufferARB', GL.ARRAY_BUFFER), 1);
@@ -253,16 +315,7 @@ export async function glTraffic(options = {}){
             gl('glDrawArrays', GL.TRIANGLES, 0, 3 * 64);
             if (ringIndices > 0)
             {
-                // The record as the routine leaves it: the arguments, the indices copied after;
-                // the ring read after the last frame's.
-                const since = keptLooks();
-                const words = new Uint32Array(COMMAND.ARGS / 4 + 4 + ringIndices);
-                words.set([GL_COMMANDS.commandSlot('glDrawElements'), words.byteLength,
-                    GL.TRIANGLES, ringIndices, GL.UNSIGNED_INT, INDICES]);
-                words.set(new Uint32Array(bytes.buffer, bytes.byteOffset + INDICES, ringIndices),
-                    COMMAND.ARGS / 4 + 4);
-                opengl.withContext(context=>playRing(context, new Uint8Array(words.buffer), since,
-                    { kept: 0, handed: 0, written: 0 }));
+                ringDraw(INDICES, ringIndices);
             }
             // Every texture drawn, so each level reaches the device.
             gl('glEnable', GL.TEXTURE_2D);
@@ -274,17 +327,14 @@ export async function glTraffic(options = {}){
             gl('glDisable', GL.TEXTURE_2D);
             gl('glDisableClientState', GL.VERTEX_ARRAY);
             gl('glColor3f', floatBits(1), floatBits(1), floatBits(1));
-            await gl('wglSwapBuffers', 0x900d);
-            while (queued.length <= settled + frame)
-            {
-                await new Promise(resolve=>setTimeout(resolve, 0));
-            }
-            await queued[settled + frame];
+            await swap();
             frameBytes.push(published() - before);
+            draws.push(reads?.slice(called).join('\n') ?? '');
+            called = reads?.length ?? 0;
         }
         await drawn?.();
         const diagnostics = playedSide?.diagnostics();
-        return { diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
+        return { drawn: draws, diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
             methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {} };
     }

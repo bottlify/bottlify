@@ -16,7 +16,10 @@ import { trackedRun } from '../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readProgramImage } from './system-host.js';
-import { localProgramFile, openImageFile, programFile, readWholeFile } from './libraries.js';
+import { decoderFor, films, played } from '../../test/fixtures/films/films.js';
+import {
+    localProgramFile, openFilm, openImageFile, programFile, readWholeFile,
+} from './libraries.js';
 import { borrowImage, CapturedProgram, LibraryImage, readImageNow } from './image-resources.js';
 import { testPageFile } from './page-file.fixture.js';
 import { createMemoryStore } from '../layers/filesystem/internal/memory-store.fixture.js';
@@ -27,6 +30,7 @@ import { portOver } from '../layers/memory/pointers.fixture.js';
 import { imageKind, parsePe, readExports, readImports } from '../layers/loader/internal/pe.js';
 import { syntheticImage } from '../layers/loader/internal/synthetic-image.fixture.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
+import { liesIn } from '../system/buffer-now.js';
 
 /** What lies past the image in the file: a self-extractor's archive, 8 MiB. */
 const ARCHIVE = 8 << 20;
@@ -710,7 +714,7 @@ test('a mutable child file is read directly into one Cellar range and kept past 
     const sync = readImageNow(filesystem, 'child.exe', true, run);
     assert.ok(sync instanceof CapturedProgram);
     assert.equal(closes, 1);
-    assert.equal(sync.result().buffer, run.memory.buffer);
+    assert.ok(liesIn(sync.result(), run.memory));
     assert.deepEqual(sync.result(), image);
     sync.dispose();
     now = false;
@@ -727,7 +731,7 @@ test('a mutable child file is read directly into one Cellar range and kept past 
     assert.ok(file instanceof CapturedProgram);
     assert.equal(closes, 3);
     assert.equal(fetched, 1);
-    assert.equal(file.result().buffer, run.memory.buffer);
+    assert.ok(liesIn(file.result(), run.memory));
     assert.deepEqual(file.result(), image);
     file.dispose();
     now = false;
@@ -756,7 +760,7 @@ test('capturing a mutable executable never stages the file in a host array', asy
                 : await readProgramImage(filesystem, null, path, 'x86', true, null, run);
             assert.ok(captured instanceof CapturedProgram);
             assert.equal(run.count(), 1);
-            assert.equal(captured.result().buffer, run.memory.buffer);
+            assert.ok(liesIn(captured.result(), run.memory));
             assert.equal(captured.used, file.length);
             assert.equal(captured.result().at(-1), 0x5a);
             captured.dispose();
@@ -765,4 +769,71 @@ test('capturing a mutable executable never stages the file in a host array', asy
     run.close();
     assert.ok(allocations.every(size=>size < file.length),
         'a hidden file copy would allocate the entire program');
+});
+
+test('a film\'s file is read as it plays: missing blocks fetched as it stands, or named first',
+    async()=>{
+        const { file } = syntheticImage(4);
+        /** @type {Set<number>} */
+        const here = new Set();
+        const filesystem = await createFilesystemModule().create({
+            pageFile: await testPageFile(),
+            drives: { C: { source: bundleFile(file, here) } } }, await logHost());
+        const lost = ()=>assert.fail('nothing is lost');
+        assert.equal(openFilm(filesystem, null, 'C:\\App\\none.avi', lost), null);
+        /** @type {any[]} */
+        const left = [];
+        assert.throws(()=>openFilm({ open: ()=>7, close: (/** @type {any} */ one)=>left.push(one),
+            size(){
+                throw new Error('gone');
+            } }, null, 'C:\\App\\lib.dll', lost), /gone/);
+        assert.deepEqual(left, [7], 'one whose size is not to be had is not left open');
+
+        const arrive = (/** @type {{ index: number }[]} */ blocks)=>
+            blocks.forEach(({ index })=>here.add(index));
+        const into = new Uint8Array(100);
+        const beside = openFilm(filesystem, { fetchNow: arrive }, 'C:\\App\\lib.dll', lost);
+        assert.ok(beside && !beside.missing && !beside.fetch);
+        assert.equal(beside.size, file.length);
+        assert.equal(beside.read(BLOCK - 50, into), 100);
+        assert.deepEqual(into, file.slice(BLOCK - 50, BLOCK + 50));
+        assert.deepEqual([...here], [0, 1], 'those alone');
+        assert.equal(beside.read(file.length - 10, into), 10, 'fewer at the end alone');
+        beside.close();
+
+        here.clear();
+        const own = openFilm(filesystem, { fetch: async(/** @type {any[]} */ blocks)=>
+            arrive(blocks) }, 'C:\\App\\lib.dll', lost);
+        assert.ok(own?.missing && own.fetch);
+        assert.throws(()=>own.read(0, into), { code: 'BLOCK_MISS' });
+        const missing = own.missing(0, 2 * BLOCK) ?? [];
+        assert.deepEqual(missing.map(({ index })=>index), [0, 1]);
+        await own.fetch(missing);
+        assert.equal(own.missing(0, 2 * BLOCK), null);
+        assert.equal(own.read(0, into), 100);
+        assert.deepEqual(into, file.slice(0, 100));
+        own.close();
+        assert.throws(()=>own.read(0, into), 'the handle is closed with it');
+    });
+
+test('a film of a bundle fetched on this very thread plays as the film it is', async t=>{
+    const decoder = await decoderFor(t);
+    if (!decoder)
+    {
+        return;
+    }
+    for (const [name, bytes, film] of await films())
+    {
+        /** @type {Set<number>} */
+        const here = new Set();
+        const filesystem = await createFilesystemModule().create({
+            pageFile: await testPageFile(),
+            drives: { C: { source: bundleFile(bytes, here) } } }, await logHost());
+        const blocks = { fetch: async(/** @type {{ index: number }[]} */ needed)=>
+            needed.forEach(({ index })=>here.add(index)) };
+        const file = openFilm(filesystem, blocks, 'C:\\App\\lib.dll', error=>
+            assert.fail(String(error)));
+        assert.ok(file);
+        assert.deepEqual((await played(await decoder.openFile(file))).film, film, name);
+    }
 });

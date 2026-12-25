@@ -15,6 +15,7 @@ import { createHive } from './registry.js';
 import { createRegistryService } from './registry-service.js';
 import { IN_PLACE, externalGrowth } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /* The contract's numbers, restated here so a wrong constant in the module
  * cannot be hidden by the test importing it. */
@@ -391,7 +392,7 @@ test('a plaintext key straddling a page survives reuse of the input after import
     guest.view = ()=>assert.fail('the provider does not require a joined view');
     const { snapshot } = guest;
     guest.snapshot = (at, length, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer, 'read directly into the key owner');
+        assert.ok(into && liesIn(into, run.memory), 'read directly into the key owner');
         return snapshot(at, length, into);
     };
     const prov = acquire();
@@ -705,7 +706,7 @@ test('a salt and a hash value set by the program are kept in the provider\'s hea
     guest.run = run;
     const { snapshot } = guest;
     guest.snapshot = (at, length, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(into && liesIn(into, run.memory));
         return snapshot(at, length, into);
     };
     const derived = [16, 24].map(length=>{
@@ -754,19 +755,19 @@ test('a refused session handle or output returns its unpublished block', async()
     assert.equal(run.count(), 0);
 
     full = false;
-    const { set32 } = guest;
-    guest.set32 = (at, value)=>{
+    const { setPtr } = guest;
+    guest.setPtr = (at, value)=>{
         if (at === OUT)
         {
             throw new RangeError('output');
         }
-        set32(at, value);
+        setPtr(at, value);
     };
     assert.throws(()=>fns.CryptImportKey.handler(args), /output/);
     assert.equal(run.count(), 0);
     assert.ok(freed.has(next));
 
-    guest.set32 = set32;
+    guest.setPtr = setPtr;
     assert.equal(fns.CryptImportKey.handler(args), 1);
     const key = getDword(OUT);
     assert.equal(fns.CryptDuplicateKey.handler([key, 0, 0, OUT]), 1);

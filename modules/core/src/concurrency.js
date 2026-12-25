@@ -15,8 +15,8 @@
  * memory).
  *
  * `concurrency` is how many processes run at once: 1, the default, is one at
- * a time - a child takes its parent's place until it exits; 2 or 4 is that
- * many side by side, each child in a worker of its own.
+ * a time - a child takes turns with its parent on one thread; 2 or 4 is that
+ * many side by side, the first on the engine's thread and each child in a worker of its own.
  *
  * @typedef {1 | 2 | 4} Concurrency
  */

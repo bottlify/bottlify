@@ -28,6 +28,8 @@
  * program was meant to bring: Windows does not start such a process
  * (STATUS_DLL_NOT_FOUND), and neither does the engine (`absent`). A delay-loaded
  * one fails on its first call on Windows, not at the start, and stays missing.
+ * A function Windows brought in later than the one the program runs on ends the
+ * start as well (`later`, STATUS_ENTRYPOINT_NOT_FOUND).
  *
  * Order matters and is not merely tidiness. A library's own imports have to
  * resolve against libraries that are already mapped, so the graph is emitted
@@ -81,14 +83,17 @@ import { foldName } from '../../../system/text.js';
  * @param {(name: string) => boolean} [options.isWindowsLibrary]
  *        Whether Windows itself carries the library. Not given, every missing
  *        name is taken to be one, and nothing is `absent`.
+ * @param {(library: string, name: string) => boolean} [options.isLater]
+ *        Whether a function of the system's came with a later Windows.
  * @returns {Promise<{ order: Dependency[], missing: string[], absent: string[],
- *        system: string[] }>}
+ *        later: string[], system: string[] }>}
  *        `order` is dependency-first and excludes the executable. `missing`
  *        names libraries that are neither ours nor present in the volume --
  *        recorded rather than thrown, because a program that never calls into
  *        one still runs, and one that does fails where it called. `absent` is
  *        the part of it that ends the start: statically imported, and carried
- *        by no Windows.
+ *        by no Windows. `later` does too: a function (`KERNEL32.dll!Name`) no
+ *        Windows this old exports.
  */
 export async function planDependencies(options){
     const { entry, entryName, readLibrary, isSystem, isKnownDll } = options;
@@ -99,6 +104,9 @@ export async function planDependencies(options){
     const missing = [];
     /** @type {string[]} */
     const absent = [];
+    /** Static imports of a later Windows, for a library that proves the system's own.
+     * @type {{ key: string, function: string }[]} */
+    const laterNames = [];
     /** The libraries the system answers itself, each once. @type {Set<string>} */
     const system = new Set();
     /** Lower-cased, because an import descriptor's spelling is not dependable. */
@@ -177,6 +185,13 @@ export async function planDependencies(options){
         for (const { dll: name, entries, delayed } of imports)
         {
             const key = foldName(name);
+            for (const { name: imported } of delayed ? [] : entries)
+            {
+                if (imported !== null && options.isLater?.(name, imported))
+                {
+                    laterNames.push({ key, function: `${name}!${imported}` });
+                }
+            }
             if (seen.has(key))
             {
                 continue;
@@ -216,5 +231,6 @@ export async function planDependencies(options){
     };
 
     await visit(importsOf(entry));
-    return { order, missing, absent, system: [...system] };
+    const later = laterNames.filter(({ key })=>system.has(key)).map(one=>one.function);
+    return { order, missing, absent, later: [...new Set(later)], system: [...system] };
 }

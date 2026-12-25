@@ -24,7 +24,7 @@
 import { createRefusals } from '../common/refusal.js';
 import { applyCommSettings, parseCommString } from './comm-dcb.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 const ERROR_INVALID_FUNCTION = 1;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -37,43 +37,43 @@ const ERROR_INVALID_HANDLE = 6;
 const FILE_OBJECTS = new Set(['file', 'directory', 'pipe', 'pipe-read', 'pipe-write']);
 
 /**
- * Every serial call, with its arguments' bytes: the ones a program sets a
+ * Every serial call: the ones a program sets a
  * port up with, the ones it reads its state with, and the line controls.
  */
-const SERIAL_CALLS = Object.freeze({
-    GetCommState: 8,
-    SetCommState: 8,
-    SetupComm: 12,
-    PurgeComm: 8,
-    WaitCommEvent: 12,
-    ClearCommError: 12,
-    EscapeCommFunction: 8,
-    GetCommConfig: 12,
-    SetCommConfig: 12,
-    GetCommMask: 8,
-    SetCommMask: 8,
-    GetCommTimeouts: 8,
-    SetCommTimeouts: 8,
-    GetCommModemStatus: 8,
-    GetCommProperties: 8,
-    SetCommBreak: 4,
-    ClearCommBreak: 4,
-    TransmitCommChar: 8,
-});
+const SERIAL_CALLS = Object.freeze([
+    'BOOL GetCommState(HANDLE hFile, LPDCB lpDCB)',
+    'BOOL SetCommState(HANDLE hFile, LPDCB lpDCB)',
+    'BOOL SetupComm(HANDLE hFile, DWORD dwInQueue, DWORD dwOutQueue)',
+    'BOOL PurgeComm(HANDLE hFile, DWORD dwFlags)',
+    'BOOL WaitCommEvent(HANDLE hFile, LPDWORD lpEvtMask, LPOVERLAPPED lpOverlapped)',
+    'BOOL ClearCommError(HANDLE hFile, LPDWORD lpErrors, LPCOMSTAT lpStat)',
+    'BOOL EscapeCommFunction(HANDLE hFile, DWORD dwFunc)',
+    'BOOL GetCommConfig(HANDLE hCommDev, LPCOMMCONFIG lpCC, LPDWORD lpdwSize)',
+    'BOOL SetCommConfig(HANDLE hCommDev, LPCOMMCONFIG lpCC, DWORD dwSize)',
+    'BOOL GetCommMask(HANDLE hFile, LPDWORD lpEvtMask)',
+    'BOOL SetCommMask(HANDLE hFile, DWORD dwEvtMask)',
+    'BOOL GetCommTimeouts(HANDLE hFile, LPCOMMTIMEOUTS lpCommTimeouts)',
+    'BOOL SetCommTimeouts(HANDLE hFile, LPCOMMTIMEOUTS lpCommTimeouts)',
+    'BOOL GetCommModemStatus(HANDLE hFile, LPDWORD lpModemStat)',
+    'BOOL GetCommProperties(HANDLE hFile, LPCOMMPROP lpCommProp)',
+    'BOOL SetCommBreak(HANDLE hFile)',
+    'BOOL ClearCommBreak(HANDLE hFile)',
+    'BOOL TransmitCommChar(HANDLE hFile, char cChar)',
+]);
 
 /**
- * The calls that name a port rather than hold a handle to one, with their
- * arguments' bytes: no port by any name is here, so each fails as for a
- * port that does not exist, ERROR_FILE_NOT_FOUND as CreateFile gives for one.
+ * The calls that name a port rather than hold a handle to one: no port by
+ * any name is here, so each fails as for a port that does not exist,
+ * ERROR_FILE_NOT_FOUND as CreateFile gives for one.
  */
-const PORT_CALLS = Object.freeze({
-    GetDefaultCommConfigA: 12,
-    GetDefaultCommConfigW: 12,
-    SetDefaultCommConfigA: 12,
-    SetDefaultCommConfigW: 12,
-    CommConfigDialogA: 12,
-    CommConfigDialogW: 12,
-});
+const PORT_CALLS = Object.freeze([
+    'BOOL GetDefaultCommConfigA(LPCSTR lpszName, LPCOMMCONFIG lpCC, LPDWORD lpdwSize)',
+    'BOOL GetDefaultCommConfigW(LPCWSTR lpszName, LPCOMMCONFIG lpCC, LPDWORD lpdwSize)',
+    'BOOL SetDefaultCommConfigA(LPCSTR lpszName, LPCOMMCONFIG lpCC, DWORD dwSize)',
+    'BOOL SetDefaultCommConfigW(LPCWSTR lpszName, LPCOMMCONFIG lpCC, DWORD dwSize)',
+    'BOOL CommConfigDialogA(LPCSTR lpszName, HWND hWnd, LPCOMMCONFIG lpCC)',
+    'BOOL CommConfigDialogW(LPCWSTR lpszName, HWND hWnd, LPCOMMCONFIG lpCC)',
+]);
 
 /**
  * @typedef {Object} CommHost
@@ -102,19 +102,20 @@ export function createCommFunctions(host){
         }
     };
 
-    const byName = Object.entries(PORT_CALLS).map(([name, argBytes])=>[name,
-        refuse(name, { argBytes, lastError: ERROR_FILE_NOT_FOUND,
-            why: 'there is no serial port on this machine' })]);
+    const why = 'there is no serial port on this machine';
+    const byName = PORT_CALLS.map(sig=>[partsOf(sig).name,
+        refuse(sig, { lastError: ERROR_FILE_NOT_FOUND, why })]);
 
     /**
      * BuildCommDCB and BuildCommDCBAndTimeouts in either width: a string
      * Windows refuses changes nothing and is ERROR_INVALID_PARAMETER; one it
      * takes leaves the last error alone.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {boolean} withTimeouts
      */
-    const buildDcb = (wide, withTimeouts)=>({
-        argBytes: withTimeouts ? 12 : 8,
+    const buildDcb = (sig, wide, withTimeouts)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text, dcb, timeouts])=>{
             const settings = (text >>> 0) === 0 ? null
@@ -131,30 +132,18 @@ export function createCommFunctions(host){
         },
     });
     const builders = [
-        /** BOOL BuildCommDCBA(LPCSTR lpDef, LPDCB lpDCB) */
-        ['BuildCommDCBA', signed(
-            'BOOL BuildCommDCBA(LPCSTR lpDef, LPDCB lpDCB)',
-            buildDcb(false, false))],
-        /** BOOL BuildCommDCBW(LPCWSTR lpDef, LPDCB lpDCB) */
-        ['BuildCommDCBW', signed(
-            'BOOL BuildCommDCBW(LPCSTR lpDef, LPDCB lpDCB)',
-            buildDcb(true, false))],
-        /** BOOL BuildCommDCBAndTimeoutsA(LPCSTR, LPDCB, LPCOMMTIMEOUTS) */
-        ['BuildCommDCBAndTimeoutsA', signed(
-            'BOOL BuildCommDCBAndTimeoutsA(LPCSTR, LPDCB, '
-                + 'LPCOMMTIMEOUTS)',
-            buildDcb(false, true))],
-        /** BOOL BuildCommDCBAndTimeoutsW(LPCWSTR, LPDCB, LPCOMMTIMEOUTS) */
-        ['BuildCommDCBAndTimeoutsW', signed(
-            'BOOL BuildCommDCBAndTimeoutsW(LPCSTR, LPDCB, '
-                + 'LPCOMMTIMEOUTS)',
-            buildDcb(true, true))],
+        ['BuildCommDCBA', buildDcb('BOOL BuildCommDCBA(LPCSTR lpDef, LPDCB lpDCB)', false, false)],
+        ['BuildCommDCBW', buildDcb('BOOL BuildCommDCBW(LPCWSTR lpDef, LPDCB lpDCB)', true, false)],
+        ['BuildCommDCBAndTimeoutsA', buildDcb('BOOL BuildCommDCBAndTimeoutsA(LPCSTR lpDef, '
+            + 'LPDCB lpDCB, LPCOMMTIMEOUTS lpCommTimeouts)', false, true)],
+        ['BuildCommDCBAndTimeoutsW', buildDcb('BOOL BuildCommDCBAndTimeoutsW(LPCWSTR lpDef, '
+            + 'LPDCB lpDCB, LPCOMMTIMEOUTS lpCommTimeouts)', true, true)],
     ];
 
-    const handled = Object.entries(SERIAL_CALLS).map(([name, argBytes])=>{
-        const refusal = refuse(name, { argBytes, why: 'there is no serial port on this machine' });
-        return [name, {
-            argBytes,
+    const handled = SERIAL_CALLS.map(sig=>{
+        const refusal = refuse(sig, { why });
+        return [partsOf(sig).name, {
+            ...refusal,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const kind = kindOf(handle);

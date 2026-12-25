@@ -40,9 +40,12 @@ import {
     translation,
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
+import { GL_BLOCK, GL_BOUND, GL_UNITS, GL_UNIT_WORDS } from '../seam/block.js';
 import { createShareGroup } from './objects.js';
+import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
+import { StateValues } from './state-values.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
 } from './version.js';
@@ -87,6 +90,10 @@ import {
 } from './context-legacy.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { playPieces } from './commands.js';
+
+/** The words of `GL_BOUND` by their places among them, the first at 0. */
+const BOUND = /** @type {typeof GL_BOUND} */ (Object.freeze(Object.fromEntries(
+    Object.entries(GL_BOUND).map(([name, at])=>[name, (at - GL_BOUND.ACTIVE_UNIT) / 4]))));
 
 /**
  * What this implementation answers glGetString with, but for the versions,
@@ -309,6 +316,10 @@ const EMPTY_BYTES = new Uint8Array(0);
  *           levels, only their shapes: a context whose twin elsewhere draws
  *           has the data sent there with each call and never reads it again.
  *           Such a context reads a level back (glGetTexImage) as black.
+ * @property {boolean} [twinCounts]
+ *           What a query counts is told by a twin elsewhere (`countTold`).
+ * @property {() => void} [occlusionCounted]
+ *           Told whenever a query's count is known, for a twin elsewhere (`countsKnown`).
  * @property {import('./processor-levels.js').ProcessorLevels} [levels]
  *           Where the processor path hands the levels no draw samples to the texel
  *           store (`processor-levels.js`), shared by the root's contexts; absent,
@@ -342,6 +353,7 @@ export function createGlContext(options = {}){
     const extensions = [...(options.extensions ?? [])];
     const memory = options.memory ?? null;
     const gpu = options.gpu ?? null;
+    const drawsElsewhere = /** @type {any} */ (gpu)?.drawsElsewhere === true;
     const raster = options.raster !== false;
 
     let attached = false;
@@ -452,70 +464,19 @@ export function createGlContext(options = {}){
         return /** @type {any} */ (state.get(query));
     };
 
+    /** What writes the state's values and counts their changes. */
+    const states = new StateValues();
     /** @param {number} query @param {number[]} values */
-    const setState = (query, values)=>{
-        record(query).values = values;
-    };
-
+    const setState = (query, values)=>states.list(record(query), values);
+    /** `setState` of a one-value query. @param {number} query @param {number} value */
+    const setValue = (query, value)=>states.one(record(query), value);
     /**
-     * A list for `setValue` and `setFour` to write numbers into, of any values rather than
-     * of doubles: one site makes every such list, and once it made one of doubles (a float
-     * state) it makes them all so, and an integer read from one is a new heap number at
-     * every read, which turns a field it is stored in (a buffer binding) into one too.
-     *
-     * @param {number} length @returns {number[]}
-     */
-    const ownList = length=>/** @type {any[]} */ (new Array(length).fill(null));
-
-    /** The one-value lists `setValue` made, which it alone writes again in place. */
-    const ownValues = new WeakSet();
-
-    /**
-     * `setState` of a one-value query, as most calls set it: the list is made once and
-     * written in place after, where a list a frame's calls made each was most of the
-     * garbage they left. A list someone else handed `setState` is replaced, never written.
-     *
-     * @param {number} query @param {number} value
-     */
-    const setValue = (query, value)=>{
-        const entry = record(query);
-        if (ownValues.has(entry.values))
-        {
-            entry.values[0] = value;
-            return;
-        }
-        const values = ownList(1);
-        values[0] = value;
-        ownValues.add(values);
-        entry.values = values;
-    };
-
-    /**
-     * `setState` of a four-value query (a box, a colour mask), written in place as
-     * `setValue` writes its one value.
+     * `setState` of a four-value query (a box, a colour mask).
      *
      * @param {number} query @param {number} a @param {number} b @param {number} c
      * @param {number} d
      */
-    const setFour = (query, a, b, c, d)=>{
-        const entry = record(query);
-        const values = entry.values;
-        if (!ownValues.has(values) || values.length !== 4)
-        {
-            const made = ownList(4);
-            made[0] = a;
-            made[1] = b;
-            made[2] = c;
-            made[3] = d;
-            ownValues.add(made);
-            entry.values = made;
-            return;
-        }
-        values[0] = a;
-        values[1] = b;
-        values[2] = c;
-        values[3] = d;
-    };
+    const setFour = (query, a, b, c, d)=>states.four(record(query), a, b, c, d);
 
     /** The one value of a call that takes it alone, in the list the next such call fills
      * again. A display list copies it, and keeps the call as its vector form, which is
@@ -524,53 +485,24 @@ export function createGlContext(options = {}){
         SCALAR[0] = value;
         return SCALAR;
     };
-    const SCALAR = ownList(1);
+    const SCALAR = /** @type {any[]} */ ([null]);
 
-    /** The lists of floats `numbersOf` made, written again in place. */
-    const ownNumbers = new WeakSet();
     /**
-     * A query's floats, the context's own list to read or write in: a call that works them out
-     * writes them here itself, as a fraction handed on to another function is made on the heap.
+     * A query's floats, the context's own list to read or write in (`StateValues.numbers`).
      *
      * @param {number} query @param {number} length @returns {Float64Array}
      */
-    const numbersOf = (query, length)=>{
-        const entry = record(query);
-        let values = /** @type {any} */ (entry.values);
-        if (!ownNumbers.has(values))
-        {
-            const given = values;
-            values = new Float64Array(length);
-            for (let k = 0; k < length; k++)
-            {
-                values[k] = given[k];
-            }
-            ownNumbers.add(values);
-            entry.values = values;
-        }
-        return values;
-    };
-
+    const numbersOf = (query, length)=>states.numbers(record(query), length);
+    /** `setState` of one float. @param {number} query @param {number} value */
+    const setNumber = (query, value)=>states.float(record(query), value);
     /**
-     * `setValue` and `setFour` of floats: a typed list holds them where a list of any values
-     * holds each fraction as a number made on the heap at every write.
+     * `setState` of two to four floats.
      *
-     * @param {number} query @param {number} length @param {number} a @param {number} [b]
+     * @param {number} query @param {number} length @param {number} a @param {number} b
      * @param {number} [c] @param {number} [d]
      */
-    const setNumbers = (query, length, a, b = 0, c = 0, d = 0)=>{
-        const values = numbersOf(query, length);
-        values[0] = a;
-        if (length > 1)
-        {
-            values[1] = b;
-        }
-        if (length > 2)
-        {
-            values[2] = c;
-            values[3] = d;
-        }
-    };
+    const setNumbers = (query, length, a, b, c, d)=>
+        states.floats(record(query), length, a, b, c, d);
 
     /**
      * The current colour and normal, written in place: a reader that keeps them copies.
@@ -652,7 +584,8 @@ export function createGlContext(options = {}){
                     {
                         held = holdList(arg.length);
                         putBytes(held.bytes, 0, arg);
-                        held.until(saved);
+                        held.until(compiling);
+                        compiling.held.push(held);
                         saved.push(held.bytes);
                     }
                     catch (e){
@@ -802,8 +735,10 @@ export function createGlContext(options = {}){
         setState,
         setValue,
         setNumbers,
+        states,
         scalar,
         taken: ()=>!compiling && !core,
+        listing: ()=>compiling !== null,
         plain,
         diverge,
         lose,
@@ -823,6 +758,7 @@ export function createGlContext(options = {}){
         // assembling and lighting each vertex here held the program's thread
         // on every draw.
         keep: options.keep ?? null,
+        takeKept: gpu?.takeKept ?? null,
         drawArrays: gpu
             ? request=>(compiling || !attached
                 ? false
@@ -883,11 +819,13 @@ export function createGlContext(options = {}){
                 ended: query=>gpu.endCount(context, query),
             }
             : null,
+        twinCounts: options.twinCounts === true,
+        countKnown: options.occlusionCounted ?? null,
         queries: gpu?.beginQuery
             ? {
                 begin: query=>gpu.beginQuery(context, query),
                 end: query=>gpu.endQuery(context, query),
-                flush: ()=>gpu.flushContext(context),
+                replay: query=>gpu.replayQuery(context, query),
                 condition: (query, inverted)=>gpu.condition(context, query, inverted),
             }
             : null,
@@ -898,7 +836,9 @@ export function createGlContext(options = {}){
             : null,
         bufferDeleted: gpu ? buffer=>gpu.releaseBuffer(buffer) : null,
         gpuBacked: ()=>gpu !== null && attached,
+        twinDraws: ()=>drawsElsewhere && attached && plain(),
         keepTexels: options.keepTexels !== false,
+        storesElsewhere: drawsElsewhere,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),
         holdBuffer: holding('gl/buffer'),
@@ -909,7 +849,73 @@ export function createGlContext(options = {}){
         side: {},
     };
 
+    const bound = new Uint32Array(BOUND.END);
+    /** The calls of a run this context leaves to its twin (`PASSED`), null for none. */
+    let passed = /** @type {Uint8Array | null} */ (null);
+    const boundWords = ()=>{
+        const { matrices, side } = kernel;
+        bound[BOUND.ACTIVE_UNIT] = side.activeUnit();
+        bound[BOUND.VERTEX_PROGRAM] = side.programs.bindings.get(
+            GL.VERTEX_PROGRAM_ARB);
+        bound[BOUND.FRAGMENT_PROGRAM] = side.programs.bindings.get(
+            GL.FRAGMENT_PROGRAM_ARB);
+        bound[BOUND.MATRIX_MODE] = matrixMode;
+        bound[BOUND.MODELVIEW_DEPTH] = matrices.modelview.depth;
+        bound[BOUND.PROJECTION_DEPTH] = matrices.projection.depth;
+        for (let unit = 0; unit < GL_UNITS; unit++)
+        {
+            bound[BOUND.TEXTURE_DEPTHS + unit] = matrices.texture[unit]?.depth ?? 0;
+            side.unitTextures(unit, bound,
+                BOUND.TEXTURES + unit * GL_UNIT_WORDS);
+        }
+        return bound;
+    };
     const context = {
+        /**
+         * What `GL_BOUND` holds of the context, its words in their order: filled again by the
+         * next look. A list being compiled is open with it, or none (`listOpen`).
+         */
+        get boundWords(){
+            return boundWords();
+        },
+        get listOpen(){
+            return compiling !== null;
+        },
+        /**
+         * Which calls the next runs leave to the twin that draws: none here without one.
+         *
+         * @param {Uint8Array | null} slots
+         */
+        leaves(slots){
+            passed = drawsElsewhere ? slots : null;
+        },
+        /**
+         * Takes over what the block says is bound and where the arrays are: a run was played
+         * without those calls. Each object is there, its first bind having been played.
+         *
+         * @param {Int32Array} words @param {number} first  the block's in them, from
+         *     `GL_BLOCK.ARRAY_BUFFER`
+         * @param {Int32Array} pointers  `GL_POINTERS` as it was taken last, and is after
+         */
+        takeBound(words, first, pointers){
+            const { side } = kernel;
+            const from = first + (GL_BOUND.ACTIVE_UNIT - GL_BLOCK.ARRAY_BUFFER) / 4;
+            side.takeArrays(words, first, pointers);
+            side.programs.bindings.set(GL.VERTEX_PROGRAM_ARB,
+                words[from + BOUND.VERTEX_PROGRAM] >>> 0);
+            side.programs.bindings.set(GL.FRAGMENT_PROGRAM_ARB,
+                words[from + BOUND.FRAGMENT_PROGRAM] >>> 0);
+            for (let unit = 0; unit < GL_UNITS; unit++)
+            {
+                side.bindUnit(unit, words,
+                    from + BOUND.TEXTURES + unit * GL_UNIT_WORDS);
+            }
+            side.selectUnit(words[from + BOUND.ACTIVE_UNIT]);
+        },
+        /** The error glGetError would answer, left as it is. */
+        get errorFlag(){
+            return error;
+        },
         get shareGroup(){
             return shareGroup;
         },
@@ -960,7 +966,7 @@ export function createGlContext(options = {}){
                 return;
             }
             attached = true;
-            settleDrawableState(state, drawable);
+            settleDrawableState(state, drawable, (entry, values)=>states.list(entry, values));
             if (gpu)
             {
                 gpu.attach(context, drawable);
@@ -1005,6 +1011,14 @@ export function createGlContext(options = {}){
         },
 
         /**
+         * Room for what the context's calls would ask for later, or the refusal: most of
+         * them answer nothing, and wglMakeCurrent can say no.
+         */
+        prepare(){
+            matricesOf();
+        },
+
+        /**
          * Shares the objects of another context's group from here on: the
          * group is named by the context that holds it, so that a recorded
          * call carries a context rather than the group's every object.
@@ -1018,7 +1032,14 @@ export function createGlContext(options = {}){
         destroy(){
             destroyed = true;
             gpu?.detach?.(context);
+            kernel.side.giveBackDefaults?.();
+            giveBackList(compiling ?? undefined);
+            compiling = null;
             shareGroup.contexts--;
+            if (shareGroup.contexts === 0)
+            {
+                giveBackGroup(kernel);
+            }
             immediate?.release();
             immediate = null;
             placed?.give();
@@ -1035,11 +1056,21 @@ export function createGlContext(options = {}){
          * @returns {number} how many calls were made
          */
         commands(pieces, copies){
-            return playPieces(context, pieces, copies, refusedRun);
+            return playPieces(context, pieces, copies, refusedRun, passed);
         },
 
         // --- the error flag ---
 
+        /** The error as glGetError answers it, for the engine's own keeping (`doubts.js`). */
+        takeError(){
+            const code = error;
+            error = GL.NO_ERROR;
+            return code;
+        },
+        /** One taken put back, for a caller that reads the context itself. @param {number} code */
+        putError(code){
+            error = code;
+        },
         glGetError(){
             const code = error;
             error = GL.NO_ERROR;
@@ -1139,7 +1170,7 @@ export function createGlContext(options = {}){
             }
             const backQuery = STENCIL_FACE_QUERIES.get(query);
             const active = backQuery && record(GL.ACTIVE_STENCIL_FACE_EXT).values[0] === GL.BACK
-                ? { ...entry, values: extStencilBack.get(backQuery) ?? entry.values } : entry;
+                ? { ...entry, ...extStencilBack.get(backQuery) } : entry;
             return readState(active, as);
         },
 
@@ -1280,7 +1311,7 @@ export function createGlContext(options = {}){
         glClearDepth(depth){
             if (enter('glClearDepth', depth))
             {
-                setNumbers(GL.DEPTH_CLEAR_VALUE, 1, clamp01(depth));
+                setNumber(GL.DEPTH_CLEAR_VALUE, clamp01(depth));
             }
         },
 
@@ -1288,7 +1319,7 @@ export function createGlContext(options = {}){
         glClearDepthv(v){
             if (plain() || enter('glClearDepth', v[0]))
             {
-                setNumbers(GL.DEPTH_CLEAR_VALUE, 1, clamp01(v[0]));
+                setNumber(GL.DEPTH_CLEAR_VALUE, clamp01(v[0]));
             }
         },
 
@@ -1459,7 +1490,7 @@ export function createGlContext(options = {}){
             if (plain() && COMPARE_FUNCTIONS.has(func))
             {
                 setValue(GL.ALPHA_TEST_FUNC, func);
-                setNumbers(GL.ALPHA_TEST_REF, 1, clamp01(v[0]));
+                setNumber(GL.ALPHA_TEST_REF, clamp01(v[0]));
                 return;
             }
             context.glAlphaFunc(func, v[0]);
@@ -1477,7 +1508,7 @@ export function createGlContext(options = {}){
                 return;
             }
             setValue(GL.ALPHA_TEST_FUNC, func);
-            setNumbers(GL.ALPHA_TEST_REF, 1, clamp01(ref));
+            setNumber(GL.ALPHA_TEST_REF, clamp01(ref));
         },
 
         /** @param {number} func @param {number} ref @param {number} mask */
@@ -1550,23 +1581,17 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            const modes = numbersOf(GL.POLYGON_MODE, 2);
-            if (face !== GL.BACK)
-            {
-                modes[0] = mode;
-            }
-            if (face !== GL.FRONT)
-            {
-                modes[1] = mode;
-            }
+            const [front, back] = record(GL.POLYGON_MODE).values;
+            setNumbers(GL.POLYGON_MODE, 2, face === GL.BACK ? front : mode,
+                face === GL.FRONT ? back : mode);
         },
 
         /** @param {number} factor @param {number} units */
         glPolygonOffset(factor, units){
             if (enter('glPolygonOffset', factor, units))
             {
-                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, factor);
-                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, units);
+                setNumber(GL.POLYGON_OFFSET_FACTOR, factor);
+                setNumber(GL.POLYGON_OFFSET_UNITS, units);
             }
         },
 
@@ -1574,8 +1599,8 @@ export function createGlContext(options = {}){
         glPolygonOffsetv(v){
             if (plain() || enter('glPolygonOffset', v[0], v[1]))
             {
-                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, v[0]);
-                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, v[1]);
+                setNumber(GL.POLYGON_OFFSET_FACTOR, v[0]);
+                setNumber(GL.POLYGON_OFFSET_UNITS, v[1]);
             }
         },
 
@@ -1583,9 +1608,9 @@ export function createGlContext(options = {}){
         glPolygonOffsetClampv(v){
             if (plain() || enter('glPolygonOffsetClamp', v[0], v[1], v[2]))
             {
-                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, v[0]);
-                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, v[1]);
-                setNumbers(GL.POLYGON_OFFSET_CLAMP, 1, v[2]);
+                setNumber(GL.POLYGON_OFFSET_FACTOR, v[0]);
+                setNumber(GL.POLYGON_OFFSET_UNITS, v[1]);
+                setNumber(GL.POLYGON_OFFSET_CLAMP, v[2]);
             }
         },
 
@@ -1598,9 +1623,9 @@ export function createGlContext(options = {}){
         glPolygonOffsetClamp(factor, units, clamp){
             if (enter('glPolygonOffsetClamp', factor, units, clamp))
             {
-                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, factor);
-                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, units);
-                setNumbers(GL.POLYGON_OFFSET_CLAMP, 1, clamp);
+                setNumber(GL.POLYGON_OFFSET_FACTOR, factor);
+                setNumber(GL.POLYGON_OFFSET_UNITS, units);
+                setNumber(GL.POLYGON_OFFSET_CLAMP, clamp);
             }
         },
 
@@ -1678,7 +1703,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_VALUE);
                 return;
             }
-            entry.values = [entry.kind === 'bool' ? (value ? 1 : 0) : value];
+            states.list(entry, [entry.kind === 'bool' ? (value ? 1 : 0) : value]);
         },
 
         /**
@@ -1940,7 +1965,7 @@ export function createGlContext(options = {}){
             const first = shareGroup.lists.reserveRange(count);
             for (let i = 0; i < count; i++)
             {
-                shareGroup.lists.define(first + i, { name: first + i, commands: [] });
+                shareGroup.lists.define(first + i, { name: first + i, commands: [], held: [] });
             }
             shareGroup.used = true;
             return first;
@@ -1967,7 +1992,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            compiling = { name, commands: [] };
+            compiling = { name, commands: [], held: [] };
             compileMode = mode;
             shareGroup.used = true;
             setValue(GL.LIST_INDEX, name);
@@ -1984,6 +2009,7 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_OPERATION);
                 return;
             }
+            giveBackList(shareGroup.lists.objects.get(compiling.name));
             shareGroup.lists.define(compiling.name, compiling);
             compiling = null;
             setValue(GL.LIST_INDEX, 0);
@@ -2032,6 +2058,7 @@ export function createGlContext(options = {}){
             }
             for (let i = 0; i < count; i++)
             {
+                giveBackList(shareGroup.lists.objects.get(first + i));
                 shareGroup.lists.remove(first + i);
             }
         },
@@ -2072,6 +2099,17 @@ export function createGlContext(options = {}){
             if (!PRIMITIVE_MODES.has(mode))
             {
                 setError(GL.INVALID_ENUM);
+                return;
+            }
+            // As a draw by arrays (3.0 section 2.6.1, 3.2 section 2.12.1).
+            if (kernel.side.takesMode?.(mode) === false)
+            {
+                setError(GL.INVALID_OPERATION);
+                return;
+            }
+            if (!kernel.side.drawComplete())
+            {
+                setError(GL.INVALID_FRAMEBUFFER_OPERATION);
                 return;
             }
             if (packs)
@@ -2520,10 +2558,10 @@ export function createGlContext(options = {}){
      * is on, OpenGL 2.0's back face otherwise. By `GL_STENCIL_BACK_*` query.
      * ponytail: not saved by glPushAttrib, add when a program pushes it.
      *
-     * @type {Map<number, number[]>}
+     * @type {Map<number, import('./state.js').StateRecord>}
      */
-    const extStencilBack = new Map([...STENCIL_FACE_QUERIES.values()]
-        .map(query=>[query, stateList(record(query).values)]));
+    const extStencilBack = new Map([...STENCIL_FACE_QUERIES.values()].map(query=>
+        [query, { ...record(query), values: stateList(record(query).values), counted: null }]));
     kernel.side.extStencilBack = extStencilBack;
 
     /**
@@ -2542,7 +2580,8 @@ export function createGlContext(options = {}){
     function setStencilFace(frontQuery, backQuery, value){
         if (record(GL.ACTIVE_STENCIL_FACE_EXT).values[0] === GL.BACK)
         {
-            /** @type {number[]} */ (extStencilBack.get(backQuery))[0] = value;
+            states.one(/** @type {import('./state.js').StateRecord} */ (
+                extStencilBack.get(backQuery)), value);
             return;
         }
         // OpenGL 2.0: the one-face calls set both of its faces. The
@@ -2564,7 +2603,7 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_VALUE);
             return;
         }
-        setNumbers(query, 1, value);
+        setNumber(query, value);
     }
 
     /**
@@ -2575,7 +2614,7 @@ export function createGlContext(options = {}){
     function setPositiveIn(name, query, v){
         if (plain() && v[0] > 0)
         {
-            setNumbers(query, 1, v[0]);
+            setNumber(query, v[0]);
             return;
         }
         setPositive(name, query, v[0]);
@@ -2837,13 +2876,13 @@ export function createGlContext(options = {}){
 
     /** What glEnd draws where the vertices were packed as they came. @param {number} mode */
     function drawImmediate(mode){
-        if (immediateCount === 0)
-        {
-            return;
-        }
         if (!kernel.side.drawComplete())
         {
             setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
+        if (immediateCount === 0)
+        {
             return;
         }
         if (attached)
@@ -2867,13 +2906,13 @@ export function createGlContext(options = {}){
      * @param {string} [assembled]  why they were assembled here (`drawVertices`)
      */
     function draw(mode, vertices, assembled = 'immediate'){
-        if (vertices.length === 0)
-        {
-            return;
-        }
         if (!kernel.side.drawComplete())
         {
             setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
+        if (vertices.length === 0)
+        {
             return;
         }
         if (gpu)
@@ -2958,7 +2997,7 @@ export function createGlContext(options = {}){
     function restore(values){
         for (const [query, saved] of values)
         {
-            record(query).values = stateList(saved);
+            states.list(record(query), stateList(saved));
         }
         matrixMode = record(GL.MATRIX_MODE).values[0];
     }

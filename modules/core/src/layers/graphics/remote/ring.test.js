@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMemory } from '@bottlify/cellar';
+import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { KIND, openRingIn, openRingOut, placeRings, ringsAt } from './ring.js';
 import { ownRings } from './ring-fixtures.js';
 import { createReader } from './wire.js';
@@ -152,6 +152,88 @@ async()=>{
     assert.equal(used(), before, 'given back at the close');
 });
 
+test('a record there is no memory to gather is read once there is, and the reading ends past that',
+    async t=>{
+        const run = await createMemory({ memory: { hot: 4 << 20 } });
+        const memory = placeRings(run, { calls: 16 << 10, replies: 64 }).calls;
+        const { out, into, taken } = pairOver(memory, undefined, run);
+        const { place } = run;
+        let refused = 0;
+        t.mock.method(run, 'place', (/** @type {number} */ bytes)=>{
+            if (refused++ < 3)
+            {
+                throw new RoomRefused('no page', 'none');
+            }
+            return place.call(run, bytes);
+        });
+        out.writer.value(bytesOf(100, 1), NONE);
+        out.publish(KIND.BATCH, 1);
+        // In parts, with no place to gather it in at first: the loop asks again by itself.
+        out.writer.value(bytesOf(10 << 10, 5), NONE);
+        out.publish(KIND.BATCH, 2);
+        const read = into.serve();
+        while (taken.length < 2)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.ok(refused > 3, `asked ${refused} times`);
+        assert.deepEqual(taken.map(record=>record.time), [1, 2], 'in order, none lost');
+        out.close();
+        await read;
+        into.close();
+        run.close();
+
+        const poor = await createMemory({ memory: { hot: 4 << 20 } });
+        const other = pairOver(placeRings(poor, { calls: 16 << 10, replies: 64 }).calls,
+            undefined, poor);
+        t.mock.method(poor, 'place', ()=>{
+            throw new RoomRefused('no page', 'none');
+        });
+        let ms = 0;
+        t.mock.method(performance, 'now', ()=>ms);
+        other.out.writer.value(bytesOf(10 << 10, 5), NONE);
+        other.out.publish(KIND.BATCH, 1);
+        assert.equal(other.into.drain(), 0);
+        ms = 9_999;
+        assert.equal(other.into.drain(), 0);
+        ms = 10_000;
+        assert.throws(()=>other.into.drain(), RoomRefused);
+    });
+
+test('a thread that blocks for a record looks again once there is memory to gather it', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const { out, into, taken } = pairOver(
+        placeRings(run, { calls: 16 << 10, replies: 64 }).calls, undefined, run);
+    const { place } = run;
+    let refused = false;
+    t.mock.method(run, 'place', (/** @type {number} */ bytes)=>{
+        if (!refused)
+        {
+            refused = true;
+            throw new RoomRefused('no page', 'none');
+        }
+        return place.call(run, bytes);
+    });
+    out.writer.value(bytesOf(10 << 10, 5), NONE);
+    out.publish(KIND.BATCH, 1);
+    // As a fence waits: a drain, then the bell, which memory given back does not ring.
+    const waits = t.mock.method(Atomics, 'wait');
+    for (let looks = 0; taken.length === 0 && looks < 3; looks++)
+    {
+        const seen = into.seen();
+        into.drain();
+        if (taken.length === 0)
+        {
+            into.wait(seen, 1000);
+        }
+    }
+    assert.equal(taken.length, 1);
+    const asked = waits.mock.calls.map(({ arguments: given })=>Number(given[3]));
+    assert.ok(asked.length > 0 && asked.every(ms=>ms <= 10), `slept ${asked} ms at the most`);
+    into.close();
+    run.close();
+});
+
 test('a writer that finds no room serves its thread until the reader makes some, every record in'
     + ' order', ()=>{
     const { out, into, taken } = pair(8 << 10);
@@ -161,20 +243,86 @@ test('a writer that finds no room serves its thread until the reader makes some,
         out.publish(KIND.BATCH, batch);
         if (batch === 6)
         {
-            out.mark(99);
+            out.grew(4096, 2 ** 33);
         }
     }
     assert.ok(out.figures().waited > 0, 'the ring filled before the reader read');
     assert.ok(taken.length > 0 && taken.length < 13, 'what made room was read meanwhile');
     into.drain();
-    assert.deepEqual(taken.map(record=>record.kind === KIND.MARK ? `mark ${record.number}`
-        : record.time), [0, 1, 2, 3, 4, 5, 6, 'mark 99', 7, 8, 9, 10, 11]);
+    assert.deepEqual(taken.map(record=>record.kind === KIND.GREW
+        ? [...new Float64Array(record.bytes.slice().buffer)] : record.time),
+    [0, 1, 2, 3, 4, 5, 6, [4096, 2 ** 33], 7, 8, 9, 10, 11]);
     const reader = createReader({ ref: NONE, service: NONE });
     for (const record of taken.filter(one=>one.kind === KIND.BATCH))
     {
         assert.deepEqual(reader.value(record.bytes.buffer, record.bytes.length),
             bytesOf(1500, record.time));
     }
+});
+
+test('a drain made from inside a record\'s handling is given nothing, and the records after it come'
+    + ' once and in order', ()=>{
+    /** @type {number[]} */
+    const inside = [];
+    const { out, into, taken } = pair(16 << 10, ()=>{
+        assert.ok(taken.length < 50, 'the same record handed over again');
+        inside.push(into.drain());
+    });
+    for (const time of [1, 2, 3])
+    {
+        out.writer.value(bytesOf(100, time), NONE);
+        out.publish(KIND.BATCH, time);
+    }
+    assert.equal(into.drain(), 3);
+    assert.deepEqual(taken.map(record=>record.time), [1, 2, 3]);
+    assert.deepEqual(inside, [0, 0, 0]);
+    into.close();
+});
+
+test('a record let go of by its handling is followed by those after it, read from inside'
+    + ' it; one that is not, by none', ()=>{
+    for (const lets of [false, true])
+    {
+        const memory = ringOf(4096);
+        /** @type {string[]} */
+        const order = [];
+        const into = openRingIn(memory, (kind, buffer, start)=>{
+            const number = new Uint8Array(buffer, start, 1)[0];
+            order.push(`${number} in`);
+            if (lets)
+            {
+                into.letGo();
+            }
+            into.drain();
+            order.push(`${number} out`);
+        });
+        const out = openRingOut(memory);
+        [1, 2, 3].forEach(number=>out.put(KIND.VALUE, Uint8Array.of(number), 0));
+        into.drain();
+        assert.deepEqual(order, lets ? ['1 in', '2 in', '3 in', '3 out', '2 out', '1 out']
+            : ['1 in', '1 out', '2 in', '2 out', '3 in', '3 out']);
+        assert.equal(into.unread(), false);
+        out.put(KIND.VALUE, Uint8Array.of(4), 0);
+        into.drain();
+        assert.equal(order.at(-1), '4 out', 'the ring goes on');
+    }
+});
+
+test('a handler that throws leaves its record to be read, and the ring still read', ()=>{
+    let failing = true;
+    const { out, into, taken } = pair(16 << 10, ()=>{
+        if (failing)
+        {
+            throw new Error('not now');
+        }
+    });
+    out.writer.value(bytesOf(100, 1), NONE);
+    out.publish(KIND.BATCH, 1);
+    assert.throws(()=>into.drain(), /not now/);
+    failing = false;
+    assert.equal(into.drain(), 1);
+    assert.deepEqual(taken.map(record=>record.time), [1, 1]);
+    into.close();
 });
 
 test('a record held past its taking keeps its bytes, and nothing after it is read until it is given'
@@ -230,6 +378,30 @@ test('a close ends the reader\'s serving, once what was written before is read',
     assert.equal(out.publish(KIND.BATCH, 0), 0, 'nothing written, nothing sent');
 });
 
+test('a record that cannot be taken fails the serving, at once or after a wait', async t=>{
+    for (const waits of [false, true])
+    {
+        const { out, into } = pair(16 << 10, ()=>{
+            throw new Error('not played');
+        });
+        t.after(()=>out.close());
+        const send = ()=>{
+            out.writer.value(1, NONE);
+            out.publish(KIND.BATCH, 0);
+        };
+        if (!waits)
+        {
+            send();
+        }
+        const served = into.serve();
+        if (waits)
+        {
+            send();
+        }
+        await assert.rejects(served, /not played/);
+    }
+});
+
 test('two offsets reopen both rings and the shared bell after memory growth', async()=>{
     const run = await createMemory({ memory: { hot: 4 << 20 } });
     const { places } = placeRings(run, { calls: 16384, replies: 4096 });
@@ -274,7 +446,7 @@ test('the loss of the thread playing a root ends both sides without a worker mes
     run.identities.gone(identity.id);
     assert.equal(out.closed(), true);
     assert.equal(back.closed(), true);
-    assert.throws(()=>out.mark(1), /closed/);
+    assert.throws(()=>out.grew(0, 1), /closed/);
     out.close();
     back.close();
     for (const at of places)

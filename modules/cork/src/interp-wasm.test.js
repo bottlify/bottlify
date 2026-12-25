@@ -26,10 +26,11 @@ import { SOURCE_SHA256 as SOURCE_SHA256_LONG } from './interp-wasm64.bytes.js';
 import { SOURCE_SHA256 as SOURCE_SHA256_SPACE } from './interp-wasm-space.bytes.js';
 import { SOURCE_SHA256 as SOURCE_SHA256_M64 } from './interp-wasm-m64.bytes.js';
 import { SOURCE_SHA256 as SOURCE_SHA256_SPACE_M64 } from './interp-wasm-space-m64.bytes.js';
-import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize }
+import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize, HASH_NEAR }
     from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
 import { Kind, eflagsOf, kindOf } from './emit/flags.js';
+import { nextSlot, slotOf } from './runtime/entries.js';
 
 const RAM = 1 << 20;
 const CODE = 0x1000;
@@ -540,11 +541,41 @@ test('a jump to a start the entry hash holds leaves for the host to enter', ()=>
     reset(m, [0xeb, 0x02, 0x90, 0x90, 0xf4], random(6));
     const target = CODE + 4;
     const shift = m.layout.hashShift ?? 16;
-    const slot = Math.imul(target, 0x9e3779b1) >>> shift;
+    const slot = slotOf(target, shift);
     m.view.setUint32(m.layout.tables + Tables.HASH + slot * Tables.HASH_SLOT, target, true);
     assert.equal(m.tier.run(100), WasmExit.ENTRY);
     assert.equal(m.view.getUint32(m.layout.eip, true), target);
     assert.equal(m.tier.retired(), 1);
+});
+
+test('the interpreter finds an entry wherever a search of the hash may have put it', ()=>{
+    const m = machine();
+    const shift = m.layout.hashShift ?? 16, mask = 2 ** (32 - shift) - 1;
+    const hash = m.layout.tables + Tables.HASH;
+    const next = random(41);
+    for (let k = 0; k < 200; k++)
+    {
+        // jmp +n at a place of its own, whose target has an entry behind others.
+        const at = CODE + next(0x3000), target = at + 2 + next(60);
+        const behind = next(HASH_NEAR + 6);
+        reset(m, [0xf4], random(6));
+        m.tier.hotCounts.fill(0);
+        m.bytes.set([0xeb, target - at - 2], m.layout.ramBase + at);
+        m.view.setUint32(m.layout.eip, at, true);
+        const filled = [];
+        for (let slot = slotOf(target, shift), looks = 1; ; slot = nextSlot(slot, looks++, mask))
+        {
+            m.view.setUint32(hash + slot * Tables.HASH_SLOT, looks > behind ? target : 1, true);
+            filled.push(slot);
+            if (looks > behind)
+            {
+                break;
+            }
+        }
+        assert.equal(m.tier.run(100), WasmExit.ENTRY, `behind ${behind}`);
+        assert.equal(m.view.getUint32(m.layout.eip, true), target);
+        filled.forEach(slot=>m.view.setUint32(hash + slot * Tables.HASH_SLOT, 0, true));
+    }
 });
 
 test('the trap port leaves after the write with the value, another port is the JavaScript tier\'s',
@@ -581,7 +612,7 @@ test('the entry translated code calls counts its target, runs and adds to the co
     // from the start stops there, the jump retired.
     reset(m, [0xeb, 0x02, 0x90, 0x90, 0xb8, 3, 0, 0, 0, 0xf4], random(9));
     const target = CODE + 4;
-    const slot = Math.imul(target, 0x9e3779b1) >>> (m.layout.hashShift ?? 16);
+    const slot = slotOf(target, m.layout.hashShift ?? 16);
     m.view.setUint32(m.layout.tables + Tables.HASH + slot * Tables.HASH_SLOT, target, true);
     const enter = m.tier.entry();
     m.view.setUint32(m.layout.counter, 100, true);
@@ -680,4 +711,32 @@ test('a build a peer hands over compiled is not loaded', async()=>{
     assert.throws(()=>third.createWasmInterpreter({ memory: m.memory, layout: m.layout,
         statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
         trapPort: TRAP_PORT, parkBase: 0x100000 }), /build '32' is not loaded/);
+});
+
+/**
+ * The lines of the source that read the instruction's bytes past an access to memory, within one
+ * case or function.
+ * @param {string} source
+ */
+function lateReads(source){
+    const access = /\b(LOAD_\w+|STORE_\w+|X_READ|X_WRITE|READ\w*|WRITE\w*|guest\w+|setGuest\w+)\(/;
+    let accessed = false;
+    return source.replace(/\/\*[\s\S]*?\*\//g, all=>all.replace(/[^\n]/g, ' ')).split('\n')
+        .filter(line=>{
+            accessed &&= !/^( {0,8}(case|default)\b|static |#define |\})/.test(line);
+            const read = line.search(/\bp\[/);
+            const at = line.search(access);
+            const late = read >= 0 && (accessed || at >= 0 && at < read);
+            accessed ||= at >= 0;
+            return late;
+        });
+}
+
+test('an instruction\'s bytes are all read before its first access to memory', ()=>{
+    // An access may bring its page back while the code's own is put out: no run of one thread
+    // shows it, the check before each access taking a page away for closed.
+    assert.equal(lateReads('case 1:\n    LOAD_W(b, 16);\n    imm = p[len];').length, 1);
+    assert.deepEqual(lateReads('case 1:\n    LOAD_W(b, 16);\ncase 2:\n    imm = p[len];'), []);
+    const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8');
+    assert.deepEqual(lateReads(source), []);
 });

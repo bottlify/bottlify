@@ -18,6 +18,7 @@ import { stagingRun } from './staging.fixture.js';
 import { guidBytes } from '../../../system/guid.js';
 import { declarationOf, parametersOf, partsOf } from '../../../system/signature.js';
 import { createPublisher } from './com.js';
+import { callArguments } from '../../win32/common/long-call.fixture.js';
 
 /** One argument's part of the program's memory, and how many there are. */
 const PART = 0x8000;
@@ -106,16 +107,14 @@ export function processAt(pointerSize, base){
         seen,
         end: ()=>placed.forEach(place=>run.give(place)),
         /**
-         * A method called as the bridge calls it: an argument its table says is an address
-         * whole, any other by its low dword.
+         * A method called as the bridge calls it, each argument the value its kind says.
          *
          * @param {number} pointer @param {number} slot @param {number[]} args
          */
         call(pointer, slot, args){
             const table = memory.guest.ptr(pointer);
             const fn = registered.get(memory.guest.ptr(table + slot * pointerSize));
-            return fn.handler([pointer, ...args].map((value, word)=>(fn.numbers?.[word]
-                || (fn.addresses?.includes(word) && value >= 2 ** 32) ? value : value | 0)));
+            return fn.handler(callArguments(fn, [pointer, ...args], pointerSize));
         },
     };
 }

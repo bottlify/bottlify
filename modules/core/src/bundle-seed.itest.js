@@ -34,7 +34,7 @@ import * as recordFrames from '../../cork/src/runtime/record-frame.js';
  * @param {any} app @param {string} name
  * @returns {any}
  */
-const layerOf = (app, name)=>app.diagnostics()
+const layerOf = (app, name)=>app.debug.tables()
     .find((/** @type {any} */ layer)=>layer.name === name);
 
 const BUNDLE_ID = 'seed-test';

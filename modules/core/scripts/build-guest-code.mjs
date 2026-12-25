@@ -59,8 +59,13 @@ export const LONG = new Map([
     ['layers/win32/msvcrt/inguest-rtti.js', {}],
     ['layers/win32/msvcrt/inguest-int64.js', {}],
     ['layers/win32/msvcrt/inguest-scan.js', {}],
+    ['layers/win32/msvcrt/inguest-threads.js', {}],
+    ['layers/win32/msvcrt/inguest-files.js', {}],
+    ['layers/win32/msvcrt/inguest-bits.js', {}],
     ['layers/win32/kernel32/inguest.js', {}],
-    ['layers/win32/kernel32/semaphore-guest.js', {}],
+    ['layers/win32/kernel32/sync-guest.js', {}],
+    ['layers/win32/user32/inguest.js', {}],
+    ['layers/audio/dsound/inguest.js', {}],
     ['layers/win32/d3dx9/constants-setters.js', {}],
     ['layers/win32/d3dx9/effect-setters.js', {}],
     ['layers/win32/d3dx9/effect-commit.js', {}],
@@ -183,9 +188,27 @@ const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
     ' * Licensed under the Mozilla Public License, version 2.0', ' * See LICENSE for details',
     ' */', ''];
 
+/** A C prototype, broken after a comma where it is wider than a line. @param {string} sig */
+const prototype = sig=>{
+    /** @type {string[]} */
+    const lines = [];
+    let line = '        sig: \'';
+    for (const word of sig.split(/(?<=, )/))
+    {
+        if (line.length + word.length > 98)
+        {
+            lines.push(`${line}'`);
+            line = '            + \'';
+        }
+        line += word;
+    }
+    return [...lines, `${line}',`];
+};
+
 /** What a function takes and answers, the same at both widths. @param {CompiledFunction} fn */
 const signature = fn=>[
     `        convention: '${fn.convention}',`,
+    ...fn.sig === undefined ? [] : prototype(fn.sig),
     ...field('params', fn.params),
     `        returns: '${fn.returns}',`,
     ...field('uses', fn.uses),

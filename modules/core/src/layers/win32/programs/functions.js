@@ -40,6 +40,7 @@ const MAX_COMMAND_LINE = 32768;
  * @property {(bytes: number) => number} allocate
  * @property {(address: number) => void} free
  * @property {import('../common/guest.js').Guest} guest
+ * @property {boolean} [machine64]  A 64-bit Windows, whose registry has a view of each width.
  * @property {(layer: string) => void} [need]  Asks the embedder for a layer the
  *     machine lacks (`layer-needed`).
  * @property {(thread: any) => Promise<number>} [serveCustomActions]  msi.dll's
@@ -132,10 +133,13 @@ export function createProgramFunctions(host){
 
     return {
         ...Object.fromEntries([...SYSTEM_PROGRAMS.values(), ...PROGRAMS_IN_PLACE]
-            .map(({ routine, run })=>[routine, { argBytes: 0, handler: program(run) }])),
+            .map(({ routine, run })=>[routine,
+                { sig: `DWORD ${routine}(void)`, handler: program(run) }])),
         // The logon's RunOnce pass, called by the first process's start before
         // its program (`synthesiseProcessInit`'s prelude).
-        [RUN_ONCE_ROUTINE]: { argBytes: 0, handler: ()=>asProgram((context, contextFor)=>
-            runOnceAtLogon(context, contextFor, (api, detail)=>host.divergence?.(api, detail))) },
+        [RUN_ONCE_ROUTINE]: { sig: `DWORD ${RUN_ONCE_ROUTINE}(void)`,
+            handler: ()=>asProgram((context, contextFor)=>runOnceAtLogon(context, contextFor,
+                (api, detail)=>host.divergence?.(api, detail),
+                { machine64: host.machine64 === true, bits: guest.pointerSize === 8 ? 64 : 32 })) },
     };
 }

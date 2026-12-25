@@ -49,7 +49,7 @@ test('anything else in the 0F 01 group, and SMSW to memory, is left to fault', (
 test('an invalid-opcode fault on SMSW goes on after it without a handler', async()=>{
     const code = [0x0f, 0x01, 0xe0];
     const seh = createSeh(/** @type {any} */ ({
-        guest: codeAt(code), isMapped: ()=>true, teb: ()=>0,
+        guest: codeAt(code), isMapped: ()=>true, writable: ()=>true, teb: ()=>0,
         registers: ()=>({ ...registers }), answerWith: (/** @type {number} */ value)=>value,
         callGuest: async()=>assert.fail('no handler runs'),
     }));
@@ -85,7 +85,7 @@ test('a fault on a privileged instruction is STATUS_PRIVILEGED_INSTRUCTION, not 
         /** @type {string[]} */
         const said = [];
         const seh = createSeh(/** @type {any} */ ({
-            guest: codeAt([0x6f]), isMapped: ()=>true, teb: ()=>0,
+            guest: codeAt([0x6f]), isMapped: ()=>true, writable: ()=>true, teb: ()=>0,
             registers: ()=>({ ...registers }), answerWith: (/** @type {number} */ value)=>value,
             callGuest: async()=>assert.fail('no handler runs'),
             trace: (/** @type {string} */ text)=>said.push(text),

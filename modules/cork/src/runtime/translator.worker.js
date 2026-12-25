@@ -9,7 +9,8 @@
  * one module for the batch, leaving publication to the executor.
  */
 
-import { openDoorbell, openWords } from '@bottlify/cellar';
+import './last-words.js';
+import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
@@ -18,8 +19,10 @@ import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
-import { compileFunctions } from './compiled-ahead.js';
+import { readJobs, writeFirsts } from './first-rows.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
+import { createScanJobs } from './scan-job.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -118,6 +121,9 @@ function connection(send, loan = null){
     let words = null;
     /** Where the batch under way makes its module and the functions it hands over. */
     let room = piecesOf(null);
+    /** Reads the images' maps in the run's cache, told of once: its memory comes as another
+     * object each time. @type {import('@bottlify/cellar').Reader | null} */
+    let maps = null;
     /** @param {number} length */
     const take = length=>room.take(length);
     /** @type {any} */
@@ -156,13 +162,18 @@ function connection(send, loan = null){
             doorbell.bell.ring();
         }
     };
+    /** The images scanned behind the batches. */
+    const scans = createScanJobs(answer=>{
+        send(answer, []);
+        ring();
+    }, ()=>loan === null || loan.load(STATE) === SERVING);
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
-     *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
-     *     storeVersion?: number, frames?: boolean,
-     *     room?: Uint8Array[] | null,
+     *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
+     *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
+     *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
@@ -185,6 +196,11 @@ function connection(send, loan = null){
             // Loaded: the runtime sends batches from here on.
             send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
             ring();
+            return;
+        }
+        if (data.scan !== undefined)
+        {
+            scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
             return;
         }
         const { id, storeVersion, frames } = data;
@@ -227,9 +243,13 @@ function connection(send, loan = null){
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             const asked = readRequest(words, data.record, setup.form);
+            maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
+                keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
+                    raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
-                : formBatch({ ...data.first, form: setup.form },
-                    index=>began(asked.jobs.length + index));
+                : formBatch({ ...data.first, jobs: readJobs(data.first.jobs, data.first.count),
+                    form: setup.form, maps },
+                index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)
             {
@@ -243,8 +263,14 @@ function connection(send, loan = null){
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
             // Code a program is running, moved to this module: not compiled between its frames.
+            // Of the regions it asked for, those that were formed again are fewer.
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
-                ? aheadHere(compiled, workspace.memory, layout, features, data.ahead) : {};
+                ? aheadHere(compiled, workspace.memory, layout, features,
+                    data.ahead.slice(0, batch.rows.count)) : {};
+            // Those of its functions a first call would be felt of: the engine's thread asks for
+            // each apart (`publishCompiled`), so what is small does not wait for them here.
+            const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
+                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -266,14 +292,14 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
-                ...formed === null ? {}
-                    : { formed: { firsts: formed.firsts, stops: formed.stops } },
+            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
+                packMs, ...formed === null ? {}
+                    : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
-                loan.add(REGIONS, batch.results.length);
+                loan.add(REGIONS, batch.rows.count);
                 loan.store(BEGAN, 0);
             }
         }

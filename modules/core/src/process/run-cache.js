@@ -40,8 +40,9 @@
  * next.
  */
 
+import { bufferNow } from '../system/buffer-now.js';
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
-    createReader, frameName, keeperWords,
+    createReader, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
@@ -51,8 +52,11 @@ import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js'
 import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
+import { givenPages } from './given-pages.js';
 
 const MIB = 1024 * 1024;
+/** A page of the run's memory, what a space's commit is counted in. */
+const PAGE_BYTES = 65536;
 
 /**
  * The shared memory the keeper adds and lets go of at a time, bodies shared
@@ -113,12 +117,43 @@ function inParts(part){
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
 
+/** The spaces counted as their bodies come and go: the keeper counts 30 prefixes at the most. */
+const COUNTED_SPACES = 24;
+
 /**
  * What the bundles' blocks hold in memory at most, those read last. A level's loading reads
  * faster than idle bodies go, and the memory it filled meanwhile (194 MiB of Doom 3's demo)
  * stays the tab's: a wasm memory's page touched is never given back.
  */
 const BLOCKS_HOT = 32 * MIB;
+
+/**
+ * And what a process in another thread keeps of the files it read (`volume-link.js`), read again
+ * across the link where it is wanted: copies of what the blocks hold, and bounded by nothing
+ * they were 289 MiB of a level's loading.
+ */
+const VOLUME_HOT = 8 * MIB;
+
+/** The spaces a run may bound: those that can be read again. */
+const BOUNDED = [BLOCK_DIRECTORY, 'volume', 'texels', 'translations'];
+
+/**
+ * Cellar's bounds by prefix. A name none has would bound nothing, silently: an error.
+ *
+ * @param {Record<string, number>} [most]  bytes by the space's name
+ */
+function hotBounds(most = {}){
+    for (const [space, bytes] of Object.entries(most))
+    {
+        if (!BOUNDED.includes(space) || !(bytes > 0))
+        {
+            throw new RangeError(`cache.hotMost: ${space}: ${bytes} - bytes past 0 of one of`
+                + ` ${BOUNDED.join(', ')}`);
+        }
+    }
+    return Object.fromEntries(Object.entries({ [BLOCK_DIRECTORY]: BLOCKS_HOT,
+        volume: VOLUME_HOT, ...most }).map(([space, bytes])=>[`${space}/`, bytes]));
+}
 
 /**
  * How far past the placed bytes its spaces were last weighed at the peak grows before a sweep
@@ -150,7 +185,8 @@ export function joinedScratches(joined){
     return {
         scratch: (/** @type {string} */ name)=>rooms.scratch(name),
         hold: (/** @type {string} */ name, /** @type {number} */ length,
-            /** @type {boolean} */ whole = false)=>rooms.hold(name, length, whole),
+            /** @type {boolean} */ whole = false, /** @type {number} */ least = length)=>
+            rooms.hold(name, length, whole, least),
         /** Lets go of every room still held, then the names. */
         close(){
             rooms.releaseAll();
@@ -213,7 +249,8 @@ export function placedPeak(keeper, weigh){
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, blocksHot?: number, now?: () => number,
+ *     sweepMs?: number, hotMost?: Record<string, number>, now?: () => number,
+ *     watchLeft?: import('@bottlify/cellar').KeeperOptions['watchLeft'],
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
@@ -231,7 +268,8 @@ export function placedPeak(keeper, weigh){
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give;
- *     `blocksHot`: the bundles' blocks' bytes in memory at most, `BLOCKS_HOT` by default;
+ *     `hotMost`: a space's bytes in memory at most, by its name, the bundles' blocks'
+ *     `BLOCKS_HOT` where it names none; where there is a disk to go to;
  *     `now`: the keeper's clock, for a test;
  *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
  *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
@@ -242,7 +280,8 @@ export function placedPeak(keeper, weigh){
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, blocksHot = BLOCKS_HOT, now, memory, pages } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, hotMost, now, memory, pages } = opened;
+    const bounds = hotBounds(hotMost);
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -259,9 +298,12 @@ export async function openRunCache(opened = {}){
         ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
         segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         // With no disk one gone for it would be fetched again.
-        ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
+        ...disk ? { hotMost: bounds } : {},
         ...now ? { now } : {},
+        ...opened.watchLeft ? { watchLeft: opened.watchLeft } : {},
         ...memory ? { memory } : {},
+        // The frames' commit comes first of the disk, the cache's bodies keep to the rest.
+        ...pages ? { diskCharged: ()=>pages.committedNow() * PAGE_BYTES } : {},
     });
     let letGo = ()=>{};
     /** Why a folder was given and the cache has no disk in it; null where it has one, or none was given. */
@@ -333,8 +375,11 @@ export async function openRunCache(opened = {}){
         const slash = name.indexOf('/');
         if (slash > 0 && !knownSpace(name))
         {
+            const head = name.slice(0, slash + 1);
             spaces.add(name.slice(0, slash));
-            spaceHeads.push(name.slice(0, slash + 1));
+            // Counted as its bodies come and go: the figures of a run look at no record for it.
+            // Past the prefixes the keeper counts at once, a space is walked.
+            spaceHeads.push(head) <= COUNTED_SPACES && keeper.countUnder(head);
         }
         return keeper.reserve(name, length, flags, place, owner, writer);
     };
@@ -345,14 +390,14 @@ export async function openRunCache(opened = {}){
     const unlist = memory ? ()=>{} : heldBuffers({ layer: 'cellar', kind: 'cache',
         get purpose(){
             return `run cache (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
-        } }, ()=>[keeper.shared.memory.buffer]);
+        } }, ()=>[bufferNow(keeper.shared.memory)]);
     const reader = createReader({
         shared: keeper.shared,
         keeper: {
             // The keeper is this thread's: an urgent reserve does not wait for a pack it opens.
             ownThread: true,
             reserve,
-            raise: name=>keeper.raise(name),
+            raise: (name, place)=>keeper.raise(name, place),
             raiseLater: name=>{
                 keeper.raise(name);
             },
@@ -364,6 +409,10 @@ export async function openRunCache(opened = {}){
         },
         pages,
     });
+    /** @param {ReturnType<typeof serveChannel>} one */
+    const answerOne = one=>{
+        one.now();
+    };
     /**
      * The channels a worker that writes calls the keeper through, served here.
      *
@@ -374,10 +423,7 @@ export async function openRunCache(opened = {}){
     const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
-        for (const one of served)
-        {
-            one.now();
-        }
+        served.forEach(answerOne);
     };
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
@@ -412,17 +458,16 @@ export async function openRunCache(opened = {}){
     const makeRoom = bytes=>keeper.makeRoom(bytes);
     // What another thread asks: `release` drops a prefix's bodies, whoever put them.
     const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom,
-        evict: keeper.evict, restore: keeper.restore, coolNow: keeper.coolNow,
+        coolNow: keeper.coolNow,
         release: (/** @type {string} */ prefix)=>keeper.release(prefix) };
     /**
-     * Where a space's cold frames go and come back from: the keeper's own bodies,
-     * put out from the guest memory and read back into it. None where the keeper's
-     * memory is not the guest's.
+     * Where a space's cold frames go and come back from: the run's page file, on the keeper's
+     * disk and within one bound with its bodies. None where the keeper's memory is not the
+     * guest's, or it has no disk.
      *
      * @type {import('@bottlify/cellar').PageFile | null}
      */
-    const pageFile = memory ? { evict: (name, view)=>keeper.evict(name, view),
-        restore: (name, view)=>keeper.restore(name, view), drop: name=>keeper.drop(name) } : null;
+    const pageFile = memory ? await keeper.openPageFile({ diskRoom: await originRoom() }) : null;
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
         tails.owners++;
@@ -528,6 +573,7 @@ export async function openRunCache(opened = {}){
     const weighSpaces = ()=>Object.fromEntries([...spaces].sort()
         .map(space=>[space, keeper.under(`${space}/`)]));
     const peak = placedPeak(keeper, weighSpaces);
+    const everGiven = pages ? givenPages(pages) : null;
     const look = ()=>{
         // Asked for: at the peak now, the spaces are weighed at it exactly.
         const most = peak.look();
@@ -604,6 +650,7 @@ export async function openRunCache(opened = {}){
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
         peak.sweep();
+        everGiven?.sweep();
         sweep.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
@@ -627,7 +674,7 @@ export async function openRunCache(opened = {}){
             return {
                 words: keeperWords(answerKeeper({ keeper: remote, writer,
                     // Its frames go out and come back by where they lie in the guest memory.
-                    ...memory ? { pages: keeper.shared.memory } : {}, owners: {
+                    ...memory ? { pages: keeper.shared.memory, pageFile } : {}, owners: {
                         own: kind=>{
                             const { prefix } = own(kind);
                             mine.add(prefix);
@@ -715,7 +762,7 @@ export async function openRunCache(opened = {}){
 
         /** A thread joining: the memory and root it makes its reader over, all it needs. */
         join(){
-            return { shared: keeper.shared };
+            return { shared: keeper.shared, pageFile: pageFile !== null };
         },
 
         /**
@@ -732,6 +779,16 @@ export async function openRunCache(opened = {}){
          */
         under: (/** @type {string} */ prefix)=>keeper.under(prefix),
 
+        /** A body that must not leave for nowhere until it is needed no more, by its name. */
+        need: (/** @type {string} */ name)=>keeper.need(name),
+        needNoMore: (/** @type {string} */ name)=>keeper.needNoMore(name),
+
+        /**
+         * What the memory of each space's bodies is held for (Cellar's `inMemoryFor`): kept by
+         * a reader, or last read within 10, 30, 60 s and longer. A walk of every body.
+         */
+        heldFor: ()=>keeper.inMemoryFor(),
+
         /**
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
@@ -740,6 +797,18 @@ export async function openRunCache(opened = {}){
          * (`spacesPeak`, with `spacesPeakAt` bytes placed).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
+            // What came back from the disk, each space's by how long before it was read: null
+            // for a space past those counted.
+            spacesBack: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.broughtBackUnder(`${space}/`)])),
+            // What went to the disk, each space's, and of it what left it never read.
+            spacesWritten: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.diskWritesUnder(`${space}/`)])),
+            // Why the segments hold more than is placed in them, and the memory they lie in: it
+            // never shrinks.
+            freeInsideBytes: keeper.freeInsideBytes(), freeEndBytes: keeper.freeEndBytes(),
+            holeBytes: keeper.holeBytes(), memoryBytes: keeper.shared.memory.buffer.byteLength,
+            given: everGiven?.look() ?? null,
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()
@@ -803,7 +872,7 @@ const BURST_MS = 2;
 
 /** What a worker asks the keeper, by the first word of its request (Cellar's `remote.js`). */
 const ASKS = ['', 'reserve', 'raise', 'drop', 'own', 'release', 'room', 'evict', 'restore', 'cool',
-    'dropUnder', 'claim'];
+    'dropUnder', 'claim', 'pageOut', 'pageIn', 'pageDrop'];
 
 /** @typedef {{ count: number, ms: number, msPeak: number }} Timed */
 /** @returns {Timed} */
@@ -944,6 +1013,13 @@ function serveChannel(server, answer, asked){
     };
 }
 
+/** What the origin's disk has room for now; Infinity where the browser does not say. */
+async function originRoom(){
+    const { quota = Infinity, usage = 0 } = await Promise.resolve(
+        globalThis.navigator?.storage?.estimate?.()).catch(()=>null) ?? {};
+    return Math.max(0, quota - usage);
+}
+
 /**
  * Opens the keeper on the origin's store, `STORE_FOLDER` under `root`, the
  * folders of the store's other versions taken away first: what this run
@@ -1034,10 +1110,12 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  * before its process is; `serve` one in a worker of the process's (a
  * graphics root, `channelSpace`). Only the channel's place crosses the link.
  *
- * @param {{ shared: import('@bottlify/cellar').SharedIndex }} joined
+ * @param {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} joined
  * @param {import('@bottlify/cellar').Link} link
+ * @param {import('@bottlify/cellar').Pages} [pages]  the run's account, whose programs' frames are
+ *     asked for room that must be had
  */
-export function remoteCache(joined, link){
+export function remoteCache(joined, link, pages){
     const client = openKeeperClient(linkCarrier(link));
     /** @param {string} name */
     const prefixOf = name=>{
@@ -1049,24 +1127,14 @@ export function remoteCache(joined, link){
         return prefix;
     };
     return {
-        reader: createReader({ shared: joined.shared, keeper: client.keeper }),
+        reader: createReader({ shared: joined.shared, keeper: client.keeper, pages }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
-        /** @type {import('@bottlify/cellar').PageFile} The run's page file, across the link. */
-        pageFile: {
-            evict: (name, view)=>client.evict(name, view.byteOffset, view.length),
-            restore: (name, view)=>client.restore(name, view.byteOffset, view.length),
-            drop: name=>client.keeper.drop(name),
-            // The keeper knows its bodies by name: made here, and no view of the page.
-            byFrame: {
-                evict: (prefix, frame, generation, at, length)=>client.evict(
-                    frameName(prefix, frame, generation), at, length),
-                restore: (prefix, frame, generation, at, length)=>client.restore(
-                    frameName(prefix, frame, generation), at, length),
-                drop: (prefix, frame, generation)=>client.keeper.drop(
-                    frameName(prefix, frame, generation)),
-            },
-        },
+        /**
+         * The run's page file across the link, the one its own thread puts frames out to. None
+         * where the run has none: frames think a file that takes nothing is a full one.
+         */
+        pageFile: joined.pageFile ? client.pageFile : null,
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{
             const prefix = prefixOf(name);

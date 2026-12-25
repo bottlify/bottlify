@@ -18,9 +18,9 @@
  * The shaders parsed and as objects, null for the fixed function; the elements the vertices are
  * read by; and live views of the constants.
  *
- * @typedef {{ vertex: any, vertexShader: any, vertexId: number, pixel: any, pixelShader: any,
- *     pixelId: number, declaration: any, declarationId: number, vertexConstants: any,
- *     pixelConstants: any }} StageProgram
+ * @typedef {{ readonly vertex: any, vertexShader: any, vertexId: number, readonly pixel: any,
+ *     pixelShader: any, pixelId: number, declaration: any, declarationId: number,
+ *     vertexConstants: any, pixelConstants: any }} StageProgram
  */
 
 /**
@@ -31,6 +31,13 @@
 export const createStageProcessing = (vertexConstants = null, pixelConstants = null)=>({
     answer: { vertexShader: 0, fvf: 0, fixedFunctionLayout: null, fixedFunctionVertex: true,
         pixelShader: 0, program: null },
-    program: { vertex: null, vertexShader: null, vertexId: 0, pixel: null, pixelShader: null,
-        pixelId: 0, declaration: null, declarationId: 0, vertexConstants, pixelConstants },
+    program: { vertexShader: null, vertexId: 0, pixelShader: null, pixelId: 0,
+        declaration: null, declarationId: 0, vertexConstants, pixelConstants,
+        // What a draw asks of each (`ShaderFacts`), null for none.
+        get vertex(){
+            return this.vertexShader?.facts ?? null;
+        },
+        get pixel(){
+            return this.pixelShader?.facts ?? null;
+        } },
 });

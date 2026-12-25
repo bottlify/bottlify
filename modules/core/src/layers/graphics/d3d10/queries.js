@@ -40,7 +40,6 @@ import {
     S_FALSE, S_OK,
 } from './constants.js';
 import { levelExtent } from './validity.js';
-import { bufferPort } from '../../../system/port.js';
 
 /** D3D10_ASYNC_GETDATA_DONOTFLUSH: answer from what already reached the GPU. */
 export const D3D10_ASYNC_GETDATA_DONOTFLUSH = 0x1;
@@ -91,7 +90,17 @@ function dataSizeOf(kind, eleven){
 const END_ONLY = new Set([D3D10_QUERY.EVENT, D3D10_QUERY.TIMESTAMP]);
 
 /** Ticks per second of the timestamps handed out: nanoseconds. */
-const TIMESTAMP_FREQUENCY = 1_000_000_000n;
+const TIMESTAMP_FREQUENCY = 1_000_000_000;
+
+/**
+ * A whole number of 64 bits into an answer: a port over so few bytes was forty objects a query.
+ *
+ * @param {DataView} view @param {number} at @param {number} value
+ */
+const wholeInto = (view, at, value)=>{
+    view.setUint32(at, value, true);
+    view.setUint32(at + 4, value / 2 ** 32, true);
+};
 
 /**
  * @typedef {Object} DrawTotals
@@ -133,16 +142,25 @@ function primitivesOf(topology, count){
     }
 }
 
+/** @typedef {{ width: number, height: number, samples: number }} Extent */
+
+/** Of each view a draw had for its target: a view looks at one level for good. @type {WeakMap<object, Extent>} */
+const EXTENTS = new WeakMap();
+
 /**
  * The extent of the level a view looks at.
  *
- * @param {any} view
- * @returns {{ width: number, height: number, samples: number } | null}
+ * @param {any} view @returns {Extent | null}
  */
 function viewExtent(view){
     if (!view)
     {
         return null;
+    }
+    const known = EXTENTS.get(view);
+    if (known)
+    {
+        return known;
     }
     /** @type {{ resource?: any }} */
     const held = {};
@@ -153,11 +171,25 @@ function viewExtent(view){
     const described = {};
     view.GetDesc(described);
     const level = described.desc.MipSlice ?? 0;
-    return {
+    const extent = {
         width: levelExtent(resource.desc.Width ?? 1, level),
         height: levelExtent(resource.desc.Height ?? 1, level),
         samples: resource.desc.SampleDesc?.Count ?? 1,
     };
+    EXTENTS.set(view, extent);
+    return extent;
+}
+
+/** @param {readonly any[]} targets  views by slot, null for none @returns {any} */
+function firstTarget(targets){
+    for (let slot = 0; slot < targets.length; slot++)
+    {
+        if (targets[slot])
+        {
+            return targets[slot];
+        }
+    }
+    return null;
 }
 
 /**
@@ -188,7 +220,7 @@ export function createDrawStatistics(){
             totals.iaPrimitives += primitives;
             totals.vsInvocations += pipeline.stages.vs.shader ? count * instances : 0;
             const viewport = pipeline.viewports[0];
-            const target = viewExtent(pipeline.renderTargets.find(view=>view))
+            const target = viewExtent(firstTarget(pipeline.renderTargets))
                 ?? viewExtent(pipeline.depthStencilView);
             if (primitives === 0 || !viewport || !target)
             {
@@ -237,6 +269,7 @@ export function createQueryObject(desc, interfaces, services, owner){
     const endOnly = END_ONLY.has(kind);
     /** @type {'idle' | 'building' | 'issued'} */
     let state = 'idle';
+    let measurement = 0;
     /** @type {DrawTotals | null} */
     let begun = null;
     /** @type {Uint8Array | null} */
@@ -272,36 +305,36 @@ export function createQueryObject(desc, interfaces, services, owner){
      */
     const measure = (from, to, counted)=>{
         const bytes = new Uint8Array(size);
-        const port = bufferPort(bytes);
+        const view = new DataView(bytes.buffer);
         const samples = counted ?? to.samples - from.samples;
         switch (kind)
         {
             case D3D10_QUERY.EVENT:
-                port.set32(0, 1);
+                view.setUint32(0, 1, true);
                 break;
             case D3D10_QUERY.OCCLUSION:
-                port.set64(0, Math.max(0, samples));
+                wholeInto(view, 0, Math.max(0, samples));
                 break;
             case D3D10_QUERY.OCCLUSION_PREDICATE:
-                port.set32(0, samples > 0 ? 1 : 0);
+                view.setUint32(0, samples > 0 ? 1 : 0, true);
                 break;
             case D3D10_QUERY.TIMESTAMP:
-                port.set64(0, BigInt(Math.round(services.now() * 1e6)));
+                wholeInto(view, 0, Math.round(services.now() * 1e6));
                 break;
             case D3D10_QUERY.TIMESTAMP_DISJOINT:
-                port.set64(0, TIMESTAMP_FREQUENCY);
-                port.set32(8, 1);
+                wholeInto(view, 0, TIMESTAMP_FREQUENCY);
+                view.setUint32(8, 1, true);
                 break;
             case D3D10_QUERY.PIPELINE_STATISTICS: {
                 const primitives = to.iaPrimitives - from.iaPrimitives;
-                port.set64(0, Math.max(0, to.iaVertices - from.iaVertices));
-                port.set64(8, Math.max(0, primitives));
-                port.set64(16, Math.max(0, to.vsInvocations - from.vsInvocations));
+                wholeInto(view, 0, Math.max(0, to.iaVertices - from.iaVertices));
+                wholeInto(view, 8, Math.max(0, primitives));
+                wholeInto(view, 16, Math.max(0, to.vsInvocations - from.vsInvocations));
                 // GSInvocations and GSPrimitives stay zero: no geometry
                 // shader runs.
-                port.set64(40, Math.max(0, primitives));
-                port.set64(48, Math.max(0, primitives));
-                port.set64(56, Math.max(0, to.psInvocations - from.psInvocations));
+                wholeInto(view, 40, Math.max(0, primitives));
+                wholeInto(view, 48, Math.max(0, primitives));
+                wholeInto(view, 56, Math.max(0, to.psInvocations - from.psInvocations));
                 break;
             }
             default: {
@@ -317,14 +350,14 @@ export function createQueryObject(desc, interfaces, services, owner){
                 if (kind === D3D10_QUERY.SO_STATISTICS || kind % 2 === 0)
                 {
                     const stream = kind === D3D10_QUERY.SO_STATISTICS ? 0 : (kind - 8) / 2;
-                    port.set64(0, Math.max(0, span(stream, 0)));
-                    port.set64(8, Math.max(0, span(stream, 1)));
+                    wholeInto(view, 0, Math.max(0, span(stream, 0)));
+                    wholeInto(view, 8, Math.max(0, span(stream, 1)));
                     break;
                 }
                 const streams = kind === D3D10_QUERY.SO_OVERFLOW_PREDICATE ? [0, 1, 2, 3]
                     : [(kind - 9) / 2];
-                port.set32(0, streams.some(stream=>span(stream, 1) > span(stream, 0))
-                    ? 1 : 0);
+                view.setUint32(0, streams.some(stream=>span(stream, 1) > span(stream, 0))
+                    ? 1 : 0, true);
                 break;
             }
         }
@@ -357,6 +390,10 @@ export function createQueryObject(desc, interfaces, services, owner){
 
     return attachCom({
         desc,
+        /** Which measurement it is on, another after each Begin (`remote/counted.js`). */
+        get measurement(){
+            return measurement;
+        },
 
         Begin(){
             if (endOnly)
@@ -368,6 +405,7 @@ export function createQueryObject(desc, interfaces, services, owner){
                 services.occlusion?.end(counter);
             }
             state = 'building';
+            measurement++;
             answer = null;
             begun = services.totals();
             counter = occlusion ? services.occlusion?.begin() ?? null : null;

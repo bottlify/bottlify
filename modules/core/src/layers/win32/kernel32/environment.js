@@ -26,9 +26,9 @@ import { STARTF_USESTDHANDLES, startupInfoLayout, writeStartupInfo } from './sta
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
+import { COMPUTER_NAME } from './drives.js';
 import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 /** Error codes this file can produce. */
 const ERROR_ENVVAR_NOT_FOUND = 203;
@@ -76,7 +76,10 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  * processor, as every Windows defines it: how many, the architecture, and the
  * identifier, level and revision the registry and GetSystemInfo give, in the
  * forms Windows writes them -- the identifier with the vendor after it, the
- * revision four hex digits. In the order Windows keeps the block, sorted
+ * revision four hex digits. And what a logon adds: the machine's name and the
+ * user's, the system's drive and the home's (Wine's userenv test has a program
+ * find each of the machine's); ComSpec is where Windows keeps its interpreter,
+ * which this volume has none of. In the order Windows keeps the block, sorted
  * without regard to case.
  *
  * @param {import('./versions.js').WindowsVersion} windows
@@ -89,10 +92,24 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  */
 export function defaultEnvironment(windows, folders, processors = 1, process = {}){
     const { allUsers, public: shared } = windows.profiles;
+    // A profile's folder is its user's name.
+    const user = folders.Profile.slice(folders.Profile.lastIndexOf('\\') + 1);
     return sortedBlock({
         ALLUSERSPROFILE: allUsers,
         APPDATA: folders.AppData,
+        ComSpec: `${SYSTEM_DIRECTORY}\\cmd.exe`,
+        COMPUTERNAME: COMPUTER_NAME,
+        HOMEDRIVE: folders.Profile.slice(0, 2),
+        HOMEPATH: folders.Profile.slice(2),
         ...shared === null ? {} : { LOCALAPPDATA: folders['Local AppData'] },
+        LOGONSERVER: `\\\\${COMPUTER_NAME}`,
+        OS: 'Windows_NT',
+        PATHEXT: `.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH${
+            shared === null ? '' : ';.MSC'}`,
+        SESSIONNAME: 'Console',
+        SystemDrive: WINDOWS_DIRECTORY.slice(0, 2),
+        USERDOMAIN: COMPUTER_NAME,
+        USERNAME: user,
         NUMBER_OF_PROCESSORS: String(processors),
         // The system directories, the Windows directory and its Wbem, as a
         // fresh install sets it; a program puts its own in front.
@@ -111,12 +128,12 @@ export function defaultEnvironment(windows, folders, processors = 1, process = {
         // 32-bit process's are Program Files (x86), and both widths are named
         // too, as WOW64 sets them.
         ProgramFiles: folders.ProgramFiles,
-        CommonProgramFiles: folders.CommonFiles,
+        CommonProgramFiles: folders.ProgramFilesCommon,
         ...process.long || process.wow64 ? {
             'ProgramFiles(x86)': folders.ProgramFilesX86,
-            'CommonProgramFiles(x86)': folders.CommonFilesX86,
-            ProgramW6432: folders.ProgramFiles64,
-            CommonProgramW6432: folders.CommonFiles64,
+            'CommonProgramFiles(x86)': folders.ProgramFilesCommonX86,
+            ProgramW6432: folders.ProgramFilesX64,
+            CommonProgramW6432: folders.ProgramFilesCommonX64,
         } : {},
         SystemRoot: WINDOWS_DIRECTORY,
         TEMP: `${WINDOWS_DIRECTORY}\\TEMP`,
@@ -180,32 +197,46 @@ export function sessionEnvironment(base, machine, user){
     return block;
 }
 
+/** The program folders' variables: the process's own, the 32-bit and the 64-bit one. */
+const PROGRAM_FOLDERS = Object.freeze([
+    ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432'],
+    ['CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432'],
+]);
+
 /**
- * A process's variables on a 64-bit machine as the process sees them,
- * whatever its parent's said: WOW64 sets a 32-bit process's architecture to
- * x86 with the machine's in PROCESSOR_ARCHITEW6432, and a 64-bit process
- * names its own with no PROCESSOR_ARCHITEW6432, so a 64-bit parent's AMD64
- * does not reach a 32-bit child, nor a 32-bit parent's x86 a 64-bit one.
- * Names compare without regard to case; each keeps its spelling.
+ * A process's variables on a 64-bit machine as WOW64 hands it its parent's: a
+ * 32-bit process's architecture is x86 with the machine's in
+ * PROCESSOR_ARCHITEW6432, a 64-bit one names its own with no
+ * PROCESSOR_ARCHITEW6432, and a child of the other width has its own width's
+ * program folders, by what the parent's block says they are ("WOW64
+ * Implementation Details", Microsoft's). Names compare without regard to
+ * case; each keeps its spelling.
  *
  * @param {Readonly<Record<string, string>>} variables
  * @param {{ long: boolean, wow64: boolean }} process
  * @returns {Record<string, string>}
  */
-export function machineArchitecture(variables, { long, wow64 }){
-    /** @type {Record<string, string>} */
-    const seen = {};
+export function variablesOfWidth(variables, { long, wow64 }){
+    const seen = { ...variables };
     /** @param {string} name */
-    const spelling = name=>Object.keys(variables).find(key=>foldName(key) === name) ?? name;
+    const spelling = name=>Object.keys(variables).find(key=>foldName(key) === foldName(name))
+        ?? name;
     const architecture = spelling('PROCESSOR_ARCHITECTURE');
     const beneath = spelling('PROCESSOR_ARCHITEW6432');
-    for (const [name, value] of Object.entries(variables))
+    const parentLong = seen[architecture] === 'AMD64';
+    const parentNarrow = seen[beneath] !== undefined;
+    if (long ? parentNarrow : parentLong)
     {
-        if (name !== beneath)
+        for (const [own, narrow, native] of PROGRAM_FOLDERS.map(names=>names.map(spelling)))
         {
-            seen[name] = value;
+            // Windows before 7 names no 64-bit folder: a 64-bit parent's own is it.
+            const folder = seen[native] ?? (parentLong ? seen[own] : undefined);
+            const mine = long ? folder : seen[narrow];
+            Object.assign(seen, folder === undefined ? {} : { [native]: folder },
+                mine === undefined ? {} : { [own]: mine });
         }
     }
+    delete seen[beneath];
     seen[architecture] = long ? 'AMD64' : 'x86';
     if (wow64)
     {
@@ -428,7 +459,7 @@ export function createEnvironmentFunctions(host){
         /** @type {{ desktop: number, title: number } | null} */
         let strings = null;
         return {
-            argBytes: 4,
+            sig: 'VOID GetStartupInfo(LPSTARTUPINFO lpStartupInfo)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [info])=>{
                 const record = host.startup?.() ?? null;
@@ -489,7 +520,7 @@ export function createEnvironmentFunctions(host){
          */
         GetEnvironmentStrings: { sig: 'LPCH GetEnvironmentStrings(VOID)',
             handler: ()=>environmentBlock(false) },
-        GetEnvironmentStringsA: { returns: 'pointer', argBytes: 0,
+        GetEnvironmentStringsA: { sig: 'LPCH GetEnvironmentStringsA(void)',
             handler: ()=>environmentBlock(false) },
 
         GetEnvironmentStringsW: { sig: 'LPWCH GetEnvironmentStringsW(VOID)',
@@ -628,18 +659,13 @@ export function createEnvironmentFunctions(host){
             },
         },
 
-        /** VOID GetStartupInfoA(LPSTARTUPINFOA lpStartupInfo) */
-        GetStartupInfoA: signed(
-            'VOID GetStartupInfoA(LPSTARTUPINFO lpStartupInfo)',
-            startupInfo(false)),
+        GetStartupInfoA: startupInfo(false),
 
         /**
          * The same answer,
          * STARTUPINFOW being STARTUPINFOA's size with its strings wide.
          */
-        GetStartupInfoW: signed(
-            'VOID GetStartupInfoW(LPSTARTUPINFOW lpStartupInfo)',
-            startupInfo(true)),
+        GetStartupInfoW: startupInfo(true),
 
         /**
          * The same store as the ANSI form. Two stores would let a program set a

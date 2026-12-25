@@ -27,7 +27,7 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createCountCells, createPublisher } from './com.js';
 import { createGraphicsLibraries } from './exports.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { ADAPTER_GUID } from './adapter.js';
 import { BUFFER, SHADOW, SURFACE, TEXTURE } from './block.js';
 import * as inGuest from './inguest.js';
 import { FPU_SETUP } from './fpu.js';
@@ -55,6 +55,10 @@ import { D3DDEVTYPE, D3DFMT, D3DPOOL, D3DSBT, D3DTS, D3DTSS } from '../d3d8/cons
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { floatBits } from '../../../system/floats.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -223,6 +227,7 @@ function machine(){
  *           windowClientSize?: (window: number) => { width: number,
  *               height: number } | null,
  *           allocateCode?: (bytes: number) => number, caps?: object,
+ *           windowExists?: (window: number) => boolean,
  *           guestCode?: boolean, windowShown?: (window: number) => boolean }} [options]
  *     Whether the device keeps a block in guest memory, as it does under a
  *     running processor, how a window's client area is measured when a
@@ -230,7 +235,8 @@ function machine(){
  *     the desktop shows.
  */
 function seamed(
-    { shadow = false, windowClientSize, allocateCode, caps, guestCode, windowShown } = {},
+    { shadow = false, windowClientSize, allocateCode, caps, guestCode, windowShown,
+        windowExists } = {},
 )
 {
     const box = machine();
@@ -269,7 +275,7 @@ function seamed(
                 return root;
             },
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         memory: box.services,
         publishInterface: box.publishInterface,
@@ -278,7 +284,7 @@ function seamed(
         // to be answered with; a test wanting the unmeasurable path passes a
         // measurer of its own that answers nothing.
         windowClientSize: windowClientSize ?? measureWindow,
-        windowShown,
+        windowShown, windowExists,
         publisher,
         allocate: shadow ? box.allocate : undefined,
         allocateCode,
@@ -445,9 +451,6 @@ test('the adapter says who made it, in the shape a card database reads', ()=>{
     assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER8.VendorId), 0x10de);
     // The answer every generation gives, DirectDraw's GetDeviceIdentifier
     // included: a program asking through two compares them.
-    const shared = describeAdapter({ vendor: 'nvidia', architecture: 'ampere' });
-    assert.equal(text(D3DADAPTER_IDENTIFIER8.Description), shared.description);
-    assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER8.VendorId), shared.vendorId);
     assert.deepEqual([...h.box.services.readMemory(out + D3DADAPTER_IDENTIFIER8.DeviceIdentifier,
         16)], [...ADAPTER_GUID]);
     assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER8.DeviceId), 0);
@@ -545,7 +548,8 @@ test('the adapter answers what it can make, from the tables that make it', ()=>{
     // it goes straight into GetMonitorInfo (Wine's d3d8 device.c requires
     // !!monitor). An adapter that does not exist has none.
     const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
-        live: ()=>null, windows: new Map() });
+        live: ()=>null, windows: new Map(),
+        names: { register: ()=>0, registeredName: ()=>null } });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);
@@ -2337,6 +2341,28 @@ test('a back buffer asked for as zero by zero is the window, described and store
     h.release(root);
 });
 
+test('Present checks that a window still exists without measuring it again', ()=>{
+    let measured = 0;
+    let alive = true;
+    const h = seamed({ windowClientSize: hwnd=>{
+        measured++;
+        return hwnd === HWND ? { width: 640, height: 480 } : null;
+    }, windowExists: hwnd=>alive && hwnd === HWND, windowShown: ()=>false });
+    const root = h.create();
+    const device = h.createDevice(root, {
+        BackBufferWidth: 0, BackBufferHeight: 0, Windowed: 1,
+    });
+    const at = measured;
+    assert.ok(at > 0);
+    assert.equal(h.device(device, 'Present', [0, 0, 0, 0]), D3D_OK, 'hidden but alive');
+    assert.equal(measured, at);
+    alive = false;
+    assert.equal(h.device(device, 'Present', [0, 0, 0, 0]), D3DERR_INVALIDCALL);
+    assert.equal(measured, at);
+    h.release(device);
+    h.release(root);
+});
+
 test('a present into a window that is gone is refused', ()=>{
     // Wine's d3d8 test_destroyed_window.
     let gone = false;
@@ -2384,7 +2410,7 @@ test('the guest routines a device writes come from the code pages, not the heap 
         /** @type {[number, number][]} */
         const code = [];
         const h = seamed({ shadow: true, allocateCode: (/** @type {number} */ size)=>{
-            const at = 0xf000 + code.length * 0x400;
+            const at = 0xf000 + code.length * 0x800;
             code.push([at, size]);
             return at;
         } });
@@ -2393,7 +2419,7 @@ test('the guest routines a device writes come from the code pages, not the heap 
         assert.equal(h.device(device,
             'CreateTexture', [8, 8, 2, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, out]), D3D_OK);
         assert.ok(code.length > 0, 'a guest routine was placed');
-        assert.ok(code.every(([, size])=>size > 0 && size <= 0x400));
+        assert.ok(code.every(([, size])=>size > 0 && size <= 0x800));
     });
 
 test('a target made by another device is not bound', ()=>{
@@ -2579,12 +2605,15 @@ test('a present is shown in the window it goes into, wherever the device\'s wind
     assert.deepEqual(presents, [['chain', true], ['chain', false], ['device', false],
         ['device', true]]);
     assert.deepEqual(h.divergences.filter(line=>/shown window|not shown/.test(line)), []);
-    assert.deepEqual(h.libraries.presentedWindow(), { window: GAME, fullscreen: false },
+    const first = h.libraries.presentedWindow();
+    assert.deepEqual(first, { window: GAME, fullscreen: false },
         'the window the last picture shown went into, which the screen keeps it in');
 
     shownWindows.add(HWND);
     presents.length = 0;
     assert.equal(h.device(device, 'Present', [0, 0, 0, 0]), D3D_OK);
+    assert.deepEqual(first, { window: GAME, fullscreen: false });
+    assert.deepEqual(h.libraries.presentedWindow(), { window: HWND, fullscreen: false });
     assert.equal(presentChain(0), D3D_OK);
     assert.deepEqual(presents, [['device', true], ['chain', true]]);
     assert.ok(h.divergences.some(line=>/two shown windows/.test(line)), h.divergences.join('\n'));

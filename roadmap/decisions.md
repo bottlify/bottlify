@@ -187,7 +187,7 @@ the method's own trap. Measured on one title's menu; the block takes a dedicated
 writing it never evicts compiled guest code sitting next to the routines that write it. *2026-09-10,
 `109d90f6`.*
 
-**A29. Video memory is a constant 256 MiB that creating a surface or texture never reduces.**
+**A29. Video memory is a constant, the card's, that creating a surface or texture never reduces.**
 `GetAvailableTextureMem` (Direct3D 8 and 9) and `GetAvailableVidMem` (DirectDraw) answer the same
 number however much has been created, and WMI's `Win32_VideoController.AdapterRAM` gives the
 same figure, where Wine's tests (`d3d9/tests/device.c`, `ddraw/tests/ddraw7.c` and its older
@@ -195,7 +195,7 @@ siblings) see it fall as render targets are made. A program
 asks to size a cache, and what it does with a falling answer is evict and reload; here nothing is
 ever evicted, because a texture's storage is the guest's own memory and its GPU copy lives as long
 as it does, so a shrinking figure would make a program work around a pressure that does not exist.
-The figure sits well below a signed 32-bit boundary so a caller treating it as signed cannot go
+Every card's figure sits below a signed 32-bit boundary so a caller treating it as signed cannot go
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
@@ -255,6 +255,13 @@ written before 7 existed may not recognise 7 or 10. *2026-09-26, the commit addi
 64-bit Windows: there `IsWow64Process` is TRUE of a 32-bit process, and `Program Files (x86)` and
 `SysWOW64` are there. What is above of a 32-bit system holds for a 32-bit machine. The volume
 still answers no short names, so the temporary directory stays. *2026-12-23.*
+
+*Reconsidered:* what a run that names none gets is no longer XP but the Windows its program was made
+for (`windows: 'auto'`): its manifest's or its header's, raised to one with every library and
+function it imports. A program that asks for nothing later gets XP, as before. Since A346 a function
+XP has not is refused on it, so XP for all would stop programs that ran. One bottle's programs may
+run on different ones by this, whose profile folders differ; a bottle that keeps its user's files in
+XP's names `winxp`. *2026-12-25.*
 
 **A32. `CoGetDefaultContext` answers only for an apartment the caller can name.** For
 `APTTYPE_CURRENT`, or the type of the apartment the calling thread is in, it hands out that
@@ -709,6 +716,9 @@ question the person cannot usefully answer. Packages are applied oldest product 
 the newest runtime's files and detection values are the bottle's. Revisit if a title's own
 package installs into the Windows folder something that must not be there before it asks.
 *2026-10-31.*
+On a 64-bit machine the keys go where that Windows keeps them: a package's in its component's
+view, and a Steam script's under Wow6432Node, which is where Steam writes them there (Steamworks'
+InstallScripts page). *2026-12-23.*
 
 **A68. A GLSL program's generic attribute 0 is the vertex position, and generic attributes alias
 the conventional arrays.** OpenGL 2.0 lets an implementation alias them or not (section 2.7);
@@ -844,8 +854,8 @@ PAGE_GUARD) has every read tested from that call on. The gap left is memory neve
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
 A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
-itself is held to the run where it is moved there, so led into the null range or past the run's
-end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+itself is held to its thread's stack where it is moved, so led into the null range or past the
+run's end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
 the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
 alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
 table, flat and interpreted. *2026-12-23, 2026-12-24.*
@@ -1236,9 +1246,6 @@ draws. *2026-11-07.*
 buffer's bytes when they change: textureSize is exact up to 8192 texels and counts whole rows
 past them, and what transform feedback wrote on the device is not seen (A129). *2026-11-07.*
 
-**A152. Temporary: an assembly program reads a swizzled texture unswizzled,** and says so each
-time. *2026-11-07.*
-
 **A153. GL_MAX_RECTANGLE_TEXTURE_SIZE is GL_MAX_TEXTURE_SIZE (2048), and
 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT is 4:** nothing here needs a coarser boundary. *2026-11-07.*
 
@@ -1481,9 +1488,9 @@ one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from
 keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
-### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
+### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). With a page file the run's cache keeps a floor of the RAM, a 64th and 4 MiB at most (2026-12-25), counted from the commit limit: Doom 3 at 256 MB has 1.3 to 1.5 MB of translations live, and a program that filled its bottle left no room to keep one. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -1829,7 +1836,27 @@ process's executor, stays as a debugging switch. *2026-10-31.* A thread at home 
 executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
 (`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
 executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
-moved on a reckoned gain. *2026-12-22.*
+moved on a reckoned gain. *2026-12-22.* Nor is a thread that ran there last, whatever its home, as
+long as visits cost it a tenth of what it runs or less (`VISIT_SHARE`, chosen; settled by what a call
+costs from another executor, on a real machine: the visits' share at which staying costs as much as
+the calls would): short visits can fill an executor, and the thread that stayed had a fifth of it
+while the other idled. Doom 3's load
+is one thread's work, that thread at home on the second executor: its sound thread's 0.3 ms sent it
+there 477 times, for 84 % of the load's instructions, and 198 084 of its calls crossed back; now 16
+times, for 0.2 %, and 1022 (512 MB, two executors, a run each). This says on which executor a thread
+runs; whose turn it is among equals on one is A311. Past that tenth, or beside a visit of 2 ms or
+more, the one that runs shorter between its waits goes to the other executor and the longer stays:
+while the longer went, Doom 3's main thread did half its work in play there (12 of 25 thousand
+million instructions in 105 s of the demo's Underground), its draws crossing back; now 0.4 %, as
+with neither rule. Two shapes pay for it, seen in the scheduler's fake and in no program: two threads
+of about 3 ms of work and 3 of wait beside a long one at home on the second executor had 1576 ms of
+work a second between the three and have 1439, the long one sharing the first where it had the second
+to itself; and of two long threads the one here pays for a visitor alone. One case is left as it is:
+a thread first run while a visitor has this executor goes to its home and is called back only when
+nothing runs here for `IDLE_RECALL_MS`. Counting short visits as idleness was tried for it, ten ms of
+it undone by each of theirs, and not taken: no program has shown the case. One whose engine's thread
+answers such calls by the ten thousand would.
+*2026-12-24.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,
@@ -1857,8 +1884,16 @@ adds it, where looking each up was a quarter to a half of the table's cost: stac
 thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists to save - and the
 run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
-a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
-title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+a larger stack, a fiber's or a program's own runs a variant of the region without it. Where no
+run is free for the whole reserve, the bounds are those of the row the stack's top lies in
+(2026-12-25: until then the whole was named as if it lay in one). Revisit if a
+title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.* Over a
+space's one run a store through esp goes untested while pages of the run are away too, as none of
+those is a stack's: a page pinned stays where it lies, and each stack is looked at as it is named
+(`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
+place first, or could not be pinned, has every store through esp tested for the process whenever a
+page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -1992,17 +2027,39 @@ installed effect compiler then made fx_2_0 bytecode our D3DXCreateEffect was ask
 (the installed runtime in `system32` is what loads): for a name the table answers, it is not,
 whichever way the library is reached. *2026-10-11.*
 
-**The video adapter is shown with a profile: a known card of a shader model, by its PCI ids and
-with its shader versions; the launcher shows model 2 (a Radeon 9800 Pro) unless a bottle
-chooses another.** The adapter keeps its own name. A program that picks its render path from a
+**The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
+(`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
+driver's version and date, the shader versions - and DirectDraw, Direct3D 8 to 11,
+DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
+it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
-the browser's vendor (Apple, or none) with device id zero, Far Cry took a GeForce 4 path with
-pixel shaders 1.1; shown a GeForce 6800 it took a TNT2 one with no pixel shaders; shown a Radeon
-9800 with model 3 beside it, its 2004 Cg compiler, asked for the newest profile, knew none and
-failed. Model 2 is the card most games of DirectX 9's years know; a title that wants another
-gets it from the bottle's "Shader profile" (`gpuProfile` sm1-sm4, or `host` for the browser's
-vendor and model 3, the engine's own default). Which card real Windows reports is the card's;
-none was measured against hardware. *2026-10-12.*
+the browser's vendor with device id zero, Far Cry took a GeForce 4 path; shown a Radeon 9800 with
+model 3 beside it, its 2004 Cg compiler knew no newest profile and failed. The name stays
+Bottlify's everywhere, the driver's file too, whose version is the card's.
+The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
+machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
+(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). A driver is the
+card's whatever Windows the bottle has, so an 8800 on XP names a Vista driver.
+The card's memory is a quarter of the bottle's RAM, whichever card it is, and not the board's own
+(the owner's word, 2026-12-25): a game sizes its textures by it, and here they lie in the tab, which
+the player chose the size of with the bottle. A bottle of 512 MiB so tells of 128 MB, where a game
+may start at a lower quality than its card would; `graphics.videoMemory` says another number.
+A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
+DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
+card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
+Direct3D 9 has the depth format INTZ beside the cards whose drivers had it (GeForce 8 on, by Aras
+Pranckevicius' "D3D9 GPU Hacks") and the browser's: the depth itself in every channel, at one point
+whatever the filter, as WebGPU filters no depth, so CheckDeviceFormat says no to filtering it.
+And the target format NULL (from the GeForce 7800 on): a colour target that is none, no texture and
+no attachment of a pass.
+`nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them, from
+release 81.20 on (NVIDIA's own system requirements for them), so not beside the GeForce4: they give
+the driver, the one GPU and its name, and no SLI. An interface they lack is absent and said, the
+driver's version among them for the browser's card, whose driver is not known.
+A card changed under a bottle - by its settings or by a later version of this engine - is another
+card to a program at its next start, as a card exchanged in a machine is: one that kept the old
+answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*
 
 **On XP the DirectX libraries carry the system's build, not the DirectX version.** DirectX 9.0c is
 part of Windows XP, and its files there are at the system's build: Service Pack 3's 5.3.2600.5512
@@ -2089,7 +2146,7 @@ locales among them are objects whose layout and virtual tables a program's own i
 reads, and a partial table in front of a program's copy left F.E.A.R.'s imports unbound. The
 engine's `std::string` (MSVCP80/71) answers only a program that brought no copy (PhysX in
 Mafia II) and grows by what the bundles import. MSVCR71 likewise, until its exports are
-checked against the real list. *2026-10-15.*
+checked against the real list. *2026-10-15.* The other years' runtimes: A330.
 
 **The machine has a page file, as large as its memory.** `GlobalMemoryStatus(Ex)` answers a
 commit limit of memory and a system-managed page file the size of memory, as Windows 7 is set up
@@ -2316,6 +2373,21 @@ other cost to the translation too. Measured by part, a byte of wasm held costs 5
 
 Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
 were about 660 MB, 4.1 a byte at most.
+*2026-12-24:* measured in two programs as they play, Doom 3 (32-bit, one executor, Linux) and
+Crysis (one executor and two, on another machine), one run each reading, a byte costs 4:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| compiled code | 1.7-2.0 | executable pages past V8's code space: Doom 3 2.0 (150 MB for 75, Chromium 158), Crysis 1.69 (509 for 301) and 1.99 (828 for 417) |
+| V8's copy of the bytes | 1.05 | Doom 3, malloc by site, sampled (Electron 45.8.1) |
+| branch hints 0.14, records of compiled code 0.11, the rest of wasm's malloc 0.09 | 0.34 | the same |
+| the translator's records on the JavaScript heap | 0.1 | Doom 3, a snapshot of the engine's worker collected: some 9 of its 64 MB, for 90 MB held |
+
+Together 3.2 to 3.5, rounded up: too low a figure lets a phone's tab run over. The wasm held in
+Crysis is its account's charge divided by the 5 it was weighed with. There all of malloc is 1.8 to
+1.9 a byte, a bound and not a part: of 551 MB collected on one executor the 1.39 above explains
+418. The collected heaps, 214 and 269 MB, are likewise a bound, the engine's own code and objects
+among them. Safari's engine is not measured.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -2469,10 +2541,12 @@ failure - an empty handler is how games live with the check. With no handler the
 `_invoke_watson` ends it, STATUS_INVALID_CRUNTIME_PARAMETER (0xC0000417). msvcrt.dll keeps no
 handler, so its same functions answer EINVAL and go on. The refusal is found where every function
 of the runtimes says it, the errno set to EINVAL during a call that came through MSVCR80's or
-ucrtbase's export (`msvcrt/invalid-parameter.js`); a call one function of a runtime makes into
+ucrtbase's export (`msvcrt/invalid-parameter.js`); the secure printers refuse a buffer too small
+the same way with errno ERANGE, unless the count asks for the text cut (`_TRUNCATE`); a call one function of a runtime makes into
 another belongs to the call the program made. The ending is loud on purpose: an error in the
 journal names the function and its arguments, because a parameter Windows lets through and ours
-refuses is a defect of our check, not something to stay quiet about. *2026-11-15.*
+refuses is a defect of our check, not something to stay quiet about. *2026-11-15, the secure
+printers' ERANGE 2026-12-24.*
 
 **A256. A static import of a library found nowhere and carried by no Windows ends the process at
 its start with STATUS_DLL_NOT_FOUND; one Windows carries and the engine does not recreate lets it
@@ -2548,6 +2622,8 @@ starts a process for the pass. It is where an install that
 runs no guest code leaves a COM server's registration (A67, and DirectX's setup): the library's
 own DllRegisterServer writes what it writes. Revisit when a setup is found that leaves another
 program in RunOnce, or a registration that must run in a process of its own. *2026-11-17.*
+On a 64-bit Windows the machine's key is read in both views, a command's system32 being the
+folder its writer's width has. *2026-12-23.*
 
 **A262. IsOS answers OS_NT4ORGREATER and OS_XPORGREATER yes on Windows XP and no from Vista on.**
 The documentation today has both "Always returns FALSE"; it does not say from which Windows, and
@@ -2791,21 +2867,28 @@ and gave up ("Failed to synchronize with worker process because of timeout"). Su
 sat through in real time (`othersRunningWith` in kernel/module.js), which costs a waiter beside
 another process the shortcut a lone machine keeps. *2026-11-21.*
 
-**A285. A thread whose stack pointer leaves its stack for memory no stack of its own lies in stops
-its process.** Translated code writes through esp without testing the page (cork's `looseStacks`),
-so a thread's stack has no guard page a push can touch: a thread that ran out of stack pushed on
-through the stacks below it, the gap under the pool and the process's copy of the engine's tables,
-and the engine's thread hung in an entry hash the pushes had written over. The scheduler reads each
-thread's stack pointer before its turn (`watchStack`); one below the thread's stack that lies in
-nothing mapped, another thread's stack or memory the guest may not write stops the process on a
-`stack overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles. No
-handler of the program's sees it: there is no stack left to run one on. A stack the program made
-itself (a fiber's, in memory it allocated) runs on. The walk is seen a turn late, and a turn reaches
-no further than the gap above the engine's tables for a thread's stack in the pool; the main
-thread's stack, low in the space, is not covered, which wants an esp floor in cork's back edges.
-The engine's entry hash is probed at most once round (`insert`), so one written over fails with an
-error rather than holding the thread.
-*2026-11-21.*
+**A285. A thread that pushes past its stack stops its process, seen a turn late.** Translated
+code writes through esp without testing the page (cork's `looseStacks`), so a thread's stack has no
+guard page a push can touch: a thread that ran out of stack pushed on through the stacks below it,
+the gap under the pool and the process's copy of the engine's tables, and the engine's thread hung
+in an entry hash the pushes had written over. The scheduler reads each thread's stack pointer before
+its turn (`watchStack`). Off the thread's stack in no memory it may be a number the program keeps
+in esp, which Windows does not look at: every store through esp is tested from then on, for the
+process (`testStacks`), and a push there is an access violation with no stack to dispatch it on:
+the process ends as one nothing handles the exception of. Below its stack in another thread's, or
+in memory the guest may not write, the process stops at once on a `stack
+overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles: a program
+whose esp is by chance such a number is stopped too. A stack the program made itself (a fiber's, in
+memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
+thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
+an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
+so one written over fails with an error rather than holding the thread. Code flat over a run
+compares esp with the thread's named stack wherever it is moved anywhere, and so do the wasm
+interpreter and the host before translated code goes on: off it, in memory of the program's, every
+store through esp is tested from then on, for the process, as one there may write over code or into a
+closed page. A fiber's stack is named at the switch; a stack a program's own code switches to is not,
+and such a program runs with its stores tested.
+*2026-11-21; a number in esp 2026-12-24; esp in other memory 2026-12-25.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -2824,7 +2907,8 @@ build. *2026-11-22.*
 
 **A287. The memory asked for is the program's RAM, a limit; its address space is Windows's.**
 `memorySize` bounds what a process is given in all - images, stacks, the heap up to the highest
-address it handed out - and a gift past it is refused at the commit limit; it is what
+address it handed out - held in memory, and what is given past it lies in the page file, up to the
+commit limit (A0, 2026-12-25; before, a gift past the RAM was refused); it is what
 GlobalMemoryStatusEx calls physical memory. It no longer sizes the address space: a program gets
 2 GiB, and one linked large-address-aware 4 GiB under WOW64 or 3 GiB on a 32-bit Windows, which is
 taken as started with /3GB whatever its RAM (a launcher refuses its game without addresses past
@@ -2921,7 +3005,11 @@ is the one it was (the gate, `arguments.test.js`, holds the new decode to the ol
 registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
 parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
-*2026-11-30.*
+*2026-11-30.* *Revisited 2026-12-23:* the
+kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
+handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
+function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
+divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
@@ -2999,10 +3087,12 @@ bundle, so the call waits for the block where it stands, answering its link mean
 temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
 waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
-(`imageLies`), and a block let go of since that such a call meets is a loss and the access's
-fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
+(`imageLies`), and they stay while it is mapped: on the run's disk, or in memory where there is
+none or it takes no more (Cellar's `need`), so memory that is not there is refused to the program
+as it asks for it. A view of a data file holds none of its blocks: one let go of that a host call
+meets is a loss and the access's fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
+*2026-12-10, narrowed 2026-12-12 twice, 2026-12-21 and 2026-12-24.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
@@ -3015,19 +3105,21 @@ Found by `executors-parked-calls.itest.js`: on one executor, three workers sleep
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
 
-**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
+**A299. WebGPU uploads use fixed memory directly, and nothing the engine makes can grow in place.**
 In headless Chrome 159 on Apple GPU with cross-origin isolation, both
 `GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
 of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
 over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
-1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
-aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
-columns when even one row is too wide.
+The queue requires fixed capacity. A staging buffer served those two cases until no part of
+the engine made such a buffer: the run's memory is a WebAssembly.Memory, whose buffer is of a
+fixed length however it grows. `check-machine-buffer` fails on a new one, and the queue itself
+throws on a view of one.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
-the adapter. Repeat both direct calls and readback before removing the staging buffer.
-*2026-12-14.*
+the adapter.
+Firefox and Safari are not measured: whether their queues take a view of shared WebAssembly
+memory is not known here.
+*2026-12-14; the staging buffer went 2026-12-23.*
 
 **A300. The translation store requires Cellar's countNames.**
 Opening the store and reporting statistics count committed records in the shared
@@ -3052,8 +3144,9 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
-yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+**A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
+waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
+system copy and one on the GPU, and a default one's on the GPU, whose memory a lock lends out.
 Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
 cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
 from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
@@ -3063,7 +3156,9 @@ bits) among its indices is rewritten too, and looking for one at every strip wou
 indices: they are looked through when the program next locks any of them to write, and if one is there
 the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
 indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
+system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
@@ -3104,22 +3199,28 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
-**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
-known routine counts as one where it runs as one.** A processor's counter of retired instructions
-says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
-`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
-measured the rate, and a figure of instructions a second taken before is not comparable where a
-program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+**A315. A `rep` counts as one instruction, at both widths and on every tier, and is charged to the
+turn by what it moves; a known routine counts as one where it runs as one.** A processor's counter
+of retired instructions says the same of a `rep`; long mode and both interpreters did it already,
+and 32-bit translated code counted N + 1. The virtual clock follows the count, and a figure of
+instructions a second taken before is not comparable where a program copies much. The turn's
+budget does not (*2026-12-25*): a `rep` that goes on past a page takes a unit off it for every 16
+bytes copied or filled, or for each element compared, and ends the turn inside itself once it is
+spent, as a processor's interrupt does. Charged 1 whatever its size, a loop of 16 MB copies held
+its thread for one turn of 206 s and a loop of 64 KB ones for 0.4 s, a thread of priority 15 ready
+beside (node 24.24, x64, one run each); no turn is over 40 ms now. A fault or a turn's end in the
+middle leaves ecx, esi and edi as far as the elements went, the instruction uncounted; every entry
+moves a page or an element at least, so one begun again always ends. Before that, one of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
-(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+(`crt.js`), about what its own loop takes; interpreted it is its own. With TF set a `rep` stops
+after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
-level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. A
+call its host answers later is no wait: the rest is its own once it answers. One
 turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
 `Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
 4.1 s, 147 million in 8.1 s. Microsoft's
@@ -3137,15 +3238,18 @@ turns counted in instructions left that thread some 4 % (a frame of 8000 host ca
 the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
 changes: 11.3 and 11.4 ms. *2026-12-22.*
 
-**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+**A311. A thread keeps its place among its equals for 3 ms of the processor, however many turns
 that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
 thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
-What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
-behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
-behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
-at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
-runs, the lookups of three, Node 24.24.0, 4 cores:
+A thread whose wait ends goes before its equals, behind those woken earlier, unless it has had 5 ms
+of the processors more than the ready thread, of its priority or above, that has had the least;
+`Sleep(0)` and `SwitchToThread` put it behind them. Time slept, suspended or spent waiting for the
+host is not saved up: a thread back from it has had as much as the least of those of its priority or
+above. One above them all, a sound's at time-critical priority, never stood longer than the 0.25 ms
+turn it woke in, before or now. A305's raise is above all this. The 3 ms are chosen, not Windows' (some 30 ms
+there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians
+of five runs, the lookups of three, Node 24.24.0, 4 cores:
 
 | | instruction turns | 0.25 ms turns | with the 5 ms |
 | --- | --- | --- | --- |
@@ -3156,8 +3260,35 @@ runs, the lookups of three, Node 24.24.0, 4 cores:
 | calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
 
 The first column never lets the computing thread finish: that is why the short turn exists. The
-price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
-*2026-12-22.*
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6. The
+table is from before 2026-12-24, when what a thread had was counted from its last turn at the back,
+however long it slept in between, and a used 5 ms sent it behind its equals at a wait's end: 1 ms of
+work and 10 of wait by turns was late in 333 waits of 1666 beside one computing thread, by 5 ms, by
+35 beside seven. Now none that asks for no more than its part is (virtual clock,
+`kernel/internal/turns.itest.js`).
+
+Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
+completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)).
+That was tried and starves: one that waits before each slice ends never completes it, and its equals
+had nothing until A305's raise. A wait that pays for the quantum by its length was tried in four
+forms: two threads that wait by turns pay for one another, and on several executors a wait was paid
+for by what ran elsewhere while a thread stood here for 1.75 s, in 2 mixes of 1600. Comparing what
+threads had needs neither. The quantum was 5 ms; what it and the lead allowed at a wait's end buy,
+over 2400 mixes, 800 on each of one, two and three executors, 2 s of a virtual clock each:
+
+| quantum, lead | longest stand of a ready thread, ms | waits ended late, % |
+| --- | --- | --- |
+| 5, the rule before | 40, 20, 10 | 12.5, 9.9, 5.7 |
+| 5, 5 | 55, 26, 17 | 8.4, 6.4, 2.7 |
+| 5, 3 | 55, 28, 14 | 14.2, 10.2, 5.3 |
+| 3, 3 | 33, 15, 45 | 10.7, 8.7, 3.6 |
+| 3, 5: taken | 33, 15, 9 | 2.8, 3.6, 1.5 |
+| 2, 5 | 25, 12, 7 | 3.7, 3.6, 1.6 |
+
+The lookups cut in half, the reason for a quantum, are as they were: 16 of 3000 at 3 ms, 17 at 2, 29
+at 5, 25 with the rule before, medians of five runs that spread from 12 to 66. The price: a thread
+of 1 ms of work and 1 of wait has half the processor beside one that computes, its part, where it
+had a third. *2026-12-22, revised 2026-12-24.*
 
 **A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
 one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
@@ -3167,6 +3298,29 @@ Wine's d3dx9 lays them out (`sizeof(void *)`, each member after the last); it wa
 Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads or sets such a
 structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
 wrong. *2026-12-22.*
+
+**A310. Eight checks of Wine's ddraw tests are left failing.**
+Of 116000 (winetest 8233e7e4b in Chromium, SwiftShader; 199 failed before), these say something of
+Windows that is not a rule we could follow:
+- ddraw1.c:5771, 5778, 6478, 6505: DeleteAttachedSurface leaves a reference too many on the next
+  surface of the chain, in one case on the front buffer and in the other not. Wine marks them to do.
+  Copied, a program that lets go of all it took would keep the surface and its memory. Another look
+  if a program is found that counts on it, or a rule that gives both cases.
+- ddraw4.c:16287, twice: ComputeSphereVisibility answers that a small sphere well within a volume
+  scaled by ten crosses every plane. Wine marks it to do. The planes' distances do not say so in
+  any scaling tried. Another look with the formula.
+- ddraw7.c:14618: DrawIndexedPrimitiveVB of nothing from a buffer never locked fails, once. Wine
+  marks it to do. Another look if a program stops at it.
+- dsurface.c:1950: a depth buffer asked for by 24 bits is described as 24 bits a pixel. Wine's test
+  says it is the hardware's to choose; ours is 32 with the top byte unused, which Wine's
+  test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
+*2026-12-22.*
+
+**A307. A Direct3D 7 Execute refused memory half way leaves the instructions before it done.**
+Elsewhere a call takes its memory before it changes anything, so that a refusal leaves things as they
+were. An execute buffer is played as it is read, and what its next instruction needs is not known
+before: the program is answered E_OUTOFMEMORY with the draws before it on the target, as after any
+instruction that fails. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
@@ -3202,6 +3356,14 @@ Windows 7 and later look at the program's history first, which is not kept from 
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
 
+**A316. Guest code of ours has no unwind data at 64 bits; its frame is read off its bytes.** A
+fault inside a routine of ours, or in what it calls back (`qsort`'s comparator), reaches the
+program's `__except` as on Windows: our unwinder follows the routine's instructions from its entry
+to where it stopped (`kernel32/routine-frames.js`), and ends the walk where it cannot, rather than
+enter a handler with wrong registers. No `RUNTIME_FUNCTION` describes the code, so a program that
+walks its own stack with `RtlLookupFunctionEntry` gets none for it and takes the routine for a
+leaf, which most are not; revisit when a program is found that does. *2026-12-24.*
+
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
 (Wine's `dib.c`). Those pictures leave cases out, and these were chosen, not measured. The dashes of
@@ -3212,3 +3374,273 @@ included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `
 `Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
 where a region is one column before them. A picture from Windows of any of these settles it.
 *2026-12-24.*
+
+**A318. A sound no device has taken for half a second is played by the clock, one that never
+started as one that stopped.** PlaySound without `SND_ASYNC`, MCI's `play ... wait` and MCI's
+notice end with the sound, and before the person's first click a page's sound context takes
+nothing: a program held until then would stand at its first beep. So the sound ends at its own
+length by the clock, and is dropped, not kept for the click: heard then it would come late, over
+whatever plays by then. A sound still going when the context starts is heard from its beginning,
+and those who wait for it wait to its end. The half second is chosen, not measured; a sound
+shorter than that lasts it (`createCursor`, `winmm/player.js`). *2026-12-24.*
+
+**A319. The firewall's manager keeps what it is told and keeps nothing out, and the Games Explorer
+lists games nobody sees.** A bottle has no firewall, no Games folder and no parental controls.
+`HNetCfg.FwMgr` (from XP on) reads as off, answers that every port is allowed, and keeps the
+programs and ports a setup lets through in the registry, where XP's own firewall keeps them, for
+every Windows; a program added again takes the place of its entry, where the page has E_UNEXPECTED
+for an object already in the collection. `IGameExplorer` (from Windows Vista) lists a game under
+`GameUX\Games` without reading its definition file and lets everybody play. Each says once that
+nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
+statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*
+
+**A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
+`lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
+handler Windows runs them in: a vectored handler hears of the access violation first, the program's
+frames do not. A pop from an interlocked list whose entry went from memory starts again unheard, as
+the kernel has it, at most 1024 times in a row with the list as it was, its head and sequence
+unchanged, a bound chosen here; then it is the program's access violation
+(`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the program's exception,
+not a 0: the handler in Wine's kernel32 takes access violations alone, and Microsoft's documentation
+does not say. A page made read-only refuses the host's `lstrcat` and `lstrcpyn`, as on Windows,
+where `lstrcpy`'s guest code writes it (A248). A program found to rely on the other answer reopens
+it.
+*2026-12-24.*
+
+**A321. A Reset makes its surfaces beside the ones it replaces, so it needs room for both.**
+Windows lets the old ones go first. Here a Reset the heap has no room for answers E_OUTOFMEMORY,
+keeps the surfaces there are and leaves the device to be reset again, said once as a loss. Given
+back first, they could not always be had again when the second try is refused too: storage a read
+back is still coming to is held until it has come, and another thread may take what is free. A
+device without surfaces, or with addresses no longer its own, would be written through by the
+program all the same. It takes a moment's 6 to 25 MB; a program in a bottle with less left than
+that is refused a mode Windows would have set. *2026-12-24.*
+
+**A322. A Direct3D 10 or 11 call past the pipeline's slots is ignored whole where it sets, and
+answered for the slots there are where it gets.** The documentation gives each count its range
+(from 0 to the kind's slots less the first) and does not say what a call outside it does; none of
+Wine's tests makes one, and no real Windows was asked. A setter does nothing at all, as the runtime
+does with too many viewports; a getter writes as many places as there are slots at the most, null
+for a slot that is not there, so that a program releasing what it was handed finds nothing of its
+own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
+held to 10.1's thirty-two. *2026-12-24.*
+
+**A323. The DNS client answers IPv4 addresses, and keeps an answer a minute.** The network's
+resolver is handed a name and hands back addresses: no other record, no time to live, no reason.
+`DnsQuery` for any other type is DNS_ERROR_RCODE_NOT_IMPLEMENTED and is said once, never "no such
+name", which would be a claim about a name nobody asked; without a network it is
+DNS_ERROR_NO_DNS_SERVERS. An answer's time to live is 60 seconds, for which it is kept and
+listed: Windows keeps what the server says. The cache is a process's own, where Windows' is the
+machine's. *2026-12-24.*
+
+**A324. A thread with TF set is interpreted an instruction at a time, and a call into the host is
+no step.** The host looks at TF between runs of code and, while it is set, runs one instruction on
+the JavaScript interpreter and raises vector 1 after it (`stepOnce`, `cork-host.js`): one a round
+of a `rep`, none after a load of SS until the next instruction, none from an instruction that
+faulted. Translated code is told nothing: its `popf` alone looks, and leaves before one that sets
+TF, so a program that never sets it pays a load and a test a `popf`. A function of ours is one
+port write, where Windows has a body a program could step through: the step comes after the
+function's return, and a program that counts the instructions inside a system function counts
+fewer. *2026-12-24.*
+
+**A326. A run that names no cores has two at most, whatever the host has.** It had the host's
+processors less two, up to eight. On eight processors (Xeon at 2.2 GHz, NVIDIA L4, Chrome 159, dev
+3443f70e3), six against two: Call of Duty 4's demo in the player, two runs each, 17.0 and 17.0
+frames a second against 20.8 and 21.3 over 10 to 85 s of the level, level after it, the tab in its
+second minute 1937 and 1978 MB against 1553 and 1552; Crysis' CPU benchmark, 5.15 frames a second
+against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its second, the tab 4372 MB
+against 3543 and 3396. The program is told of two processors. One with three threads at work and
+more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
+thread waits is the general answer. *2026-12-24.*
+
+**A327. DXT textures stay compressed on the GPU unless the configuration says otherwise.** They were
+decoded by default, on a note that on some hardware such uploads had jammed the GPU process; no
+hardware, browser or case was ever recorded. On an NVIDIA L4 (driver 620.73.04, Chrome 159, dev
+3dfca3975), decoded against compressed, the card's memory: Doom 3's demo 882 against 474 MB, Call of
+Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better, the tab the same,
+the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
+Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
+
+**A348. Texels a program asks its driver to compress are compressed, and lose what blocks lose.**
+`glTexImage2D` with an S3TC format and plain texels lay on the GPU as RGBA, four to eight times the
+memory the program asked for. The GPU makes the blocks now, by the encoder D3DX uses here; another
+driver's would be other blocks of the same picture. The generic formats are ours to choose: DXT1
+for RGB, DXT5 for RGBA. A texture written in part or drawn into after that goes back to texels and
+stays there: compressing it again at each write would lose more of the picture every time.
+*2026-12-25.*
+
+**A328. An executor is opened by need and let go by the lack of it, not by a thread's first wish.**
+One was asked for as soon as two threads were ready at once, or as the last run had them, and went
+only after ten seconds without one slice: a thread of a millisecond a second held a worker, its
+translator and its code for good. Now one more is asked for when, in several windows running, a
+thread stood ready while every open executor was busy for a good share of the window; one goes when
+for a long time next to nothing ran on it, nor the threads that live there: a hundredth of each
+second keeps it, a millisecond does not. It went at first when all were seldom busy at once, and a
+game's main thread that filled one lost it every half minute, a second of slow frames each time,
+while the process's own played the graphics between turns. A thread an affinity mask binds gets its
+own at once, `cpu.eager` opens all as before, and the most stays A326's. A thread that spins without a call into the host cannot be told from one that computes: it
+may have one opened for nothing, and the report names it. The share and the count of windows
+(`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
+
+**A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
+have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
+so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machine without it and
+Windows 11's to every call, and says so. The names cannot be left out: Visual C++ 2013's
+Concurrency Runtime looks one up on Windows 7 and later and throws when it is missing, though it
+schedules on ordinary threads. A 32-bit kernel32 has none of them. *2026-12-24.*
+
+**A330. A bottle's own Visual C++ runtime goes before the engine's, for the whole process.** On
+Windows an installed runtime answers; ours is for a bottle that has none. It is one choice a
+pair, made by the C runtime's file as the process starts and the same for a library loaded later:
+a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
+The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
+`MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. `MSVCP140.dll` alone
+decides for 2015 to 2022: it stands over the engine's universal runtime, which stays. D3DX stays as it is,
+the engine's before a copy in `system32`: two of it in a process share no format. A file put in
+place while a process runs counts from the next one. *2026-12-24.*
+
+**A331. In Safari, draws by indices the GPU itself wrote earlier in the same frame may be missing.**
+Safari 26.6.2 holds indices written between a draw's encoding and its submit to what an earlier
+frame's draw of the same range was proven against, and drops the draws of that buffer without a word
+(`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
+first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
+frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
+
+**A332. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+
+**A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
+IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
+`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
+64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
+
+**A340. In JavaScriptCore a bottle reads memory by the frame table.** One run, faster
+in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor,
+two runs each by turns): 28.8 and 30.9 frames a second in one run, 50.4 and 40.6 by the table; the
+tab 2,799 and 2,787 MB against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762;
+the level 14 to 23 s later. In 1 GiB one run gave 54 frames, so it is not the way of reading. Why
+its malloc is 350 MB larger is not known: a memory in one run is longer (200 MiB with the same given
+out), but that its length puts the engine's collections off is refuted (WebKitGTK 2.52.6, Doom 3 in
+512 MiB, one run of 200 s: 60 collections on the program's thread, 52 MB alive at the last). The
+frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics process held 3,192 MB
+with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
+out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
+speed. *2026-12-24.* Of any size since 2026-12-25, not under 640 MiB alone: Call of Duty 4 in 1 GiB
+(WebKitGTK 2.52.6, one run an arm, the tab in its seventh minute) held 3,796 MB in one run and near
+1,950, at rest, by the table (both 898f24f18; 7.6 and 6.0 frames a second); on a later build 3,717
+in one run grown as used, and 3,166 with the memory made whole at once. The three in one run grew by
+some 300 MB a minute to the end, one heap not collected after the 150th second. With places the
+cache's next range lies at the far end: the memory went from 536 to 997 MB in one step in the 20th
+second, every page of it written.
+
+**A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
+pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
+the second minute and 3,019 at most, with 512 MiB 2,253 and 2,525, at 54 and 51 frames a second (Safari
+26.6.2, M1, one run each); 410 MB of the larger were pages we never gave out. A program that commits
+more than 512 MiB has the page file there, or a page that sets `memorySize`. *2026-12-24.*
+
+**A342. An executor whose tables find no pages does not open, and nothing is moved for it.** Each past
+the first needs 16 MiB in a row, and a bottle long in use rarely has them free. Making them - the
+program's frames moved aside or put out - would be done on the process's thread in the middle of a
+frame, which the program shows as a hitch; without that executor it only runs as it did. So the
+pages are taken if they are free, else asked for again a second later, and the report counts the
+refusals (`executorRoom`). Until 2026-12-24 every process took the tables of all it was allowed at
+its birth: 49 MiB of a bottle at four, used or not. *2026-12-24.*
+
+**A343. A thread that fills an executor lives beside the process's own.** On Windows any processor
+does; here the process's own thread also plays the graphics' commands and answers every host call,
+and a game's main thread stood behind both while the other executor idled. Found by its last seconds,
+alone at it, it lives on another that is open, and the short threads live here. Its affinity mask
+goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two that fill one each
+stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
+from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
+another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
+
+**A344. A handle is its low dword, whatever a 64-bit program put above it.** Windows takes a
+handle's 32 bits but refuses a pseudo-handle whose upper half is not its sign: (HANDLE)0xffffffff,
+or that with a bit above it, is ERROR_INVALID_HANDLE where -1 is the process (Wine's kernel32
+process.c, test_Handles). Here all of them are the process. Refusing would be a test of every handle
+of every 64-bit call, on the hottest road from the program into the engine, to turn down what does no
+harm. To be taken again when a program is met that relies on the refusal. *2026-12-25.*
+
+**A345. A call into a function the engine does not have returns zero where it can. TEMPORARY.** A
+C runtime's caller takes its own arguments off the stack, so the stub of a missing one can return,
+where an ordinary Windows library's stops the process with the function's name. It is a loss: an
+error in the journal and the report, and a caller that wanted a double reads what its register held.
+It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 2026-12-25). To be
+removed, and the process stopped as for the other libraries, once they are written and the reports
+of the games on the stand show no such loss. *2026-12-25.*
+
+**A360. Translated code of a page made not executable runs on, and code freed under another
+executor runs to the end of its turn.** A page the program frees or closes to every access loses its
+translation at once, and the call that did it goes on from the machine's state: a return into it
+faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
+taken keeps its translation: just-in-time compilers take it and give it back around each write, and
+translating their code anew each time would cost what no program that jumps into such a page by
+mistake is owed. And an executor that is running the page as another frees or closes it drops the
+code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
+
+**A346. A name is found from the Windows that brought it on, and an unsure one on all.** The
+releases are learn.microsoft.com's, a function at a time (`common/exports-since.js`). That page
+often names Vista for what XP had (GetScrollInfo), so a Vista date is taken only where nothing says
+otherwise, and what is unsure or not looked up is given to every Windows and counted by
+`check-export-releases.mjs`: a name found too early sends a program down a road we have, one
+withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. No regression: run as XP, five of Wine's
+tests end earlier than before, as they would there - advapi32:registry, iphlpapi:iphlpapi and
+shlwapi:string import Vista's functions by name, kernel32:process and kernel32:locale call what
+GetProcAddress did not find. The engine's own libraries reach such a function still
+(`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. A program whose static imports name one is not started
+(STATUS_ENTRYPOINT_NOT_FOUND), and a library that does is not loaded (ERROR_PROC_NOT_FOUND), so
+that who asked goes on without it. *2026-12-25.*
+
+**A347. A bottle's Windows is the bottle's, and a move to a later one leaves its files in place.** As a
+machine has one Windows whatever runs on it, so a bottle: the one its first program was made for,
+kept with its saved registry (`windows`; for one saved before that, the version the registry
+names). A program that does not start on it - an import it has not, 64 bits before 7 - raises it,
+and nothing lowers it; the header's version alone does not raise it. A run that names a Windows
+gets that one. Vista moved the user's folders from `Documents and Settings` to `Users`; an upgrade
+of Windows moves the files and leaves junctions under the old names. Here the files stay and the
+new names are the junctions (`process/profile-links.js`): moving one from a bundle or a saved
+session reads it whole, over the network it may be, and stopped half way parts a user's saves in
+two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
+so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
+points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
+
+**A361. Temporary: a pass of more than 480 draws by index is ended and begun again where the browser
+forgets its stencil reference.** Safari 26.6.2 (M1) begins such a pass anew by itself, near its 511th
+draw by indices just written, and gives the reference to neither that draw nor those after it, even
+one set right before it (`tools/run/webkit-probe/stencil-reference.html`: 300 frames of 300). One lamp
+of Doom 3 stood dark by it. The backend's pass does it first and carries all its state over
+(`Pass.beginAgain`); a reference of 0 is what a new pass has, so a pass without a stencil is left
+whole. Draws by indices that stand are counted too: Safari turned at them in one frame of 300, and
+which it has seen before is not ours to know. No browser is named: the first such pass asks the device
+(`internal/long-pass.js`), passes are short until it has answered, and the report says what it said. A
+pass that throws its depth away is left whole the first time, and stored after. To be removed, with
+the question, once no Safari we support answers `forgotten`. *2026-12-25.*
+
+**A362. DXT1, DXT3 and DXT5 are kept as ASTC 4x4 on a card with no BC, though alpha loses by it.**
+Such a card, an iPhone's, had DXT3 and DXT5 as RGBA8, and Direct3D DXT1 as well: 293 MB of textures
+in Doom 3's level against 98 on a Mac, reckoned from the texels by format, and a tab there is ended
+at 1.7 GB; as ASTC 132. A DXT5 block has no bit to spare for ASTC's header, so nothing keeps it all:
+colour stays within two steps of 255 where a block has one alpha and six elsewhere, alpha has four
+steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54 dB, a smooth alpha
+45, one cut out exact, a normal kept in green and alpha 0.9 degrees further off on the mean (BC3
+itself is 0.4 off its source). Doom 3's frames on SwiftShader, seven of one recording, 640x480,
+against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by eye; decoded to RGBA8
+they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
+fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
+Not seen on a phone. *2026-12-25.*
+
+**A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
+than one process (`concurrency` 2 or 4) every process had a worker, the first too, and the engine's
+thread ran no program and was the system alone. A game that starts nothing then paid for a second
+engine: loaded, compiled and kept beside the first for a child that never came. Now a worker comes
+with the second process, and a run of one is the same threads and modules at 1, 2 and 4. Doom 3's
+peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
+gives up: beside a child the first program shares its thread with what the child asks of the run's
+system, as with 1. A process is not moved once it runs. *2026-12-25.*

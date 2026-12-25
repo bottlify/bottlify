@@ -13,6 +13,7 @@ import { NoRoom } from '@bottlify/cellar';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { IN_PLACE, externalGrowth, guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const STATUS_INVALID_HANDLE = 0xc0000008 | 0;
 const STATUS_INVALID_PARAMETER = 0xc000000d | 0;
@@ -271,7 +272,7 @@ test('an AES key imported from a BCRYPT_KEY_DATA_BLOB enciphers as one generated
     memory[0xa04] = 2;
     assert.equal(fns.BCryptImportKey.handler([algorithm, 0, 0x280, 0x320, 0, 0, 0xa00, 28, 0]),
         STATUS_INVALID_PARAMETER, 'a version that is not 1');
-    assert.equal(fns.BCryptGenerateKeyPair.handler(),
+    assert.equal(/** @type {any} */ (fns).BCryptGenerateKeyPair.handler(),
         STATUS_INVALID_HANDLE, 'no key pair: no such algorithm opens');
 });
 
@@ -332,7 +333,7 @@ test('HMAC duplicates share one Cellar block through finish and destruction', as
     guest.run = run;
     const { snapshot } = guest;
     guest.snapshot = (at, length, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(into && liesIn(into, run.memory));
         return snapshot(at, length, into);
     };
     putWide(0x100, 'SHA256');
@@ -365,7 +366,7 @@ test('AES handles own a single block per secret through export and process exit'
     guest.run = process;
     const { snapshot } = guest;
     guest.snapshot = (at, length, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(into && liesIn(into, run.memory));
         return snapshot(at, length, into);
     };
     putWide(0x100, 'AES');
@@ -416,7 +417,7 @@ test('multi-frame AES reuses bounded Cellar bytes even when output overtakes inp
     const sealed = new Uint8Array(Buffer.concat([cipher.update(plain), cipher.final()]));
     const read = guest.snapshot;
     guest.snapshot = (address, count, into)=>{
-        assert.equal(into?.buffer, run.memory.buffer);
+        assert.ok(into && liesIn(into, run.memory));
         assert.ok(count <= 16, 'only the IV, last block and tail need a snapshot');
         return read(address, count, into);
     };
@@ -499,7 +500,7 @@ test('AES-256 ECB handles backwards overlap and an exact multiple of the batch s
 test('refused AES growth preserves the previous placement and published bytes', async()=>{
     const run = await trackedRun();
     const m = machine();
-    m.guest.run = { ...run, grow: undefined, place: size=>{
+    m.guest.run = { ...run, growIfRoom: undefined, place: size=>{
         if (run.count() === 2)
         {
             throw new NoRoom('batch', size, 'nothing');

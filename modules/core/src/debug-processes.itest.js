@@ -87,33 +87,24 @@ test('the first process by its id is the program, not the child the facade speak
         await running;
     });
 
-test('looks more frequent than a worker answers do not queue at it', { timeout: 120_000 },
-    async t=>{
-        const app = /** @type {any} */ (await createApp({ executable: child(), concurrency: 2 }));
+test('the counters of a process in a worker of its own are read where they lie, unasked',
+    { timeout: 120_000 }, async t=>{
+        const app = /** @type {any} */ (await createApp({ executable: parent(),
+            imagePath: 'C:\\App\\parent.exe', concurrency: 4, storage: { load: async()=>(
+                { files: [{ path: 'C:\\App\\child.exe', bytes: child() }] }) } }));
         t.after(()=>app.dispose());
-        const ran = app.run({ timeoutMs: 60_000 }).catch(()=>null);
-        /** Requests for tables the program's worker was handed, by its last answer. */
-        const handed = ()=>app.diagnostics().find((/** @type {any} */ table)=>table.name === 'link')
-            ?.metrics.handed.find((/** @type {any} */ row)=>row.name === 'report.diagnostics')
-            ?.count ?? 0;
-        /** @param {number} above */
-        const past = async above=>{
-            const until = performance.now() + 60_000;
-            while (handed() <= above && performance.now() < until)
-            {
-                await new Promise(resolve=>setTimeout(resolve, 20));
-            }
-            return handed();
-        };
-        const before = await past(0);
-        assert.ok(before > 0, 'the worker answers');
-        for (let look = 0; look < 500; look++)
+        const running = app.run({ timeoutMs: 60_000 }).catch(()=>null);
+        const until = Date.now() + 60_000;
+        /** @type {any} */
+        let counters = null;
+        while (!(counters?.kernel?.turns > 0) && Date.now() < until)
         {
-            app.diagnostics();
+            await new Promise(resolve=>setTimeout(resolve, 20));
+            const [, second] = app.debug.processes();
+            counters = second ? await app.debug.countersOf(second.id) : null;
         }
-        const after = await past(before + 1);
-        assert.ok(after > before + 1, 'and is asked again once it answered');
-        assert.ok(after < before + 50, `${after - before} requests for 500 looks at once`);
-        app.stop();
-        await ran;
+        assert.ok(counters?.kernel?.turns > 0, JSON.stringify(counters)?.slice(0, 400));
+        assert.equal(await app.debug.countersOf(-1), null);
+        app.stop?.();
+        await running;
     });

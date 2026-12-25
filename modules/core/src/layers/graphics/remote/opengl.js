@@ -17,13 +17,20 @@
 
 import { createRecording, playedInPlace } from './replay.js';
 import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
+import { GL_COUNTS } from './counted.js';
+import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
     // A level's image: this side keeps no texels, the side that draws reads the device.
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
-    'glGetCompressedTexImageARB']);
+    'glGetCompressedTexImageARB',
+    // And a buffer object's bytes, which this side keeps only once asked for them.
+    'bufferStore',
+    // What the engine's context leaves out of a ring's runs (`PASSED`).
+    'glGetProgramEnvParameterfvARB', 'glGetProgramLocalParameterfvARB', 'getUniform',
+    'getnUniform']);
 
 /**
  * What a call reads the program's memory for, as the channel counts it
@@ -58,6 +65,11 @@ export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const { guest, allocate } = services;
+    // The client ranges a draw reads, lent once until written.
+    const keep = guest && recordedKeep(guest, services.watchWrites,
+        (address, length)=>recording?.read(address, length));
+    // The played side found one it was named and does not have.
+    transport.onUnkept?.(()=>keep?.doubt());
     const root = factory({
         ...services,
         model: true,
@@ -76,9 +88,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
         }), guest.pointerSize),
         // Both contexts know the buffer's contents. Only the guest needs the initial bytes.
         fillMap: guest?.setBytes,
-        // The client ranges a draw reads, lent once until written.
-        keep: guest && recordedKeep(guest, services.watchWrites,
-            (address, length)=>recording?.read(address, length)),
+        keep,
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // GL lends the exact mapped range on flush or unmap. No lock needs its block.
             const address = allocate(bytes);
@@ -93,6 +103,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
         transport,
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
+        counting: GL_COUNTS,
         readsAs: glReadsAs,
         // Everything a call reads is lent and held, client arrays too: a store of the
         // program's into them before the worker read them waits for it, or stashes them.
@@ -126,30 +137,7 @@ export function playedOpengl(factory, services){
         allocate: memory.allocate,
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower });
-    /** Apart from `spent`, which made what this closes over at every batch.
-     * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
-    const spentAfter = (sent, buffer, give)=>{
-        // Whatever became of it: a batch never given back stops the ring for good.
-        const spent = ()=>played.spent(buffer, give);
-        sent.then(spent, spent);
-    };
-    return {
-        ...played,
-        /**
-         * A batch that filled a recording is spent once that is on the queue: the calls after
-         * it wait in the ring, where a shader still compiling let them all be recorded.
-         *
-         * @param {ArrayBufferLike} buffer @param {() => void} give
-         */
-        spent(buffer, give){
-            const sent = played.root.filled?.();
-            if (sent)
-            {
-                spentAfter(sent, buffer, give);
-                return;
-            }
-            played.spent(buffer, give);
-        },
-    };
+        borrower: services.borrower, counting: GL_COUNTS, lostAnswer: 0,
+        lose: services.divergence && (detail=>services.divergence?.(detail, 'loss')) });
+    return { ...played, spent: spentOnceSent(played, ()=>played.root.filled?.()) };
 }

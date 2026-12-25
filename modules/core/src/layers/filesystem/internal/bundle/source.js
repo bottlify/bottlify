@@ -22,6 +22,7 @@
  * promise -- and a block decoded once is read in place by every read after.
  */
 
+import { createRecent } from '../../../../system/recent.js';
 import { ErrorCode, fsError } from '../errors.js';
 import { foldName } from '../paths.js';
 import { BLOCK_DIRECTORY } from './saved.js';
@@ -94,11 +95,15 @@ const SEPARATOR = String.fromCharCode(92);
  *        it lies there, as Windows reads a file, rather than kept on the way.
  * @param {boolean} [options.atOnce]
  *        Whether a call that cannot park may have a missing block (`FilePlace`).
+ * @param {(index: number) => void} [options.reached]
+ *        Told a kept block as the program's reads come to it, once while they stay in it.
+ * @param {{ bytes: number }} [options.taken]  Counts the bytes its reads took of kept blocks.
  * @returns {import('../memory-store.js').SourceStore & { unplaced: number,
  *     readInto: NonNullable<import('../memory-store.js').SourceStore['readInto']> }}
  */
 export function createBundleSource({
-    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false,
+    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false, reached = ()=>{},
+    taken = { bytes: 0 },
 })
 {
     /** @type {import('../memory-store.js').StoredEntry[]} */
@@ -166,6 +171,68 @@ export function createBundleSource({
         }
     }
 
+    /** The blocks the read under way found not here. @type {MissingBlock[] | null} */
+    let notHere = null;
+    /** The block `reached` was told last. */
+    let lastReached = -1;
+    /** The part of a kept block being handed over, for `handPart`: a function made for each
+     * would be garbage at every read. */
+    const part = { from: 0, to: 0, into: 0,
+        put: /** @type {import('../memory-store.js').Put | null} */ (null) };
+    /** @param {Uint8Array} body */
+    const handPart = body=>{
+        // Taken before `put` is called: a read made inside it sets its own.
+        const { from, to, into, put } = part;
+        part.put = null;
+        put?.(body.subarray(from, to), into);
+        return true;
+    };
+    /**
+     * One block's part of a read to `put`, or the block among those missing.
+     *
+     * @param {import('../memory-store.js').Put} put
+     * @param {import('./format.js').BlockRange['block']} block
+     * @param {number} from @param {number} to @param {number} into
+     */
+    const handOver = (put, block, from, to, into)=>{
+        if (device?.(block.index, from, to, put, into))
+        {
+            return;
+        }
+        part.from = from;
+        part.to = to;
+        part.into = into;
+        part.put = put;
+        if (blocks.with(block.index, handPart) !== true)
+        {
+            (notHere ??= []).push({ index: block.index, offset: block.offset,
+                packed: block.packed });
+        }
+        else
+        {
+            taken.bytes += to - from;
+            if (block.index !== lastReached)
+            {
+                lastReached = block.index;
+                reached(block.index);
+            }
+            if (to === block.length)
+            {
+                blocks.readThrough?.(block.index);
+            }
+        }
+    };
+    /** @param {string} path @param {MissingBlock[]} lacking */
+    const missed = (path, lacking)=>Object.assign(/** @type {BlockMissError} */ (new Error(
+        `${lacking.length} block(s) of "${path}" are not resident yet`)),
+    { code: BLOCK_MISS, blocks: lacking });
+
+    /** The files asked for last, by the path asked: a read of one asks for it each time.
+     * @type {ReturnType<typeof createRecent<string, any>>} */
+    const recent = createRecent(4);
+    /** @param {string} path */
+    const fileAt = path=>recent.get(path) ?? recent.keep(path, byPath.get(foldName(path)));
+
     const source = {
         unplaced,
 
@@ -173,7 +240,7 @@ export function createBundleSource({
 
         /** @param {string} path */
         stat(path){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (file)
             {
                 return { directory: false, size: file.size };
@@ -192,50 +259,27 @@ export function createBundleSource({
          * @returns {number}
          */
         readInto(path, offset, length, put){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (!file)
             {
                 throw fsError(ErrorCode.NOT_FOUND, `No file "${path}" in this bundle`);
             }
-            /** @type {MissingBlock[]} */
-            const missing = [];
-            let at = 0;
-            for (const range of bundle.rangesFor(file, offset, length))
+            // A read may be made inside another's `put`, which touches a page a file lies under.
+            const outer = notHere;
+            notHere = null;
+            try
             {
-                const { block } = range;
-                const into = at;
-                at += range.to - range.from;
-                if (device?.(block.index, range.from, range.to, put, into))
+                const count = bundle.eachRange(file, offset, length, handOver, put);
+                if (notHere !== null)
                 {
-                    continue;
+                    throw missed(path, notHere);
                 }
-                if (blocks.with(block.index, body=>{
-                    put(body.subarray(range.from, range.to), into);
-                    return true;
-                }) === true)
-                {
-                    if (range.to === block.length)
-                    {
-                        blocks.readThrough?.(block.index);
-                    }
-                }
-                else
-                {
-                    missing.push({
-                        index: block.index, offset: block.offset, packed: block.packed,
-                    });
-                }
+                return count;
             }
-
-            if (missing.length > 0)
+            finally
             {
-                const miss = /** @type {BlockMissError} */ (new Error(
-                    `${missing.length} block(s) of "${path}" are not resident yet`));
-                miss.code = BLOCK_MISS;
-                miss.blocks = missing;
-                throw miss;
+                notHere = outer;
             }
-            return at;
         },
 
         /**
@@ -246,7 +290,7 @@ export function createBundleSource({
          * @returns {import('../memory-store.js').FilePlace | null}
          */
         placeOf(path, scan = true){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (!file || blocks.prefix === undefined || !blocks.has)
             {
                 return null;
@@ -274,13 +318,9 @@ export function createBundleSource({
          * @returns {Uint8Array}
          */
         read(path, offset, length){
-            const file = byPath.get(foldName(path));
-            let total = 0;
-            for (const range of file ? bundle.rangesFor(file, offset, length) : [])
-            {
-                total += range.to - range.from;
-            }
-            const out = new Uint8Array(total);
+            const file = fileAt(path);
+            const out = new Uint8Array(file
+                ? bundle.eachRange(file, offset, length, ()=>{}, null) : 0);
             source.readInto(path, offset, length, (bytes, into)=>out.set(bytes, into));
             return out;
         },

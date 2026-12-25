@@ -9,13 +9,13 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import {
     ENVIRONMENT_NOW, createEnvironmentFunctions, createUserenvFunctions, defaultEnvironment,
-    machineArchitecture, sessionEnvironment,
+    variablesOfWidth, sessionEnvironment,
 } from './environment.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
 import { WINDOWS_VERSIONS } from './versions.js';
-import { shellFolders } from '../advapi32/registry.js';
+import { shellFolders } from '../common/known-folders.js';
 import { decodeAnsi } from './locale.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -382,6 +382,13 @@ const PROCESSOR_VARIABLES = Object.freeze({
     PROCESSOR_REVISION: '1a05',
 });
 
+/** What every Windows defines of the machine and the one signed in, whatever its layout. */
+const MACHINE_VARIABLES = Object.freeze({
+    ComSpec: 'C:\\WINDOWS\\system32\\cmd.exe', COMPUTERNAME: 'BOTTLIFY', HOMEDRIVE: 'C:',
+    LOGONSERVER: '\\\\BOTTLIFY', OS: 'Windows_NT', SESSIONNAME: 'Console', SystemDrive: 'C:',
+    USERDOMAIN: 'BOTTLIFY', USERNAME: 'User',
+});
+
 test('a process starts with the profile variables of the machine\'s layout', ()=>{
     // The same folders the registry and the shell name: a program that joins
     // %APPDATA% and one that asks SHGetFolderPath arrive at one directory.
@@ -390,6 +397,9 @@ test('a process starts with the profile variables of the machine\'s layout', ()=
         ALLUSERSPROFILE: 'C:\\Documents and Settings\\All Users',
         APPDATA: 'C:\\Documents and Settings\\User\\Application Data',
         CommonProgramFiles: 'C:\\Program Files\\Common Files',
+        ...MACHINE_VARIABLES,
+        HOMEPATH: '\\Documents and Settings\\User',
+        PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH',
         ...PROCESSOR_VARIABLES,
         Path: 'C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem',
         ProgramFiles: 'C:\\Program Files',
@@ -409,6 +419,9 @@ test('a process starts with the profile variables of the machine\'s layout', ()=
         APPDATA: 'C:\\Users\\User\\AppData\\Roaming',
         CommonProgramFiles: 'C:\\Program Files\\Common Files',
         LOCALAPPDATA: 'C:\\Users\\User\\AppData\\Local',
+        ...MACHINE_VARIABLES,
+        HOMEPATH: '\\Users\\User',
+        PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
         ...PROCESSOR_VARIABLES,
         Path: 'C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem',
         ProgramData: 'C:\\ProgramData',
@@ -580,14 +593,39 @@ test('a NULL name names nothing, and a NULL source expands to the empty string',
 
 test('a process on a 64-bit machine sees its own architecture whatever its parent handed it', ()=>{
     const parent64 = { Path: 'C:\\WINDOWS', Processor_Architecture: 'AMD64' };
-    assert.deepEqual(machineArchitecture(parent64, { long: false, wow64: true }),
+    assert.deepEqual(variablesOfWidth(parent64, { long: false, wow64: true }),
         { Path: 'C:\\WINDOWS', Processor_Architecture: 'x86', PROCESSOR_ARCHITEW6432: 'AMD64' });
     const parent32 = { PROCESSOR_ARCHITECTURE: 'x86', processor_architew6432: 'AMD64', TEMP: 'T' };
-    assert.deepEqual(machineArchitecture(parent32, { long: true, wow64: false }),
+    assert.deepEqual(variablesOfWidth(parent32, { long: true, wow64: false }),
         { PROCESSOR_ARCHITECTURE: 'AMD64', TEMP: 'T' });
-    assert.deepEqual(machineArchitecture({}, { long: false, wow64: true }),
+    assert.deepEqual(variablesOfWidth({}, { long: false, wow64: true }),
         { PROCESSOR_ARCHITECTURE: 'x86', PROCESSOR_ARCHITEW6432: 'AMD64' });
 });
+
+test('a child of the other width has its own program folders, one of the same width its parent\'s',
+    ()=>{
+        // "WOW64 Implementation Details", Microsoft's: the variables WOW64 sets a process of the
+        // other width.
+        const [native, narrow] = ['D:\\Programs', 'D:\\Programs32'];
+        const named = { 'CommonProgramFiles(x86)': `${narrow}\\Common`,
+            CommonProgramW6432: `${native}\\Common`, 'ProgramFiles(x86)': narrow,
+            ProgramW6432: native };
+        const own = (/** @type {string} */ folder)=>({ ProgramFiles: folder,
+            CommonProgramFiles: `${folder}\\Common` });
+        const parent64 = { ...named, ...own(native), PROCESSOR_ARCHITECTURE: 'AMD64' };
+        const parent32 = { ...named, ...own(narrow), PROCESSOR_ARCHITECTURE: 'x86',
+            PROCESSOR_ARCHITEW6432: 'AMD64' };
+        const [wide, wow64] = [{ long: true, wow64: false }, { long: false, wow64: true }];
+        assert.deepEqual(variablesOfWidth(parent64, wow64), parent32);
+        assert.deepEqual(variablesOfWidth(parent32, wide), parent64);
+        // What a parent of the same width set is what its child gets.
+        const moved = { ...parent32, ProgramFiles: 'E:\\' };
+        assert.deepEqual(variablesOfWidth(moved, wow64), moved);
+        // Before Windows 7 no ProgramW6432 is there: it is what the 64-bit parent's folder was.
+        const { ProgramW6432, CommonProgramW6432, ...vista } = parent64;
+        assert.deepEqual(variablesOfWidth(vista, wow64), parent32,
+            `${ProgramW6432} and ${CommonProgramW6432} from ProgramFiles`);
+    });
 
 test('a session starts with what the registry\'s environment keys hold, Path joined', ()=>{
     // An installer that adds its folder to the system Path (Windows

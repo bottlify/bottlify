@@ -25,6 +25,7 @@
  * nothing for the thread already on the CPU.
  */
 
+import { wholeAddress } from '../../../system/address.js';
 import { noteRing } from '../../../system/note-ring.js';
 
 /**
@@ -61,13 +62,13 @@ export function createSwitcher({ cpu, memory = null }){
             return where;
         }
         const at = context.eip >>> 0;
-        const esp = context.reg32[4] >>> 0;
+        const esp = cpu.stackOf(context);
         const op = memory.readU8(at);
         const pops = op === 0xc3 ? 0 : op === 0xc2 ? memory.readU16(at + 1) : -1;
         // A return address is a quadword in long mode.
         const slot = cpu.bits() === 64 ? 8 : 4;
         if (pops < 0 || memory.readU32(esp) !== cpu.parkAddress()
-            || (where.esp !== null && esp + slot + pops !== where.esp >>> 0))
+            || (where.esp !== null && esp + slot + pops !== wholeAddress(where.esp)))
         {
             return where;
         }
@@ -129,7 +130,7 @@ export function createSwitcher({ cpu, memory = null }){
         diagnostics(){
             return { switches, selfSwitches, recentResumes: applied.read((_, name, eip, esp)=>
                 `${name}<-0x${(eip >>> 0).toString(16)}${esp === NO_STACK ? ''
-                    : `/0x${(esp >>> 0).toString(16)}`}`) };
+                    : `/0x${wholeAddress(esp).toString(16)}`}`) };
         },
     };
 }

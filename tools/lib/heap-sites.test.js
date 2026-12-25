@@ -5,8 +5,12 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { heapSites, sampledAs, siteLines } from './heap-sites.mjs';
 
 let ids = 0;
@@ -50,13 +54,22 @@ test('a built-in\'s bytes, and those a built-in it called made, are its JS calle
     assert.deepEqual(sites[0].via, [['filter', 40], ['now', 16], ['slice', 5]]);
 });
 
-test('a linked package is named by its folder, wherever it was linked from', ()=>{
-    const sites = (/** @type {string} */ folder)=>heapSites(profileOf(node('(root)', '', 0, 0, [
-        node('wait', new URL(folder, import.meta.url).href, 9, 8)]))).sites.map(one=>one.site);
-    const named = ['wait cellar/src/bell.js:9'];
-    assert.deepEqual(sites('../../../elsewhere/cellar/src/bell.js'), named);
-    assert.deepEqual(sites('../../node_modules/@bottlify/cellar/src/bell.js'), named);
-});
+test('a linked package is named by its package.json, whatever its folder; a wasm module by no hash',
+    t=>{
+        const folder = mkdtempSync(join(tmpdir(), 'heap-sites-'));
+        t.after(()=>rmSync(folder, { recursive: true }));
+        mkdirSync(join(folder, 'cellar-2/src'), { recursive: true });
+        writeFileSync(join(folder, 'cellar-2/package.json'), '{ "name": "@bottlify/cellar" }');
+        const sites = (/** @type {string} */ url)=>heapSites(profileOf(node('(root)', '', 0, 0, [
+            node('wait', url, 9, 8)]))).sites.map(one=>one.site);
+        assert.deepEqual(sites(pathToFileURL(join(folder, 'cellar-2/src/bell.js')).href),
+            ['wait cellar/src/bell.js:9']);
+        assert.deepEqual(sites('http://127.0.0.1:8080/packages/@bottlify/cellar/src/bell.js?v=1'),
+            ['wait cellar/src/bell.js:9'], 'as a page is served it');
+        assert.match(sites(pathToFileURL(join(folder, 'loose/src/bell.js')).href)[0],
+            /^wait \.\.\/.*loose\/src\/bell\.js:9$/, 'one of no package lies where it lies');
+        assert.deepEqual(sites('wasm://wasm/37fc74da'), ['wait wasm:9']);
+    });
 
 test('one function reached from two callers is one site, its callers apart', ()=>{
     const { sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
@@ -113,9 +126,9 @@ test('V8 says a boxed number\'s size as sampledAs has it', async()=>{
 
 test('a stand-in\'s bytes and those of what it called are left out when asked', ()=>{
     const { total, sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
-        node('draw', FILE, 3, 100, [node('record', 'http://h/fake-device.js', 5, 400,
+        node('draw', FILE, 3, 100, [node('record', 'http://h/fake-device.fixture.js', 5, 400,
             [node('push', '', 0, 30), node('back', FILE, 9, 20)])])])),
-    { without: /fake-device\.js$/ });
+    { without: /fake-device\.fixture\.js$/ });
     assert.equal(total, 100);
     assert.deepEqual(sites.map(({ site })=>site), ['draw modules/core/src/a.js:3']);
 });
@@ -125,6 +138,9 @@ test('what only node has is left out when asked, not what it called or did for u
         node('processImmediate', 'node:internal/timers', 5, 64, [node('turn', FILE, 3, 100,
             [node('promiseInitHook', 'node:internal/async_hooks', 137, 16, [
                 node('set', '', 0, 400)]), node('push', '', 0, 24),
+            // A browser's streams make nothing on this heap but what they hand over.
+            node('pull', 'node:internal/webstreams/readablestream', 9, 300, [
+                node('withResolvers', '', 0, 50)]),
             // A browser's TextDecoder makes the string as well: the caller asked for it.
             node('decode', 'node:internal/encoding', 400, 30, [node('utf8', '', 0, 6)])])])])),
     { host: false });

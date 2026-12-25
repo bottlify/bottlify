@@ -8,8 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openProcessWorker } from './process-worker.js';
 import { plainOf } from '../process/report.js';
-import { sendFrames } from './process.worker.js';
-import { processDisplay } from '../layers/graphics/remote/connect.js';
+import { processDisplay, sendFrames } from '../layers/graphics/remote/pictures.js';
 import { testCache } from '../layers/cache/testing.fixture.js';
 import { createLinkMemory, createMemory, linkBytes } from '@bottlify/cellar';
 

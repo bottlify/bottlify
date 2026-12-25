@@ -24,8 +24,8 @@
 export const WINDOWS_CHOICES = Object.freeze(['win2000', 'winxp', 'win7', 'win10']);
 
 /**
- * The name itself, or undefined for none -- the engine's default, XP with its
- * third service pack. Anything else is refused, naming the four.
+ * The name itself, or undefined for none -- the engine's default, the Windows
+ * the program was made for. Anything else is refused, naming the four.
  *
  * @param {unknown} value
  * @returns {WindowsChoice | undefined}

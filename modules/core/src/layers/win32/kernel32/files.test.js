@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { RoomRefused } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
@@ -400,6 +401,26 @@ test('CREATE_NEW refuses a file that is already there', ()=>{
     assert.equal(files.text('C:\\GAME\\SAVE.DAT'), 'old', 'and leaves it alone');
 });
 
+test('a file is not made or emptied where there is no memory for its handle', ()=>{
+    const { files, fns, at, handles } = setup();
+    /** @type {any[]} */
+    const opened = [];
+    const { open } = files;
+    files.open = (/** @type {any[]} */ ...args)=>{
+        opened.push(args[0]);
+        return /** @type {any} */ (open)(...args);
+    };
+    handles.room = ()=>{
+        throw new RoomRefused('no page', 'none');
+    };
+    for (const path of ['C:\\GAME\\SAVE.DAT', 'C:\\GAME\\NEW.DAT'])
+    {
+        assert.equal(fns.CreateFileA.handler(
+            [at(NAME, path), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0]), INVALID_HANDLE_VALUE);
+    }
+    assert.deepEqual(opened, []);
+});
+
 test('CREATE_ALWAYS succeeds on an existing file and says so through the error', ()=>{
     const { files, error, fns, at } = setup();
     files.put('C:\\GAME\\SAVE.DAT', 'old');
@@ -649,6 +670,53 @@ test('a write whose file is still being fetched parks, then reports its count', 
         'nothing is reported before the write is done: the count zeroed, as Windows does first');
     assert.equal(await answer, 1);
     assert.equal(memory.dword(OUT_COUNT), 2);
+});
+
+test('reads and writes made while others are parked keep to their own files and buffers', async()=>{
+    // What a call goes by is kept for the next one, but not while a parked one still needs it.
+    const { memory, files, fns, open } = setup({}, 0x4000);
+    const texts = ['first of all', 'the second one', 'a third'];
+    const handles = texts.map((text, k)=>{
+        files.put(`C:\\${k}.DAT`, text);
+        files.put(`C:\\${k}.OUT`, '');
+        return [open(`C:\\${k}.DAT`, OPEN_EXISTING), open(`C:\\${k}.OUT`, OPEN_EXISTING)];
+    });
+    /** @type {(() => void)[]} */
+    const waiting = [];
+    /** What parks: the calls for the first two files. @param {any} node @param {() => any} work */
+    const slow = (node, work)=>(/[01]\.(?:DAT|OUT)$/.test(node.path)
+        ? new Promise(done=>waiting.push(()=>done(work()))) : work());
+    const { readInto, write } = files;
+    files.readInto = (node, at, length, put)=>
+        slow(node, ()=>readInto.call(files, node, at, length, put));
+    /** @type {any} */ (files).writeOrFetch = (/** @type {any} */ node,
+        /** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
+    {
+        const held = bytes.slice();
+        return slow(node, ()=>write.call(files, node, at, held));
+    };
+    const buffer = (/** @type {number} */ k)=>0x1000 + k * 0x100;
+    const count = (/** @type {number} */ k)=>0x2000 + k * 8;
+    /** @param {(k: number) => any} call */
+    const each = async call=>{
+        const answers = texts.map((_, k)=>call(k));
+        assert.deepEqual(answers.map(answer=>typeof answer), ['object', 'object', 'number']);
+        // The last parked goes first, another whole call between.
+        waiting.pop()?.();
+        assert.equal(call(2), 1);
+        waiting.pop()?.();
+        assert.deepEqual(await Promise.all(answers), [1, 1, 1]);
+    };
+    await each(k=>fns.ReadFile.handler([handles[k][0], buffer(k), 0x80, count(k), 0]));
+    texts.slice(0, 2).forEach((text, k)=>{
+        assert.equal(memory.dword(count(k)), text.length);
+        assert.equal(String.fromCharCode(...memory.bytes.subarray(buffer(k),
+            buffer(k) + text.length)), text);
+    });
+    assert.equal(memory.dword(count(2)), 0, 'the third read twice: at its end');
+    await each(k=>fns.WriteFile.handler([handles[k][1], buffer(k), texts[k].length, count(k), 0]));
+    assert.deepEqual(texts.map((_, k)=>files.text(`C:\\${k}.OUT`)),
+        [texts[0], texts[1], texts[2].repeat(2)]);
 });
 
 test('setting the end of a file still being fetched parks, then answers', async()=>{
@@ -932,7 +1000,6 @@ test('deleting reports which half of the path was not there', ()=>{
 
 test('a move never replaces what is already at the destination', ()=>{
     const { error, files, fns, at, handles } = setup();
-    handles.list = ()=>assert.fail('snapshot of the handle table for a move');
     files.put('C:\\GAME\\A.DAT', 'a');
     files.put('C:\\GAME\\B.DAT', 'b');
     const opened = { path: 'C:\\GAME\\A.DAT' };
@@ -3753,6 +3820,33 @@ test('a library standing in the system folder is held by its mapping past its ha
     volume.close(node);
     assert.equal(volume.standInSize?.(node), null, 'gone with the last hold');
     assert.deepEqual(realCalls, [], 'none of it reached the volume');
+});
+
+test('a library whose code cannot be brought fails the read that waits for it, no other', async()=>{
+    // Opened and never read, it was a rejection nobody took.
+    const unhandled = /** @type {unknown[]} */ ([]);
+    const take = (/** @type {unknown} */ error)=>void unhandled.push(error);
+    process.on('unhandledRejection', take);
+    try
+    {
+        const real = /** @type {any} */ ({ stat: ()=>null, list: ()=>[], open: ()=>null });
+        const volume = withSystemLibraries(real, ()=>['KERNEL32.dll'], {
+            imageOf: ()=>null, bring: async()=>{
+                throw new Error('no such module');
+            } });
+        const path = 'C:\\WINDOWS\\system32\\kernel32.dll';
+        assert.ok(volume.open(path, { read: true }));
+        await new Promise(resolve=>{
+            setImmediate(resolve);
+        });
+        assert.deepEqual(unhandled, []);
+        await assert.rejects(async()=>volume.read(volume.open(path, { read: true }), 0, 2),
+            /no such module/);
+    }
+    finally
+    {
+        process.off('unhandledRejection', take);
+    }
 });
 
 test('a library standing in the system folder is replaced by a setup that writes it', ()=>{

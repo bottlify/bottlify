@@ -32,7 +32,7 @@ import {
     IID_IDirect3D7, IID_IDirect3DDevice7, IID_IDirect3DVertexBuffer7, IID_IDirectDrawSurface7,
 } from './iids.js';
 import {
-    D3DCLIPSTATUS, D3DDEVICEDESC7, D3DLIGHT7, D3DPRIMCAPS, D3DRECT, D3DVERTEXBUFFERDESC,
+    D3DCLIPSTATUS, D3DDEVICEDESC7, D3DLIGHT7, D3DPRIMCAPS, D3DVERTEXBUFFERDESC,
     D3DVIEWPORT7, RECT, createFields, floatsAt, transformInto,
 } from './structs.js';
 import { readGuid } from '../../../system/guid.js';
@@ -118,14 +118,14 @@ const LEGACY_TAKEN = new Map(['SetTextureStageState', 'SetTexture']
 export function tellTaken(records, taken){
     const all = commandWords(records);
     const header = COMMAND.ARGS >>> 2;
-    for (let at = 0; at < (records.length >>> 2);)
+    for (let at = 0; at < (records.byteLength >>> 2);)
     {
+        const name = LEGACY_TAKEN.get(commandWord(all, at));
         const length = commandWord(all, at + 1) >>> 2;
         if (length === 0)
         {
             break;
         }
-        const name = LEGACY_TAKEN.get(commandWord(all, at));
         if (name)
         {
             const args = D3D7_COMMANDS.COMMANDS[name].args;
@@ -155,6 +155,7 @@ export function withoutStates(device, refused){
         },
     });
 }
+import { clearRects } from './d3d-common.js';
 import { loadTexture } from '../d3d7/load.js';
 import { D3DVOP, processVertices } from '../d3d7/process.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -194,6 +195,7 @@ const STRIDED_STREAMS = Object.freeze({
  *              => Promise<number>} [callGuest]
  * @property {() => any} [currentThread]
  * @property {{ allocate: (bytes: number) => number }} [scratch]
+ * @property {(address: number) => void} [free]  where that goes back with the device
  * @property {(bytes: number) => number} [allocate]  Guest memory, for a device's block
  *     of the state its setters write without leaving the guest, and its command ring.
  * @property {(bytes: number) => number} [allocateCode]  Pages of their own for those
@@ -208,7 +210,7 @@ const STRIDED_STREAMS = Object.freeze({
  * @param {Direct3D7Deps} deps
  */
 export function createDirect3D7Seam(
-    { publisher, memory, render, callGuest, currentThread, scratch, allocate, allocateCode,
+    { publisher, memory, render, callGuest, currentThread, scratch, allocate, free, allocateCode,
         traps = new Set(), divergence, ringBytes })
 {
     const kept = createTrapFilter(traps);
@@ -224,9 +226,7 @@ export function createDirect3D7Seam(
      */
     const shadows = new WeakMap();
     /**
-     * Every block made, for `aroundDevices`.
-     * ponytail: never pruned -- a program makes a device or two -- prune on release if one
-     * remakes them by the thousand.
+     * The block of every device that lasts, for `aroundDevices`.
      *
      * @type {Set<ReturnType<typeof createShadow>>}
      */
@@ -251,11 +251,15 @@ export function createDirect3D7Seam(
      * over what a draw that waits reads.
      *
      * @template T
-     * @param {() => T} call
+     * @param {(target?: any, args?: any) => T} call @param {any} [target] @param {any} [args]
+     *     what it is called with
      * @returns {T}
      */
-    const aroundDevices = call=>{
-        let run = call;
+    const aroundDevices = (call, target, args)=>(madeShadows.size === 0 ? call(target, args)
+        : throughDevices(call, target, args));
+    /** Apart: the closures would cost each call with no device a scope. @type {typeof aroundDevices} */
+    const throughDevices = (call, target, args)=>{
+        let run = ()=>call(target, args);
         for (const shadow of madeShadows)
         {
             const inner = run;
@@ -277,7 +281,7 @@ export function createDirect3D7Seam(
      * @param {any} buffer
      */
     const noteLocked = buffer=>{
-        const owner = buffer ? vertexOwners.get(buffer) : undefined;
+        const owner = buffer ? ownerOf(buffer) : undefined;
         if (owner)
         {
             owner.noteLocked(asShadowBuffer(buffer), buffer.locked);
@@ -296,6 +300,16 @@ export function createDirect3D7Seam(
      * @type {WeakMap<object, ReturnType<typeof createShadow>>}
      */
     const vertexOwners = new WeakMap();
+    /** That device's, while it lasts: a buffer may outlive it. @param {any} buffer */
+    const ownerOf = buffer=>{
+        const owner = vertexOwners.get(buffer);
+        if (owner?.over())
+        {
+            vertexOwners.delete(buffer);
+            return undefined;
+        }
+        return owner;
+    };
     /** @type {WeakMap<object, any>} */
     const shadowBuffers = new WeakMap();
     /**
@@ -345,7 +359,7 @@ export function createDirect3D7Seam(
      */
     const adopt = (buffer, shadow)=>{
         const block = buffer ? vertexBlocks.get(buffer) : undefined;
-        if (!shadow || block === undefined || vertexOwners.has(buffer))
+        if (!shadow || block === undefined || ownerOf(buffer))
         {
             return;
         }
@@ -475,9 +489,12 @@ export function createDirect3D7Seam(
         const shadow = createShadow({
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),
+            free,
             guest: memory.guest,
             shared: memory.sharedMemory, placedRun: memory.placedRun,
+            unpinRun: memory.unpinRun,
             pumpMemory: memory.pumpMemory,
+            outsideFrames: memory.outsideFrames,
             device: legacy ? withoutStates(device, legacy.answersFor) : device,
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',
@@ -529,6 +546,11 @@ export function createDirect3D7Seam(
         }
         device.guestState = ()=>shadow.address();
         device.settleGuestRefs = ()=>shadow.sync();
+        device.whenGone = ()=>{
+            shadow.close();
+            madeShadows.delete(shadow);
+            publisher.unpublish(device);
+        };
         return shadow;
     };
 
@@ -839,7 +861,7 @@ export function createDirect3D7Seam(
         }
         else if (locking)
         {
-            buffer.LockInPlace({});
+            buffer.LockInPlace(null);
             unseen.add(buffer);
         }
         const hr = processVertices({ memory: { from: memory.guest, into: memory.guest },
@@ -912,7 +934,7 @@ export function createDirect3D7Seam(
      * it, in place before that (`drawingFrom` reads it whole then).
      *
      * @param {any} buffer @param {number} flags DDLOCK
-     * @param {{ data?: number, size?: number }} locked
+     * @param {{ data?: number, size?: number } | null} locked
      * @returns {number}
      */
     const lockOnHost = (buffer, flags, locked)=>{
@@ -942,7 +964,7 @@ export function createDirect3D7Seam(
             // What the guest did to it first, as Direct3D 8's buffers settle;
             // a buffer no device took is taken by the last one made.
             adopt(buffer, shadowOf(lastDevice));
-            vertexOwners.get(buffer)?.settleBuffer(asShadowBuffer(buffer));
+            ownerOf(buffer)?.settleBuffer(asShadowBuffer(buffer));
             const hr = aroundDevices(()=>method(buffer, args));
             noteLocked(buffer);
             return hr;
@@ -960,7 +982,7 @@ export function createDirect3D7Seam(
             const hr = lockOnHost(buffer, flags, locked);
             if (hr === D3D_OK)
             {
-                fields.writeU32(out, locked.data ?? 0);
+                memory.guest.setPtr(out, /** @type {number} */ (locked.data));
                 if (sizeOut !== 0)
                 {
                     fields.writeU32(sizeOut, locked.size ?? 0);
@@ -1134,10 +1156,7 @@ export function createDirect3D7Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            rects === 0
-                ? null
-                : Array.from({ length: count >>> 0 }, (_, index)=>
-                    fields.readStruct(rects + index * D3DRECT.SIZE, D3DRECT)),
+            rects === 0 ? null : clearRects(fields, rects, count >>> 0),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */
@@ -1586,6 +1605,10 @@ export function createDirect3D7Seam(
                 made.buffer.guestState = ()=>own;
                 // A draw in a ring holds the buffer from when the ring is made.
                 made.buffer.settleGuestRefs = ()=>aroundDevices(()=>undefined);
+                made.buffer.whenGone = ()=>{
+                    ownerOf(made.buffer)?.forgetBuffer(asShadowBuffer(made.buffer));
+                    free?.(own);
+                };
             }
             guest.setPtr(out,
                 publisher.publish(made.buffer, bufferInterfaces, IID_IDirect3DVertexBuffer7));

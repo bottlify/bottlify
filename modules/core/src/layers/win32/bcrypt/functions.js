@@ -26,6 +26,7 @@ import { SharedBlock } from '../common/owned-bytes.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
+import { partsOf } from '../../../system/signature.js';
 
 const STATUS_SUCCESS = 0;
 const STATUS_NO_MEMORY = 0xc0000017 | 0;
@@ -473,6 +474,15 @@ export function createBcryptFunctions(host){
         }
     };
 
+    /** @param {string} name @param {boolean} encrypting */
+    const cipherCall = (name, encrypting)=>({
+        sig: `NTSTATUS ${name}(BCRYPT_KEY_HANDLE hKey, PUCHAR pbInput, ULONG cbInput, `
+            + 'VOID *pPaddingInfo, PUCHAR pbIV, ULONG cbIV, PUCHAR pbOutput, ULONG cbOutput, '
+            + 'ULONG *pcbResult, ULONG dwFlags)',
+        /** @param {number[]} args */
+        handler: args=>crypt(args, encrypting),
+    });
+
 
     return {
         /**
@@ -803,20 +813,8 @@ export function createBcryptFunctions(host){
             },
         },
 
-        BCryptEncrypt: {
-            sig: 'NTSTATUS BCryptEncrypt(BCRYPT_KEY_HANDLE hKey, PUCHAR pbInput, ULONG cbInput, '
-                + 'VOID *pPaddingInfo, PUCHAR pbIV, ULONG cbIV, PUCHAR pbOutput, ULONG cbOutput, '
-                + 'ULONG *pcbResult, ULONG dwFlags)',
-            /** @param {number[]} args */
-            handler: args=>crypt(args, true),
-        },
-
-        BCryptDecrypt: {
-            sig: 'NTSTATUS BCryptDecrypt(the same arguments as BCryptEncrypt)',
-            argBytes: 40,
-            /** @param {number[]} args */
-            handler: args=>crypt(args, false),
-        },
+        BCryptEncrypt: cipherCall('BCryptEncrypt', true),
+        BCryptDecrypt: cipherCall('BCryptDecrypt', false),
 
         /**
          * An AES key from a BCRYPT_KEY_DATA_BLOB: its header (the magic 'KDBM',
@@ -902,12 +900,21 @@ export function createBcryptFunctions(host){
         // The key pairs and the agreements made of them (ECDH, RSA): no such
         // algorithm opens here (BCryptOpenAlgorithmProvider answers NOT_FOUND), so
         // no handle these are given is one, as on a machine whose providers lack them.
-        BCryptGenerateKeyPair: { argBytes: 16, handler: ()=>STATUS_INVALID_HANDLE },
-        BCryptFinalizeKeyPair: { argBytes: 8, handler: ()=>STATUS_INVALID_HANDLE },
-        BCryptImportKeyPair: { argBytes: 28, handler: ()=>STATUS_INVALID_HANDLE },
-        BCryptSecretAgreement: { argBytes: 16, handler: ()=>STATUS_INVALID_HANDLE },
-        BCryptDeriveKey: { argBytes: 28, handler: ()=>STATUS_INVALID_HANDLE },
-        BCryptDestroySecret: { argBytes: 4, handler: ()=>STATUS_INVALID_HANDLE },
+        ...Object.fromEntries([
+            'NTSTATUS BCryptGenerateKeyPair(BCRYPT_ALG_HANDLE hAlgorithm, '
+                + 'BCRYPT_KEY_HANDLE *phKey, ULONG dwLength, ULONG dwFlags)',
+            'NTSTATUS BCryptFinalizeKeyPair(BCRYPT_KEY_HANDLE hKey, ULONG dwFlags)',
+            'NTSTATUS BCryptImportKeyPair(BCRYPT_ALG_HANDLE hAlgorithm, '
+                + 'BCRYPT_KEY_HANDLE hImportKey, LPCWSTR pszBlobType, BCRYPT_KEY_HANDLE *phKey, '
+                + 'PUCHAR pbInput, ULONG cbInput, ULONG dwFlags)',
+            'NTSTATUS BCryptSecretAgreement(BCRYPT_KEY_HANDLE hPrivKey, '
+                + 'BCRYPT_KEY_HANDLE hPubKey, BCRYPT_SECRET_HANDLE *phAgreedSecret, '
+                + 'ULONG dwFlags)',
+            'NTSTATUS BCryptDeriveKey(BCRYPT_SECRET_HANDLE hSharedSecret, LPCWSTR pwszKDF, '
+                + 'BCryptBufferDesc *pParameterList, PUCHAR pbDerivedKey, ULONG cbDerivedKey, '
+                + 'ULONG *pcbResult, ULONG dwFlags)',
+            'NTSTATUS BCryptDestroySecret(BCRYPT_SECRET_HANDLE hSecret)',
+        ].map(sig=>[partsOf(sig).name, { sig, handler: ()=>STATUS_INVALID_HANDLE }])),
 
         BCryptDestroyKey: {
             sig: 'NTSTATUS BCryptDestroyKey(BCRYPT_KEY_HANDLE hKey)',

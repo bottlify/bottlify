@@ -12,7 +12,7 @@ import { RUN_HOLDER, openAccount, openCharge } from '@bottlify/cellar';
  * translator's records of its regions on the JavaScript heap, each measured
  * apart (`roadmap/decisions.md` A245).
  */
-export const TRANSLATION_WEIGHT = 5;
+export const TRANSLATION_WEIGHT = 4;
 
 /** The run's charge for the modules kept for its processes, by its tab's account. @type {WeakMap<object, ReturnType<typeof openCharge>>} */
 const sharedCharges = new WeakMap();

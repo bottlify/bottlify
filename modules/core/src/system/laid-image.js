@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { readWaited } from './waited.js';
+
 /**
  * An image laid out from its file a range at a time, on any thread: the layout is
  * plain data (the loader makes it from the headers, `imageLayout`), so a thread that
@@ -34,6 +36,9 @@ const PAGE = 0x1000;
  *     imageBaseAt: number, width: 4 | 8, writable: [number, number][] }} LaidLayout
  */
 
+/** The numbers of a relocation block (`relocationBlocks`). */
+const BLOCK = 3;
+
 /**
  * Any range of a laid-out image, read from its file by offset, its fixups applied as
  * Windows applies them when a page is read in (one cut by the range's edge completed
@@ -50,8 +55,14 @@ export function laidRanges(file, layout){
     const unrelocated = (rva, out)=>{
         out.fill(0);
         let here = true;
-        for (const [at, offset, length] of runs)
+        // By index, here and over the blocks: asked at every page brought in, where an iterator
+        // and a block unpacked for each were 170 KB a page by code V8 has not compiled.
+        for (let k = 0; k < runs.length; k++)
         {
+            const run = runs[k];
+            const at = run[0];
+            const offset = run[1];
+            const length = run[2];
             const from = Math.max(rva, at);
             const to = Math.min(rva + out.length, at + length, size);
             if (from < to)
@@ -132,16 +143,19 @@ export function laidRanges(file, layout){
         };
         if (table)
         {
-            for (const [pageRva, entries] of blocks)
+            for (let block = 0; block < blocks.length; block += BLOCK)
             {
+                const pageRva = blocks[block];
                 if (pageRva >= end || pageRva + PAGE + 8 <= rva)
                 {
                     continue;
                 }
-                for (let start = 0; start < entries[1]; start += table.length)
+                const entries = blocks[block + 1];
+                const length = blocks[block + 2];
+                for (let start = 0; start < length; start += table.length)
                 {
-                    const read = table.subarray(0, Math.min(table.length, entries[1] - start));
-                    if (!unrelocated(entries[0] + start, read))
+                    const read = table.subarray(0, Math.min(table.length, length - start));
+                    if (!unrelocated(entries + start, read))
                     {
                         return false;
                     }
@@ -163,16 +177,16 @@ export function laidRanges(file, layout){
 }
 
 /**
- * The relocation blocks of an image to be moved, each [page RVA, [entries' RVA,
- * their length]], checked whole as `applyRelocations` checks them.
+ * The relocation blocks of an image to be moved, `BLOCK` numbers each: its page's RVA, its
+ * entries' RVA and their length, checked whole as `applyRelocations` checks them.
  *
  * @param {{ address: number, size: number }} directory
  * @param {(rva: number, out: Uint8Array) => boolean} read  the image unrelocated
  * @param {Uint8Array} table
- * @returns {[number, [number, number]][] | null}
+ * @returns {number[] | null}
  */
 function relocationBlocks(directory, read, table){
-    /** @type {[number, [number, number]][]} */
+    /** @type {number[]} */
     const blocks = [];
     const head = table.subarray(0, 8);
     const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
@@ -209,7 +223,7 @@ function relocationBlocks(directory, read, table){
                 }
             }
         }
-        blocks.push([pageRva, [block + 8, blockSize - 8]]);
+        blocks.push(pageRva, block + 8, blockSize - 8);
         block += blockSize;
     }
     return blocks;
@@ -259,10 +273,16 @@ export function laidSource(file, layout){
 /**
  * Where a file lies in the run's cache: bodies of its space `space` named `prefix` and
  * their block number from `firstBlock`, each `blockSize` bytes of the file but its last.
+ * With `list`, a file the program wrote: the body of that name holds a word a block, the
+ * name of its body, 0 for zeroes, or `UNDER` for bytes that lie `under` it still, at the
+ * same offset.
  *
  * @typedef {{ space: string, prefix: string, firstBlock: number, blockSize: number,
- *     size: number }} BodiesPlace
+ *     size: number, list?: string, under?: BodiesPlace | null }} BodiesPlace
  */
+
+/** In a list, a block whose bytes are the file's `under` it. */
+export const UNDER = 0xffffffff;
 
 /**
  * An image mapped from a file, as plain data every thread of its process reads: how it
@@ -271,12 +291,57 @@ export function laidSource(file, layout){
  * @typedef {{ layout: LaidLayout, place: BodiesPlace }} MappedFile
  */
 
+/**
+ * The bodies the frames of a mapped image are filled from, by name: the blocks its runs lie in.
+ * None of a file the program wrote (`list`), whose bodies are only copies already.
+ *
+ * @param {MappedFile} image
+ * @returns {string[]}
+ */
+export function bodiesOf({ layout, place }){
+    const { prefix, firstBlock, blockSize } = place;
+    /** @type {Set<string>} */
+    const names = new Set();
+    for (const [, offset, length] of place.list === undefined ? layout.runs : [])
+    {
+        const end = offset + length;
+        for (let block = Math.floor(offset / blockSize); block * blockSize < end; block++)
+        {
+            names.add(`${prefix}${firstBlock + block}`);
+        }
+    }
+    return [...names];
+}
+
 /** @param {number} value  a whole number below 2^53, written as two words */
 const low = value=>value % 2 ** 32 | 0;
 /** @param {number} value */
 const high = value=>Math.floor(value / 2 ** 32) | 0;
 /** @param {Int32Array} words @param {number} at */
 const whole = (words, at)=>(words[at] >>> 0) + (words[at + 1] >>> 0) * 2 ** 32;
+
+/** A place in words (`placeAt`), and whether another follows it. @param {BodiesPlace} place */
+function placeWords(place){
+    const texts = [place.space, place.prefix, place.list ?? ''];
+    const codes = texts.flatMap(text=>[text.length, ...Array.from(text, c=>c.charCodeAt(0))]);
+    return [place.firstBlock, place.blockSize, low(place.size), high(place.size),
+        place.under ? 1 : 0, ...codes];
+}
+
+/** The place `placeWords` made, from `at`. @param {Int32Array} words @param {number} at
+ * @returns {BodiesPlace} */
+function placeAt(words, at){
+    let k = at + 5;
+    const text = ()=>{
+        const length = words[k++];
+        k += length;
+        return String.fromCharCode(...words.subarray(k - length, k));
+    };
+    const [space, prefix, list] = [text(), text(), text()];
+    return { space, prefix, firstBlock: words[at], blockSize: words[at + 1],
+        size: whole(words, at + 2), ...list ? { list } : {},
+        ...words[at + 4] ? { under: placeAt(words, k) } : {} };
+}
 
 /**
  * Writes `image` into `words` from `at`, as words any thread reads back (`readMapped`):
@@ -286,26 +351,19 @@ const whole = (words, at)=>(words[at] >>> 0) + (words[at + 1] >>> 0) * 2 ** 32;
  */
 export function writeMapped(words, at, room, image){
     const { layout, place } = image;
-    const text = place.space + place.prefix;
     /** @type {number[]} */
     const numbers = [low(layout.base), high(layout.base), layout.size,
         low(layout.base - layout.delta), high(layout.base - layout.delta),
         layout.relocations?.address ?? -1, layout.relocations?.size ?? 0, layout.imageBaseAt,
         layout.width, layout.runs.length, ...layout.runs.flat(), layout.writable.length,
-        ...layout.writable.flat(), place.firstBlock, place.blockSize, low(place.size),
-        high(place.size), place.space.length, text.length];
-    const length = numbers.length + Math.ceil(text.length / 2);
-    if (length > room)
+        ...layout.writable.flat(), ...placeWords(place),
+        ...place.under ? placeWords(place.under) : []];
+    if (numbers.length > room)
     {
         return -1;
     }
     words.set(numbers, at);
-    for (let k = 0; k < text.length; k += 2)
-    {
-        words[at + numbers.length + (k >>> 1)] = text.charCodeAt(k)
-            | (k + 1 < text.length ? text.charCodeAt(k + 1) << 16 : 0);
-    }
-    return length;
+    return numbers.length;
 }
 
 /**
@@ -335,21 +393,10 @@ export function readMapped(words, at){
     {
         writable.push([words[k] >>> 0, words[k + 1] >>> 0]);
     }
-    const [firstBlock, blockSize] = [words[k], words[k + 1]];
-    const fileSize = whole(words, k + 2);
-    const spaceLength = words[k + 4];
-    const textLength = words[k + 5];
-    k += 6;
-    let text = '';
-    for (let c = 0; c < textLength; c++)
-    {
-        text += String.fromCharCode((words[k + (c >>> 1)] >>> ((c & 1) * 16)) & 0xffff);
-    }
     return {
         layout: { base, size, runs, delta: base - imageBase, relocations, imageBaseAt, width,
             writable },
-        place: { space: text.slice(0, spaceLength), prefix: text.slice(spaceLength), firstBlock,
-            blockSize, size: fileSize },
+        place: placeAt(words, k),
     };
 }
 
@@ -367,19 +414,53 @@ const BODY_WAIT_MS = 5000;
  */
 
 /**
- * A file read where it lies in the run's cache (`BodiesPlace`), on any thread: a body
- * missing is asked back (`warm`), and waited for by name where another thread fetches it
- * (`waits`), or fetched and waited for here (`bring`: here now; null, it cannot be).
+ * A file read where it lies in the run's cache, on any thread: a body missing is asked back
+ * (`warm`) and waited for by name (`waits`), or fetched here (`bring`; null, it cannot be).
  * @param {BodiesReader} reader  the place's space @param {BodiesPlace} place
  * @param {(name: string) => boolean | string | Promise<void>} [warm]  asked back: true here now,
  *     why where it cannot be had, a promise settled once it is here or refused
  * @param {boolean} [waits]
- * @param {(name: string) => boolean | null} [bring] @returns {FileReader}
+ * @param {(name: string) => boolean | null} [bring]
+ * @param {FileReader | null} [under]  the place's, read the same way @returns {FileReader}
  */
-export function bodiesFile(reader, place, warm, waits = false, bring = undefined){
-    const { prefix, firstBlock, blockSize, size } = place;
-    /** @type {string | null} */
-    let missing = null;
+export function bodiesFile(reader, place, warm, waits = false, bring = undefined, under = null){
+    const { prefix, firstBlock, blockSize, size, list } = place;
+    /** The bodies reads missed since they were last asked back: a range's reads miss many, and
+     * asked back one at a time each had every frame still empty read again. @type {Set<string>} */
+    const missing = new Set();
+    /** Whether reads missed what is `under`'s to bring, since it was last asked. */
+    let below = false;
+    /** The word of a block in the place's list; null where the list is not here. */
+    const listed = (/** @type {number} */ block)=>readWaited(reader, /** @type {string} */ (list),
+        body=>new DataView(body.buffer, body.byteOffset).getUint32((firstBlock + block) * 4, true))
+        ?? null;
+    /**
+     * A body cold or gone asked back of the thread that can (`warm`): a cold one
+     * brought back now, a gone one fetched again and, where that is another thread,
+     * waited for here by name. Where only this thread's event loop fetches it, the
+     * access that waits holds that loop: why it cannot come is answered instead.
+     *
+     * @param {string} name @param {number} until  how long, on `performance.now()`'s clock
+     */
+    const broughtBack = (name, until)=>{
+        const brought = bring?.(name) ?? null;
+        if (brought !== null)
+        {
+            return brought || `block ${name} was not fetched again`;
+        }
+        const warmed = warm?.(name) ?? false;
+        if (warmed === true || typeof warmed === 'string')
+        {
+            return warmed;
+        }
+        if (waits)
+        {
+            return reader.waitFor?.(name, Math.max(0, until - performance.now())) === true;
+        }
+        return warm === undefined ? `block ${name} is gone and nothing here fetches it again`
+            : `block ${name} is fetched again through this thread's event loop, which the`
+                + ' access holds';
+    };
     return {
         length: size,
         read(offset, into){
@@ -390,60 +471,68 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
             {
                 const block = Math.floor(at / blockSize);
                 const to = Math.min(end, (block + 1) * blockSize);
-                const name = `${prefix}${firstBlock + block}`;
-                const read = reader.with(name, body=>{
+                const word = list === undefined ? firstBlock + block : listed(block);
+                if (word === UNDER || (word === 0 && list !== undefined))
+                {
+                    if (word === UNDER
+                        && !under?.read(at, into.subarray(at - offset, to - offset)))
+                    {
+                        below = true;
+                        here = false;
+                    }
+                    at = to;
+                    continue;
+                }
+                const name = word === null ? /** @type {string} */ (list) : `${prefix}${word}`;
+                const read = word === null ? false : readWaited(reader, name, body=>{
                     into.set(body.subarray(at - block * blockSize, to - block * blockSize),
                         at - offset);
                     return true;
-                }, { wait: true });
+                });
                 if (read !== true)
                 {
-                    missing = name;
+                    missing.add(name);
                     here = false;
                 }
                 at = to;
             }
             return here;
         },
-        // A body cold or gone is asked back of the thread that can (`warm`): a cold one
-        // brought back now, a gone one fetched again and, where that is another thread,
-        // waited for here by name. Where only this thread's event loop fetches it, the
-        // access that waits holds that loop: why it cannot come is answered instead.
+        // The bodies missed, brought back within one bound for them all: true where each is
+        // here, false where none was missing, else what the first that is not says: false, it
+        // did not come in time, or why it cannot (`broughtBack`). The next read misses the rest.
         wait(){
-            const name = missing;
-            missing = null;
-            if (name === null)
+            const names = [...missing];
+            missing.clear();
+            const beneath = below;
+            below = false;
+            const until = performance.now() + BODY_WAIT_MS;
+            for (const name of names)
             {
-                return false;
+                const came = broughtBack(name, until);
+                if (came !== true)
+                {
+                    return came;
+                }
             }
-            const brought = bring?.(name) ?? null;
-            if (brought !== null)
-            {
-                return brought || `block ${name} was not fetched again`;
-            }
-            const warmed = warm?.(name) ?? false;
-            if (warmed === true || typeof warmed === 'string')
-            {
-                return warmed;
-            }
-            if (waits)
-            {
-                return reader.waitFor?.(name, BODY_WAIT_MS) === true;
-            }
-            return warm === undefined ? `block ${name} is gone and nothing here fetches it again`
-                : `block ${name} is fetched again through this thread's event loop, which the`
-                    + ' access holds';
+            return beneath ? under?.wait?.() ?? false : names.length > 0;
         },
         // Where the body comes through this thread's own event loop: true where it is
         // here now, why it cannot be had, else a promise of its commit to park on; null where
         // it is waited for here (`wait`) or nothing is missing.
         arrival(){
-            const name = missing;
+            const [name = null] = missing;
+            if (name === null && below)
+            {
+                const comes = under?.arrival?.() ?? null;
+                below = comes === null;
+                return comes;
+            }
             if (waits || name === null || warm === undefined || reader.waitForAsync === undefined)
             {
                 return null;
             }
-            missing = null;
+            missing.delete(name);
             const warmed = warm(name);
             if (warmed === true || typeof warmed === 'string')
             {

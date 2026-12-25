@@ -10,9 +10,11 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
 import { createDispatcher } from './dispatch.js';
-import { longMachine as machine64 } from './long-machine.fixture.js';
+import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
-import { createTableMemory, openTable } from '@bottlify/cellar';
+import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
+import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
 
 /**
  * A CPU and an address space stood in for, so these tests are about marshalling
@@ -31,10 +33,12 @@ import { createTableMemory, openTable } from '@bottlify/cellar';
  *     account, where a test is about attribution.
  * @param {any} [options.journal]  Where a hook's crossings are written.
  * @param {() => number} [options.now]  The clock call rates are measured by.
+ * @param {(ms: number) => void} [options.timed]
  */
 function machine(options = {}){
     const {
         esp = 0x3000, args = [], profiler, callPhases = false, lastError, ecx = 0, journal, now,
+        timed,
     } = options;
     /** @type {Map<number, number>} */
     const cells = new Map([[esp, 0x401234]]);
@@ -44,6 +48,7 @@ function machine(options = {}){
     const registers = { esp, ecx, eax: 0 };
     const cpu = {
         bits: ()=>32,
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>registers[name] ?? 0,
         /** @param {string} name @param {number} value */
@@ -108,7 +113,7 @@ function machine(options = {}){
 
     const parking = createParking({ kernel });
     const dispatcher = createDispatcher({
-        cpu, memory, parking, profiler, callPhases, lastError, journal, now,
+        cpu, memory, parking, profiler, callPhases, lastError, journal, now, timed,
         suspend: ()=>{},
     });
     return { cpu, memory, registers, parking, dispatcher, parkedThreads, current };
@@ -270,6 +275,46 @@ test('the last error is read after a call that can set it, and not after one tha
     const [plain, com] = dispatcher.detailed(2);
     assert.equal(plain.error, 87);
     assert.equal(com.error, 0, 'nothing to report, rather than a stale reading');
+});
+
+test('a call there is no memory for answers as Windows does, said once and counted', ()=>{
+    const TEB = 0x8000;
+    const m = machine();
+    Object.assign(m.current, { tebAddress: TEB });
+    /** @type {string[][]} */
+    const said = [];
+    const dispatcher = createDispatcher({ cpu: m.cpu, memory: m.memory, parking: m.parking,
+        suspend: ()=>{}, lastErrorOffset: 0x34,
+        divergence: (api, detail, kind)=>said.push([api, kind ?? 'divergence']) });
+    const refused = ()=>{
+        throw new RoomRefused('no page', 'none');
+    };
+    /** @type {[string, any, number, number][]} */
+    const calls = [
+        ['CreateEventA', { sig: 'BOOL CreateEventA(void)' }, 0, 8],
+        ['OpenThing', { sig: 'HRESULT OpenThing(void)' }, 0x8007000e, 0],
+        ['NtThing', { sig: 'NTSTATUS NtThing(void)' }, 0xc0000017, 0],
+        ['CreateFileA', { sig: 'HANDLE CreateFileA(void)' }, 0xffffffff, 8],
+        ['RegThing', { sig: 'LONG RegThing(void)', noRoom: 8 }, 8, 0],
+        ['Untold', { sig: 'DWORD Untold(void)' }, 0, 0],
+    ];
+    calls.forEach(([name, how], id)=>dispatcher.register(id, { name, ...STDCALL, argBytes: 0,
+        handler: refused, ...how }));
+    for (let round = 0; round < 2; round++)
+    {
+        calls.forEach(([name, , answer, error], id)=>{
+            m.memory.writeU32(TEB + 0x34, 0);
+            dispatcher.dispatch(id);
+            assert.equal(m.registers.eax >>> 0, answer, name);
+            assert.equal(m.memory.readU32(TEB + 0x34), error, `${name}'s last error`);
+        });
+    }
+    assert.deepEqual(said, calls.map(([name])=>[name, name === 'Untold' ? 'loss' : 'divergence']));
+    assert.equal(/** @type {any} */ (dispatcher.diagnostics()).refusedRoom.CreateFileA, 2);
+    dispatcher.register(9, { name: 'Broken', ...STDCALL, argBytes: 0, handler: ()=>{
+        throw new RangeError('ours');
+    } });
+    assert.throws(()=>dispatcher.dispatch(9), /ours/, 'any other error is ours still');
 });
 
 test('a negative result reaches the guest as the guest reads it', ()=>{
@@ -686,6 +731,29 @@ test('which crossing is timed does not follow the program\'s own sequence of cal
     const heavy = timed.filter(name=>name === 'heavy').length / timed.length;
     assert.ok(heavy > 0.08 && heavy < 0.17,
         `the heavy call is an eighth of the timed ones, as of the calls (${heavy.toFixed(3)})`);
+});
+
+test('the host time of all calls is told from the timed ones alone', ()=>{
+    let now = 0;
+    let reads = 0;
+    let told = 0;
+    const built = machine({ now: ()=>{
+        reads++;
+        return now;
+    }, timed: (/** @type {number} */ ms)=>{
+        told += ms;
+    } });
+    built.dispatcher.register(1, { name: 'TEST.dll!Call', convention: 'stdcall', argBytes: 0,
+        handler: ()=>{
+            now += 0.5;
+            return 0;
+        } });
+    for (let call = 0; call < 40_000; call++)
+    {
+        built.dispatcher.dispatch(1);
+    }
+    assert.ok(Math.abs(told / now - 1) < 0.1, `${told} ms told of ${now}`);
+    assert.ok(reads < 40_000 / 8, `${reads} clock reads for 40000 calls`);
 });
 
 test('the detail ring hands out copies, and its records are written over, not remade', ()=>{
@@ -1473,6 +1541,29 @@ test('a variadic call near the top of the stack reads what is there and zero pas
     assert.deepEqual(seen, [0x11, 0x22, 0x33, 0, 0, 0]);
 });
 
+test('at 64 bits too, a variadic call near the top of the stack reads zero past it', ()=>{
+    // Four registers, a fifth argument on the stack, and there it ends.
+    const slot = LONG_RSP + 0x28;
+    /** @type {number[]} */
+    let seen = [];
+    /** @param {number} top */
+    const call = top=>{
+        const m = machine64({ registers: { rcx: 1n, r11: 2n, r8: 3n, r9: 4n },
+            words: new Map([[LONG_RSP, 0x401234], [slot, 5]]), top });
+        m.dispatcher.register(1, { name: 'msvcrt.dll!printf', convention: Convention.CDECL,
+            argBytes: 8 * 4,
+            /** @param {number[]} args */
+            handler: args=>{
+                seen = args.slice();
+                return 0;
+            } });
+        m.dispatcher.dispatch(1);
+    };
+    call(slot + 8);
+    assert.deepEqual(seen, [1, 2, 3, 4, 5, 0, 0, 0]);
+    assert.throws(()=>call(LONG_RSP), /Unmapped read/, 'a stack that is not there still fails');
+});
+
 test('a read that fails inside no region at all still fails', ()=>{
     const m = machine({ esp: 0x3000, args: [1], memoryExtras: { find: ()=>null } });
     m.dispatcher.register(1, {
@@ -1526,6 +1617,7 @@ test('a register file lent by the cpu carries ESP and EAX, and one that reads em
             lent++;
             return file;
         },
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>{
             byName.push(`read ${name}`);
@@ -1988,45 +2080,20 @@ test('a size past a dword reaches its handler as the largest dword, never as its
         addresses: [1], sizes: [1], handler: ()=>0 }), /sizes/, 'an address is no size');
 });
 
-test('an undeclared address past 4 GiB a handler takes as its low dword is a loss, said once',
-    ()=>{
-        // ReadFile into a block a wide window gave out past 4 GiB, its handler
-        // reading the buffer's low dword: the bytes would land 4 GiB below.
-        /** @type {string[][]} */
-        const said = [];
-        const { dispatcher } = machine64({
-            registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0x0000_0001_0000_0010n,
-                r9: 0xffffffff_fffffff0n },
-            divergence: (api, detail, kind)=>said.push([api, detail, kind ?? '']) });
-        dispatcher.register(1, { name: 'X!Read', ...STDCALL, argBytes: 16, handler: ()=>0 });
-        dispatcher.register(2, { name: 'X!Whole', ...STDCALL, argBytes: 16,
-            // As win32's `pointerArg` reads one.
-            /** @param {any} args */
-            handler: args=>args.high[1] + args.high[2] });
-        dispatcher.register(3, { name: 'X!Declared', ...STDCALL, argBytes: 16,
-            addresses: [1], sizes: [2], handler: ()=>0 });
-        dispatcher.dispatch(1);
-        dispatcher.dispatch(1);
-        dispatcher.dispatch(2);
-        dispatcher.dispatch(3);
-        assert.deepEqual(said, [['X!Read', 'argument 1, 0x120000000, an address past 4 GiB'
-            + ' taken as its low dword', 'loss']], 'once, the first one cut; a handle, a sign\'s'
-            + ' ones, a half read whole and one declared are none');
-    });
-
-test('an address cut after a float is a loss: the float\'s own dword alone is skipped',
-    ()=>{
-        /** @type {string[][]} */
-        const said = [];
-        const { dispatcher } = machine64({
-            registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0n, r9: 0n },
-            divergence: (api, detail, kind)=>said.push([api, detail, kind ?? '']) });
-        dispatcher.register(1, { name: 'X!AfterFloat', ...STDCALL, argBytes: 8,
-            floats: { 0: 'f32' }, handler: ()=>0 });
-        dispatcher.dispatch(1);
-        assert.deepEqual(said, [['X!AfterFloat', 'argument 1, 0x120000000, an address past'
-            + ' 4 GiB taken as its low dword', 'loss']]);
-    });
+test('a 64-bit call to a function that declares nothing of its arguments is said once', ()=>{
+    /** @type {string[]} */
+    const said = [];
+    const { dispatcher } = machine64({ registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0n,
+        r9: 0n }, divergence: api=>said.push(api) });
+    dispatcher.register(1, { name: 'X!Read', ...STDCALL, argBytes: 16, undeclared: true,
+        handler: ()=>0 });
+    dispatcher.register(2, { name: 'X!None', ...STDCALL, argBytes: 0, undeclared: true,
+        handler: ()=>0 });
+    dispatcher.register(3, { name: 'X!Declared', ...STDCALL, argBytes: 16, addresses: [1],
+        handler: ()=>0 });
+    [1, 1, 2, 3].forEach(id=>dispatcher.dispatch(id));
+    assert.deepEqual(said, ['X!Read'], 'one with no arguments loses none');
+});
 
 test('an answer is placed by its result kind, and a kind no dword answer places is refused', ()=>{
     // A spec once written `returns: 'ptr'` was sign-extended as an int's
@@ -2082,8 +2149,8 @@ test('a call that waits says whether its answer is an address, for the resume to
 test('an argument declared an address is handed whole where its high half names one', ()=>{
     // CreateThread's start routine and parameter in an image a 64-bit program
     // keeps past 4 GiB: whole to a handler that declares them. Any other high
-    // half - none, a sign's ones, what a caller left above an int - leaves the
-    // dword every handler has always had, and so does an undeclared argument.
+    // half - none, a sign's ones, what a caller left above an int - leaves its
+    // dword, unsigned; an undeclared argument is its dword by its sign.
     const { dispatcher } = longMachine({ rcx: 0x140001740n, r11: 0xffffffff_fffffffen,
         r8: 0xdeadbeef_00000007n, r9: 0x140003010n });
     /** @type {number[][]} */
@@ -2092,7 +2159,7 @@ test('an argument declared an address is handed whole where its high half names 
         /** @param {number[]} args */
         handler: args=>(seen.push(args.slice()), 0) });
     dispatcher.dispatch(1);
-    assert.deepEqual(seen, [[0x140001740, -2, 7, 0x40003010]]);
+    assert.deepEqual(seen, [[0x140001740, 0xfffffffe, 7, 0x40003010]]);
     assert.throws(()=>dispatcher.register(2, { name: 'X!Wide', ...STDCALL, argBytes: 12,
         quadwords: [1], addresses: [2], handler: ()=>0 }), /addresses/,
     'half of a quadword is no address');
@@ -2366,6 +2433,62 @@ test('a function is checked when it is registered and its record made at its fir
     assert.equal(dispatcher.diagnostics().implemented, 1);
 });
 
+test('an export placed is called, looked up and named as one registered', ()=>{
+    const { dispatcher } = longMachine({ rcx: 3n, r11: 4n });
+    /** @type {number[][]} */
+    const seen = [];
+    const spec = { sig: 'int Add(int a, int b)',
+        /** @param {number[]} args */
+        handler: args=>(seen.push(args.slice()), 0) };
+    dispatcher.place(1, 0x30010, 'X', 'Add', spec);
+    const { name, argBytes, convention, lastError } = /** @type {any} */ (dispatcher.lookup(1));
+    assert.deepEqual([name, argBytes, convention, lastError], ['X!Add', 8, 'stdcall', true]);
+    assert.equal(dispatcher.symbolize(0x30010), 'X!Add');
+    assert.equal(dispatcher.symbolize(0x30020), null);
+    assert.deepEqual(dispatcher.skipInRing(['Add']), ['X!Add'], 'before its first call');
+    dispatcher.place(5, 0x30050, '', '<job>', { ...spec, sig: undefined, argBytes: 0 });
+    assert.equal(dispatcher.lookup(5)?.name, '<job>', 'a name that is whole of itself');
+    assert.equal(dispatcher.symbolize(0x30050), '<job>');
+    assert.throws(()=>dispatcher.place(1, 0x30010, 'X', 'Again', spec), /already implemented by X!Add/);
+    assert.throws(()=>dispatcher.place(2, 0x30020, 'X', 'Bad', { ...spec, quadwords: [1] }),
+        /quadwords/, 'what is named by hand is refused at once');
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[3, 4]]);
+    assert.equal(dispatcher.symbolize(0x30010), 'X!Add', 'and after it');
+    assert.deepEqual(dispatcher.skipInRing(['Add']), ['X!Add']);
+    assert.equal(dispatcher.diagnostics().implemented, 2);
+});
+
+test('an export whose layout is named by hand is kept as any other placed', ()=>{
+    const { dispatcher } = longMachine({ rcx: 0x1_0000_0002n });
+    /** @type {number[][]} */
+    const seen = [];
+    const spec = { argBytes: 8, quadwords: [0], lastError: false,
+        /** @param {number[]} args */
+        handler: args=>(seen.push(args.slice()), 0) };
+    dispatcher.place(1, 0x30010, 'X', 'Wide', spec);
+    const { name, lastError, spec: held } = /** @type {any} */ (dispatcher.lookup(1));
+    assert.deepEqual([name, lastError], ['X!Wide', false]);
+    assert.equal(held, spec, 'its own spec, not a record made of one');
+    dispatcher.dispatch(1);
+    assert.deepEqual(seen, [[2, 1]]);
+});
+
+test('an export placed and not called keeps a few words beside its spec and its name', ()=>{
+    const { dispatcher } = longMachine({});
+    const COUNT = 20_000;
+    const spec = { sig: 'int Add(int a, int b)', handler: ()=>0 };
+    const names = Array.from({ length: COUNT + 1 }, (_, id)=>`Add${id}`);
+    const kept = heapGrownBy(()=>{
+        for (let id = 1; id <= COUNT; id++)
+        {
+            dispatcher.place(id, 0x30000 + id * 16, 'X', names[id], spec);
+        }
+    }) / COUNT;
+    assert.ok(kept < 40, `${kept.toFixed(1)} bytes each`);
+    assert.equal(dispatcher.symbolize(0x30000 + COUNT * 16), `X!${names[COUNT]}`);
+});
+
 test('an address in a span named by asking is named when a report asks, and only then', ()=>{
     const { dispatcher } = longMachine({});
     let asked = 0;
@@ -2400,4 +2523,19 @@ test('the second a crossing closes weighs every function without making a thing 
         // As few as a game makes in a minute: it is never compiled hot.
     }, { calls: 8 });
     assert.ok(bytes < 2048, `${bytes} bytes a second weighed`);
+});
+
+test('a report\'s string whose page cannot be brought back is no string, the report whole', ()=>{
+    const { dispatcher } = machine({ args: [0x5000] });
+    dispatcher.register(1, { name: 'X!Named', ...STDCALL, argBytes: 4, handler: ()=>0 });
+    dispatcher.dispatch(1);
+    let error = /** @type {Error} */ (guestAccess('read'));
+    dispatcher.memory = /** @type {any} */ ({ ...dispatcher.memory,
+        find: ()=>({ base: 0x5000, size: 0x1000, access: 'read' }), window: ()=>{
+            throw error;
+        } });
+    const [call] = dispatcher.detailed(1);
+    assert.deepEqual([call.name, call.strings], ['X!Named', [null]]);
+    error = new Error('of the host');
+    assert.throws(()=>dispatcher.peekString(0x5000), /of the host/);
 });

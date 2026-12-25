@@ -22,7 +22,6 @@
 
 import { Status, fn } from './kit.js';
 import { apply } from './matrix.js';
-import { signed } from '../../../system/signature.js';
 
 /** PathPointType. */
 export const PathPointTypeStart = 0;
@@ -849,68 +848,48 @@ export function createPathFunctions(kit, matrices){
     };
 
     const functions = {
-        /** Status GdipCreatePath(GpFillMode fill, GpPath **path) */
-        GdipCreatePath: signed(
-            'Status GdipCreatePath(GpFillMode fill, GpPath **path)',
-            fn(8, ([fill, out])=>{
+        GdipCreatePath: fn('Status GdipCreatePath(GpFillMode fill, GpPath **path)',
+            ([fill, out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 kit.add('path', emptyPath(fill >>> 0), out);
                 return Ok;
-            })),
-        /** Status GdipCreatePath2(const GpPointF*, const BYTE*, INT, IN GpFillMode, GpPath**) */
-        GdipCreatePath2: signed(
-            'Status GdipCreatePath2(const GpPointF*, const BYTE*, INT, '
-                + 'IN GpFillMode, GpPath**)',
-            fn(20, ([points, types, count, fill, out])=>
-                createFrom(points, types, count, fill >>> 0, out, false))),
-        /** Status GdipCreatePath2I(const GpPoint*, const BYTE*, INT, IN GpFillMode, GpPath**) */
-        GdipCreatePath2I: signed(
-            'Status GdipCreatePath2I(const GpPoint*, const BYTE*, INT, '
-                + 'IN GpFillMode, GpPath**)',
-            fn(20, ([points, types, count, fill, out])=>
-                createFrom(points, types, count, fill >>> 0, out, true))),
-        /** Status GdipClonePath(GpPath *path, GpPath **clone) */
-        GdipClonePath: signed(
-            'Status GdipClonePath(GpPath *path, GpPath **clone)',
-            fn(8, ([at, out])=>{
-                const path = get(at);
-                if (!path || !out)
-                {
-                    return InvalidParameter;
-                }
-                kit.add('path', clonePath(path), out);
-                return Ok;
-            })),
-        /** Status GdipDeletePath(GpPath *path) */
-        GdipDeletePath: signed(
-            'Status GdipDeletePath(GpPath *path)',
-            fn(4, ([at])=>(kit.remove(at, 'path') ? Ok : InvalidParameter))),
-        /** Status GdipResetPath(GpPath *path): no points, alternate fill. */
-        GdipResetPath: signed(
-            'Status GdipResetPath(GpPath *path)',
-            fn(4, onPath(path=>{
-                Object.assign(path, emptyPath(FillModeAlternate));
-                return Ok;
-            }))),
-        /** Status GdipGetPointCount(GpPath *path, INT *count) */
-        GdipGetPointCount: signed(
-            'Status GdipGetPointCount(GpPath *path, INT *count)',
-            fn(8, onPath((path, [out])=>{
+            }),
+        GdipCreatePath2: fn('Status GdipCreatePath2(const GpPointF*, const BYTE*, INT, '
+            + 'IN GpFillMode, GpPath**)', ([points, types, count, fill, out])=>
+            createFrom(points, types, count, fill >>> 0, out, false)),
+        GdipCreatePath2I: fn('Status GdipCreatePath2I(const GpPoint*, const BYTE*, INT, '
+            + 'IN GpFillMode, GpPath**)', ([points, types, count, fill, out])=>
+            createFrom(points, types, count, fill >>> 0, out, true)),
+        GdipClonePath: fn('Status GdipClonePath(GpPath *path, GpPath **clone)', ([at, out])=>{
+            const path = get(at);
+            if (!path || !out)
+            {
+                return InvalidParameter;
+            }
+            kit.add('path', clonePath(path), out);
+            return Ok;
+        }),
+        GdipDeletePath: fn('Status GdipDeletePath(GpPath *path)',
+            ([at])=>(kit.remove(at, 'path') ? Ok : InvalidParameter)),
+        /** no points, alternate fill. */
+        GdipResetPath: fn('Status GdipResetPath(GpPath *path)', onPath(path=>{
+            Object.assign(path, emptyPath(FillModeAlternate));
+            return Ok;
+        })),
+        GdipGetPointCount: fn('Status GdipGetPointCount(GpPath *path, INT *count)',
+            onPath((path, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, path.points.length);
                 return Ok;
-            }))),
-        /** Status GdipGetPathTypes(GpPath *path, BYTE *types, INT count) */
-        GdipGetPathTypes: signed(
-            'Status GdipGetPathTypes(GpPath *path, BYTE *types, '
-                + 'INT count)',
-            fn(12, onPath((path, [out, count])=>{
+            })),
+        GdipGetPathTypes: fn('Status GdipGetPathTypes(GpPath *path, BYTE *types, INT count)',
+            onPath((path, [out, count])=>{
                 if (!out || (count | 0) <= 0)
                 {
                     return InvalidParameter;
@@ -921,26 +900,17 @@ export function createPathFunctions(kit, matrices){
                 }
                 guest.setBytes(out, Uint8Array.from(path.types));
                 return Ok;
-            }))),
-        /** Status GdipGetPathPoints(GpPath *path, GpPointF *points, INT count) */
-        GdipGetPathPoints: signed(
-            'Status GdipGetPathPoints(GpPath *path, GpPointF *points, '
-                + 'INT count)',
-            fn(12, onPath((path, [out, count])=>getPoints(path, out, count, false)))),
-        /** Status GdipGetPathPointsI(GpPath *path, GpPoint *points, INT count) */
-        GdipGetPathPointsI: signed(
-            'Status GdipGetPathPointsI(GpPath *path, '
-                + 'GpPoint *points, INT count)',
-            fn(12, onPath((path, [out, count])=>getPoints(path, out, count, true)))),
+            })),
+        GdipGetPathPoints: fn('Status GdipGetPathPoints(GpPath *path, GpPointF *points, INT count)',
+            onPath((path, [out, count])=>getPoints(path, out, count, false))),
+        GdipGetPathPointsI: fn('Status GdipGetPathPointsI(GpPath *path, GpPoint *points, '
+            + 'INT count)', onPath((path, [out, count])=>getPoints(path, out, count, true))),
         /**
-         * Status GdipGetPathData(GpPath *path, GpPathData *data)
-         *
          * PathData: Count, then the Points and Types the caller gave room in;
          * room for fewer than the path has is OutOfMemory, as GDI+ answers it.
          */
-        GdipGetPathData: signed(
-            'Status GdipGetPathData(GpPath *path, GpPathData *data)',
-            fn(8, onPath((path, [data])=>{
+        GdipGetPathData: fn('Status GdipGetPathData(GpPath *path, GpPathData *data)',
+            onPath((path, [data])=>{
                 if (!data)
                 {
                     return InvalidParameter;
@@ -961,36 +931,27 @@ export function createPathFunctions(kit, matrices){
                 guest.setBytes(types, Uint8Array.from(path.types));
                 guest.set32(data, path.points.length);
                 return Ok;
-            }))),
-        /** Status GdipGetPathFillMode(GpPath *path, GpFillMode *fill) */
-        GdipGetPathFillMode: signed(
-            'Status GdipGetPathFillMode(GpPath *path, '
-                + 'GpFillMode *fill)',
-            fn(8, onPath((path, [out])=>{
+            })),
+        GdipGetPathFillMode: fn('Status GdipGetPathFillMode(GpPath *path, GpFillMode *fill)',
+            onPath((path, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, path.fill);
                 return Ok;
-            }))),
-        /** Status GdipSetPathFillMode(GpPath *path, GpFillMode fill) */
-        GdipSetPathFillMode: signed(
-            'Status GdipSetPathFillMode(GpPath *path, '
-                + 'GpFillMode fill)',
-            fn(8, onPath((path, [fill])=>{
+            })),
+        GdipSetPathFillMode: fn('Status GdipSetPathFillMode(GpPath *path, GpFillMode fill)',
+            onPath((path, [fill])=>{
                 if ((fill >>> 0) > FillModeWinding)
                 {
                     return InvalidParameter;
                 }
                 path.fill = fill >>> 0;
                 return Ok;
-            }))),
-        /** Status GdipGetPathLastPoint(GpPath *path, GpPointF *point) */
-        GdipGetPathLastPoint: signed(
-            'Status GdipGetPathLastPoint(GpPath *path, '
-                + 'GpPointF *point)',
-            fn(8, onPath((path, [out])=>{
+            })),
+        GdipGetPathLastPoint: fn('Status GdipGetPathLastPoint(GpPath *path, GpPointF *point)',
+            onPath((path, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
@@ -1001,101 +962,83 @@ export function createPathFunctions(kit, matrices){
                     kit.putF32s(out, last);
                 }
                 return Ok;
-            }))),
-        /** Status GdipStartPathFigure(GpPath *path) */
-        GdipStartPathFigure: signed(
-            'Status GdipStartPathFigure(GpPath *path)',
-            fn(4, onPath(path=>{
-                path.open = false;
-                return Ok;
-            }))),
-        /** Status GdipClosePathFigure(GpPath *path) */
-        GdipClosePathFigure: signed(
-            'Status GdipClosePathFigure(GpPath *path)',
-            fn(4, onPath(path=>{
-                closeFigure(path);
-                return Ok;
-            }))),
-        /** Status GdipClosePathFigures(GpPath *path): every figure closed. */
-        GdipClosePathFigures: signed(
-            'Status GdipClosePathFigures(GpPath *path)',
-            fn(4, onPath(path=>{
-                path.types.forEach((type, at)=>{
-                    const next = path.types[at + 1];
-                    if (next === undefined
-                    || (next & PathPointTypePathTypeMask) === PathPointTypeStart)
-                    {
-                        path.types[at] = type | PathPointTypeCloseSubpath;
-                    }
-                });
-                path.open = false;
-                return Ok;
-            }))),
-        /** Status GdipSetPathMarker(GpPath *path): the last point marks a section's end. */
-        GdipSetPathMarker: signed(
-            'Status GdipSetPathMarker(GpPath *path)',
-            fn(4, onPath(path=>{
-                if (path.types.length > 0)
+            })),
+        GdipStartPathFigure: fn('Status GdipStartPathFigure(GpPath *path)', onPath(path=>{
+            path.open = false;
+            return Ok;
+        })),
+        GdipClosePathFigure: fn('Status GdipClosePathFigure(GpPath *path)', onPath(path=>{
+            closeFigure(path);
+            return Ok;
+        })),
+        /** every figure closed. */
+        GdipClosePathFigures: fn('Status GdipClosePathFigures(GpPath *path)', onPath(path=>{
+            path.types.forEach((type, at)=>{
+                const next = path.types[at + 1];
+                if (next === undefined
+                || (next & PathPointTypePathTypeMask) === PathPointTypeStart)
                 {
-                    path.types[path.types.length - 1] |= PathPointTypePathMarker;
+                    path.types[at] = type | PathPointTypeCloseSubpath;
                 }
-                return Ok;
-            }))),
-        /** Status GdipClearPathMarkers(GpPath *path) */
-        GdipClearPathMarkers: signed(
-            'Status GdipClearPathMarkers(GpPath *path)',
-            fn(4, onPath(path=>{
-                path.types = path.types.map(type=>type & ~PathPointTypePathMarker);
-                return Ok;
-            }))),
+            });
+            path.open = false;
+            return Ok;
+        })),
+        /** the last point marks a section's end. */
+        GdipSetPathMarker: fn('Status GdipSetPathMarker(GpPath *path)', onPath(path=>{
+            if (path.types.length > 0)
+            {
+                path.types[path.types.length - 1] |= PathPointTypePathMarker;
+            }
+            return Ok;
+        })),
+        GdipClearPathMarkers: fn('Status GdipClearPathMarkers(GpPath *path)', onPath(path=>{
+            path.types = path.types.map(type=>type & ~PathPointTypePathMarker);
+            return Ok;
+        })),
         /**
-         * Status GdipReversePath(GpPath *path)
-         *
          * Each figure's points in the other order, its start the old end,
          * each segment's type moved with it and the closing flag kept on the
          * figure's last point.
          */
-        GdipReversePath: signed(
-            'Status GdipReversePath(GpPath *path)',
-            fn(4, onPath(path=>{
-                const { points, types } = path;
-                /** @type {[number, number][]} each figure's first and last point */
-                const spans = [];
-                types.forEach((type, at)=>{
-                    if ((type & PathPointTypePathTypeMask) === PathPointTypeStart || at === 0)
-                    {
-                        spans.push([at, at]);
-                    }
-                    spans[spans.length - 1][1] = at;
-                });
-                /** @type {[number, number][]} */
-                const outPoints = [];
-                /** @type {number[]} */
-                const outTypes = [];
-                for (const [first, last] of spans.reverse())
+        GdipReversePath: fn('Status GdipReversePath(GpPath *path)', onPath(path=>{
+            const { points, types } = path;
+            /** @type {[number, number][]} each figure's first and last point */
+            const spans = [];
+            types.forEach((type, at)=>{
+                if ((type & PathPointTypePathTypeMask) === PathPointTypeStart || at === 0)
                 {
-                    for (let i = last; i >= first; i--)
-                    {
-                        outPoints.push(points[i]);
-                        // A point takes the type of the segment that now leads to
-                        // it: the one that led away from it before.
-                        outTypes.push((i === last ? PathPointTypeStart
-                            : types[i + 1] & PathPointTypePathTypeMask)
-                        | (types[i] & PathPointTypePathMarker));
-                    }
-                    if ((types[last] & PathPointTypeCloseSubpath) !== 0)
-                    {
-                        outTypes[outTypes.length - 1] |= PathPointTypeCloseSubpath;
-                    }
+                    spans.push([at, at]);
                 }
-                path.points = outPoints;
-                path.types = outTypes;
-                return Ok;
-            }))),
-        /** Status GdipTransformPath(GpPath *path, GpMatrix *matrix): none leaves it as it is. */
-        GdipTransformPath: signed(
-            'Status GdipTransformPath(GpPath *path, GpMatrix *matrix)',
-            fn(8, onPath((path, [matrix])=>{
+                spans[spans.length - 1][1] = at;
+            });
+            /** @type {[number, number][]} */
+            const outPoints = [];
+            /** @type {number[]} */
+            const outTypes = [];
+            for (const [first, last] of spans.reverse())
+            {
+                for (let i = last; i >= first; i--)
+                {
+                    outPoints.push(points[i]);
+                    // A point takes the type of the segment that now leads to
+                    // it: the one that led away from it before.
+                    outTypes.push((i === last ? PathPointTypeStart
+                        : types[i + 1] & PathPointTypePathTypeMask)
+                    | (types[i] & PathPointTypePathMarker));
+                }
+                if ((types[last] & PathPointTypeCloseSubpath) !== 0)
+                {
+                    outTypes[outTypes.length - 1] |= PathPointTypeCloseSubpath;
+                }
+            }
+            path.points = outPoints;
+            path.types = outTypes;
+            return Ok;
+        })),
+        /** none leaves it as it is. */
+        GdipTransformPath: fn('Status GdipTransformPath(GpPath *path, GpMatrix *matrix)',
+            onPath((path, [matrix])=>{
                 if (!matrix)
                 {
                     return Ok;
@@ -1107,12 +1050,9 @@ export function createPathFunctions(kit, matrices){
                 }
                 path.points = path.points.map(point=>apply(m, point));
                 return Ok;
-            }))),
-        /** Status GdipFlattenPath(GpPath *path, GpMatrix *matrix, REAL flatness) */
-        GdipFlattenPath: signed(
-            'Status GdipFlattenPath(GpPath *path, GpMatrix *matrix, '
-                + 'REAL flatness)',
-            fn(12, onPath((path, [matrix, flatness])=>{
+            })),
+        GdipFlattenPath: fn('Status GdipFlattenPath(GpPath *path, GpMatrix *matrix, REAL flatness)',
+            onPath((path, [matrix, flatness])=>{
                 const m = !matrix ? null : matrices.elements(matrix);
                 if (matrix !== 0 && !m)
                 {
@@ -1122,430 +1062,285 @@ export function createPathFunctions(kit, matrices){
                 path.points = m ? flat.points.map(point=>apply(m, point)) : flat.points;
                 path.types = flat.types;
                 return Ok;
-            }), { floats: { 2: 'f32' } })),
+            })),
         /**
-         * Status GdipWarpPath(GpPath *path, GpMatrix *matrix, const GpPointF *points, INT count,
-         *   REAL srcx, REAL srcy, REAL srcwidth, REAL srcheight, WarpMode mode, REAL flatness)
-         *
          * The path flattened, every point carried from the source rectangle
          * onto the points, then through the matrix. Fewer than three are read
          * as three, as GDI+ reads them; four warp in perspective or bilinearly.
          */
-        GdipWarpPath: signed(
-            'Status GdipWarpPath(GpPath *path, GpMatrix *matrix, '
-                + 'const GpPointF *points, INT count, REAL srcx, REAL srcy, REAL srcwidth, '
-                + 'REAL srcheight, WarpMode mode, REAL flatness)',
-            fn(40, onPath((path, [matrix, points, count, ...rest])=>{
-                if (!points || (count | 0) <= 0)
-                {
-                    return InvalidParameter;
-                }
-                const m = !matrix ? null : matrices.elements(matrix);
-                if (matrix !== 0 && !m)
-                {
-                    return InvalidParameter;
-                }
-                if (path.points.length === 0)
-                {
-                    return Ok;
-                }
-                const corners = kit.points(points, (count | 0) >= 4 ? 4 : 3);
-                const flat = flatten(path, kit.real(rest[5]));
-                const to = warp(corners, rest.slice(0, 4).map(kit.real), (rest[4] >>> 0) === 1);
-                path.points = flat.points.map(point=>{
-                    const [x, y] = to(point);
-                    return m ? apply(m, [x, y]) : [f(x), f(y)];
-                });
-                path.types = flat.types;
+        GdipWarpPath: fn('Status GdipWarpPath(GpPath *path, GpMatrix *matrix, '
+            + 'const GpPointF *points, INT count, REAL srcx, REAL srcy, REAL srcwidth, '
+            + 'REAL srcheight, WarpMode mode, REAL flatness)',
+        onPath((path, [matrix, points, count, ...rest])=>{
+            if (!points || (count | 0) <= 0)
+            {
+                return InvalidParameter;
+            }
+            const m = !matrix ? null : matrices.elements(matrix);
+            if (matrix !== 0 && !m)
+            {
+                return InvalidParameter;
+            }
+            if (path.points.length === 0)
+            {
                 return Ok;
-            }))),
+            }
+            const corners = kit.points(points, (count | 0) >= 4 ? 4 : 3);
+            const flat = flatten(path, kit.real(rest[5]));
+            const to = warp(corners, rest.slice(0, 4).map(kit.real), (rest[4] >>> 0) === 1);
+            path.points = flat.points.map(point=>{
+                const [x, y] = to(point);
+                return m ? apply(m, [x, y]) : [f(x), f(y)];
+            });
+            path.types = flat.types;
+            return Ok;
+        })),
         /**
-         * Status GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix, REAL flatness)
-         *
          * The path through the matrix, then the outline the pen strokes it
          * with in its place.
          */
-        GdipWidenPath: signed(
-            'Status GdipWidenPath(GpPath *path, GpPen *pen, '
-                + 'GpMatrix *matrix, REAL flatness)',
-            fn(16, onPath((path, [pen, matrix, flatness])=>{
-                const held = kit.get(pen, 'pen');
-                if (!held)
-                {
-                    return InvalidParameter;
-                }
-                if (path.points.length === 0)
-                {
-                    return OutOfMemory;
-                }
-                const m = !matrix ? null : matrices.elements(matrix);
-                const moved = clonePath(path);
-                if (m)
-                {
-                    moved.points = moved.points.map(point=>apply(m, point));
-                }
-                Object.assign(path, widen(moved, Math.max(held.width, 1), held.dashStyle,
-                    held.dashes,
-                    Math.max(kit.real(flatness), 0.05)));
-                return Ok;
-            }), { floats: { 3: 'f32' } })),
-        /** Status GdipGetPathWorldBounds(GpPath*, GpRectF*, const GpMatrix*, const GpPen*) */
-        GdipGetPathWorldBounds: signed(
-            'Status GdipGetPathWorldBounds(GpPath*, GpRectF*, '
-                + 'const GpMatrix*, const GpPen*)',
-            fn(16, onPath((path, [out, matrix, pen])=>
-                worldBounds(path, out, matrix, pen, false)))),
-        /** Status GdipGetPathWorldBoundsI(GpPath*, GpRect*, const GpMatrix*, const GpPen*) */
-        GdipGetPathWorldBoundsI: signed(
-            'Status GdipGetPathWorldBoundsI(GpPath*, GpRect*, '
-                + 'const GpMatrix*, const GpPen*)',
-            fn(16, onPath((path, [out, matrix, pen])=>
-                worldBounds(path, out, matrix, pen, true)))),
-        /** Status GdipIsVisiblePathPoint(GpPath*, REAL x, REAL y, GpGraphics*, BOOL*) */
-        GdipIsVisiblePathPoint: signed(
-            'Status GdipIsVisiblePathPoint(GpPath*, REAL x, '
-                + 'REAL y, GpGraphics*, BOOL*)',
-            fn(20, onPath((path, [x, y, , out])=>
-                visible(path, kit.real(x), kit.real(y), out)), { floats: { 1: 'f32', 2: 'f32' } })),
-        /** Status GdipIsVisiblePathPointI(GpPath*, INT x, INT y, GpGraphics*, BOOL*) */
-        GdipIsVisiblePathPointI: signed(
-            'Status GdipIsVisiblePathPointI(GpPath*, INT x, '
-                + 'INT y, GpGraphics*, BOOL*)',
-            fn(20, onPath((path, [x, y, , out])=>
-                visible(path, x | 0, y | 0, out)))),
-        /**
-         * Status GdipIsOutlineVisiblePathPoint(GpPath*, REAL x, REAL y, GpPen*, GpGraphics*, BOOL*)
-         */
-        GdipIsOutlineVisiblePathPoint: signed(
-            'Status GdipIsOutlineVisiblePathPoint(GpPath*, '
-                + 'REAL x, REAL y, GpPen*, GpGraphics*, BOOL*)',
-            fn(24, onPath((path, [x, y, pen, , out])=>
-                outlineVisible(path, kit.real(x), kit.real(y), pen, out)),
-            { floats: { 1: 'f32', 2: 'f32' } })),
-        /**
-         * Status GdipIsOutlineVisiblePathPointI(GpPath*, INT x, INT y, GpPen*, GpGraphics*, BOOL*)
-         */
-        GdipIsOutlineVisiblePathPointI: signed(
-            'Status GdipIsOutlineVisiblePathPointI(GpPath*, '
-                + 'INT x, INT y, GpPen*, GpGraphics*, BOOL*)',
-            fn(24, onPath((path, [x, y, pen, , out])=>
-                outlineVisible(path, x | 0, y | 0, pen, out)))),
+        GdipWidenPath: fn('Status GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix, '
+            + 'REAL flatness)', onPath((path, [pen, matrix, flatness])=>{
+            const held = kit.get(pen, 'pen');
+            if (!held)
+            {
+                return InvalidParameter;
+            }
+            if (path.points.length === 0)
+            {
+                return OutOfMemory;
+            }
+            const m = !matrix ? null : matrices.elements(matrix);
+            const moved = clonePath(path);
+            if (m)
+            {
+                moved.points = moved.points.map(point=>apply(m, point));
+            }
+            Object.assign(path, widen(moved, Math.max(held.width, 1), held.dashStyle,
+                held.dashes,
+                Math.max(kit.real(flatness), 0.05)));
+            return Ok;
+        })),
+        GdipGetPathWorldBounds: fn('Status GdipGetPathWorldBounds(GpPath*, GpRectF*, '
+            + 'const GpMatrix*, const GpPen*)', onPath((path, [out, matrix, pen])=>
+            worldBounds(path, out, matrix, pen, false))),
+        GdipGetPathWorldBoundsI: fn('Status GdipGetPathWorldBoundsI(GpPath*, GpRect*, '
+            + 'const GpMatrix*, const GpPen*)', onPath((path, [out, matrix, pen])=>
+            worldBounds(path, out, matrix, pen, true))),
+        GdipIsVisiblePathPoint: fn('Status GdipIsVisiblePathPoint(GpPath*, REAL x, REAL y, '
+            + 'GpGraphics*, BOOL*)', onPath((path, [x, y, , out])=>
+            visible(path, kit.real(x), kit.real(y), out))),
+        GdipIsVisiblePathPointI: fn('Status GdipIsVisiblePathPointI(GpPath*, INT x, INT y, '
+            + 'GpGraphics*, BOOL*)', onPath((path, [x, y, , out])=>
+            visible(path, x | 0, y | 0, out))),
+        GdipIsOutlineVisiblePathPoint: fn('Status GdipIsOutlineVisiblePathPoint(GpPath*, REAL x, '
+            + 'REAL y, GpPen*, GpGraphics*, BOOL*)', onPath((path, [x, y, pen, , out])=>
+            outlineVisible(path, kit.real(x), kit.real(y), pen, out))),
+        GdipIsOutlineVisiblePathPointI: fn('Status GdipIsOutlineVisiblePathPointI(GpPath*, INT x, '
+            + 'INT y, GpPen*, GpGraphics*, BOOL*)', onPath((path, [x, y, pen, , out])=>
+            outlineVisible(path, x | 0, y | 0, pen, out))),
 
-        /** Status GdipAddPathLine(GpPath *path, REAL x1, REAL y1, REAL x2, REAL y2) */
-        GdipAddPathLine: signed(
-            'Status GdipAddPathLine(GpPath *path, REAL x1, REAL y1, '
-                + 'REAL x2, REAL y2)',
-            fn(20, onPath((path, args)=>{
-                const [x1, y1, x2, y2] = reals(args);
-                addLines(path, [[x1, y1], [x2, y2]]);
-                return Ok;
-            }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /** Status GdipAddPathLineI(GpPath *path, INT x1, INT y1, INT x2, INT y2) */
-        GdipAddPathLineI: signed(
-            'Status GdipAddPathLineI(GpPath *path, INT x1, INT y1, '
-                + 'INT x2, INT y2)',
-            fn(20, onPath((path, args)=>{
-                const [x1, y1, x2, y2] = ints(args);
-                addLines(path, [[x1, y1], [x2, y2]]);
-                return Ok;
-            }))),
-        /** Status GdipAddPathLine2(GpPath *path, const GpPointF *points, INT count) */
-        GdipAddPathLine2: signed(
-            'Status GdipAddPathLine2(GpPath *path, '
-                + 'const GpPointF *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, false, 1);
-                if (!points)
-                {
-                    return InvalidParameter;
-                }
-                addLines(path, points);
-                return Ok;
-            }))),
-        /** Status GdipAddPathLine2I(GpPath *path, const GpPoint *points, INT count) */
-        GdipAddPathLine2I: signed(
-            'Status GdipAddPathLine2I(GpPath *path, '
-                + 'const GpPoint *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, true, 1);
-                if (!points)
-                {
-                    return InvalidParameter;
-                }
-                addLines(path, points);
-                return Ok;
-            }))),
-        /**
-         * Status GdipAddPathBezier(GpPath *path, REAL x1, REAL y1, REAL x2, REAL y2, REAL x3,
-         *     REAL y3, REAL x4, REAL y4)
-         */
-        GdipAddPathBezier: signed(
-            'Status GdipAddPathBezier(GpPath *path, REAL x1, REAL y1, '
-                + 'REAL x2, REAL y2, REAL x3, REAL y3, REAL x4, REAL y4)',
-            fn(36, onPath((path, args)=>{
-                const v = reals(args);
-                addBeziers(path, [[v[0], v[1]], [v[2], v[3]], [v[4], v[5]], [v[6], v[7]]]);
-                return Ok;
-            }),
-            { floats: { 1: 'f32', 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32', 6: 'f32', 7: 'f32',
-                8: 'f32' } })),
-        /** Status GdipAddPathBezierI(GpPath *path, INT x1 ... y4) */
-        GdipAddPathBezierI: signed(
-            'Status GdipAddPathBezierI(GpPath *path, INT x1 ... y4)',
-            fn(36, onPath((path, args)=>{
-                const v = ints(args);
-                addBeziers(path, [[v[0], v[1]], [v[2], v[3]], [v[4], v[5]], [v[6], v[7]]]);
-                return Ok;
-            }))),
-        /** Status GdipAddPathBeziers(GpPath *path, const GpPointF *points, INT count) */
-        GdipAddPathBeziers: signed(
-            'Status GdipAddPathBeziers(GpPath *path, '
-                + 'const GpPointF *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, false, 4);
-                if (!points || (points.length - 1) % 3 !== 0)
-                {
-                    return InvalidParameter;
-                }
-                addBeziers(path, points);
-                return Ok;
-            }))),
-        /** Status GdipAddPathBeziersI(GpPath *path, const GpPoint *points, INT count) */
-        GdipAddPathBeziersI: signed(
-            'Status GdipAddPathBeziersI(GpPath *path, '
-                + 'const GpPoint *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, true, 4);
-                if (!points || (points.length - 1) % 3 !== 0)
-                {
-                    return InvalidParameter;
-                }
-                addBeziers(path, points);
-                return Ok;
-            }))),
-        /**
-         * Status GdipAddPathArc(GpPath*, REAL x, REAL y, REAL width, REAL height, REAL startAngle,
-         *     REAL sweepAngle)
-         */
-        GdipAddPathArc: signed(
-            'Status GdipAddPathArc(GpPath*, REAL x, REAL y, REAL width, '
-                + 'REAL height, REAL startAngle, REAL sweepAngle)',
-            fn(28, onPath((path, args)=>{
-                const v = reals(args);
-                return arc(path, v.slice(0, 4), v[4], v[5]);
-            }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32', 6: 'f32' } })),
-        /**
-         * Status GdipAddPathArcI(GpPath*, INT x, INT y, INT width, INT height, REAL start,
-         *     REAL sweep)
-         */
-        GdipAddPathArcI: signed(
-            'Status GdipAddPathArcI(GpPath*, INT x, INT y, INT width, '
-                + 'INT height, REAL start, REAL sweep)',
-            fn(28, onPath((path, args)=>
-                arc(path, ints(args.slice(0, 4)), kit.real(args[4]), kit.real(args[5]))))),
-        /** Status GdipAddPathEllipse(GpPath*, REAL x, REAL y, REAL width, REAL height) */
-        GdipAddPathEllipse: signed(
-            'Status GdipAddPathEllipse(GpPath*, REAL x, REAL y, '
-                + 'REAL width, REAL height)',
-            fn(20, onPath((path, args)=>ellipse(path, reals(args))),
-                { floats: { 1: 'f32', 2: 'f32', 3: 'f32', 4: 'f32' } })),
-        /** Status GdipAddPathEllipseI(GpPath*, INT x, INT y, INT width, INT height) */
-        GdipAddPathEllipseI: signed(
-            'Status GdipAddPathEllipseI(GpPath*, INT x, INT y, '
-                + 'INT width, INT height)',
-            fn(20, onPath((path, args)=>ellipse(path, ints(args))))),
-        /** Status GdipAddPathRectangle(GpPath*, REAL x, REAL y, REAL width, REAL height) */
-        GdipAddPathRectangle: signed(
-            'Status GdipAddPathRectangle(GpPath*, REAL x, REAL y, '
-                + 'REAL width, REAL height)',
-            fn(20, onPath((path, args)=>rectangle(path, reals(args))),
-                { floats: { 1: 'f32', 2: 'f32', 3: 'f32', 4: 'f32' } })),
-        /** Status GdipAddPathRectangleI(GpPath*, INT x, INT y, INT width, INT height) */
-        GdipAddPathRectangleI: signed(
-            'Status GdipAddPathRectangleI(GpPath*, INT x, INT y, '
-                + 'INT width, INT height)',
-            fn(20, onPath((path, args)=>rectangle(path, ints(args))))),
-        /** Status GdipAddPathRectangles(GpPath*, const GpRectF *rects, INT count) */
-        GdipAddPathRectangles: signed(
-            'Status GdipAddPathRectangles(GpPath*, '
-                + 'const GpRectF *rects, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const rects = rectsOf(at, count, false);
-                if (!rects)
-                {
-                    return InvalidParameter;
-                }
-                rects.forEach(rect=>rectangle(path, rect));
-                return Ok;
-            }))),
-        /** Status GdipAddPathRectanglesI(GpPath*, const GpRect *rects, INT count) */
-        GdipAddPathRectanglesI: signed(
-            'Status GdipAddPathRectanglesI(GpPath*, '
-                + 'const GpRect *rects, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const rects = rectsOf(at, count, true);
-                if (!rects)
-                {
-                    return InvalidParameter;
-                }
-                rects.forEach(rect=>rectangle(path, rect));
-                return Ok;
-            }))),
-        /** Status GdipAddPathPolygon(GpPath*, const GpPointF *points, INT count) */
-        GdipAddPathPolygon: signed(
-            'Status GdipAddPathPolygon(GpPath*, '
-                + 'const GpPointF *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, false, 3);
-                return points ? polygon(path, points) : InvalidParameter;
-            }))),
-        /** Status GdipAddPathPolygonI(GpPath*, const GpPoint *points, INT count) */
-        GdipAddPathPolygonI: signed(
-            'Status GdipAddPathPolygonI(GpPath*, '
-                + 'const GpPoint *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, true, 3);
-                return points ? polygon(path, points) : InvalidParameter;
-            }))),
-        /**
-         * Status GdipAddPathPie(GpPath*, REAL x, REAL y, REAL width, REAL height, REAL startAngle,
-         *     REAL sweepAngle)
-         */
-        GdipAddPathPie: signed(
-            'Status GdipAddPathPie(GpPath*, REAL x, REAL y, REAL width, '
-                + 'REAL height, REAL startAngle, REAL sweepAngle)',
-            fn(28, onPath((path, args)=>{
-                const v = reals(args);
-                return pie(path, v.slice(0, 4), v[4], v[5]);
-            }), { floats: { 1: 'f32', 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32', 6: 'f32' } })),
-        /**
-         * Status GdipAddPathPieI(GpPath*, INT x, INT y, INT width, INT height, REAL start,
-         *     REAL sweep)
-         */
-        GdipAddPathPieI: signed(
-            'Status GdipAddPathPieI(GpPath*, INT x, INT y, INT width, '
-                + 'INT height, REAL start, REAL sweep)',
-            fn(28, onPath((path, args)=>
-                pie(path, ints(args.slice(0, 4)), kit.real(args[4]), kit.real(args[5]))))),
-        /** Status GdipAddPathCurve(GpPath*, const GpPointF *points, INT count): tension 0.5. */
-        GdipAddPathCurve: signed(
-            'Status GdipAddPathCurve(GpPath*, const GpPointF *points, '
-                + 'INT count)',
-            fn(12, onPath((path, [at, count])=>{
+        GdipAddPathLine: fn('Status GdipAddPathLine(GpPath *path, REAL x1, REAL y1, REAL x2, '
+            + 'REAL y2)', onPath((path, args)=>{
+            const [x1, y1, x2, y2] = reals(args);
+            addLines(path, [[x1, y1], [x2, y2]]);
+            return Ok;
+        })),
+        GdipAddPathLineI: fn('Status GdipAddPathLineI(GpPath *path, INT x1, INT y1, INT x2, '
+            + 'INT y2)', onPath((path, args)=>{
+            const [x1, y1, x2, y2] = ints(args);
+            addLines(path, [[x1, y1], [x2, y2]]);
+            return Ok;
+        })),
+        GdipAddPathLine2: fn('Status GdipAddPathLine2(GpPath *path, const GpPointF *points, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, false, 1);
+            if (!points)
+            {
+                return InvalidParameter;
+            }
+            addLines(path, points);
+            return Ok;
+        })),
+        GdipAddPathLine2I: fn('Status GdipAddPathLine2I(GpPath *path, const GpPoint *points, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, true, 1);
+            if (!points)
+            {
+                return InvalidParameter;
+            }
+            addLines(path, points);
+            return Ok;
+        })),
+        GdipAddPathBezier: fn('Status GdipAddPathBezier(GpPath *path, REAL x1, REAL y1, REAL x2, '
+            + 'REAL y2, REAL x3, REAL y3, REAL x4, REAL y4)', onPath((path, args)=>{
+            const v = reals(args);
+            addBeziers(path, [[v[0], v[1]], [v[2], v[3]], [v[4], v[5]], [v[6], v[7]]]);
+            return Ok;
+        })),
+        GdipAddPathBezierI: fn('Status GdipAddPathBezierI(GpPath *path, INT x1, INT y1, INT x2, '
+            + 'INT y2, INT x3, INT y3, INT x4, INT y4)', onPath((path, args)=>{
+            const v = ints(args);
+            addBeziers(path, [[v[0], v[1]], [v[2], v[3]], [v[4], v[5]], [v[6], v[7]]]);
+            return Ok;
+        })),
+        GdipAddPathBeziers: fn('Status GdipAddPathBeziers(GpPath *path, const GpPointF *points, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, false, 4);
+            if (!points || (points.length - 1) % 3 !== 0)
+            {
+                return InvalidParameter;
+            }
+            addBeziers(path, points);
+            return Ok;
+        })),
+        GdipAddPathBeziersI: fn('Status GdipAddPathBeziersI(GpPath *path, const GpPoint *points, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, true, 4);
+            if (!points || (points.length - 1) % 3 !== 0)
+            {
+                return InvalidParameter;
+            }
+            addBeziers(path, points);
+            return Ok;
+        })),
+        GdipAddPathArc: fn('Status GdipAddPathArc(GpPath*, REAL x, REAL y, REAL width, '
+            + 'REAL height, REAL startAngle, REAL sweepAngle)', onPath((path, args)=>{
+            const v = reals(args);
+            return arc(path, v.slice(0, 4), v[4], v[5]);
+        })),
+        GdipAddPathArcI: fn('Status GdipAddPathArcI(GpPath*, INT x, INT y, INT width, INT height, '
+            + 'REAL start, REAL sweep)', onPath((path, args)=>
+            arc(path, ints(args.slice(0, 4)), kit.real(args[4]), kit.real(args[5])))),
+        GdipAddPathEllipse: fn('Status GdipAddPathEllipse(GpPath*, REAL x, REAL y, REAL width, '
+            + 'REAL height)', onPath((path, args)=>ellipse(path, reals(args)))),
+        GdipAddPathEllipseI: fn('Status GdipAddPathEllipseI(GpPath*, INT x, INT y, INT width, '
+            + 'INT height)', onPath((path, args)=>ellipse(path, ints(args)))),
+        GdipAddPathRectangle: fn('Status GdipAddPathRectangle(GpPath*, REAL x, REAL y, '
+            + 'REAL width, REAL height)', onPath((path, args)=>rectangle(path, reals(args)))),
+        GdipAddPathRectangleI: fn('Status GdipAddPathRectangleI(GpPath*, INT x, INT y, INT width, '
+            + 'INT height)', onPath((path, args)=>rectangle(path, ints(args)))),
+        GdipAddPathRectangles: fn('Status GdipAddPathRectangles(GpPath*, const GpRectF *rects, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const rects = rectsOf(at, count, false);
+            if (!rects)
+            {
+                return InvalidParameter;
+            }
+            rects.forEach(rect=>rectangle(path, rect));
+            return Ok;
+        })),
+        GdipAddPathRectanglesI: fn('Status GdipAddPathRectanglesI(GpPath*, const GpRect *rects, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const rects = rectsOf(at, count, true);
+            if (!rects)
+            {
+                return InvalidParameter;
+            }
+            rects.forEach(rect=>rectangle(path, rect));
+            return Ok;
+        })),
+        GdipAddPathPolygon: fn('Status GdipAddPathPolygon(GpPath*, const GpPointF *points, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, false, 3);
+            return points ? polygon(path, points) : InvalidParameter;
+        })),
+        GdipAddPathPolygonI: fn('Status GdipAddPathPolygonI(GpPath*, const GpPoint *points, '
+            + 'INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, true, 3);
+            return points ? polygon(path, points) : InvalidParameter;
+        })),
+        GdipAddPathPie: fn('Status GdipAddPathPie(GpPath*, REAL x, REAL y, REAL width, '
+            + 'REAL height, REAL startAngle, REAL sweepAngle)', onPath((path, args)=>{
+            const v = reals(args);
+            return pie(path, v.slice(0, 4), v[4], v[5]);
+        })),
+        GdipAddPathPieI: fn('Status GdipAddPathPieI(GpPath*, INT x, INT y, INT width, INT height, '
+            + 'REAL start, REAL sweep)', onPath((path, args)=>
+            pie(path, ints(args.slice(0, 4)), kit.real(args[4]), kit.real(args[5])))),
+        /** tension 0.5. */
+        GdipAddPathCurve: fn('Status GdipAddPathCurve(GpPath*, const GpPointF *points, INT count)',
+            onPath((path, [at, count])=>{
                 const points = pointsOf(at, count, false, 2);
                 return points ? curve(path, points, 0.5) : InvalidParameter;
-            }))),
-        /** Status GdipAddPathCurveI(GpPath*, const GpPoint *points, INT count) */
-        GdipAddPathCurveI: signed(
-            'Status GdipAddPathCurveI(GpPath*, const GpPoint *points, '
-                + 'INT count)',
-            fn(12, onPath((path, [at, count])=>{
+            })),
+        GdipAddPathCurveI: fn('Status GdipAddPathCurveI(GpPath*, const GpPoint *points, INT count)',
+            onPath((path, [at, count])=>{
                 const points = pointsOf(at, count, true, 2);
                 return points ? curve(path, points, 0.5) : InvalidParameter;
-            }))),
-        /** Status GdipAddPathCurve2(GpPath*, const GpPointF *points, INT count, REAL tension) */
-        GdipAddPathCurve2: signed(
-            'Status GdipAddPathCurve2(GpPath*, '
-                + 'const GpPointF *points, INT count, REAL tension)',
-            fn(16, onPath((path, [at, count, tension])=>{
-                const points = pointsOf(at, count, false, 2);
-                return points ? curve(path, points, kit.real(tension)) : InvalidParameter;
-            }), { floats: { 3: 'f32' } })),
-        /** Status GdipAddPathCurve2I(GpPath*, const GpPoint *points, INT count, REAL tension) */
-        GdipAddPathCurve2I: signed(
-            'Status GdipAddPathCurve2I(GpPath*, '
-                + 'const GpPoint *points, INT count, REAL tension)',
-            fn(16, onPath((path, [at, count, tension])=>{
-                const points = pointsOf(at, count, true, 2);
-                return points ? curve(path, points, kit.real(tension)) : InvalidParameter;
-            }), { floats: { 3: 'f32' } })),
+            })),
+        GdipAddPathCurve2: fn('Status GdipAddPathCurve2(GpPath*, const GpPointF *points, '
+            + 'INT count, REAL tension)', onPath((path, [at, count, tension])=>{
+            const points = pointsOf(at, count, false, 2);
+            return points ? curve(path, points, kit.real(tension)) : InvalidParameter;
+        })),
+        GdipAddPathCurve2I: fn('Status GdipAddPathCurve2I(GpPath*, const GpPoint *points, '
+            + 'INT count, REAL tension)', onPath((path, [at, count, tension])=>{
+            const points = pointsOf(at, count, true, 2);
+            return points ? curve(path, points, kit.real(tension)) : InvalidParameter;
+        })),
+        /** Segments from `offset` on, each point's tangent from all the points. */
+        GdipAddPathCurve3: fn('Status GdipAddPathCurve3(GpPath*, const GpPointF *points, '
+            + 'INT count, INT offset, INT numberOfSegments, REAL tension)',
+        onPath((path, [at, count, offset, segments, tension])=>{
+            const points = pointsOf(at, count, false, 2);
+            if (!points || (segments | 0) <= 0 || (offset | 0) < 0
+            || (offset | 0) + (segments | 0) > points.length - 1)
+            {
+                return InvalidParameter;
+            }
+            return curve(path, points, kit.real(tension), offset | 0, segments | 0);
+        })),
+        GdipAddPathCurve3I: fn('Status GdipAddPathCurve3I(GpPath*, const GpPoint*, INT, IN INT, '
+            + 'IN INT, IN REAL)', onPath((path, [at, count, offset, segments, tension])=>{
+            const points = pointsOf(at, count, true, 2);
+            if (!points || (segments | 0) <= 0 || (offset | 0) < 0
+            || (offset | 0) + (segments | 0) > points.length - 1)
+            {
+                return InvalidParameter;
+            }
+            return curve(path, points, kit.real(tension), offset | 0, segments | 0);
+        })),
+        GdipAddPathClosedCurve: fn('Status GdipAddPathClosedCurve(GpPath*, '
+            + 'const GpPointF *points, INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, false, 3);
+            return points ? closedCurve(path, points, 0.5) : InvalidParameter;
+        })),
+        GdipAddPathClosedCurveI: fn('Status GdipAddPathClosedCurveI(GpPath*, '
+            + 'const GpPoint *points, INT count)', onPath((path, [at, count])=>{
+            const points = pointsOf(at, count, true, 3);
+            return points ? closedCurve(path, points, 0.5) : InvalidParameter;
+        })),
+        GdipAddPathClosedCurve2: fn('Status GdipAddPathClosedCurve2(GpPath*, const GpPointF*, '
+            + 'INT count, REAL tension)', onPath((path, [at, count, tension])=>{
+            const points = pointsOf(at, count, false, 3);
+            return points ? closedCurve(path, points, kit.real(tension)) : InvalidParameter;
+        })),
+        GdipAddPathClosedCurve2I: fn('Status GdipAddPathClosedCurve2I(GpPath*, const GpPoint*, '
+            + 'INT count, REAL tension)', onPath((path, [at, count, tension])=>{
+            const points = pointsOf(at, count, true, 3);
+            return points ? closedCurve(path, points, kit.real(tension)) : InvalidParameter;
+        })),
         /**
-         * Status GdipAddPathCurve3(GpPath*, const GpPointF *points, INT count, INT offset,
-         *   INT numberOfSegments, REAL tension)
-         *
-         * Segments from `offset` on, each point's tangent from all the points.
-         */
-        GdipAddPathCurve3: signed(
-            'Status GdipAddPathCurve3(GpPath*, const GpPointF *points, INT count, INT offset, '
-                + 'INT numberOfSegments, REAL tension)',
-            fn(24, onPath((path, [at, count, offset, segments, tension])=>{
-                const points = pointsOf(at, count, false, 2);
-                if (!points || (segments | 0) <= 0 || (offset | 0) < 0
-                || (offset | 0) + (segments | 0) > points.length - 1)
-                {
-                    return InvalidParameter;
-                }
-                return curve(path, points, kit.real(tension), offset | 0, segments | 0);
-            }))),
-        /** Status GdipAddPathCurve3I(GpPath*, const GpPoint*, INT, IN INT, IN INT, IN REAL) */
-        GdipAddPathCurve3I: signed(
-            'Status GdipAddPathCurve3I(GpPath*, const GpPoint*, INT, '
-                + 'IN INT, IN INT, IN REAL)',
-            fn(24, onPath((path, [at, count, offset, segments, tension])=>{
-                const points = pointsOf(at, count, true, 2);
-                if (!points || (segments | 0) <= 0 || (offset | 0) < 0
-                || (offset | 0) + (segments | 0) > points.length - 1)
-                {
-                    return InvalidParameter;
-                }
-                return curve(path, points, kit.real(tension), offset | 0, segments | 0);
-            }))),
-        /** Status GdipAddPathClosedCurve(GpPath*, const GpPointF *points, INT count) */
-        GdipAddPathClosedCurve: signed(
-            'Status GdipAddPathClosedCurve(GpPath*, '
-                + 'const GpPointF *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, false, 3);
-                return points ? closedCurve(path, points, 0.5) : InvalidParameter;
-            }))),
-        /** Status GdipAddPathClosedCurveI(GpPath*, const GpPoint *points, INT count) */
-        GdipAddPathClosedCurveI: signed(
-            'Status GdipAddPathClosedCurveI(GpPath*, '
-                + 'const GpPoint *points, INT count)',
-            fn(12, onPath((path, [at, count])=>{
-                const points = pointsOf(at, count, true, 3);
-                return points ? closedCurve(path, points, 0.5) : InvalidParameter;
-            }))),
-        /** Status GdipAddPathClosedCurve2(GpPath*, const GpPointF*, INT count, REAL tension) */
-        GdipAddPathClosedCurve2: signed(
-            'Status GdipAddPathClosedCurve2(GpPath*, '
-                + 'const GpPointF*, INT count, REAL tension)',
-            fn(16, onPath((path, [at, count, tension])=>{
-                const points = pointsOf(at, count, false, 3);
-                return points ? closedCurve(path, points, kit.real(tension)) : InvalidParameter;
-            }), { floats: { 3: 'f32' } })),
-        /** Status GdipAddPathClosedCurve2I(GpPath*, const GpPoint*, INT count, REAL tension) */
-        GdipAddPathClosedCurve2I: signed(
-            'Status GdipAddPathClosedCurve2I(GpPath*, '
-                + 'const GpPoint*, INT count, REAL tension)',
-            fn(16, onPath((path, [at, count, tension])=>{
-                const points = pointsOf(at, count, true, 3);
-                return points ? closedCurve(path, points, kit.real(tension)) : InvalidParameter;
-            }), { floats: { 3: 'f32' } })),
-        /**
-         * Status GdipAddPathPath(GpPath *path, const GpPath *added, BOOL connect)
-         *
          * The other path's figures after this one's; `connect` joins its first
          * figure to the open one with a line.
          */
-        GdipAddPathPath: signed(
-            'Status GdipAddPathPath(GpPath *path, const GpPath *added, '
-                + 'BOOL connect)',
-            fn(12, onPath((path, [at, connect])=>{
-                const added = get(at);
-                if (!added)
-                {
-                    return InvalidParameter;
-                }
-                const copy = clonePath(added);
-                copy.types.forEach((type, index)=>{
-                    const joined = index === 0 && connect !== 0 && path.open
-                        ? type & ~PathPointTypePathTypeMask | PathPointTypeLine : type;
-                    push(path, copy.points[index], joined);
-                });
-                path.open = copy.open;
-                return Ok;
-            }))),
+        GdipAddPathPath: fn('Status GdipAddPathPath(GpPath *path, const GpPath *added, '
+            + 'BOOL connect)', onPath((path, [at, connect])=>{
+            const added = get(at);
+            if (!added)
+            {
+                return InvalidParameter;
+            }
+            const copy = clonePath(added);
+            copy.types.forEach((type, index)=>{
+                const joined = index === 0 && connect !== 0 && path.open
+                    ? type & ~PathPointTypePathTypeMask | PathPointTypeLine : type;
+                push(path, copy.points[index], joined);
+            });
+            path.open = copy.open;
+            return Ok;
+        })),
     };
     return { functions, get };
 }

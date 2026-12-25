@@ -31,7 +31,10 @@
 import { COLORONCOLOR, bitBlt, stretchBlt, stretchTarget } from './blit.js';
 import { channelsOf, packPixel, unpackPixel } from './channels.js';
 import { SRCCOPY } from './rop.js';
-import { BI_BITFIELDS, createSurface, dibPitch, isEmptyRect, nearestEntry } from './surface.js';
+import {
+    BI_BITFIELDS, MONOCHROME, colourOf, createSurface, dibPitch, isEmptyRect, nearestEntry,
+} from './surface.js';
+import { monoWhere } from './words.js';
 
 /** BI_RGB: uncompressed, with the channel layout the bit count implies. */
 export const BI_RGB = 0;
@@ -239,6 +242,19 @@ function indexAt(bits, row, x, bitCount){
 }
 
 /**
+ * The bytes of a run of a supplied row brought into `line`, where they lie in the row. No
+ * closure of the surface's: V8 makes something for each at its first call, and a surface is
+ * made a picture.
+ *
+ * @param {NonNullable<DibImage['rows']>} rows @param {number} bitCount @param {Uint8Array} line
+ * @param {number} row @param {number} x @param {number} count
+ */
+function bringRun(rows, bitCount, line, row, x, count){
+    const from = (x * bitCount) >>> 3;
+    rows(row, from, ((x + count) * bitCount + 7 >>> 3) - from, line, from);
+}
+
+/**
  * An uncompressed DIB as a blit reads a surface: a row of its pixels at a
  * time, straight into where they go. A row that was not supplied is black.
  *
@@ -317,6 +333,7 @@ function dibSurface(image){
     const surface = {
         width,
         height,
+        depth: bitCount,
         /** @param {number} y @param {number} x @param {number} count @param {Uint32Array} into @param {number} at */
         readRow(y, x, count, into, at){
             const row = (topDown ? y : height - 1 - y) - startScan;
@@ -335,17 +352,37 @@ function dibSurface(image){
                 rows(row, x * 4, count * 4, bytes, at * 4);
                 return;
             }
-            let start = 0;
             if (rows)
             {
-                const from = (x * bitCount) >>> 3;
-                rows(row, from, Math.ceil(((x + count) * bitCount) / 8) - from, line, from);
+                bringRun(rows, bitCount, line, row, x, count);
             }
-            else
+            unpack(rows ? 0 : (image.offset ?? 0) + row * pitch, x, count, into, at);
+        },
+        /**
+         * The run as the DIB holds it, for who compares it with a word of its own.
+         *
+         * @param {number} y @param {number} x @param {number} count
+         * @param {Uint32Array} into @param {number} at
+         */
+        loadWords(y, x, count, into, at){
+            const row = (topDown ? y : height - 1 - y) - startScan;
+            if (row < 0 || row >= scanLines)
             {
-                start = (image.offset ?? 0) + row * pitch;
+                into.fill(0, at, at + count);
+                return;
             }
-            unpack(start, x, count, into, at);
+            const raw = rows ? new Uint8Array(pitch) : line;
+            const start = rows ? 0 : (image.offset ?? 0) + row * pitch;
+            rows?.(row, 0, pitch, raw, 0);
+            for (let i = 0; i < count; i++)
+            {
+                let word = 0;
+                for (let byte = bitCount >>> 3; byte-- > 0;)
+                {
+                    word = word * 256 + raw[start + (x + i) * (bitCount >>> 3) + byte];
+                }
+                into[at + i] = bitCount < 8 ? indexAt(raw, start, x + i, bitCount) : word;
+            }
         },
         /** @param {number} x @param {number} y */
         read(x, y){
@@ -389,7 +426,7 @@ export function decodeDib(image){
     {
         source.readRow?.(y, 0, width, words, y * width);
     }
-    return out;
+    return Object.assign(out, { depth: image.header.bitCount });
 }
 
 /**
@@ -417,6 +454,9 @@ export function encodeDib(surface, image){
     const startScan = image.startScan ?? 0;
     const scanLines = Math.min(image.scanLines ?? height, height - startScan);
     const channels = header.bitCount === 16 || header.bitCount === 32 ? channelsFor(image) : [];
+    // The fourth byte of a BI_RGB pixel is no channel, yet the pixel's (Wine's static.c).
+    const whole = header.bitCount === 32 && header.compression !== BI_BITFIELDS
+        && surface.bitCount === 32 && surface.alpha !== false;
     // Cache one RGB and its palette index per slot. A prime limit spreads
     // colours that differ only in the upper bytes across the table.
     const indices = header.bitCount <= 8
@@ -472,7 +512,7 @@ export function encodeDib(surface, image){
             else if (header.bitCount === 32)
             {
                 const at = row + (x * 4);
-                const value = packPixel(pixel, channels);
+                const value = whole ? pixel : packPixel(pixel, channels);
                 bits[at] = value & 0xff;
                 bits[at + 1] = (value >>> 8) & 0xff;
                 bits[at + 2] = (value >>> 16) & 0xff;
@@ -677,9 +717,10 @@ export function stretchDIBits(options){
     // leaves the picture out, after every block an installer copies.
     const reaches = !isEmptyRect(stretchTarget(options.dest, options.clip, options.xDest,
         options.yDest, options.destWidth, options.destHeight));
+    const mono = options.dest.mono === true;
     // Folded a pixel at a time, a box of rows for each, the picture is decoded once.
     const source = !reaches || isRle(header) ? null
-        : /** @type {any} */ (options.dest).words ? dibSurface(options.image)
+        : /** @type {any} */ (options.dest).words || mono ? dibSurface(options.image)
             : decodeDib(options.image);
     const drawn = !reaches || (!source ? stretchRle(options) : stretchBlt({
         dest: options.dest,
@@ -696,6 +737,8 @@ export function stretchDIBits(options){
         rop,
         mode: options.mode,
         pattern: options.pattern,
+        // It has no background of its own to be 1: white is, as for a DC nobody has set.
+        convert: mono ? monoWhere(MONOCHROME[1], whiteOf(options.image)) : null,
     }));
     if (!drawn)
     {
@@ -706,6 +749,19 @@ export function stretchDIBits(options){
         return Math.min(height, ySrc + down);
     }
     return rop === SRCCOPY ? height : header.height;
+}
+
+/**
+ * The word a DIB holds for white: every bit of its channels and no other, or the nearest entry.
+ *
+ * @param {DibImage} image
+ */
+function whiteOf({ header, masks, colors }){
+    const { bitCount, compression } = header;
+    return bitCount <= 8 ? nearestEntry(colors ?? [], MONOCHROME[1]).index
+        : bitCount === 24 ? MONOCHROME[1]
+            : (compression === BI_BITFIELDS ? masks ?? [] : RGB_MASKS[bitCount])
+                .reduce((all, mask)=>(all | mask) >>> 0, 0);
 }
 
 /**
@@ -765,7 +821,7 @@ function stretchRle(options){
         src: surface,
         rop: options.rop ?? SRCCOPY,
         mode: options.mode,
-        pattern: pattern && ((px, py)=>pattern(px + left, py + top)),
+        pattern: pattern && ((px, py)=>colourOf(dest, pattern(px + left, py + top))),
     });
     if (!drawn)
     {

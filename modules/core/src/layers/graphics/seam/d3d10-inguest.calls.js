@@ -11,6 +11,13 @@
 import { declareGuestCode } from '../../../system/guest-code.js';
 
 const FUNCTIONS = /** @type {const} */ ({
+    touch: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32'],
+        wide: true,
+    },
     reserve: {
         convention: 'stdcall',
         params: ['u32', 'u32'],
@@ -265,7 +272,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ClearDepthStencilView: {
         convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
+        params: ['ptr', 'u32', 'u32', 'f32bits', 'u32'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         wide: true,

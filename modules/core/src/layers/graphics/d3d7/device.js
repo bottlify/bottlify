@@ -46,6 +46,7 @@ import {
 } from './constants.js';
 import { DEVICE_DESCRIPTIONS } from './caps.js';
 import { D3D7_COMMANDS } from './commands.js';
+import { commandRefusals } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
@@ -63,11 +64,12 @@ import { validateStages } from '../d3d8/validity.js';
 import { D3DUSAGE } from '../d3d9/constants.js';
 import { writePixels } from '../d3d9/resources.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { createFilled } from '../internal/recorded.js';
 import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
-    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDSCAPS_3DDEVICE,
-    DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
+    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_OUTOFMEMORY,
+    DDSCAPS_3DDEVICE, DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
 } from '../ddraw/constants.js';
 
 /**
@@ -82,8 +84,8 @@ import {
  */
 const FILTER_NUMBERING = Object.freeze({
     [D3DTSS.MAGFILTER]: {
-        stored: value=>[value, value, value, 4, 5, 3][value] ?? value,
-        read: value=>[value, value, value, 5, 3, 4][value] ?? value,
+        stored: value=>(value === 5 ? 3 : value === 3 || value === 4 ? value + 1 : value),
+        read: value=>(value === 3 ? 5 : value === 4 || value === 5 ? value - 1 : value),
     },
     [D3DTSS.MIPFILTER]: {
         stored: value=>(value - 1) >>> 0,
@@ -112,6 +114,7 @@ const FILTER_NUMBERING = Object.freeze({
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any) => any} [createSampler]
+ * @property {boolean} [astcTextures]  The same as ASTC's, on a GPU with no BC
  * @property {boolean} [compressedTextures]  A DXT surface's blocks stay blocks on the GPU,
  *     as Direct3D 8 and 9 keep them; granted by the drawing device (`blockTexturesOn`).
  * @property {{ claim: (buffer: number, show: () => void) => void,
@@ -376,6 +379,7 @@ function renderTargetRefusal(surface){
  * @param {RenderServices} [services]
  */
 export function createDirect3D7(ddraw, services = {}){
+    const filled = createFilled();
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
@@ -394,6 +398,9 @@ export function createDirect3D7(ddraw, services = {}){
             holds: services.holds,
             texelCache: services.texelCache ?? null,
             compressedTextures: services.compressedTextures === true,
+            astcTextures: services.astcTextures === true,
+            divergence: services.divergence,
+            filled: filled.leave,
         })
         : null;
 
@@ -414,17 +421,28 @@ export function createDirect3D7(ddraw, services = {}){
 
     /** Each texture surface's adapter. @type {WeakMap<object, any>} */
     const textureAdapters = new WeakMap();
+    // A texture gone leaves the renderer, whichever devices there are: untold, its texture
+    // on the GPU and its record stayed for the rest of the run.
+    if (renderer)
+    {
+        ddraw.watchPixels?.({
+            readBack: ()=>null,
+            written: ()=>{},
+            freed: (/** @type {number} */ _buffer, /** @type {object} */ surface)=>{
+                const adapter = textureAdapters.get(surface);
+                textureAdapters.delete(surface);
+                adapter?.release();
+            },
+        });
+    }
 
     /**
      * @param {any} surface
      * @returns {any | null} the texture adapter, or null for a format the renderer cannot take
      */
-    const textureAdapterFor = surface=>{
-        const existing = textureAdapters.get(surface);
-        if (existing)
-        {
-            return existing;
-        }
+    const textureAdapterFor = surface=>textureAdapters.get(surface) ?? makeTextureAdapter(surface);
+    /** Apart from the look each draw makes. @param {any} surface */
+    const makeTextureAdapter = surface=>{
         const format = d3dFormatOf(surface.pixelFormat);
         if (format === null && renderer)
         {
@@ -460,6 +478,8 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
+            /** Its surface is gone. The renderer puts its own over it, and lets the GPU's go. */
+            release: ()=>0,
             /** @param {number} level @param {{ surface?: any }} out */
             GetSurfaceLevel(level, out){
                 if (!views[level])
@@ -470,9 +490,15 @@ export function createDirect3D7(ddraw, services = {}){
                 out.surface = views[level];
                 return D3D_OK;
             },
-            /** Replaced by the renderer with the one that marks the copy stale. */
-            UnlockRect(){
-                return D3D_OK;
+            /** @param {number} _face @param {number} level */
+            levelBase: (_face, level)=>levels[level].buffer,
+            /** DirectDraw's rows, or the program's: longer than the format's. @param {number} level */
+            levelPitch: level=>levels[level].pitch,
+            /** @type {import('../d3d9/resources.js').UnlockNotice} */
+            written(){},
+            /** @param {import('../d3d9/resources.js').UnlockNotice} told */
+            watchUnlocks(told){
+                this.written = told;
             },
             /**
              * The source colour key COLORKEYENABLE draws against, as the
@@ -503,14 +529,15 @@ export function createDirect3D7(ddraw, services = {}){
         {
             return null;
         }
-        adapter.levels.forEach((/** @type {any} */ level, /** @type {number} */ index)=>{
-            const now = level.uniquenessValue();
+        for (let index = 0; index < adapter.levels.length; index++)
+        {
+            const now = adapter.levels[index].uniquenessValue();
             if (now !== adapter.seen[index])
             {
                 adapter.seen[index] = now;
-                adapter.UnlockRect(index);
+                adapter.written(index, 0, null);
             }
-        });
+        }
         return adapter;
     };
 
@@ -541,6 +568,8 @@ export function createDirect3D7(ddraw, services = {}){
     };
 
     return {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** The three devices, in the order a program enumerates them. */
         enumDevices: ()=>DEVICE_DESCRIPTIONS.map(device=>({ ...device })),
 
@@ -593,7 +622,8 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return { hr: DDERR_INVALIDPARAMS, buffer: null };
             }
-            return { hr: D3D_OK, buffer: createVertexBuffer(desc, layout) };
+            const buffer = createVertexBuffer(desc, layout);
+            return { hr: buffer ? D3D_OK : DDERR_OUTOFMEMORY, buffer };
         },
     };
 
@@ -604,6 +634,10 @@ export function createDirect3D7(ddraw, services = {}){
     function createVertexBuffer(desc, layout){
         const length = layout.stride * desc.numVertices;
         const base = allocate(length);
+        if (base === 0)
+        {
+            return null;
+        }
         let locked = false;
         // Whether the lock held is one the renderer was not told of.
         let inPlace = false;
@@ -616,6 +650,8 @@ export function createDirect3D7(ddraw, services = {}){
             length,
             usage: 0,
             pool: 0,
+            // Written over and over by locks of the whole of it, which no usage says.
+            gathered: true,
             fvf: desc.fvf >>> 0,
             caps: desc.caps >>> 0,
             numVertices: desc.numVertices,
@@ -634,6 +670,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     ddraw.freeStorage(base);
                     ddraw.release('IDirectDraw7');
+                    /** @type {any} */ (buffer).whenGone?.();
                 }
                 return Math.max(count, 0);
             },
@@ -642,21 +679,22 @@ export function createDirect3D7(ddraw, services = {}){
              * The whole buffer, always: D3D7 has no offset or size to lock.
              *
              * @param {number} flags DDLOCK
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             Lock(flags, out){
                 // A buffer locked is locked again, its memory handed out once
                 // more, and one Unlock ends both (Wine's ddraw7
                 // test_process_vertices).
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
-                out.data = base;
-                out.size = length;
                 if (renderer)
                 {
                     renderer.lockBuffer(buffer, 0, length, bufferLockFlags(flags >>> 0));
@@ -712,19 +750,20 @@ export function createDirect3D7(ddraw, services = {}){
              * before the first draw that does (`seam/d3d7.js`). A buffer that
              * only ever feeds ProcessVertices is then never read here at all.
              *
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             LockInPlace(out){
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
                 inPlace = true;
-                out.data = base;
-                out.size = length;
                 return D3D_OK;
             },
 
@@ -850,6 +889,10 @@ export function createDirect3D7(ddraw, services = {}){
         const stateBlocks = new Map();
         /** @param {(token: number, draws: boolean) => void} visit */
         const visitStateBlocks = visit=>{
+            if (!stateBlocks.size)
+            {
+                return;
+            }
             // These blocks hold no state the draw checks read.
             for (const token of stateBlocks.keys())
             {
@@ -909,13 +952,11 @@ export function createDirect3D7(ddraw, services = {}){
             }
         };
         /** @param {any} surface */
-        const targetAdapterFor = surface=>{
+        const targetAdapterFor = surface=>targetAdapters.get(surface.buffer)
+            ?? madeTargetAdapter(surface);
+        /** Apart from the look each draw makes. @param {any} surface */
+        const madeTargetAdapter = surface=>{
             const buffer = surface.buffer;
-            const existing = targetAdapters.get(buffer);
-            if (existing)
-            {
-                return existing;
-            }
             const show = ()=>device.present(buffer);
             const shared = sharedTargets.get(buffer);
             if (shared)
@@ -996,6 +1037,8 @@ export function createDirect3D7(ddraw, services = {}){
                 return surface && !(hardware && notTexture(surface))
                     ? refreshedTexture(surface) : null;
             },
+            /** Those bound now, for what the renderer lets go of: no texture still bound. */
+            values: ()=>[...textures.values()].map(surface=>textureAdapters.get(surface)),
         };
 
         /**
@@ -1009,6 +1052,7 @@ export function createDirect3D7(ddraw, services = {}){
          * makes the renderer read them.
          */
         const indexScratch = {
+            gathered: true,
             length: INDEX_SCRATCH * 2,
             format: D3DFMT_INDEX.INDEX16,
             base: 0,
@@ -1113,7 +1157,11 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return;
             }
-            const at = strides.findIndex(([seen])=>seen === fvf);
+            let at = strides.length - 1;
+            while (at >= 0 && strides[at][0] !== fvf)
+            {
+                at--;
+            }
             if (at >= 0)
             {
                 strides.splice(at, 1);
@@ -1321,6 +1369,8 @@ export function createDirect3D7(ddraw, services = {}){
         };
         const stopWatchingColor = ddraw.watchColorFills?.(colorFilled) ?? (()=>{});
 
+        const refusedCommand = commandRefusals((key, detail)=>
+            services.divergence?.('IDirect3DDevice7::commands', detail));
         const device = {
             description,
             get refCount(){
@@ -1357,6 +1407,8 @@ export function createDirect3D7(ddraw, services = {}){
                 stopWatchingColor();
                 renderTarget.release();
                 ddraw.release('IDirectDraw7');
+                // What the seam keeps for it (`device-memory.itest.js`).
+                /** @type {any} */ (device).whenGone?.();
                 return 0;
             },
 
@@ -1390,35 +1442,25 @@ export function createDirect3D7(ddraw, services = {}){
              * mistake: its routine answered D3D_OK.
              *
              * @param {import('../internal/guest-span.js').ByteSource} records @param {readonly any[]} [objects]
+             * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
              */
-            commands(records, objects = []){
-                return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
-                    services.divergence?.('IDirect3DDevice7::commands', name === 'commands'
-                        ? 'a command ring held a record its routines could not have written'
-                        : `${name} made in the guest was answered D3D_OK; the device answers ${
-                            hr.toString(16)}`));
+            commands(records, objects = [], from, to){
+                return D3D7_COMMANDS.runCommands(device, records, objects,
+                    refusedCommand, from, to);
             },
 
             /**
              * What the command routines check a call against (`seam/shadow.js`):
-             * a scene, a depth surface -- of which this version's Clear asks
-             * no more, stencil or not -- the target's size and the planes.
-             *
-             * @returns {import('../seam/shadow.js').ShadowRingState}
+             * a scene, a depth surface (Clear asks no more, stencil or not),
+             * the target's size and the planes.
+             * @param {import('../seam/shadow.js').RingWriter} write
              */
-            ringState(){
+            ringState(write){
                 const depth = attachedDepth(renderTarget) !== null;
-                return {
-                    drawable: (inScene ? DRAW.SCENE : 0)
-                        | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
-                    targetWidth: renderTarget.width,
-                    targetHeight: renderTarget.height,
-                    clipPlanes: 32,
-                    taken: [],
-                    cooperative: 0,
-                    strides,
-                    visitStateBlocks,
-                };
+                write.draw((inScene ? DRAW.SCENE : 0) | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
+                    renderTarget.width, renderTarget.height, 32, 0, 0);
+                write.strides(strides);
+                write.blocks(visitStateBlocks);
             },
 
             BeginScene(){
@@ -1521,9 +1563,10 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                if (!recorded('transforms', key, Float32Array.from(matrix)))
+                const held = Float32Array.from(matrix);
+                if (!recorded('transforms', key, held))
                 {
-                    transforms.set(key, Float32Array.from(matrix));
+                    transforms.set(key, held);
                 }
                 return D3D_OK;
             },
@@ -1781,12 +1824,13 @@ export function createDirect3D7(ddraw, services = {}){
                 }
                 const states = stageStatesFor(stage);
                 // D3DTSS_ADDRESS sets both directions at once (d3dtypes.h).
-                const types = type === D3DTSS_ADDRESS ? [D3DTSS.ADDRESSU, D3DTSS.ADDRESSV] : [type];
-                if (!types.every(each=>states.has(each)))
+                const both = type === D3DTSS_ADDRESS;
+                const last = both ? D3DTSS.ADDRESSV : type;
+                if (!states.has(last) || (both && !states.has(D3DTSS.ADDRESSU)))
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                for (const each of types)
+                for (let each = both ? D3DTSS.ADDRESSU : last; each <= last; each++)
                 {
                     const stored = FILTER_NUMBERING[each]?.stored(value >>> 0) ?? value >>> 0;
                     if (!recorded('stageStates', (stage << 8) | each, stored))

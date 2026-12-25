@@ -20,6 +20,12 @@ without it a title's films do not play. The title scenarios need a bundle under
 repository; without one they say so and stop. A bundle mounts at `C:\App` in
 the guest, its files directly in that directory.
 
+> **`oneRun: false` is the slow road: a small bottle.** Its memory has no one run, every
+> access of 32-bit code reads the frame table, and a program that does little else ran 1.45 times
+> slower (24.12.2026, node and Chromium alike). The report's cork section says which road a run was
+> on and the size from which a bottle has the fast one (`flatBytesOf` in core's app.js); never set
+> a figure from one road beside one from the other.
+
 ## [`game.mjs`](game.mjs): a title, a run, a report
 
 ```
@@ -68,15 +74,21 @@ too).
 | `--snap-from-start` | off | count `--snap-frame` from the first presented frame instead of the last stall: a program whose clock steps once per frame is then caught at the same moment in two runs whose stalls differ |
 | `--steady-frames N` | off | the log's frame averages (frame, guest, host, over its last 240 frames) taken once N frames came after the last stall of 1.5 s or more, printed as `steady`. For a program that advances one step a frame and is given no input those are the same frames of play in every run, so the guest milliseconds of two builds compare; a load draws a few hundred frames of its own before the map, so N is taken past them |
 | `--series N` | off | a row every N presents: the log's frame, host and guest milliseconds averaged over those frames, and the draws the backend encoded, the host calls the bridge dispatched and the bytes uploaded, per frame (so per draw too), and the guest instructions retired on every executor (`M instr`). Below the table, the last window's frame by thread (M instructions each) and its host calls by function (calls and host ms a frame), where the report's table since the start is mostly a level's load. Printed as `frame series` and written as `game-<stamp>-series.json`. How a frame's cost moves with what it draws shows here and nowhere in a run's totals; each row reads every layer's diagnostics once, so a window of fewer than about thirty presents measures that as well |
-| `--cpu-profile N` | off | with `--worker`: the browser's own sampling profiler on the engine's workers for N seconds from the start (or until the run ends). The report gets self time by file and by function (a translated region is a function named by its address, `r004ea329`; the interpreter, the runtime and the layers are their own functions), and the raw `.cpuprofile` lands beside the report for the browser's Performance panel. This is how "translated code is slow" is told apart from "the interpreter is slow" or "the runtime is". Translated regions are also folded by the module and offset they translate (`fmodex.dll+0x29214`), which a time profile across every executor gives where `--profile` (instructions of e0's turns, credited to where each turn ended) cannot |
+| `--cpu-profile N` | off | with `--worker`: the browser's own sampling profiler on the engine's workers for N seconds from the start (or until the run ends). The report gets self time by file and by function (a translated region is a function named by its address, `r004ea329`; the interpreter, the runtime and the layers are their own functions), each thread's first line says how much of its time was WORK, waiting in a spin and asleep, by who asked for the wait, and idle (a spin shows as busy in every system monitor), and the raw `.cpuprofile` lands beside the report for the browser's Performance panel. This is how "translated code is slow" is told apart from "the interpreter is slow" or "the runtime is". Translated regions are also folded by the module and offset they translate (`fmodex.dll+0x29214`), which a time profile across every executor gives where `--profile` (instructions of e0's turns, credited to where each turn ended) cannot |
 | `--profile-calls` | off | every host call timed as a phase of its own, so the phase table says which API a frame's host time went to rather than only that it went to the crossing |
-| `--watch-buffers` | off | every ArrayBuffer, SharedArrayBuffer and wasm memory of 1 MiB or more each thread of the run made (engine, process workers, graphics worker), with its owner and size, listed at the end (`AppOptions.watchBuffers`); an unnamed one with the frame that made it |
+| `--watch-buffers` | off | every ArrayBuffer, SharedArrayBuffer and wasm memory of 1 MiB or more each thread of the run made (engine, process workers, graphics worker), with its owner and size, listed at the end (`AppOptions.watchBuffers`); an unnamed one with the frame that made it, and what the platform made for each thread (bodies read whole, stream chunks) with the most held at once |
+| `--stands S` | off | with `--worker`, for a run that hangs (10 is a good S): after S seconds with no frame each thread of the page is stopped for a moment, twice, and the report says at its top where it stands (three times a run at most; 0, never): `ASLEEP` on which word of which address, what it holds, with what deadline and who asked for the wait; `MOVED, AND THE THREAD NOT WOKEN`, a lost ring; `runs, in $r00401000`, a program's own loop by its address; and what the engine says each thread of the program waits for. It works when the engine's own thread is what stands. A thread in its event loop is only said to be there: which message or `waitAsync` it waits for is not told, nor who is to ring a word. A long load is told too. A look stops the page's threads for some milliseconds and says for how many, each by its own clock; they are taken off the frames, but the engine's own longest turns and holds have them still: no run that measures is made with it |
 | `--cpu-profile-from S` | 0 | with `--cpu-profile`: the window starts S seconds into the run instead of at the start, so a scene is profiled without the load in front of it |
 | `--heap-profile [old]` | off | with `--cpu-profile`: the same workers' allocations sampled over the same window, garbage included (`old`: only what lived long enough to be promoted, the garbage a full collection is run for), as `game-<stamp>-heap-<n>.heapprofile` (the browser's Memory panel opens it) and the top allocating sites in the report; and every worker's heap read once a second for the whole run, `game-<stamp>-heap-usage.json` (`usedSize`, `totalSize`, and `backingStorageSize`, the array buffers outside the heap). A long collection pause is paid for by what was thrown away, which is what this shows |
+| `--heap-only` | off | with `--heap-profile`: the CPU profiler stays off, and the garbage is what a warm run makes. Starting it throws V8's compiled code away, and in a window after it the engine's functions make an object of every fraction they pass, tens of KB a frame a player never has |
+| `--as-shipped` | off | the sources run without the diagnostic instruments a shipped bundle leaves out, and without the translator's timings: what a run makes or costs is then a player's. Of the 311 MB of boxed numbers on Doom 3's engine thread in 125 s, 110 were the instruments'. What the report reads from them is absent or zero |
+| `--profile-load` | off | with `--cpu-profile`, its most: the window ends as the load does, ten seconds of play after its end, which tell it. The report's last line says whether the whole run ends the load there too: where it does not, the profile is not the load's |
 | `--copies` | off | every copy of shared memory (the guest's, the run's) into a buffer of our own, and back, counted by the line that made it in every worker and the page (`tools/lib/copy-probe.mjs`); the report lists each worker's largest sites |
 | `--allocations` | off | `--copies` and every buffer the workers and the page make besides - an ArrayBuffer or typed array of its own memory, a slice, `from`/`of`, a text encoded, a body read whole - as `made <how>` by site, bytes and count: what is made instead of read where it lies |
 | `--heap-walk [S]` | off | `--allocations`, and S seconds into the run (at its end without S) every ArrayBuffer each worker still holds, counted by size and the line that made it, a collection first (`tools/lib/copy-probe.mjs`) |
 | `--native-heap S` | off | the page's renderer sampled from its load (`Memory.startSampling`: malloc and PartitionAlloc of the page, its workers and V8's compilers) and, S seconds into the run, what is still live by the native code that holds it, as `game-<stamp>-native-heap.json` and the top lines in the report (`tools/lib/native-heap.mjs`; read again with `tools/read/native-heap.mjs`). Chrome's frames have no names on macOS: run it in the Electron build of `tools/run/electron-sym.mjs` (`CDP_TEST_CHROME=tools/lib/electron-sym/chromium-sym.mjs`), whose symbols are public. On Linux it wants a display (`xvfb-run`), and with no GPU `--chrome-flag --use-webgpu-adapter=swiftshader --chrome-flag --enable-features=Vulkan --chrome-flag --use-vulkan=swiftshader`; what V8 keeps for wasm's trap handler is not in its profile there |
+| `--gpu-trace FROM,TO` | off | from this second of the run to that, what the browser's GPU process did, by Dawn's own names: its main thread, through which every WebGPU call goes in turn, its other threads, and the main thread's five longest tasks with what lay in each. For a `writeBuffer` that does not come back. The trace beside the report, for `chrome://tracing`. It slows the GPU process: no speed is measured in the same run |
+| `--tab S` | off | at that second the page's whole process in one table that adds up to its footprint: the bottle by who has room in it (the program's pages, the cache by name for the program's side and the drawing side), the heaps of the engine's thread and the graphics worker by section of the source, buffers, translated wasm, the allocators; what has no name is the last line, `UNNAMED IN ALL`. Beside it the GPU's process and what we made there by holder. Needs `--worker --graphics-worker`. The run stands still for some seconds as it is taken, up to a minute in a large game: no speed is measured in the same run. On Linux and macOS the bottle and the compiled wasm are measured in the process's map; on Windows the bottle is the count of its pages touched, and the wasm is in the last line. The page loads the source unbundled: its text is about twice the shipped build's |
 | `--heap-snapshot S[,S...]` | off | at each of these seconds into the run, the engine worker's heap as a snapshot, collected first, as `game-<stamp>-engine-<S>s.heapsnapshot`: what its live heap is and what holds it, read with `tools/read/heap-held.mjs` (by kind, by dominator, and `--diff` between two snapshots minutes apart for what grows). The worker stops while it is taken (seconds); keep it apart from `--memory-dump` |
 | `--roots FILE` | none | A PEM bundle (`/etc/ssl/certs/ca-certificates.crt`) added to the machine's trusted roots: the ROOT store a program doing its own TLS has crypt32 judge a server's chain against |
 | `--win32-config JSON` | none | createApp's `win32` for the run, e.g. `{"handleWords":false}`: events, mutexes, semaphores and their waits answered by the host instead of the guest's handle words, a run that differs from an ordinary one by that path alone |
@@ -90,8 +102,11 @@ too).
 | `--quantum N` | the engine's | guest instructions a thread runs before another has its turn, with `--profile` or without (over its quantum). On `--executors 1 --cork-config '{"clock":"virtual"}'` each N is another run that repeats: [`quantum-sweep.mjs`](quantum-sweep.mjs) goes over a list of them |
 | `--placement spread\|concentrate` | the engine's | where ready threads run past one executor (`cpu.placement`, a debugging switch) |
 | `--concurrency N` | the engine's | processes at once, each child in a worker of its own |
+| `--opened-by REGEX` | off | the program's own line of output that says it began to play, where its files do not tell. Without it the report goes by general signs: files no longer opened, and a frame each second for ten seconds. It says the second (`THE PROGRAM BEGAN TO PLAY at 64 s`), the frames a second before it, which are of a loading screen and no speed, and after; how evenly the frames came is told of those after alone. Where the load is not told from the play it says so and gives no average. A load is judged by that second, a game by its frames after it: `frames in 100 s` once called a tree half as fast that was the faster in both |
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |
 | `--machine-memory MB` | 0 | every process of the run together (`machineMemory`); 0 bounds each process by `--memory` alone |
+| `--watch-left` | off | the rooms of the run's cache and the pages of its memory filled with a pattern as they are given back and looked at as they are taken again: a write between is printed as it is found, and in the report, with whose the room was (`watchLeft`) |
+| `--cache-hot JSON` | `{"blocks":32}` | MiB of a space of the run's cache in memory at most, by its name (`cache.hotMost`): `{"blocks":16,"texels":8,"translations":8}`; the player's is `cacheHot=` in its address |
 | `--disc FILE` | none | a disc image mounted as D: for the run, as the disc a program was installed from stays in the drive |
 | `--type text,after` | off | text typed into whatever has the focus, a character a presented frame from `after`, each a key press with its character. Repeatable |
 | `--paste text,after` | off | text put on the clipboard and pasted with Control-V at `after`. Repeatable |
@@ -111,13 +126,13 @@ too).
 | `--command-line STRING` | the bundle's manifest | what the program believes it was started with, image path first: `'"C:\App\Game.exe" +set r_mode 3'`. The manifest's `commandLine` is the default, so a title's usual arguments need not be repeated |
 | `--args STRING` | the manifest's `commandLine` | the arguments alone, as the launcher takes them: the quoted image path is put in front, `--args 'map fort'` |
 | `--windows NAME` | the bundle's manifest, else `winxp` | the Windows the title runs under ([`docs/core/api.md`](../../docs/core/api.md)'s `windows`): `win2000`, `winxp`, `win7` or `win10`. The manifest's `windows` is the default; any other name is refused before the browser starts. [`frames.mjs`](frames.mjs) takes it too |
-| `--gpu PROFILE` | the bundle's manifest (`gpuProfile`), else the browser's card | the card the adapter is shown as: `sm1` (GeForce4 Ti), `sm2` (Radeon 9800 Pro), `sm3` (GeForce 7800 GTX), `sm4` (GeForce 8800 GTX) or `host`. A title picks its render path and the settings it offers from the card it knows. Any other name is refused before the browser starts |
+| `--gpu PROFILE` | the bundle's manifest (`gpuProfile`), else the engine's default for `--graphics-api` | the card the adapter is shown as: `sm1` (GeForce4 Ti), `sm2` (Radeon 9800 Pro), `sm3` (GeForce 7800 GTX), `sm4` (GeForce 8800 GTX), `sm5` (GeForce GTX 480) or `host`. A title picks its render path and the settings it offers from the card it knows. Any other name is refused before the browser starts |
 | `--file HOST=GUEST` | none | a file put on the volume before the program's first instruction, from a host path to a guest one (`dbg/bench.demo=C:\App\base\demos\bench.demo`): what one run wrote, handed to the next. Repeatable |
 | `--save-files` | text | keep every file the program wrote as the bytes it wrote, whole, beside the report. Without it a file is saved as text and capped at a megabyte, which reads a log and ruins anything binary |
 | `--session opfs` | off | the run saves its session into the profile's origin file system as a launcher does (`storage: 'opfs'`): what every save writes can be watched there |
 | `--output FILE` | none | what the program printed, as it printed it - each write whole, the streams together, the first 20000 writes - for a reader that parses it (`wine-tests.mjs --browser`); the report has it a write a line, trimmed |
 | `--graphics-api CHOICE` | none | the graphics a bottle chooses in the launcher, `createApp`'s `graphicsApi`: `directx7`, `directx8`, `directx9`, `directx10`, `directx11` or `opengl`. It decides which system libraries the machine has and which DirectX release it reports |
-| `--graphics-config JSON` | none | fields of the graphics layer's configuration ([`docs/core/configuration.md`](../../docs/core/configuration.md), graphics) merged into `createApp`'s `graphics` option: `--graphics-config '{"compressedTextures":true}'` turns the block-compressed upload path on for one run |
+| `--graphics-config JSON` | none | fields of the graphics layer's configuration ([`docs/core/configuration.md`](../../docs/core/configuration.md), graphics) merged into `createApp`'s `graphics` option: `--graphics-config '{"compressedTextures":false}'` decodes DXT textures for one run |
 | `--audio-config JSON` | none | fields of the audio layer's configuration merged into `createApp`'s `audio` option: `--audio-config '{"mp3":false}'` runs the program's own MP3 decoder instead of the hosted one, an A/B of the two |
 | `--capture-audio FROM:TO` | off | what the sound device mixed from FROM to TO seconds of the run, written as `game-<stamp>-audio.wav` (16-bit stereo at the device rate). With `--worker --coi` the device runs on the page, off the engine's thread, as a launcher's worklet does, so a program the engine cannot keep fed is heard, and counted in the audio layer's `staleBytes`, as in the launcher |
 | `--entry PATH` | the manifest's | another program of the bundle to start, with `--command-line` for its arguments: `--entry tool.exe --command-line '"C:\App\tool.exe" -x'` |
@@ -128,10 +143,11 @@ too).
 | `--peek address:length` | none | guest memory as the run left it, printed as hex bytes in the report: a flag, a counter or a table a program decides on without calling anything (a middleware's timer slots, a driver's state), which no call log shows. Repeatable |
 | `--headed` | headless | a browser window on the machine's own GPU, as the launcher has it: a headless browser's adapter is not the one a person plays on, so a question about speed or about what the screen shows is asked headed |
 | `--worker` | page thread | run the engine in a worker with the page's canvas transferred to it, which is how the launcher runs it |
-| `--graphics-worker` | engine thread | Direct3D and OpenGL drawn in a graphics worker, as the player draws them; a speed run goes with `--worker --graphics-worker --coi --graphics-config {"compressedTextures":true}`, the launcher's configuration (its `config.json` turns block compression on; without `--coi` the guest's RAM is not shared: the clocks are written into it through the checked path every turn, and Direct3D buffers are copied to the worker rather than lent). Frames come back as pictures, as the player's do, and as bytes only with `--use-webgpu-adapter=swiftshader`: bytes cost the program's thread an upload and about 2 MB of garbage a frame, and halved the frame rate measured |
+| `--graphics-worker` | engine thread | Direct3D and OpenGL drawn in a graphics worker, as the player draws them; a speed run goes with `--worker --graphics-worker --coi`, the launcher's configuration (without `--coi` the guest's RAM is not shared: the clocks are written into it through the checked path every turn, and Direct3D buffers are copied to the worker rather than lent). The worker has the page's canvas and shows there, as in the player: the engine's thread has no GPU device, and of the pictures only what is asked for (`/shot`, `/frames`, the last one) is read back. The report says which way the frames took (`frames presented: N, shown ...`). **Until 2026-12-24 every frame was sent back to the engine's thread and copied there, which no player's run does: times, memory and `--clicks`-like counts of presents from before are not comparable with those after.** `--graphics-worker bitmap` is that way still, for a pair with an old number, and `--snap-frame` takes it; with `--use-webgpu-adapter=swiftshader` frames come back as bytes (`pixels`), unless `canvas` is named and the browser has `--use-vulkan=swiftshader --use-angle=swiftshader` (a headless shell also `--disable-vulkan-surface`) |
 | `--fake-gpu` | off | a GPU that takes every call and draws nothing, the devices played in a graphics worker over it: a run that measures the engine alone. A software adapter (SwiftShader, where the machine has no GPU) takes the same cores as the engine and holds it waiting for frames, which is not what a person's GPU does; nothing is drawn, so nothing about the picture can be asked of such a run |
 | `--fake-pipeline-ms N` | 0 | with `--fake-gpu`: each pipeline takes N ms to build, as a GPU compiling its shaders does, so frames wait in the graphics worker behind their pipelines while the next ones are recorded |
-| `--graphics-capture FILE` | off | everything the graphics worker is sent, from its start, written to FILE (gzip) when the run ends. The frames to measure are marked while it runs with `captureFrames(n)` (below), and the capture ends n presents after the mark. The guest memory the calls carry (vertices, indices, texels: pieces of 4 KB and more) is kept as zeros and everything else whole, so a run of minutes is tens of megabytes. `tools/read/graphics-replay.mjs` plays it again in node (below) |
+| `--graphics-capture FILE` | off | everything the graphics worker is sent, from its start, written to FILE (gzip) as it is sent. The frames to measure are marked while it runs with `captureFrames(n)` (below), and the capture ends n presents after the mark. The program's memory the calls read is in it, each range once. The program sees only time by it: what a call is lent is read at once, so a store there waits where it would have been given a copy to write past, and the graphics worker waits for each 4 MB to be written down. **The file holds the program's own data** (textures, models, text): it stays on the machine that made it, never in the repository, a card or a message. `tools/read/graphics-replay.mjs` plays it again in node (below) |
+| `--capture-limit MB` | 4096 | with `--graphics-capture`: the most it may be before compression. At the limit it stops, whole up to there, and the report says so; a replay holds the memory it keeps |
 | `--stretch FILE` | off | a stretch of a program's run, of either width, written to FILE, and the run ended: the guest's memory and registers where it begins, then what the host did at each crossing. `tools/translator/stretch-play.mjs` checks it and runs the program's own code again from it, with nothing of the engine around it; `pe-count.mjs --stretch` and `translator-bench.mjs --stretch` count what that code costs. It puts the run on the guest's own clock (`clock: 'virtual'`) and one executor. The report's first lines say what was written, or `not measured` and why |
 | `--stretch-after S` | 90 | with `--stretch`: how many seconds into the run it begins |
 | `--stretch-millions N` | 1000 | with `--stretch`: its length in million guest instructions |
@@ -260,7 +276,10 @@ the second is the one a person sees.
 ## [`browser.mjs`](../lib/browser.mjs): launching a browser that has a GPU
 
 `findBrowser()` takes `CDP_TEST_CHROME` or `CHROME_BIN`, then the usual Chrome
-and Edge install paths. Two launchers:
+and Edge install paths, then Playwright's Chromium; never Chromium's headless
+shell where a whole browser is, as its renderer dies of a wasm access out of
+bounds, which a translation worker makes on purpose. What was launched is said
+on stderr and in the report (`browser`). Two launchers:
 
 - `launch()`: headless, `--disable-gpu`. Right for the ping probe, fatal for
   anything that draws.
@@ -382,6 +401,27 @@ Reading it:
   work), and why a dynamic buffer's maps reached the host (`maps`: not a write map, mapped
   already, a DISCARD with no storage free that was `added` one or found the buffer at the count's
   cap (`capped`) or the bytes' (`cappedBytes`, `largest` the biggest such buffer), or `otherwise`); `unattachedMaps` counts maps of buffers with no guest block, by usage.
+- What Direct3D 8 and 9 resources take of the program's memory, by pool: `d3d9Held` on the
+  graphics line. A managed texture's copy is owed by contract, a default one's is not. A default
+  buffer is counted by whether it is DYNAMIC. `d3d9Shadows` beside it is what the side that draws
+  keeps of the same buffers a second time.
+- What a program draws with GDI on a render target it took a context of (`GetDC`): `targetDraws` on
+  the win32 line, null where none did. `spared` contexts were drawn on without need of the pixels
+  under them, `firstNeeds` names the first call of each of the others, and `writtenBytes` is what
+  was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
+- Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
+  who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
+  program's thread's; each with the most it came to. `reserve` at its end is the room
+  the worker gives up where a frame's is refused, how many times it had to, and how many waits of
+  up to a second brought no room (one a second at first, then after 2, 4, 8 and 16): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
+  the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
+- Which rooms were asked of the run's cache in one piece of more than 1 MiB: `largeRooms` on the
+  cache line for the program's thread, `workerLargeRooms` on the graphics line for the graphics
+  worker's; by name, how often, the largest, and how often there was none. A bottle nearly full
+  may refuse such a room with several times as much free in smaller pieces.
+- What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
+  for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
+  program's thread, which with a graphics worker records and holds a copy of its own.
 - An unresolved import is a real answer, not noise: a program that cannot bind
   one may take a different path silently.
 - With several executors, each other executor's line has two under it.
@@ -530,7 +570,7 @@ times, each on a fresh worker; `--profile OUT` writes a CPU profile of the last 
 frames and `--heap OUT` a sampling heap profile of what they allocated, by the function that made
 it (collected objects included); `--all` measures every frame of a capture that was never marked; `--uploads` prints what
 each dynamic buffer and the uniform ring moved over the measured frames (writes, bytes written,
-bytes marked by unlocks and draws), from the device's diagnostics the run asked for in them. The zeroed memory costs what the program's did to move, by its size; what a device does
+bytes marked by unlocks and draws), from the device's diagnostics the run asked for in them. The devices read the memory they read in the run. The first line says the commit captured. A capture is played once more first, untimed, to hold every read to what it has: the reads with no bytes in it (a checkout that reads more than the one captured), and how many of them in the measured frames, are the last line, and the tool fails. What a device does
 with what it is handed (a real GPU's encoding, its copies) is not here. `--digest OUT` writes one
 line for every batch that presents: a digest of all the device was asked meanwhile (each call,
 the objects it names by the order they were made, the bytes it wrote by their content). Two
@@ -550,6 +590,48 @@ each one's name is kept in `localStorage` before it runs and the reloaded page m
 and goes on. On iOS 27 (Safari 27.0.1) every tail call into another instance crashed and real
 cork with the workaround ran (WebKit PR 76671); run it again when an iOS release carries the
 fix, before the workaround goes.
+
+## `../webkit-probe/buffer-order.html`: does a write after a submit change what that submit draws
+
+Any static server over `tools/run/webkit-probe/` (`?rounds=N`, 60 by default). WebGPU's queue works in
+order, so the engine uses a buffer again as soon as the frame that read it is submitted, and does
+not wait for the GPU. The page draws 256 costly cells, writes their buffer dark at once in each way
+the engine does, and counts the frames with a dark cell, on the page and in a worker. The two
+rows named CHECK say whether it can answer: the first is bad in every frame, the second in none.
+Any other bad frame is the browser's, and its first dark cell says how far the GPU had come.
+
+## `../webkit-probe/index-order.html`: do draws by index go missing as their buffer is written
+
+One file, opened as it is or served (`?frames=N`, 600 by default). 400 draws by index a frame, the
+index buffer written between the encoding and the submit, before the encoding, or a new one each
+frame; every frame read back, its missing draws counted and its time beside them, on the page and
+in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each of these orders,
+so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
+mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
+before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
+stop once Safari is right in e.
+
+## `../webkit-probe/stencil-reference.html`: does a long pass keep its stencil reference
+
+One file, opened as it is or served (`?frames=N`, 30 by default). The reference is set once and each
+of 2,048 draws lights a cell of its own where the stencil equals it, so a dark cell is the number of
+a draw that compared with another. Each row does one thing more between its draws: indices, writes
+before the frame, pipelines, offsets, scissors, index buffers. The two rows named CHECK say whether
+it can answer. Two rows begin a new pass each 480 draws, and
+three ask the same of the viewport, the scissor and the blend constant. Chrome 159 is right in all.
+Safari 26.6.2 loses the reference from the 511th draw on wherever the indices are written before the
+frame, one set right before that draw too. The engine begins such a pass again itself (A361), and may
+stop once Safari is right in every row.
+
+## `../webkit-probe/gpu-held.html`: what does a browser's graphics process keep of objects let go of
+
+One file, opened as it is or served. A button makes many WebGPU objects of one kind and lets go of
+them, by `destroy()` or by forgetting them. The page cannot read the graphics process: read it from
+outside before a step, after it, after `end` (the device destroyed, the canvas unconfigured) and
+after the tab is closed. By address, `?do=groups` runs one step and stands still, its state in the
+title and in `window.answer`; `&times=5` repeats it, `&worker=1` runs it in a worker, `&end=1` ends
+with `end`. A step whose memory grows with `times` and does not come back is kept by the browser.
+Chrome 159 on SwiftShader: at most 330 MB in any step, and back where it began after `end`.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

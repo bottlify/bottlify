@@ -5,11 +5,12 @@
  */
 
 /**
- * The debug registers of a 32-bit CONTEXT (CONTEXT_DEBUG_REGISTERS: Dr0-Dr3,
- * Dr6, Dr7), kept per thread as Windows keeps them: what SetThreadContext,
- * NtContinue or a handler's continued context gives a thread is what its
- * GetThreadContext and its next exception's context read back, and a thread
- * starts with all six clear - a new thread does not inherit its creator's.
+ * The debug registers of a CONTEXT at either width (CONTEXT_DEBUG_REGISTERS:
+ * Dr0-Dr3, Dr6, Dr7; a quadword each at 64 bits), kept per thread as Windows
+ * keeps them: what SetThreadContext, NtContinue or a handler's continued
+ * context gives a thread is what its GetThreadContext and its next exception's
+ * context read back, and a thread starts with all six clear - a new thread
+ * does not inherit its creator's.
  *
  * Every path a context travels goes through here, as the floating-point groups
  * go through `fpu-context.js`. The values are kept, not acted on: the
@@ -18,34 +19,27 @@
  * protection testing for one, a runtime's own watchpoints all set them).
  */
 
-/** ContextFlags' debug-register group (winnt.h). */
-export const CONTEXT_DEBUG_REGISTERS = 0x10010;
-/** Dr0-Dr3, Dr6 and Dr7, in the record's order, right after ContextFlags. */
+/** Dr0-Dr3, Dr6 and Dr7, in the record's order. */
 const NAMES = /** @type {const} */ (['dr0', 'dr1', 'dr2', 'dr3', 'dr6', 'dr7']);
-const FIRST_AT = 0x04;
+/** Where a record of a pointer's width has its flags and Dr0, and the group's flag (winnt.h). */
+const LAYOUTS = Object.freeze({
+    4: { group: 0x10010, flags: 0, first: 0x04 },
+    8: { group: 0x100010, flags: 0x30, first: 0x48 },
+});
+/** ContextFlags' debug-register group, the 32-bit record's. */
+export const CONTEXT_DEBUG_REGISTERS = LAYOUTS[4].group;
+/** The bits of ContextFlags that name a part of the context, the machine's bit aside. */
+const CONTEXT_PARTS = 0x3f;
 /** Dr7's local and global enables of the four breakpoints. */
 const DR7_ENABLES = 0xff;
 
-/** @typedef {Record<typeof NAMES[number], number>} DebugRegisters */
+/** @typedef {Record<typeof NAMES[number], number | bigint>} DebugRegisters  quadwords' at 64 */
 
 /** The six of a thread that has never been given any: all clear. @returns {DebugRegisters} */
 const clear = ()=>({ dr0: 0, dr1: 0, dr2: 0, dr3: 0, dr6: 0, dr7: 0 });
 
-/**
- * Whether a record's flags name the group.
- *
- * @param {number} flags
- */
-const hasDebugRegisters = flags=>
-    (flags & CONTEXT_DEBUG_REGISTERS) === CONTEXT_DEBUG_REGISTERS;
-
-/**
- * A thread's debug registers, clear for one never given any.
- *
- * @param {any} thread
- * @returns {DebugRegisters}
- */
-const debugRegistersOf = thread=>({ ...thread?.debugRegisters ?? clear() });
+/** @param {import('../../../system/port.js').Port & { pointerSize?: number }} guest */
+const layoutOf = guest=>LAYOUTS[guest.pointerSize === 8 ? 8 : 4];
 
 /**
  * Lays a thread's debug registers into the record at `at`, when its flags name them.
@@ -54,30 +48,45 @@ const debugRegistersOf = thread=>({ ...thread?.debugRegisters ?? clear() });
  * @param {import('../../../system/port.js').Port} guest @param {number} at @param {number} flags
  */
 export function writeDebugGroup(thread, guest, at, flags){
-    if (!hasDebugRegisters(flags))
+    const { group, first } = layoutOf(guest);
+    if ((flags & group) !== group)
     {
         return;
     }
-    const values = debugRegistersOf(thread);
-    NAMES.forEach((name, index)=>guest.set32(at + FIRST_AT + index * 4, values[name]));
+    const values = thread?.debugRegisters ?? clear();
+    NAMES.forEach((name, index)=>(first === LAYOUTS[8].first
+        ? guest.set64(at + first + index * 8, BigInt(values[name]))
+        : guest.set32(at + first + index * 4, Number(values[name]))));
 }
 
 /**
- * The debug registers a record carries, or null when its flags do not name them.
+ * The debug registers the record at `at` carries, or null when its flags do not name them.
  *
- * @param {import('../../../system/port.js').GuestFields} view @param {number} flags
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
  * @returns {DebugRegisters | null}
  */
-export function debugGroupOf(view, flags){
-    if (!hasDebugRegisters(flags))
+export function debugGroupOf(guest, at){
+    const { group, flags, first } = layoutOf(guest);
+    if ((guest.u32(at + flags) & group) !== group)
     {
         return null;
     }
     const values = clear();
     NAMES.forEach((name, index)=>{
-        values[name] = view.getUint32(FIRST_AT + index * 4, true);
+        values[name] = first === LAYOUTS[8].first ? guest.u64(at + first + index * 8)
+            : guest.u32(at + first + index * 4);
     });
     return values;
+}
+
+/**
+ * Whether the record's flags name the debug registers and nothing else.
+ *
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
+ */
+export function namesOnlyDebug(guest, at){
+    const { group, flags } = layoutOf(guest);
+    return (guest.u32(at + flags) & (CONTEXT_PARTS | group)) === group;
 }
 
 /**
@@ -94,7 +103,7 @@ export function setDebugRegisters(thread, values, divergence, api){
         return;
     }
     thread.debugRegisters = { ...values };
-    if ((values.dr7 & DR7_ENABLES) !== 0)
+    if ((Number(BigInt(values.dr7) & 0xffffffffn) & DR7_ENABLES) !== 0)
     {
         divergence?.(api, 'hardware breakpoints are kept and not raised');
     }

@@ -19,6 +19,10 @@
  * names say how far the naming got. Each is held weakly - one collected
  * leaves the list.
  *
+ * A buffer the platform makes - a body read whole, a stream's chunk - goes
+ * through no constructor of ours and is seldom a megabyte; those are counted
+ * whatever their size, with the most there was at once (`PlatformBuffers`).
+ *
  * Each thread keeps its own (`realm`): the engine's diagnostics carry its own
  * and the graphics worker's (`buffers` table), each process worker its own.
  */
@@ -68,8 +72,25 @@ export function listedFrom(option){
  *     named: boolean, site?: string }} Entry
  */
 
+/**
+ * What the platform made for one thread since it was watched. `held` is what
+ * the collector has not taken yet, which is what the tab pays for.
+ *
+ * @typedef {{ realm: string, made: number, bytes: number, held: number, peak: number }}
+ *     PlatformBuffers
+ */
+
+/** @typedef {{ listed: ListedBuffer[], platform: PlatformBuffers[] }} ThreadBuffers */
+
 /** @type {Set<Entry>} */
 const entries = new Set();
+/** @type {PlatformBuffers} */
+let platform = { realm: '', made: 0, bytes: 0, held: 0, peak: 0 };
+/**
+ * Counts a buffer the platform made out as it is collected, the watch's own.
+ * @type {FinalizationRegistry<number> | null}
+ */
+let collected = null;
 /**
  * Buffers another library holds and lists when asked (Cellar's keeper's
  * memory), each with its owner.
@@ -157,19 +178,14 @@ const unnamedOwner = site=>{
  *
  * @param {BufferOwner} owner
  * @param {number} bytes
- * @param {{ shared?: boolean, maxByteLength?: number }} [shape]
+ * @param {{ shared?: boolean }} [shape]
  * @returns {ArrayBuffer | SharedArrayBuffer}
  */
-export function ownedBuffer(owner, bytes, { shared = false, maxByteLength } = {}){
+export function ownedBuffer(owner, bytes, { shared = false } = {}){
     naming++;
     try
     {
-        const growable = maxByteLength === undefined ? undefined : { maxByteLength };
-        // The lib this is checked against predates growable buffers.
-        const Shared = /** @type {any} */ (SharedArrayBuffer);
-        const Plain = /** @type {any} */ (ArrayBuffer);
-        const made = /** @type {ArrayBuffer | SharedArrayBuffer} */ (shared
-            ? new Shared(bytes, growable) : new Plain(bytes, growable));
+        const made = shared ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes);
         record(made, owner, true);
         return made;
     }
@@ -217,6 +233,28 @@ export function ownedMemory(owner, descriptor){
         naming--;
     }
 }
+
+/**
+ * A buffer the platform made, counted, and listed as any other where it is large.
+ *
+ * @param {unknown} made  a body read whole, or a chunk
+ * @param {string} from  what made it
+ * @param {string} site
+ */
+const countPlatform = (made, from, site)=>{
+    const buffer = ArrayBuffer.isView(made) ? made.buffer : made;
+    if (!(buffer instanceof ArrayBuffer))
+    {
+        return;
+    }
+    const bytes = buffer.byteLength;
+    platform.made++;
+    platform.bytes += bytes;
+    platform.held += bytes;
+    platform.peak = Math.max(platform.peak, platform.held);
+    collected?.register(buffer, bytes);
+    record(buffer, { ...unnamedOwner(site), purpose: from }, false, site);
+};
 
 /**
  * A buffer or wasm memory another library made, named for the list: listed
@@ -339,6 +377,36 @@ export function watchBuffers(realm, smallest = LISTED_BYTES){
             prototype.slice = original;
         });
     };
+    /**
+     * @param {any} prototype @param {string} name  a method that answers a promise
+     * @param {(answer: any) => unknown} madeOf  what of its answer the platform made
+     */
+    const watchPlatform = (prototype, name, madeOf)=>{
+        const original = prototype?.[name];
+        if (typeof original !== 'function')
+        {
+            return;
+        }
+        const from = `${prototype.constructor.name}.${name}`;
+        prototype[name] = function platformMade(/** @type {any[]} */ ...args){
+            const site = creationSite();
+            const answer = original.apply(this, args);
+            // Its failure is its caller's.
+            answer.then((/** @type {any} */ value)=>countPlatform(madeOf(value), from, site),
+                ()=>{});
+            return answer;
+        };
+        undo.push(()=>{
+            prototype[name] = original;
+        });
+    };
+    for (const body of [scope.Response, scope.Request, scope.Blob])
+    {
+        watchPlatform(body?.prototype, 'arrayBuffer', whole=>whole);
+        watchPlatform(body?.prototype, 'bytes', whole=>whole);
+    }
+    // A reader of the caller's own buffer (BYOB) is handed none.
+    watchPlatform(scope.ReadableStreamDefaultReader?.prototype, 'read', chunk=>chunk?.value);
     watchConstructor(scope, 'ArrayBuffer', made=>made);
     watchConstructor(scope, 'SharedArrayBuffer', made=>made);
     for (const name of TYPED)
@@ -361,12 +429,18 @@ export function watchBuffers(realm, smallest = LISTED_BYTES){
         delete keyed[BUFFERS_KEY];
     });
     state.realm = realm;
+    const figures = { realm, made: 0, bytes: 0, held: 0, peak: 0 };
+    platform = figures;
+    collected = new FinalizationRegistry(bytes=>{
+        figures.held -= bytes;
+    });
     state.restore = ()=>{
         for (const step of undo.reverse())
         {
             step();
         }
         entries.clear();
+        collected = null;
         state.restore = null;
         state.realm = '';
     };
@@ -438,26 +512,33 @@ export function buffersListed(){
     return listed.sort((left, right)=>right.bytes - left.bytes);
 }
 
+/** This thread's, as it hands them to another. @returns {ThreadBuffers} */
+export const buffersHere = ()=>({ listed: buffersListed(), platform: [{ ...platform }] });
+
 /**
  * The `buffers` diagnostics table: this thread's list with the others' it
- * was handed (the graphics worker's), their sum, and how much of it is named.
+ * was handed (the graphics worker's), their sum, how much of it is named, and
+ * what the platform made for each thread.
  *
- * @param {ListedBuffer[]} [others]
+ * @param {ThreadBuffers} [others]
  */
-export function buffersTable(others = []){
-    if (!watchingBuffers() && others.length === 0)
+export function buffersTable(others = { listed: [], platform: [] }){
+    if (!watchingBuffers() && others.listed.length + others.platform.length === 0)
     {
         return { name: 'buffers', version: '0.1.0', status: 'off',
             metrics: { bytesHeld: {}, watching: false, reason: 'off: the watchBuffers option' } };
     }
     // A worker played in this thread (in node) lists this thread's own again.
-    const across = others.filter(one=>one.realm !== state.realm);
+    const elsewhere = (/** @type {{ realm: string }} */ one)=>one.realm !== state.realm;
+    const across = others.listed.filter(elsewhere);
     const listed = [...buffersListed(), ...across].sort((left, right)=>right.bytes - left.bytes);
     const sum = (/** @type {ListedBuffer[]} */ some)=>some.reduce((total, one)=>total + one.bytes, 0);
     return { name: 'buffers', version: '0.1.0', status: 'ready',
         // A list, not a holder: what it lists is held, and said, by its owners.
         metrics: { bytesHeld: {}, watching: true, bytes: sum(listed),
-            unnamedBytes: sum(listed.filter(one=>!one.named)), listed } };
+            unnamedBytes: sum(listed.filter(one=>!one.named)), listed,
+            platform: [...watchingBuffers() ? [{ ...platform }] : [],
+                ...others.platform.filter(elsewhere)] } };
 }
 
 /**
@@ -470,16 +551,17 @@ export function buffersTable(others = []){
 export function runBuffers(processTables){
     /** @type {Set<string>} */
     const taken = new Set([state.realm]);
-    /** @type {ListedBuffer[]} */
-    const others = [];
+    /** @type {ThreadBuffers} */
+    const others = { listed: [], platform: [] };
     for (const tables of processTables)
     {
-        const listed = tables?.find(table=>table.name === 'buffers')?.metrics?.listed;
-        /** @type {ListedBuffer[]} */
-        const fresh = (Array.isArray(listed) ? listed : [])
-            .filter((/** @type {ListedBuffer} */ one)=>!taken.has(one.realm));
-        fresh.forEach(one=>others.push(one));
-        fresh.forEach(one=>taken.add(one.realm));
+        const metrics = tables?.find(table=>table.name === 'buffers')?.metrics;
+        const fresh = (/** @type {{ realm: string }} */ one)=>!taken.has(one.realm);
+        const listed = (metrics?.listed ?? []).filter(fresh);
+        const made = (metrics?.platform ?? []).filter(fresh);
+        others.listed.push(...listed);
+        others.platform.push(...made);
+        [...listed, ...made].forEach(one=>taken.add(one.realm));
     }
     return buffersTable(others);
 }

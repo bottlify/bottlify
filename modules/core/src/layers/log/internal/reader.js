@@ -625,3 +625,34 @@ export function createLogReader({ memory }){
         },
     };
 }
+
+/**
+ * The zones of a run whose layers publish in several places, a process each:
+ * an accounted zone is the run's, whoever names its account, and what else a
+ * zone holds is the sum of every process's pools.
+ *
+ * @param {Record<string, ZoneFigures>[]} each
+ * @returns {Record<string, ZoneFigures>}
+ */
+export function sumZones(each){
+    /** @param {number | string | undefined} one @param {number | string} two */
+    const sum = (one, two)=>(typeof one !== 'number' ? two
+        : typeof two === 'number' ? one + two : one);
+    /** @type {Record<string, ZoneFigures>} */
+    const all = {};
+    for (const zones of each)
+    {
+        for (const [zone, { bytes, pools, notMeasured }] of Object.entries(zones))
+        {
+            const into = all[zone] ??= { bytes: NOT_MEASURED, pools: {}, notMeasured: [] };
+            into.bytes = zone in ACCOUNTED_ZONES && typeof into.bytes === 'number'
+                ? into.bytes : sum(into.bytes, bytes);
+            for (const [pool, held] of Object.entries(pools))
+            {
+                into.pools[pool] = sum(into.pools[pool], held);
+            }
+            into.notMeasured = [...new Set([...into.notMeasured, ...notMeasured])];
+        }
+    }
+    return all;
+}

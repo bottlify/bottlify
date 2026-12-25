@@ -24,6 +24,7 @@
  */
 
 import { GLSL_CATALOG } from './glsl-catalog.js';
+import { once } from '../../../system/once.js';
 import { BUILTIN_STRUCTS, BUILTIN_VARIABLES } from './glsl-builtins.js';
 import {
     BOOL, FLOAT, INT, UINT, arrayOf, basicType, typeSince, vectorOf,
@@ -144,11 +145,6 @@ const STAGES = /** @type {Record<string, ReadonlySet<Stage>>} */ ({
     ftransform: only('vertex'),
 });
 
-/** @type {Map<string, ModernOverload[]>} */
-const MODERN = new Map();
-/** Prototypes whose types this implementation has none of (Vulkan's), kept for a test. */
-const SKIPPED_PROTOTYPES = /** @type {string[]} */ ([]);
-
 /** @param {string} name @returns {GlslType | null} */
 function typeNamed(name){
     if (name.endsWith('[]'))
@@ -159,43 +155,55 @@ function typeNamed(name){
     return basicType(name) ?? null;
 }
 
-/** The catalogue's functions whose types are all known here. */
-function addModern(){
-    for (const [section, name, returnName, paramNames, outs, bias] of GLSL_CATALOG)
+/**
+ * A row of the catalogue as an overload; null where it names a type this implementation has
+ * none of (Vulkan's).
+ *
+ * @param {typeof GLSL_CATALOG[number]} row @returns {ModernOverload | null}
+ */
+function overloadOf([section, name, returnName, paramNames, outs, bias]){
+    const returns = typeNamed(returnName);
+    const params = paramNames.map(typeNamed);
+    if (!returns || params.some(p=>!p))
     {
-        const returns = typeNamed(returnName);
-        const params = paramNames.map(typeNamed);
-        if (!returns || params.some(p=>!p))
-        {
-            SKIPPED_PROTOTYPES.push(`${name}(${paramNames.join(', ')})`);
-            continue;
-        }
-        const typed = /** @type {GlslType[]} */ (params);
-        /** @type {('in' | 'out' | 'inout')[]} */
-        const directions = typed.map((_, k)=>(outs.includes(k * 2) ? 'out'
-            : outs.includes(k * 2 + 1) ? 'inout' : 'in'));
-        const own = Math.max(SINCE[name] ?? 110, overloadSince(name, typed));
-        const types = [...new Set([returnName, ...paramNames].map(n=>n.replace(/\[\]$/, '')))];
-        const since = Math.max(own, ...types.map(n=>typeSince(n) ?? 110));
-        /** @type {ModernOverload} */
-        const overload = Object.freeze({
-            name, params: typed, directions, returns, since, own, types,
-            compatibility: COMPATIBILITY_SECTIONS.has(section),
-            // A lookup with an explicit bias computes a level of detail from
-            // derivatives, which only fragments have.
-            stages: bias ? FRAGMENT : STAGES[name] ?? null,
-            stage: null,
-        });
-        let list = MODERN.get(name);
-        if (!list)
-        {
-            list = [];
-            MODERN.set(name, list);
-        }
-        list.push(overload);
+        return null;
     }
+    const typed = /** @type {GlslType[]} */ (params);
+    /** @type {('in' | 'out' | 'inout')[]} */
+    const directions = typed.map((_, k)=>(outs.includes(k * 2) ? 'out'
+        : outs.includes(k * 2 + 1) ? 'inout' : 'in'));
+    const own = Math.max(SINCE[name] ?? 110, overloadSince(name, typed));
+    const types = [...new Set([returnName, ...paramNames].map(n=>n.replace(/\[\]$/, '')))];
+    const since = Math.max(own, ...types.map(n=>typeSince(n) ?? 110));
+    return Object.freeze({
+        name, params: typed, directions, returns, since, own, types,
+        compatibility: COMPATIBILITY_SECTIONS.has(section),
+        // A lookup with an explicit bias computes a level of detail from
+        // derivatives, which only fragments have.
+        stages: bias ? FRAGMENT : STAGES[name] ?? null,
+        stage: null,
+    });
 }
-addModern();
+
+/** @type {Map<string, readonly ModernOverload[]>} */
+const MODERN = new Map();
+
+/**
+ * The catalogue's functions of a name, made when a shader first names it: it has over a
+ * thousand, and a shader calls ten.
+ *
+ * @param {string} name @returns {readonly ModernOverload[]}
+ */
+function modern(name){
+    let made = MODERN.get(name);
+    if (made === undefined)
+    {
+        made = GLSL_CATALOG.filter(row=>row[1] === name).map(overloadOf)
+            .filter(overload=>overload !== null);
+        MODERN.set(name, made);
+    }
+    return made;
+}
 
 /**
  * The overloads of a built-in function a shader of `language` has, in any
@@ -212,7 +220,7 @@ export function modernOverloads(name, language){
     // keyword brings the overloads of the functions the version has.
     const typed = (/** @type {ModernOverload} */ o)=>(o.types ?? []).every(type=>
         (typeSince(type) ?? 110) <= language.version || language.keywords.has(type));
-    return [...(MODERN.get(name) ?? []).filter(o=>((o.own ?? o.since) <= language.version
+    return [...modern(name).filter(o=>((o.own ?? o.since) <= language.version
         || brought) && typed(o) && (!o.compatibility || language.compatibility)),
     ...extensionOverloads(name, language)];
 }
@@ -232,22 +240,22 @@ const extensionLookup = (name, params)=>Object.freeze({
  * @returns {ModernOverload[]}
  */
 function renamed(name, spelled){
-    return (MODERN.get(name) ?? []).map(o=>Object.freeze({ ...o, name: spelled, since: 110,
+    return modern(name).map(o=>Object.freeze({ ...o, name: spelled, since: 110,
         own: 110, canonical: name }));
 }
 
 /**
  * The functions extensions define themselves, by extension: GL_ARB_texture_rectangle's
- * lookups, which have no bias or level forms.
+ * lookups, which have no bias or level forms. Each made for the first shader that asks.
  *
- * @type {Readonly<Record<string, readonly ModernOverload[]>>}
+ * @type {Readonly<Record<string, () => readonly ModernOverload[]>>}
  */
 const EXTENSION_FUNCTIONS = Object.freeze({
-    GL_ARB_texture_query_lod: renamed('textureQueryLod', 'textureQueryLOD'),
-    GL_ARB_shader_group_vote: [...renamed('anyInvocation', 'anyInvocationARB'),
+    GL_ARB_texture_query_lod: once(()=>renamed('textureQueryLod', 'textureQueryLOD')),
+    GL_ARB_shader_group_vote: once(()=>[...renamed('anyInvocation', 'anyInvocationARB'),
         ...renamed('allInvocations', 'allInvocationsARB'),
-        ...renamed('allInvocationsEqual', 'allInvocationsEqualARB')],
-    GL_ARB_texture_rectangle: (()=>{
+        ...renamed('allInvocationsEqual', 'allInvocationsEqualARB')]),
+    GL_ARB_texture_rectangle: once(()=>{
         const rect = /** @type {GlslType} */ (basicType('sampler2DRect'));
         const shadow = /** @type {GlslType} */ (basicType('sampler2DRectShadow'));
         const vec = /** @param {number} n */ n=>vectorOf('float', n);
@@ -256,7 +264,7 @@ const EXTENSION_FUNCTIONS = Object.freeze({
             extensionLookup('texture2DRectProj', [rect, vec(4)]),
             extensionLookup('shadow2DRect', [shadow, vec(3)]),
             extensionLookup('shadow2DRectProj', [shadow, vec(4)])];
-    })(),
+    }),
 });
 
 /**
@@ -267,7 +275,7 @@ const EXTENSION_FUNCTIONS = Object.freeze({
  * @returns {ModernOverload[]}
  */
 export function extensionOverloads(name, language){
-    return [...language.extensions].flatMap(extension=>(EXTENSION_FUNCTIONS[extension] ?? [])
+    return [...language.extensions].flatMap(extension=>(EXTENSION_FUNCTIONS[extension]?.() ?? [])
         .filter(o=>o.name === name && (o.types ?? []).every(type=>
             (typeSince(type) ?? 110) <= language.version || language.keywords.has(type))));
 }

@@ -44,7 +44,7 @@
  */
 
 import { keptLooks, localKeep } from './kept-ranges.js';
-import { playRing } from './commands.js';
+import { PASSED, playRing } from './commands.js';
 import { ownBytes } from './objects.js';
 import { GL, PFD, WGL, WIN32_ERROR } from './constants.js';
 import {
@@ -70,7 +70,15 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
+    GL_PROOFS, GL_REPEATS, SHADOW
+} from '../seam/block.js';
+import { verifyWords } from './block-words.js';
+import { keepStore } from '../seam/routines/proof.js';
+import { createDrawsLeft, isDraw } from './draws-left.js';
+import { createDoubts } from './doubts.js';
+import { ASKS, PROOF_BYTES } from './proofs.js';
+import { READS_STORES } from './context-arrays.js';
 import { labelAt } from '../internal/guest-text.js';
 import { toBase64 } from '../../../system/base64.js';
 import { sourceAt } from '../internal/guest-span.js';
@@ -79,6 +87,24 @@ import { utf8 } from '../../../system/text.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
+/**
+ * A call's answer once its context's full recording is on the queue. Apart from the handler,
+ * as whatever else is of the module here: JavaScriptCore gives a function whose closure catches
+ * anything a scope at every call, reached or not.
+ *
+ * @param {Promise<any>} sent @param {number | Promise<number>} answered
+ */
+const onceSent = (sent, answered)=>sent.then(()=>answered, ()=>answered);
+
+/** What `storesAsked` answers with no context. @type {number[]} */
+const NO_STORES = [];
+/** @typedef {ReturnType<typeof createCommandReader>} CommandReader */
+
+/** A block's words from `GL_BLOCK` to the last of `GL_POINTERS`, for a context to take over. */
+const TAKEN = new Int32Array((GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4
+    + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
+/** `GL_REPEATS.STAMP` as it is written. */
+const STAMP = new Int32Array(1);
 /** The most of a shader's source string read to its terminator. */
 const SOURCE_LIMIT = 4 * 1024 * 1024;
 /** How many calls into the host one timed call stands for (`ringMs`, `callMs`). */
@@ -202,10 +228,6 @@ export const ARGUMENT_WORDS = Object.freeze(Object.fromEntries(
             ...(EXTENSION_WORDS[Number(words)] ?? []),
         ]])));
 
-/** The words each export takes, by name. */
-const WORDS_OF = new Map(Object.entries(ARGUMENT_WORDS)
-    .flatMap(([words, names])=>names.map(name=>[name, Number(words)])));
-
 /**
  * WGL's functions as `registry.js` has OpenGL's, `return:arguments`, a letter each, from
  * wingdi.h's prototypes and the WGL extensions': Khronos' registry of OpenGL has none.
@@ -257,51 +279,25 @@ const WGL_SIGNATURES = Object.freeze({
     wglUseFontOutlinesW: 'i:iiiiffip',
 });
 
+/** A type of the kind each letter of a signature stands for (`registry.js`). */
+const LETTER_TYPES = /** @type {Record<string, string>} */ ({ i: 'GLint', f: 'GLfloat',
+    d: 'GLdouble', l: 'GLuint64', p: 'void *', z: 'size_t', v: 'void' });
+
 /**
- * What the bridge has to know of an export to call it for a 64-bit caller, who passes each
- * argument in one register or stack slot of eight bytes where the handler takes the 32-bit
- * layout: which words are floats and doubles, 64-bit integers, addresses and sizes, and
- * whether it answers an address. Read from the one declaration of the export's prototype.
+ * An export's declaration, as every other library's is written: the registry says its types by
+ * their width alone, so one of 32 bits stands as a GLint whatever its name there.
  *
  * @param {string} name
- * @returns {{ floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[],
- *     addresses?: number[], sizes?: number[], returns?: 'pointer' }}
  */
-export function argumentShape(name){
+export function declarationOf(name){
     const signature = GL_SIGNATURES[name] ?? WGL_SIGNATURES[name];
     if (signature === undefined)
     {
         throw new Error(`opengl: ${name} has no signature`);
     }
     const [back, letters] = signature.split(':');
-    /** @type {ReturnType<typeof argumentShape>} */
-    const shape = back === 'p' ? { returns: 'pointer' } : {};
-    let at = 0;
-    for (const letter of letters)
-    {
-        if (letter === 'f' || letter === 'd')
-        {
-            (shape.floats ??= {})[at] = letter === 'f' ? 'f32' : 'f64';
-        }
-        else if (letter === 'l')
-        {
-            (shape.quadwords ??= []).push(at);
-        }
-        else if (letter === 'p')
-        {
-            (shape.addresses ??= []).push(at);
-        }
-        else if (letter === 'z')
-        {
-            (shape.sizes ??= []).push(at);
-        }
-        at += letter === 'd' || letter === 'l' ? 2 : 1;
-    }
-    if (at !== WORDS_OF.get(name))
-    {
-        throw new Error(`opengl: ${name}'s arguments take ${at} words, not ${WORDS_OF.get(name)}`);
-    }
-    return shape;
+    return `${LETTER_TYPES[back]} ${name}(${
+        [...letters].map(letter=>LETTER_TYPES[letter]).join(', ')})`;
 }
 
 /** Where the handles this layer hands out start. Nothing else mints these. */
@@ -492,6 +488,7 @@ const LIST_TYPES = new Map([
 /**
  * @typedef {Object} OpenglServices
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
  * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0
@@ -514,6 +511,8 @@ const LIST_TYPES = new Map([
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
+ * @property {(teb: number) => boolean} [threadStands]  whether the thread of a TEB runs nowhere
+ *     now and stands inside no routine of the ring's; not given, any may run
  *           The calling thread's TEB, where the routines of the command ring
  *           find the block of the context current on it. Absent, every call
  *           is a trap.
@@ -522,7 +521,8 @@ const LIST_TYPES = new Map([
  *           Guest memory, for what must live there: the strings glGetString
  *           answers with, the frame SwapBuffers presents, a mapped buffer.
  * @property {(surface: import('../webgpu/internal/presenter.js').Picture,
- *     window?: number, exclusive?: boolean) => void} [present]
+ *     window?: number, exclusive?: boolean,
+ *     maker?: import('../seam/present-window.js').Maker) => void} [present]
  *     A swap presents guest pixels or the context handle of an already queued frame.
  * @property {(name: string) => number} [exportAddress]
  *           The guest address of one of this library's own exports. It is
@@ -538,11 +538,15 @@ const LIST_TYPES = new Map([
  *           With one, every context draws on the device; without, on the
  *           processor -- which is what a headless build does.
  * @property {(descriptor: any) => any} [createSampler]
+ * @property {import('./root.js').OpenglRootServices['createRenderer']} [createRenderer]
  *           What the device samples textures with; needed alongside `backend`.
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *           Told of every frame a swap queues on the device; what it answers
  *           is what the swap waits on before it answers the program. Absent,
  *           a swap never waits.
+ * @property {boolean} [verifyBlock]
+ *           Hold what the routines keep in a context's block against the context at each call
+ *           into the host, and say where they differ: for a run under observation.
  * @property {boolean} [dumpDraws]
  *           Describe every draw of the last frame in the diagnostics: a
  *           per-draw account is a thing only the assembling caller decides it
@@ -580,6 +584,7 @@ const LIST_TYPES = new Map([
  * @property {(deadline: number, result: any) => any} [waitUntil]
  *           Stops the calling thread until `deadline` on that clock and answers
  *           `result` then; without it a swap answers at once.
+ * @property {boolean} [keepDraws]  the renderer's (`GpuServices`)
  * @property {boolean} [raster]
  *           `false` leaves primitives drawn on the processor unrasterised, so a
  *           run without a device measures everything but the rasteriser.
@@ -667,6 +672,7 @@ export function createOpengl(services){
         free: services.scratch?.free,
         backend: services.backend,
         createSampler: services.createSampler,
+        createRenderer: services.createRenderer,
         frameQueued: services.frameQueued,
         divergence: (detail, severity)=>services.divergence?.('OpenGL', detail, severity),
         raster: services.raster,
@@ -680,6 +686,7 @@ export function createOpengl(services){
         dumpDraws: services.dumpDraws,
         dumpEvery: services.dumpEvery,
         maxDraws: services.maxDraws,
+        keepDraws: services.keepDraws,
         skipTexture: services.skipTexture,
         probeTexture: services.probeTexture,
         // An image is kept by its index among those digested.
@@ -792,20 +799,33 @@ export function createOpengl(services){
         return handle;
     };
 
+    /** The context a call is made in after a wait, whichever thread runs then. */
+    let acting = /** @type {any} */ (null);
     /** @returns {any | null} the calling thread's context */
-    const current = ()=>wgl.wglGetCurrentContext();
+    const current = ()=>acting ?? wgl.wglGetCurrentContext();
 
     /**
-     * Each context's command ring (`commands.js`): a block whose address the
-     * routines read out of the TEB of the thread it is current on, and the host's
-     * reader of what they wrote; made when the context is first made current, none
-     * where there is no guest memory to make one in. `since` is `keptLooks` when the
-     * ring was last read: what the reader finds next was written after it (`playRing`).
+     * Each context's command ring (`commands.js`): a block the routines find through the TEB of
+     * the thread it is current on, and the host's reader of what they wrote; none without guest
+     * memory to make one in. `since` is `keptLooks` when the ring was last read: what the reader
+     * finds next was written after it (`playRing`). `parameters` is how many had been written
+     * then, and `stamp` what the routines keep them under (`GL_REPEATS`).
      *
-     * @type {WeakMap<any, { span: number, block: number, since: number,
-     *     reader: ReturnType<typeof createCommandReader> }>}
+     * @type {WeakMap<any, import('./doubts.js').Doubted & { span: number, since: number,
+     *     pointers: Int32Array, reader: CommandReader, parameters: number, stamp: number }>}
      */
     const rings = new WeakMap();
+    /** The context whose own thread is having its ring played, by a call into the host. */
+    let settling = /** @type {any} */ (null);
+    /**
+     * Whether a context's block says what its ring's end does, though no call of its thread's is
+     * being made: a thread that runs nowhere and stands inside no routine is between two calls.
+     *
+     * @param {any} context
+     */
+    const stands = context=>services.threadStands?.(tebsOf.get(context) ?? 0) === true;
+    /** What the routines say of errors, settled here (`doubts.js`). */
+    const doubts = createDoubts({ guest, divergence: services.divergence });
     /** Calls the rings carried past the bridge, every context's. */
     let ringCalls = 0;
     /**
@@ -813,8 +833,34 @@ export function createOpengl(services){
      * address, the copy handed or kept, and those found written since (`playRing`).
      */
     const ringIndices = { kept: 0, handed: 0, written: 0 };
+    /** Of the ring's calls, those of runs in no doubt: played without what is `PASSED`. */
+    let ringLeft = 0;
+    /** And of these, the ones of runs whose binds and pointers were left out too. */
+    let ringUnbound = 0;
+    const drawsLeft = createDrawsLeft();
+    /** A block's words where its reader has them by address alone, copied by each. */
+    const COPIED = { words: new Int32Array(SHADOW.SIZE >> 2), at: 0 };
+    /** @param {number} block */
+    const copied = block=>{
+        guest.i32s(block, COPIED.words.length, COPIED.words);
+        return COPIED;
+    };
+    /** The calls that wrote a parameter what it held, of rings gone, and how often what the
+     * routines kept of them was made unknown (`GL_REPEATS`). */
+    let repeatsLeft = 0;
+    let repeatsForgotten = 0;
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
     const tebsOf = new Map();
+    /** What `drainRings` asks for and how many it played, for `drainFull`. */
+    const turnDrain = { least: 0, played: 0 };
+    /** @param {number} _teb @param {any} context */
+    const drainFull = (_teb, context)=>{
+        if ((rings.get(context)?.reader.waiting() ?? 0) >= turnDrain.least)
+        {
+            drainFor(context);
+            turnDrain.played++;
+        }
+    };
     /** @param {any} context */
     const ringOf = context=>{
         const made = rings.get(context);
@@ -822,29 +868,72 @@ export function createOpengl(services){
         {
             return made ?? null;
         }
-        const span = services.scratch.allocate(DEVICE_RING_BYTES + 3 * RING_PAGE);
+        const span = services.scratch.allocate(
+            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + 2 * RING_PAGE);
         if (span === 0)
         {
             return null;
         }
         // Pages of their own: the routines write them on every call.
-        const block = (span + RING_PAGE - 1) & ~(RING_PAGE - 1);
-        const ring = block + RING_PAGE;
-        services.guest.fill(block, 0, RING_PAGE);
+        const block = ((span + RING_PAGE - 1) & ~(RING_PAGE - 1)) >>> 0;
+        const ring = block + GL_PROOFS + PROOF_BYTES;
+        services.guest.fill(block, 0, GL_PROOFS + PROOF_BYTES);
         placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
         const reader = createCommandReader({
             block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             shared: services.sharedMemory, placedRun: services.placedRun,
+            unpinRun: services.unpinRun,
             take: records=>{
-                const calls = playRing(context, records, entry.since, ringIndices);
+                // With no doubt no call of the run is an error: those whose effect is known
+                // here by other means are the drawing side's alone.
+                const left = !services.remote || entry.reader.doubted() || context.listOpen ? null
+                    : settling === context || stands(context) ? PASSED.bound : PASSED.unread;
+                const calls = playRing(context, records, entry.since, ringIndices, left);
+                if (left === PASSED.bound)
+                {
+                    ringUnbound += calls;
+                    const words = entry.reader.blockInPlace();
+                    if (words)
+                    {
+                        context.takeBound(words.words, words.at + GL_BLOCK.ARRAY_BUFFER / 4,
+                            entry.pointers);
+                    }
+                    else
+                    {
+                        guest.i32s(block + GL_BLOCK.ARRAY_BUFFER, TAKEN.length, TAKEN);
+                        context.takeBound(TAKEN, 0, entry.pointers);
+                    }
+                }
+                else
+                {
+                    // The run made its pointer calls: what was taken before is not what is there.
+                    entry.pointers.fill(0);
+                }
+                // Those of the run are what the routines kept.
+                entry.parameters = context.parametersWritten;
+                ringLeft += left ? calls : 0;
                 ringCalls += calls;
                 return calls;
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
-        const entry = { span, block, reader, since: 0 };
+        const entry = { span, block, reader, parameters: 0, stamp: 1, since: 0,
+            epoch: 1, proved: false,
+            unsure: false, wrong: true, failed: 0,
+            pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
+        guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
         return entry;
+    };
+    /** Those of the contexts' rings there are. */
+    const leftNow = ()=>{
+        let left = 0;
+        for (const context of contexts.values())
+        {
+            const ring = rings.get(context);
+            left += ring ? guest.u32(ring.block + GL_REPEATS.LEFT) : 0;
+        }
+        return left;
     };
     /**
      * Makes the calls the calling thread's context has waiting in its ring,
@@ -861,10 +950,52 @@ export function createOpengl(services){
      */
     const drain = ()=>{
         const context = current();
-        if (!context)
+        if (context)
         {
-            return;
+            const own = rings.get(context);
+            // One a call of the host's left (`publishSources` counts it): the run's is its own.
+            own && takeError(own, context);
+            const calls = ringCalls;
+            settling = context;
+            try
+            {
+                drainFor(context);
+            }
+            finally
+            {
+                settling = null;
+            }
+            if (own)
+            {
+                doubts.settle(own, context.takeError(), ringCalls !== calls);
+                if (services.verifyBlock && !own.wrong && !context.listOpen)
+                {
+                    verifyWords(guest, own.block, context,
+                        detail=>services.divergence?.('OpenGL', detail, 'loss'));
+                }
+            }
         }
+    };
+    /**
+     * An error on the context taken over by its ring's doubts, so that a later one is seen.
+     *
+     * @param {import('./doubts.js').Doubted} ring @param {any} context
+     * @param {string} [name]  the call that raised it
+     */
+    const takeError = (ring, context, name = 'the host')=>{
+        const error = context.takeError();
+        if (error !== GL.NO_ERROR)
+        {
+            doubts.failure(ring, error, name);
+        }
+    };
+    /**
+     * `drain` for a context current on any thread. What the routines doubt is not settled: the
+     * thread may stand inside one, its doubt raised and its call not written yet.
+     *
+     * @param {any} context
+     */
+    const drainFor = context=>{
         // One context current is every call's case: walking the map makes an iterator a call.
         if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
         {
@@ -878,6 +1009,39 @@ export function createOpengl(services){
         }
         readRing(rings.get(context));
     };
+    /**
+     * Empties what the routines proved for the calling thread's context and those that share
+     * its objects, after a call of the host's (`HARMLESS`).
+     *
+     * @param {string} why
+     */
+    const unprove = why=>{
+        const context = current();
+        const own = context && rings.get(context);
+        if (own && doubts.images(why))
+        {
+            // What hangs on a framebuffer's images or a level's size alone (`IMAGES`).
+            const at = own.block + GL_DOUBT.BUFFERS;
+            guest.set32(at, (guest.u32(at) + 1) >>> 0);
+        }
+        else if (own)
+        {
+            doubts.empty(own, why);
+        }
+        if (context && tebsOf.size > 1)
+        {
+            for (const other of tebsOf.keys())
+            {
+                const ring = rings.get(other);
+                if (ring && ring !== own && other.shareGroup === context.shareGroup)
+                {
+                    // Its thread may be keeping more just now.
+                    ring.proved = true;
+                    doubts.empty(ring, why);
+                }
+            }
+        }
+    };
     /** @param {{ since: number, reader: { take: () => void } } | undefined} ring */
     const readRing = ring=>{
         if (ring)
@@ -888,17 +1052,85 @@ export function createOpengl(services){
         }
     };
     /**
+     * Writes a run of a block's words, those that differ: the routines keep most of them as the
+     * context has them, and a write through the memory makes a number of its address.
+     *
+     * @param {{ block: number, reader: CommandReader }} ring
+     * @param {number} byte  of the block @param {ArrayLike<number>} values
+     */
+    const writeChanged = ({ block, reader }, byte, values)=>{
+        const words = reader.blockInPlace();
+        if (!words)
+        {
+            guest.set32s(block + byte, values);
+            return;
+        }
+        const from = words.at + (byte >>> 2);
+        for (let k = 0; k < values.length; k++)
+        {
+            if (words.words[from + k] !== (values[k] | 0))
+            {
+                guest.set32(block + byte + k * 4, values[k]);
+            }
+        }
+    };
+    /** Whether `count` words of a block are zero already, as far as can be seen in place.
+     * @param {{ reader: CommandReader }} ring @param {number} byte @param {number} count */
+    const isZero = ({ reader }, byte, count)=>{
+        const words = reader.blockInPlace();
+        const from = (words?.at ?? 0) + (byte >>> 2);
+        let zero = words !== null;
+        for (let k = 0; k < count && zero; k++)
+        {
+            zero = words?.words[from + k] === 0;
+        }
+        return zero;
+    };
+    /**
      * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = ()=>{
+    const publishSources = (stand = false, name = 'the host')=>{
         const context = current();
-        const block = context ? rings.get(context)?.block : undefined;
-        if (block !== undefined)
+        const ring = context ? rings.get(context) : undefined;
+        if (ring !== undefined)
         {
-            guest.set32s(block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            writeChanged(ring, GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            if (!stand || ring.wrong)
+            {
+                writeChanged(ring, GL_BOUND.ACTIVE_UNIT, context.boundWords);
+                // Said by the context's own arrays now: what a routine keeps next is new.
+                if (!isZero(ring, GL_POINTERS.AT, ring.pointers.length))
+                {
+                    guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
+                }
+                ring.pointers.fill(0);
+            }
+            stampRepeats(ring, context);
+            ring.wrong = false;
+            takeError(ring, context, name);
         }
+    };
+    /**
+     * Makes unknown what the routines keep of the parameters where one was written since the ring
+     * was read, by another road than theirs, or the block may have named a program not bound; and
+     * has them keep nothing while a list is open. The ring is played: what it held is settled.
+     *
+     * @param {{ block: number, parameters: number, stamp: number, wrong: boolean,
+     *     reader: CommandReader }} ring
+     * @param {any} context
+     */
+    const stampRepeats = (ring, context)=>{
+        const written = context.parametersWritten;
+        if (ring.wrong || written !== ring.parameters)
+        {
+            ring.parameters = written;
+            ring.stamp++;
+            repeatsForgotten++;
+        }
+        STAMP[0] = context.listOpen ? 0 : ring.stamp;
+        writeChanged(ring, GL_REPEATS.STAMP, STAMP);
     };
     /**
      * Tells the calling thread's routines which block to write: the one of
@@ -924,6 +1156,29 @@ export function createOpengl(services){
         if (context && ring)
         {
             tebsOf.set(context, teb);
+            ring.wrong = true;
+        }
+        noteShared();
+    };
+    /**
+     * Tells each context current on a thread whether another with its objects is, whose ring may
+     * change what is kept of them. Where that changes, what was kept is proved no more.
+     */
+    const noteShared = ()=>{
+        for (const context of tebsOf.keys())
+        {
+            const ring = rings.get(context);
+            const shared = [...tebsOf.keys()].some(other=>other !== context
+                && other.shareGroup === context.shareGroup) ? 1 : 0;
+            if (ring && guest.u32(ring.block + GL_DOUBT.SHARED) !== shared)
+            {
+                // What another wrote of a program both have is not in this one's table.
+                guest.set32(ring.block + GL_REPEATS.STAMP, 0);
+                ring.wrong = true;
+                guest.set32(ring.block + GL_DOUBT.SHARED, shared);
+                ring.proved = true;
+                doubts.empty(ring, 'objects shared or not');
+            }
         }
     };
 
@@ -971,28 +1226,34 @@ export function createOpengl(services){
         return answerDataView;
     };
 
-    /** Reused decode targets for the two fixed-count float vectors below. */
-    const floatScratch4 = new Float32Array(4);
-    const floatScratch16 = new Float32Array(16);
+    /** A reused run of floats and the words under them. @param {number} count */
+    const floatRoom = count=>{
+        const floats = new Float32Array(count);
+        return { floats, words: new Int32Array(floats.buffer) };
+    };
+    const parameterRoom = floatRoom(4);
+    const matrixRoom = floatRoom(16);
 
     /**
      * A fixed-count float vector -- a program parameter (4) or a matrix (16)
      * -- decoded into the scratch it is always asked for, reused on every
-     * call: no window, no copy, no per-call array, through the port's
-     * `f32s`. The context copies what it needs (`env.set`, the matrix
+     * call: no window, no copy, no per-call array. Read as words, so that a NaN
+     * keeps its bits on every engine. The context copies what it needs (`env.set`, the matrix
      * stack's `settle`) before the next call overwrites it; `enter`'s
      * display-list capture snapshots it too, for a call recorded rather than
      * run now.
      *
-     * @param {number} address
-     * @param {Float32Array} scratch
+     * @param {number} address @param {ReturnType<typeof floatRoom>} room
+     * @param {number} [count]
      * @returns {Float32Array}
      */
-    const readF32Vector = (address, scratch)=>guest.f32s(wholeAddress(address), scratch.length,
-        scratch);
+    const readF32Vector = (address, room, count = room.words.length)=>{
+        guest.i32s(wholeAddress(address), count, room.words);
+        return room.floats;
+    };
 
     /** Where the `*v` forms below decode their one to four components. */
-    const vectorFloats = new Float32Array(4);
+    const vectorRoom = floatRoom(4);
     const vectorValues = new Float64Array(4);
     /** @type {Record<string, (address: number) => number>} */
     const scalar = {
@@ -1005,7 +1266,7 @@ export function createOpengl(services){
      * chosen when the entry point is bound: up to four components decoded
      * into a scratch reused on every call, which the caller consumes before
      * it returns, handing the context scalars rather than the scratch. A
-     * float vector goes through the port's `f32s`. The rest are read
+     * float vector is read as its words. The rest are read
      * directly by the scalar accessor chosen once for each form.
      *
      * @param {string} type
@@ -1014,7 +1275,7 @@ export function createOpengl(services){
     const vectorReader = type=>{
         if (type === 'f')
         {
-            return (address, count)=>guest.f32s(wholeAddress(address), count, vectorFloats);
+            return (address, count)=>readF32Vector(address, vectorRoom, count);
         }
         const read = scalar[type];
         const stride = TYPES[type].bytes;
@@ -1064,6 +1325,13 @@ export function createOpengl(services){
                 bytes[index] = values[index] !== 0 ? 1 : 0;
             }
             guest.setBytes(wholeAddress(address), bytes);
+            return;
+        }
+        if (as === 'float' && values instanceof Float32Array)
+        {
+            // As the bits they are, a NaN's too.
+            guest.setBytes(wholeAddress(address),
+                new Uint8Array(values.buffer, values.byteOffset, values.byteLength));
             return;
         }
         const wide = as === 'pointer' && guest.pointerSize === 8;
@@ -1142,6 +1410,20 @@ export function createOpengl(services){
         return held;
     };
 
+    /** Each context as the maker of its pictures, which are gone with it. @type {WeakMap<object,
+     *     { destroyed: boolean }>} */
+    const makers = new WeakMap();
+    /** @param {any} context */
+    const makerOf = context=>{
+        let maker = makers.get(context);
+        if (!maker)
+        {
+            maker = { destroyed: false };
+            makers.set(context, maker);
+        }
+        return maker;
+    };
+
     /** @returns {number | Promise<number> | null} */
     const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
@@ -1173,7 +1455,7 @@ export function createOpengl(services){
             {
                 return held;
             }
-            services.present(handle, window, exclusive);
+            services.present(handle, window, exclusive, makerOf(context));
             return held;
         }
         if (!services.scratch)
@@ -1252,8 +1534,27 @@ export function createOpengl(services){
      * @returns {number}
      */
     const answer = result=>(typeof result === 'number' ? result : 0);
+    /**
+     * An answer written once it is there: the drawing side's comes later (`ANSWERED`).
+     *
+     * @param {any} answered @param {(value: any) => void} write
+     * @returns {number | Promise<number>}
+     */
+    const once = (answered, write)=>{
+        if (answered instanceof Promise)
+        {
+            return answered.then(value=>{
+                write(value);
+                return 0;
+            });
+        }
+        write(answered);
+        return 0;
+    };
+    /** No answer, once what the call waits for has come. @param {any} result @returns {any} */
+    const onceDone = result=>(result instanceof Promise ? result.then(()=>0) : 0);
 
-    /** @type {Record<string, (args: number[]) => number>} */
+    /** @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const implemented = {};
 
     /**
@@ -1587,6 +1888,7 @@ export function createOpengl(services){
             services.setLastError?.(ERROR_INVALID_HANDLE);
             return 0;
         }
+        context?.prepare();
         if (!wgl.wglMakeCurrent(draw, context ?? null, read))
         {
             return 0;
@@ -1655,7 +1957,7 @@ export function createOpengl(services){
             pixels);
     };
 
-    /** @type {Record<string, (args: number[]) => number>} */
+    /** @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const handlers = {
         // --- WGL_ARB_pbuffer ---
 
@@ -1733,6 +2035,7 @@ export function createOpengl(services){
             {
                 guest.set32(teb + TEB_GL_CONTEXT, 0);
                 tebsOf.delete(context);
+                noteShared();
             }
             // Its ring was played when it stopped being current, or by this entry; one
             // current on another thread may be written there still, and is left.
@@ -1740,6 +2043,8 @@ export function createOpengl(services){
             if (ring && (teb === undefined || teb === services.currentTeb?.()))
             {
                 rings.delete(context);
+                repeatsLeft += guest.u32(ring.block + GL_REPEATS.LEFT);
+                ring.reader.close();
                 services.scratch?.free?.(ring.span);
             }
             // The handle is not reused: a program that deletes a context and
@@ -1747,6 +2052,7 @@ export function createOpengl(services){
             // whatever was made next.
             contexts.delete(handle >>> 0);
             handles.delete(context);
+            makerOf(context).destroyed = true;
             return 1;
         },
 
@@ -1767,7 +2073,12 @@ export function createOpengl(services){
         wglShareLists: ([source, destination])=>{
             const from = contexts.get(source >>> 0);
             const to = contexts.get(destination >>> 0);
-            return from && to && wgl.wglShareLists(from, to) ? 1 : 0;
+            if (!from || !to || !wgl.wglShareLists(from, to))
+            {
+                return 0;
+            }
+            noteShared();
+            return 1;
         },
 
         wglCopyContext: ([source, destination, mask])=>(wgl.wglCopyContext(
@@ -1880,7 +2191,18 @@ export function createOpengl(services){
         // With no context current there is nothing to have no error: Windows
         // answers GL_INVALID_OPERATION (Wine's opengl32 test, before its first
         // context).
-        glGetError: ()=>current()?.glGetError() ?? GL.INVALID_OPERATION,
+        glGetError: ()=>{
+            const context = current();
+            const ring = context && rings.get(context);
+            if (!ring)
+            {
+                return context?.glGetError() ?? GL.INVALID_OPERATION;
+            }
+            // What is kept came first; the context's own is of a call since.
+            const kept = doubts.errorAsked(ring, false);
+            const own = context.takeError();
+            return kept !== GL.NO_ERROR ? kept : own;
+        },
 
         glGetString: ([name])=>guestString(current()?.glGetString(name >>> 0)),
         glGetStringi: ([name, index])=>guestString(
@@ -1979,10 +2301,10 @@ export function createOpengl(services){
         glPopMatrix: ()=>answer(current()?.glPopMatrix()),
         glLoadIdentity: ()=>answer(current()?.glLoadIdentity()),
         glLoadMatrixf: ([m])=>answer(
-            current()?.glLoadMatrixf(readF32Vector(m, floatScratch16))),
+            current()?.glLoadMatrixf(readF32Vector(m, matrixRoom))),
         glLoadMatrixd: ([m])=>answer(current()?.glLoadMatrixf(readTyped('d', m, 16))),
         glMultMatrixf: ([m])=>answer(
-            current()?.glMultMatrixf(readF32Vector(m, floatScratch16))),
+            current()?.glMultMatrixf(readF32Vector(m, matrixRoom))),
         glMultMatrixd: ([m])=>answer(current()?.glMultMatrixf(readTyped('d', m, 16))),
         glTranslatef: ([x, y, z])=>
             answer(current()?.glTranslatef(asFloat(x), asFloat(y), asFloat(z))),
@@ -2028,8 +2350,9 @@ export function createOpengl(services){
             return all;
         }),
         glPrioritizeTextures: ([count, list, priorities])=>answer(
-            current()?.glPrioritizeTextures(
-                readTyped('ui', list, count | 0), readTyped('f', priorities, count | 0))),
+            (count | 0) < 0 ? current()?.glPrioritizeTextures(null, null)
+                : current()?.glPrioritizeTextures(readTyped('ui', list, count | 0),
+                    readTyped('f', priorities, count | 0))),
         glTexImage2D: a=>answer(current()?.glTexImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] >>> 0,
             wholeAddress(a[8]))),
@@ -2196,7 +2519,7 @@ export function createOpengl(services){
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
         glProgramEnvParameter4fvARB: ([target, index, address])=>answer(
             current()?.glProgramEnvParameter4fARB(target >>> 0, index >>> 0,
-                readF32Vector(address, floatScratch4))),
+                readF32Vector(address, parameterRoom))),
         glProgramEnvParameter4dARB: a=>answer(current()?.glProgramEnvParameter4fARB(
             a[0] >>> 0, a[1] >>> 0,
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),
@@ -2209,7 +2532,7 @@ export function createOpengl(services){
                 [asFloat(x), asFloat(y), asFloat(z), asFloat(w)])),
         glProgramLocalParameter4fvARB: ([target, index, address])=>answer(
             current()?.glProgramLocalParameter4fARB(target >>> 0, index >>> 0,
-                readF32Vector(address, floatScratch4))),
+                readF32Vector(address, parameterRoom))),
         glProgramLocalParameter4dARB: a=>answer(current()?.glProgramLocalParameter4fARB(
             a[0] >>> 0, a[1] >>> 0,
             [asDouble(a[2], a[3]), asDouble(a[4], a[5]), asDouble(a[6], a[7]),
@@ -2218,14 +2541,18 @@ export function createOpengl(services){
             current()?.glProgramLocalParameter4fARB(target >>> 0, index >>> 0,
                 readTyped('d', address, 4))),
 
-        glGetProgramEnvParameterfvARB: ([target, index, out])=>call(context=>writeQuery(
-            out, context.glGetProgramEnvParameterfvARB(target >>> 0, index >>> 0), 'float')),
-        glGetProgramEnvParameterdvARB: ([target, index, out])=>call(context=>writeQuery(
-            out, context.glGetProgramEnvParameterfvARB(target >>> 0, index >>> 0), 'double')),
-        glGetProgramLocalParameterfvARB: ([target, index, out])=>call(context=>writeQuery(
-            out, context.glGetProgramLocalParameterfvARB(target >>> 0, index >>> 0), 'float')),
-        glGetProgramLocalParameterdvARB: ([target, index, out])=>call(context=>writeQuery(
-            out, context.glGetProgramLocalParameterfvARB(target >>> 0, index >>> 0), 'double')),
+        glGetProgramEnvParameterfvARB: ([target, index, out])=>once(
+            current()?.glGetProgramEnvParameterfvARB(target >>> 0, index >>> 0),
+            values=>writeQuery(out, values, 'float')),
+        glGetProgramEnvParameterdvARB: ([target, index, out])=>once(
+            current()?.glGetProgramEnvParameterfvARB(target >>> 0, index >>> 0),
+            values=>writeQuery(out, values, 'double')),
+        glGetProgramLocalParameterfvARB: ([target, index, out])=>once(
+            current()?.glGetProgramLocalParameterfvARB(target >>> 0, index >>> 0),
+            values=>writeQuery(out, values, 'float')),
+        glGetProgramLocalParameterdvARB: ([target, index, out])=>once(
+            current()?.glGetProgramLocalParameterfvARB(target >>> 0, index >>> 0),
+            values=>writeQuery(out, values, 'double')),
         glGetProgramivARB: ([target, pname, out])=>call(context=>writeQuery(
             out, context.glGetProgramivARB(target >>> 0, pname >>> 0), 'word')),
         glGetProgramStringARB: ([target, pname, out])=>call(context=>{
@@ -2279,7 +2606,7 @@ export function createOpengl(services){
             a[0] | 0, a[1] | 0, asFloat(a[2]), asFloat(a[3]), asFloat(a[4]), asFloat(a[5]))),
     };
     Object.assign(implemented, handlers);
-    Object.assign(implemented, laterEntryPoints({
+    Object.assign(implemented, laterEntryPoints({ once,
         current, call, answer, readTyped, writeQuery,
         guest,
         readName,
@@ -2355,17 +2682,16 @@ export function createOpengl(services){
                     return 0;
                 };
                 // With a query buffer bound (4.4) the pointer is an offset
-                // into it, and the answer is written there without a wait.
+                // into it, and the answer is written there.
                 if (context.glGetIntegerv(GL.QUERY_BUFFER_BINDING)?.[0])
                 {
-                    context.queryIntoBuffer(name >>> 0, pname >>> 0, wholeAddress(out), wide,
-                        !suffix.startsWith('u'), null);
-                    return 0;
+                    return onceDone(context.queryIntoBuffer(name >>> 0, pname >>> 0,
+                        wholeAddress(out), wide, !suffix.startsWith('u'), null));
                 }
                 const answered = context.glGetQueryObject(name >>> 0, pname >>> 0);
                 return answered instanceof Promise ? answered.then(write) : write(answered);
             };
-            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>answer(
+            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>onceDone(
                 current()?.queryIntoBuffer(name >>> 0, pname >>> 0, offset | 0, wide,
                     !suffix.startsWith('u'), buffer >>> 0));
         }
@@ -2602,16 +2928,14 @@ export function createOpengl(services){
     }
 
     /**
-     * @type {Record<string, { argBytes?: number, sig?: string,
-     *     handler: (args: number[]) => number | Promise<number> }>}
+     * @type {Record<string, { handler: (args: number[]) => number | Promise<number> }>}
      */
     const table = {};
-    for (const [words, names] of Object.entries(ARGUMENT_WORDS))
+    for (const names of Object.values(ARGUMENT_WORDS))
     {
         for (const name of names)
         {
             table[name] = {
-                argBytes: Number(words) * 4,
                 handler: ()=>{
                     services.divergence?.('OpenGL', `${name} is not implemented: answered 0`,
                         'loss');
@@ -2639,13 +2963,110 @@ export function createOpengl(services){
     // many calls -- the split the bridge's own sample of a crossing lacks.
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
+    /**
+     * Makes a call that reads the bytes of buffer objects once this side has them: at once, or
+     * when the side that draws has answered (`storesAsked`).
+     *
+     * @param {(args: number[]) => number | Promise<number>} make @param {string} name
+     * @param {number[]} args
+     * @returns {number | Promise<number>}
+     */
+    const afterStores = (make, name, args)=>{
+        drain();
+        const context = current();
+        const asked = context?.storesAsked(name, args[0],
+            // Another call's may be an address, a number made anew where it is handed on.
+            name.endsWith('Range') ? args[3] : 0) ?? NO_STORES;
+        return asked.length === 0 ? make(args)
+            : onceStored(make, name, args, context, [...asked]);
+    };
+    /**
+     * Apart from `afterStores`, which would make a scope for the wait at every call.
+     *
+     * @param {(args: number[]) => number | Promise<number>} make @param {string} name
+     * @param {number[]} args @param {any} context @param {number[]} asked  buffer objects
+     * @returns {number | Promise<number>}
+     */
+    const onceStored = (make, name, args, context, asked)=>{
+        storesFor[name] = (storesFor[name] ?? 0) + asked.length;
+        const versions = asked.map(buffer=>context.storeVersion(buffer));
+        const coming = asked.map(buffer=>context.bufferStore(buffer));
+        const answered = (/** @type {(Uint8Array | null)[]} */ stores)=>{
+            stores.forEach((bytes, k)=>context.takeStore(asked[k], bytes, versions[k]));
+            const before = acting;
+            acting = context;
+            try
+            {
+                // Written through another context meanwhile: asked for again.
+                return asked.some((buffer, k)=>context.storeVersion(buffer) !== versions[k])
+                    ? afterStores(make, name, args) : make(args);
+            }
+            finally
+            {
+                acting = before;
+            }
+        };
+        return coming.some(bytes=>bytes instanceof Promise)
+            ? Promise.all(coming).then(answered) : answered(coming);
+    };
+    /** The buffer objects whose bytes were asked of the side that draws, by the call. */
+    const storesFor = /** @type {Record<string, number>} */ ({});
+    /**
+     * Counts a question once it is answered. Apart from the handler, which would make a scope
+     * for the closure at every question.
+     *
+     * @param {Promise<any>} coming @param {string} name @param {number} first
+     * @param {number} began
+     */
+    const askedLater = (coming, name, first, began)=>{
+        const said = ()=>doubts.asked(name, first, performance.now() - began);
+        coming.then(said, said);
+    };
+    /**
+     * What glGetError answers with the ring left as it is: a run in no doubt raises none. Null
+     * where something in it is in doubt.
+     *
+     * @returns {number | null}
+     */
+    const errorUnread = ()=>{
+        const context = current();
+        const ring = context && rings.get(context);
+        return ring && !ring.reader.pending() && context.errorFlag === GL.NO_ERROR
+            ? doubts.errorAsked(ring, true) : null;
+    };
     /** The handlers that answer at once, for a caller on this side that cannot wait.
      * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const atOnce = {};
     for (const [name, entry] of Object.entries(table))
     {
-        const handler = entry.handler;
-        const made = atOnce[name] = args=>{
+        const own = entry.handler;
+        const asks = ASKS.test(name);
+        const stand = doubts.wordsStand(name);
+        const gives = /^glBufferData(ARB)?$/.test(name);
+        const handler = gives ? (/** @type {number[]} */ args)=>{
+            const answered = own(args);
+            const context = current();
+            const ring = context && rings.get(context);
+            const element = args[0] === GL.ELEMENT_ARRAY_BUFFER;
+            if (ring && (element || args[0] === GL.ARRAY_BUFFER))
+            {
+                // One refused is proved no more with the rest (`takeError`).
+                ring.proved = true;
+                keepStore(guest, ring.block, ring.epoch, context.drawSources[element ? 1 : 0],
+                    args[1]);
+            }
+            return answered;
+        } : doubts.harmless(name) ? own : (/** @type {number[]} */ args)=>{
+            try
+            {
+                return own(args);
+            }
+            finally
+            {
+                unprove(name);
+            }
+        };
+        const taken = (/** @type {number[]} */ args)=>{
             if (--untilTimed > 0)
             {
                 drain();
@@ -2655,7 +3076,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources();
+                    publishSources(stand, name);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -2668,17 +3089,40 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources();
+                publishSources(stand, name);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
+        };
+        const left = isDraw(name) ? drawsLeft.counter(name) : null;
+        const told = left ? (/** @type {number[]} */ args)=>{
+            const context = current();
+            const ring = context && rings.get(context);
+            left(args, ring ? ring.reader.blockInPlace() ?? copied(ring.block) : null);
+            return taken(args);
+        } : taken;
+        const stored = services.remote && READS_STORES.test(name)
+            ? (/** @type {number[]} */ args)=>afterStores(told, name, args) : told;
+        const unread = name === 'glGetError' ? errorUnread : null;
+        const made = atOnce[name] = !asks ? stored : args=>{
+            const began = performance.now();
+            const answered = unread?.() ?? stored(args);
+            if (answered instanceof Promise)
+            {
+                askedLater(answered, name, args[0], began);
+            }
+            else
+            {
+                doubts.asked(name, args[0], performance.now() - began);
+            }
+            return answered;
         };
         // A call that filled its context's recording answers once that is on the queue: the
         // thread waits, where its turn could go on recording.
         entry.handler = services.remote || !onDevice ? made : args=>{
             const answered = made(args);
             const sent = root.filled();
-            return sent ? sent.then(()=>answered, ()=>answered) : answered;
+            return sent ? onceSent(sent, answered) : answered;
         };
     }
 
@@ -2703,14 +3147,35 @@ export function createOpengl(services){
         withContext(body){
             drain();
             const context = current();
+            const ring = context && rings.get(context);
+            if (ring && ring.failed !== GL.NO_ERROR)
+            {
+                context.putError(ring.failed);
+                ring.failed = GL.NO_ERROR;
+            }
             try
             {
                 return context ? body(context) : null;
             }
             finally
             {
+                unprove('withContext');
                 publishSources();
             }
+        },
+
+        /**
+         * Plays the ring of each context current on a thread that holds `least` bytes or
+         * more, between the engine's turns, as a call of that thread's would: how many. The
+         * block is left alone, as nothing but the routines' own calls was made.
+         *
+         * @param {number} least
+         */
+        drainRings(least){
+            turnDrain.least = least;
+            turnDrain.played = 0;
+            tebsOf.forEach(drainFull);
+            return turnDrain.played;
         },
 
         /**
@@ -2781,6 +3246,12 @@ export function createOpengl(services){
             contexts: contexts.size,
             commandCalls: ringCalls,
             ringIndices: { ...ringIndices },
+            ringLeft,
+            ringUnbound,
+            repeats: { left: repeatsLeft + leftNow(), forgotten: repeatsForgotten },
+            doubts: doubts.report(),
+            drawsLeft: drawsLeft.report(),
+            storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.
             ringMs: Math.round(timed.ringMs),

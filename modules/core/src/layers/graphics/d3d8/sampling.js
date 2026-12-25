@@ -13,8 +13,8 @@
 import { D3DTADDRESS, D3DTSS } from './constants.js';
 import { LEGACY_STAGES } from '../d3d9/shader.js';
 import { D3DVERTEXTEXTURESAMPLER0 } from '../d3d9/samplerstates.js';
-import { TRANSFORM_PROJECTED } from '../webgpu/internal/fixedfunction.js';
-import { bitsFloat } from '../../../system/floats.js';
+import { HashedStates } from './statehash.js';
+import { TRANSFORM_PROJECTED } from '../webgpu/internal/stage-words.js';
 
 /**
  * What of a device's state a draw's reads depend on.
@@ -78,7 +78,7 @@ export const variantsKey = variants=>Array.from(variants, variant=>(variant
     ? `${variant.lodBias ? 'b' : 0}/${variant.mirrorOnce ?? 0}`
         + `/${variant.border ? `${variant.border.mask}:${variant.border.colour}` : ''}`
         + (variant.dimension ? `/${variant.dimension}` : '')
-        + (variant.compared ? '/z' : '')
+        + (variant.compared ? '/z' : '') + (variant.depthValue ? '/d' : '')
     : '')).join(',');
 
 /** What `addressVariantOf` answers for a stage that addresses as a WebGPU sampler can. */
@@ -138,8 +138,25 @@ const LOD_BIAS_LIMIT = 16;
  * @returns {number}
  */
 export function lodBiasOf(dword){
-    const bias = bitsFloat(dword);
-    return Number.isFinite(bias)
+    putLodBias(ONE_BIAS, 0, dword);
+    return ONE_BIAS[0];
+}
+const ONE_BIAS = new Float32Array(1);
+/** A float and its bits. */
+const BIAS = new Float32Array(1);
+const BIAS_BITS = new Uint32Array(BIAS.buffer);
+
+/**
+ * `lodBiasOf` where a block keeps it. Put there and not answered: a fraction answered is an
+ * object made, sixteen a draw's constants.
+ *
+ * @param {Float32Array} into @param {number} at @param {number} dword
+ */
+export function putLodBias(into, at, dword){
+    BIAS_BITS[0] = dword;
+    const bias = BIAS[0];
+    // No number and an infinity are the two whose difference with themselves is none.
+    into[at] = bias - bias === 0
         ? Math.min(LOD_BIAS_LIMIT, Math.max(-LOD_BIAS_LIMIT, bias)) + 0 : 0;
 }
 
@@ -150,6 +167,7 @@ const BIASED = 8;
 /** Where a sampler's channels read as one begin in its fact, and its axes' address modes. */
 const ONES_SHIFT = 4;
 const AXES_SHIFT = 8;
+const DEPTH_READ = 1 << 14;
 /** Samplings kept a pixel shader: a program goes back and forth between a few. */
 const KEPT = 16;
 
@@ -157,11 +175,51 @@ const KEPT = 16;
 const biases = dword=>(dword & 0x7fffffff) !== 0 && (dword & 0x7f800000) !== 0x7f800000;
 
 /**
- * @param {Object} textures
- * @param {(texture: any) => number} textures.onesOf  the channels it samples as one
- * @param {(texture: any) => boolean} textures.compared  a shadow map
+ * What a stage's states say of its reads, worked out once for as long as they stand: the map it
+ * was read of, and its count of changes then. One a stage, written over by the next.
  */
-export function createSamplings({ onesOf, compared }){
+class StageFacts {
+    /** @type {HashedStates | null} */
+    states = null;
+    changes = 0;
+    /** The part of a sampler's fact its states make (`BIASED`, the axes' modes). */
+    fact = 0;
+    /** The colour of its border, 0 where no axis reads one. */
+    border = 0;
+    /** Whether D3DTTFF_PROJECTED is on. */
+    projected = 0;
+
+    /** @param {Map<number, number>} states */
+    read(states){
+        this.fact = biases(states.get(D3DTSS.MIPMAPLODBIAS) ?? 0) ? BIASED : 0;
+        let bordered = false;
+        for (let axis = 0; axis < ADDRESS_STATES.length; axis++)
+        {
+            const mode = states.get(ADDRESS_STATES[axis]);
+            this.fact |= (mode === D3DTADDRESS.MIRRORONCE ? 1 : mode === D3DTADDRESS.BORDER ? 2 : 0)
+                << AXES_SHIFT + axis * 2;
+            bordered ||= mode === D3DTADDRESS.BORDER;
+        }
+        this.border = bordered ? states.get(D3DTSS.BORDERCOLOR) ?? 0 : 0;
+        this.projected = ((states.get(D3DTSS.TEXTURETRANSFORMFLAGS) ?? 0)
+            & TRANSFORM_PROJECTED) === 0 ? 0 : 1;
+    }
+}
+
+/**
+ * What a texture is sampled as: the channels its GPU texture lacks, read as one; whether it is a
+ * shadow map; whether it is a depth buffer read as it is.
+ *
+ * @typedef {{ ones: number, compared: boolean, depthRead: boolean }} SampledAs
+ */
+
+/**
+ * @param {Object} textures
+ * @param {(texture: any) => SampledAs} textures.sampledAsOf  of none, nothing
+ * @param {boolean} [textures.keeps]  false, the stages' facts are read at every draw: a gate's
+ *     second path
+ */
+export function createSamplings({ sampledAsOf, keeps = true }){
     /**
      * What `samplingOf` answers for a shader of model 2 or later whose
      * textures all sample as they are kept.
@@ -189,7 +247,7 @@ export function createSamplings({ onesOf, compared }){
             const texture = model.textures.get(first + index);
             const bound = texture
                 && (dimension === null || dimension === textureDimensionOf(texture));
-            const missing = bound ? onesOf(texture) : 0;
+            const missing = bound ? sampledAsOf(texture).ones : 0;
             if (missing !== 0)
             {
                 ones ??= [];
@@ -229,7 +287,8 @@ export function createSamplings({ onesOf, compared }){
             // A shadow map under a sampler of two dimensions (or a 1.x
             // stage's) is compared: its comparison sampler filters and
             // addresses it.
-            if (compared(texture) && (dimension === null || dimension === '2d'))
+            const { compared, depthRead: value } = sampledAsOf(texture);
+            if (compared && (dimension === null || dimension === '2d'))
             {
                 variants ??= [];
                 variants[index] = COMPARED_VARIANT;
@@ -237,11 +296,12 @@ export function createSamplings({ onesOf, compared }){
             }
             const addressing = addressVariantOf(variantState,
                 crossed ?? dimension ?? bound ?? '2d');
-            if (lodBias !== 0 || addressing !== NO_ADDRESS_VARIANT || crossed)
+            if (lodBias !== 0 || addressing !== NO_ADDRESS_VARIANT || crossed || value)
             {
                 variants ??= [];
                 variants[index] = { ...(lodBias === 0 ? {} : { lodBias }), ...addressing,
-                    ...(crossed ? { dimension: crossed } : {}) };
+                    ...(crossed ? { dimension: crossed } : {}),
+                    ...(value ? { depthValue: true } : {}) };
             }
         }
         variantStates = null;
@@ -322,6 +382,26 @@ export function createSamplings({ onesOf, compared }){
      */
     let seen = new Int32Array(0);
     let count = 0;
+    /** By stage, a vertex sampler's too. @type {Map<number, StageFacts>} */
+    const stages = new Map();
+    /** @param {SampledState} model @param {number} stage */
+    const factsAt = (model, stage)=>{
+        const states = model.stageStates(stage);
+        let facts = stages.get(stage);
+        if (facts === undefined)
+        {
+            facts = new StageFacts();
+            stages.set(stage, facts);
+        }
+        // Another map is a device reset, or another device's.
+        if (facts.states !== states || facts.changes !== facts.states.changes)
+        {
+            facts.read(states);
+            facts.states = keeps && states instanceof HashedStates ? states : null;
+            facts.changes = facts.states?.changes ?? 0;
+        }
+        return facts;
+    };
     /**
      * @param {SampledState} model @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first
@@ -336,20 +416,16 @@ export function createSamplings({ onesOf, compared }){
         {
             const stage = first + list[at].index;
             const texture = model.textures.get(stage);
-            const states = model.stageStates(stage);
-            let fact = texture ? DIMENSION_CODE[textureDimensionOf(texture)]
-                | (compared(texture) ? COMPARED : 0) | onesOf(texture) << ONES_SHIFT : 0;
-            fact |= biases(states.get(D3DTSS.MIPMAPLODBIAS) ?? 0) ? BIASED : 0;
-            let bordered = false;
-            for (let axis = 0; axis < ADDRESS_STATES.length; axis++)
+            const said = factsAt(model, stage);
+            let fact = said.fact;
+            if (texture)
             {
-                const mode = states.get(ADDRESS_STATES[axis]);
-                fact |= (mode === D3DTADDRESS.MIRRORONCE ? 1 : mode === D3DTADDRESS.BORDER ? 2 : 0)
-                    << AXES_SHIFT + axis * 2;
-                bordered ||= mode === D3DTADDRESS.BORDER;
+                const as = sampledAsOf(texture);
+                fact |= DIMENSION_CODE[textureDimensionOf(texture)] | (as.compared ? COMPARED : 0)
+                    | (as.depthRead ? DEPTH_READ : 0) | as.ones << ONES_SHIFT;
             }
             seen[count++] = fact;
-            seen[count++] = bordered ? states.get(D3DTSS.BORDERCOLOR) ?? 0 : 0;
+            seen[count++] = said.border;
         }
     };
     /**
@@ -384,8 +460,7 @@ export function createSamplings({ onesOf, compared }){
             let projected = 0;
             for (let stage = 0; stage < LEGACY_STAGES; stage++)
             {
-                projected |= ((model.stageStates(stage).get(D3DTSS.TEXTURETRANSFORMFLAGS) ?? 0)
-                    & TRANSFORM_PROJECTED) === 0 ? 0 : 1 << stage;
+                projected |= factsAt(model, stage).projected << stage;
             }
             seen[count++] = projected;
         }
@@ -424,4 +499,105 @@ export function createSamplings({ onesOf, compared }){
     };
 
     return { samplingOf, samplingMade };
+}
+
+/**
+ * What the last shader draw sampled, for the draws after it that sample the same. Its sampling
+ * stands (`stands`) while no state (`stateVersionBesideTextures`), no texture bound
+ * (`textureVersion`) and neither shader is another; the list of what it bound (`boundBy`) while
+ * besides its plan is the same and no texture, whose own part no version tells, has texels
+ * waiting or another level of detail. A bound texture keeps its GPU copy.
+ */
+export class LastSampled {
+    /** @param {boolean} keeps  false, nothing stands: a gate's second path */
+    constructor(keeps){
+        this.keeps = keeps;
+        this.state = -1;
+        this.textures = -1;
+        /** @type {object | null} */
+        this.pixel = null;
+        /** @type {object | null} */
+        this.vertex = null;
+        /** @type {Sampling | null} */
+        this.sampling = null;
+        /** @type {any[] | null} */
+        this.list = null;
+        /** The plan the list is of. @type {any[] | null} */
+        this.plan = null;
+        /** Whether its views were made with sRGB reads done (`srgbHonoured`). */
+        this.srgb = true;
+        /** @type {number[]} */
+        this.lods = [];
+    }
+
+    /**
+     * Whether the last draw's sampling is this one's; where it is not, what is asked is what
+     * `keepSampling` is of.
+     *
+     * @param {{ stateVersionBesideTextures?: number, textureVersion?: number }} model
+     * @param {Shaders} program
+     */
+    stands(model, program){
+        const { stateVersionBesideTextures: state, textureVersion: textures } = model;
+        if (this.sampling !== null && state === this.state && textures === this.textures
+            && program.pixel === this.pixel && program.vertex === this.vertex)
+        {
+            return true;
+        }
+        this.sampling = null;
+        this.list = null;
+        this.state = state ?? -1;
+        this.textures = textures ?? -1;
+        this.pixel = program.pixel;
+        this.vertex = program.vertex;
+        return false;
+    }
+
+    /** @param {Sampling} sampling */
+    keepSampling(sampling){
+        // A device that says no version is asked at every draw.
+        this.sampling = this.keeps && this.state >= 0 && this.textures >= 0 ? sampling : null;
+    }
+
+    /**
+     * The list the last draw bound where it is this one's too, else null. After `stands`, which
+     * lets go of a list of another state.
+     *
+     * @param {any[]} plan @param {boolean} srgb @param {(texture: any) => number} lodOf
+     */
+    boundBy(plan, srgb, lodOf){
+        const { list } = this;
+        if (list === null || plan !== this.plan || srgb !== this.srgb)
+        {
+            return null;
+        }
+        for (let index = 0; index < list.length; index++)
+        {
+            const { record, texture } = list[index];
+            if (record !== null
+                && (record.dirtyLevels.size > 0 || lodOf(texture) !== this.lods[index]))
+            {
+                return null;
+            }
+        }
+        return list;
+    }
+
+    /**
+     * @param {any[]} list @param {any[]} plan @param {boolean} srgb
+     * @param {(texture: any) => number} lodOf
+     */
+    keepList(list, plan, srgb, lodOf){
+        if (this.sampling === null)
+        {
+            return;
+        }
+        this.list = list;
+        this.plan = plan;
+        this.srgb = srgb;
+        for (let index = 0; index < list.length; index++)
+        {
+            this.lods[index] = lodOf(list[index].texture);
+        }
+    }
 }

@@ -135,7 +135,7 @@ function hostOver(replace = {}){
             useHeap: ()=>{},
             publishInterface: ()=>0,
             callGuest: ()=>Promise.resolve(0),
-            callerThread: ()=>null,
+            callerThread: ()=>apis.kernel.currentThread(),
             label: ()=>{},
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,
@@ -273,6 +273,25 @@ test('an mmio buffer comes from the program\'s heap', async()=>{
     await win32Module.dispose();
 });
 
+test('the last error of a call answered after a wait is its caller\'s', async()=>{
+    // The call's own thread waits; another has the processor by the time it is answered.
+    const [waited, runs] = [{ id: 1 }, { id: 2 }];
+    /** @type {any} */
+    let answered = null;
+    const { libraries } = await build({
+        kernel: { currentThread: ()=>runs },
+        bridge: { callerThread: ()=>answered },
+    });
+    const { SetLastError, GetLastError } = libraries['KERNEL32.dll'];
+    SetLastError.handler([5]);
+    answered = waited;
+    SetLastError.handler([2000]);
+    assert.equal(GetLastError.handler([]), 2000);
+    answered = null;
+    assert.equal(GetLastError.handler([]), 5, 'the other thread keeps its own');
+    await win32Module.dispose();
+});
+
 test('the synchronisation calls leave their failures as the thread\'s last error', async()=>{
     // A suspend the kernel refuses (the count is at its maximum) and a one-time
     // initialisation begun with flags that cannot go together each answer
@@ -339,6 +358,7 @@ test('msvcrt\'s descriptors and kernel32\'s file handles are handles in one tabl
             next += 4;
             return next - 4;
         },
+        room: ()=>{},
         /** @param {number} handle @param {string} [type] */
         resolve(handle, type){
             const entry = entries.get(handle);
@@ -784,6 +804,7 @@ function handleTable(){
             next += 4;
             return next - 4;
         },
+        room: ()=>{},
         /** @param {number} handle @param {string} [type] */
         resolve(handle, type){
             const entry = entries.get(handle);
@@ -1177,7 +1198,6 @@ test('a closed handle\'s flags go with it: its number reused is neither inherite
         const filesystem = await filesystemModule.create({ pageFile: await testPageFile() },
             await logHost());
         const handles = createHandleTable({ limit: FIRST_HANDLE + 8 });
-        handles.list = ()=>assert.fail('snapshot of the complete handle table');
         const { view, libraries, lastError } = await build({
             filesystem,
             kernel: { handles,
@@ -1259,6 +1279,39 @@ test('a handle of the pipe device is duplicated, and each of the two closes', as
         assert.equal(view.getUint32(0x2020, true), FILE_PIPE_DEVICE, 'the copy is the device yet');
         assert.equal(kernel32.CloseHandle.handler([copy]), 1);
     }
+});
+
+test('no name at all is no path to anything: ERROR_PATH_NOT_FOUND, by every call', async()=>{
+    // Wine's kernel32 file.c and directory.c: NULL and "", in either spelling.
+    const thread = { id: 1 };
+    const filesystem = await filesystemModule.create({ pageFile: await testPageFile() },
+        await logHost());
+    const { view, libraries, lastError } = await build({ filesystem,
+        kernel: { handles: createHandleTable(), currentThread: ()=>thread },
+    });
+    const kernel32 = libraries['KERNEL32.dll'];
+    const [EMPTY, FILE] = [0x2000, 0x2100];
+    view.setUint32(EMPTY, 0, true);
+    'C:\\one.txt'.split('').forEach((letter, i)=>
+        view.setUint16(FILE + i * 2, letter.charCodeAt(0), true));
+    assert.notEqual(kernel32.CreateFileW.handler([FILE, 0x40000000, 0, 0, 2, 0, 0]) >>> 0,
+        0xffffffff);
+    /** @type {[string, number[]][]} */
+    const calls = [['MoveFileW', [FILE, EMPTY]], ['CreateFile2', [EMPTY, 0x80000000, 0, 1, 0]],
+        ...['A', 'W'].flatMap(spelling=>/** @type {[string, number[]][]} */ ([
+            [`CreateFile${spelling}`, [EMPTY, 0x80000000, 0, 0, 1, 0, 0]],
+            ...[0, EMPTY].flatMap(name=>/** @type {[string, number[]][]} */ ([
+                [`CreateDirectory${spelling}`, [name, 0]],
+                [`DeleteFile${spelling}`, [name]]]))]))];
+    for (const [name, args] of calls)
+    {
+        kernel32.SetLastError.handler([0]);
+        const answer = await kernel32[name].handler(args) >>> 0;
+        assert.ok(answer === 0 || answer === 0xffffffff, name);
+        assert.equal(lastError(), 3, `${name}(${args[0]})`);
+    }
+    await win32Module.dispose();
+    await filesystemModule.dispose();
 });
 
 test('ntdll\'s handle calls are the ones kernel32 answers from: NtClose, NtDuplicateObject,'

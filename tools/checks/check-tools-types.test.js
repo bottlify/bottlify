@@ -39,3 +39,12 @@ test('the baseline holds the rest: more fails, fewer asks to be written, none is
     assert.match(wrong.join('\n'), /b\.mjs: 1 type errors, fewer than the baseline 3/);
     assert.deepEqual(lower, { 'tools/a.mjs': 1, 'tools/b.mjs': 1 });
 });
+
+test('a file that does not parse is said alone, and no baseline is lowered for it', ()=>{
+    const baseline = { 'tools/a.mjs': 3 };
+    const said = 'tools/b.mjs(7,1): error TS1128: Declaration expected.';
+    const { wrong, lower } = judge(faultsIn(said), baseline);
+    assert.deepEqual(wrong, ['tools/b.mjs:7: TS1128 Declaration expected.',
+        'types not read, in any file: mend that first']);
+    assert.deepEqual(lower, baseline);
+});

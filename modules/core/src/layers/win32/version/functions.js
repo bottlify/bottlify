@@ -13,8 +13,8 @@ import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { ANSI_PAGE, writeSingleByte } from '../kernel32/locale.js';
 import { verLanguageName } from '../kernel32/languages.js';
 import { DISPLAY_DRIVER } from '../user32/display.js';
+import { videoCard } from '../devices.js';
 import { utf16, utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 import { find, readNode, aligned } from './block.js';
 
 /**
@@ -120,6 +120,7 @@ const FIXED_FILE_VERSION_LS = 12;
  *           runs itself (msiexec, regsvr32 and the like), which carries the
  *           system's version as the system's libraries do.
  * @property {import('../kernel32/versions.js').WindowsVersion} [windows]
+ * @property {import('../devices.js').VideoCard} [videoCard]  The machine's; absent, one not known.
  * @property {string} [directx]  The DirectX version a DirectX library's file names.
  *           The Windows the machine is, whose version its own libraries carry
  *           -- the real one, even where GetVersionEx is told to answer an older
@@ -188,10 +189,13 @@ function buildNode(key, value, children = []){
  * @param {string} name  The file name, extension included.
  * @param {import('../kernel32/versions.js').WindowsVersion} [windows]  The system.
  * @param {string} [directx]  The DirectX version the bottle reports.
+ * @param {import('../devices.js').VideoCard} [card]  The machine's, whose driver the display
+ *     driver's file is.
  * @returns {Uint8Array}
  */
 export function systemVersionResource(
     name, windows = windowsVersion(), directx = DIRECTX_VERSION,
+    card = videoCard(),
 )
 {
     const directX = DIRECTX_LIBRARY.test(name);
@@ -200,7 +204,7 @@ export function systemVersionResource(
     // A file the release describes carries its version there -- on XP, the
     // DirectX that is part of the system -- and any other DirectX library the
     // DirectX the bottle reports, as Windows 2000's redistributable left it.
-    const own = component ?? (name.toLowerCase() === DISPLAY_DRIVER.file ? DISPLAY_DRIVER.version
+    const own = component ?? (name.toLowerCase() === DISPLAY_DRIVER.file ? card.driverVersion
         : directX ? directx : null);
     const quad = own !== null ? own.split('.').map(part=>Number(part)) : system;
     const spelled = own ?? system.join('.');
@@ -342,7 +346,7 @@ export function createVersionFunctions(host){
         const library = systemName(path);
         if (library !== null)
         {
-            return systemVersionResource(library, host.windows, host.directx);
+            return systemVersionResource(library, host.windows, host.directx, host.videoCard);
         }
         if (host.systemProgram?.(path))
         {
@@ -523,19 +527,12 @@ export function createVersionFunctions(host){
 
     return {
         /**
-         * DWORD VerLanguageNameA/W(DWORD wLang, LPSTR szLang, DWORD cchLang):
-         * the same answer as kernel32's call of the name, from the same table
+         * The same answer as kernel32's call of the name, from the same table
          * (`kernel32/languages.js`) -- the language a VerQueryValue
          * translation names, spelled for the user.
          */
-        VerLanguageNameA: signed(
-            'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
-                + 'DWORD cchLang)',
-            verLanguageName(guest.setText, false)),
-        VerLanguageNameW: signed(
-            'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
-                + 'DWORD cchLang)',
-            verLanguageName(guest.setText, true)),
+        VerLanguageNameA: verLanguageName(guest.setText, false),
+        VerLanguageNameW: verLanguageName(guest.setText, true),
 
         /**
          * Where a file should go and where it already is. The recommended

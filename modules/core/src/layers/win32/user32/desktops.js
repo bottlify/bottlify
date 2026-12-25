@@ -212,11 +212,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {Text} form
      */
     const createDesktop = ([name, device, mode, flags], form)=>{
-        if ((name >>> 0) === 0 || (device >>> 0) !== 0 || (mode >>> 0) !== 0)
+        if (wholeAddress(name) === 0 || (device >>> 0) !== 0 || (mode >>> 0) !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const text = form.read(name >>> 0, MAX_NAME);
+        const text = form.read(wholeAddress(name), MAX_NAME);
         if (text.length === 0 || text.includes('\\'))
         {
             return fail(ERROR_INVALID_PARAMETER);
@@ -237,11 +237,11 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      * @param {Text} text
      */
     const openDesktop = ([name, , inherit], text)=>{
-        if ((name >>> 0) === 0)
+        if (wholeAddress(name) === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const desktop = desktopNamed(text.read(name >>> 0, MAX_NAME));
+        const desktop = desktopNamed(text.read(wholeAddress(name), MAX_NAME));
         return desktop ? open(desktop, inherit !== 0) : fail(ERROR_FILE_NOT_FOUND);
     };
 

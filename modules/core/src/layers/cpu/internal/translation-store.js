@@ -27,6 +27,7 @@ import { fnv1aString } from '../../../system/hash.js';
 import { utf8 } from '../../../system/text.js';
 import { cacheWrites } from '../../cache/writes.js';
 import { forgetLater } from '../../cache/store.js';
+import { readWaited } from '../../../system/waited.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
 
@@ -118,6 +119,37 @@ const NAMES_MS = 2000;
 export const recordsPrefixOf = name=>`${RECORDS}/${name.replace(/[^A-Za-z0-9._-]/g, '_')
     || 'bundle'}/`;
 
+/** The names `namesUnder` keeps, a power of two. */
+const NAMES_KEPT = 1024;
+/** The characters a key is placed by: its end, where the keys of a store differ. */
+const PLACED_BY = 14;
+
+/**
+ * The names of records under a prefix, by their keys. The last asked for are kept: a region's
+ * record is looked for before it is formed, looked up, and stored, and a module's by each of its
+ * regions.
+ * @param {string} prefix
+ */
+export function namesUnder(prefix){
+    const keys = new Array(NAMES_KEPT).fill('');
+    const names = new Array(NAMES_KEPT).fill('');
+    /** @param {string} key @returns {string} */
+    return key=>{
+        let place = key.length;
+        for (let i = Math.max(0, key.length - PLACED_BY); i < key.length; i++)
+        {
+            place = Math.imul(place ^ key.charCodeAt(i), 0x9e3779b1);
+        }
+        place = place >>> 8 & NAMES_KEPT - 1;
+        if (keys[place] !== key || names[place] === '')
+        {
+            keys[place] = key;
+            names[place] = `${prefix}${fileNameOf(key)}`;
+        }
+        return names[place];
+    };
+}
+
 /** A caller keeping the bytes needs its own copy of a plain body.
  * @param {import('../engine.js').RecordFrames} frames
  * @returns {(body: Uint8Array) => Uint8Array | typeof UNREAD} */
@@ -127,15 +159,16 @@ const own = frames=>body=>{
 };
 
 /**
- * A read may nest or keep the room until compilation settles. No two live
+ * What `read` makes of a body's record, unframed into a reservation of its own where it is
+ * compressed. A read may nest or keep the room until compilation settles. No two live
  * reads, even of the same key on different threads, can share a reservation.
  *
  * @template T @param {import('../engine.js').RecordFrames} frames
  * @param {ReturnType<typeof cacheWrites>} writes
- * @param {(record: Uint8Array, lent: boolean) => T} read
- * @returns {(body: Uint8Array) => T | typeof NO_ROOM | typeof UNREAD}
+ * @param {(record: Uint8Array, lent: boolean) => T} read @param {Uint8Array} body
+ * @returns {T | typeof NO_ROOM | typeof UNREAD}
  */
-const unframed = (frames, writes, read)=>body=>{
+const unframed = (frames, writes, read, body)=>{
     const length = frames.compressedLength(body);
     if (length < 0)
     {
@@ -172,6 +205,28 @@ const unframed = (frames, writes, read)=>body=>{
         }
     }
 };
+
+/**
+ * `lookup` with the record read by a caller's `read`. One function goes to the cache whatever
+ * the read, which is held here meanwhile: one made for each was two objects at every lookup.
+ *
+ * @param {import('../engine.js').RecordFrames} frames
+ * @param {ReturnType<typeof cacheWrites>} writes
+ * @param {<T>(key: string, take: (body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM) =>
+ *     T | null} lookup
+ */
+function recordReader(frames, writes, lookup){
+    /** @type {(record: Uint8Array, lent: boolean) => any} */
+    let reading = ()=>null;
+    const take = (/** @type {Uint8Array} */ body)=>unframed(frames, writes, reading, body);
+    /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read
+     * @returns {T | null} */
+    return (key, read)=>{
+        // Taken by `take` before the read runs, so one that looks another record up is no loss.
+        reading = read;
+        return lookup(key, take);
+    };
+}
 
 /** A record framed already, laid as it is. @param {Uint8Array} framed
  * @returns {import('../engine.js').Framed} */
@@ -244,31 +299,33 @@ export function sharedRecords(store, joined){
  */
 export function recordsIn(reader, prefix, frames){
     const writes = cacheWrites(reader, KEPT);
+    const nameOf = namesUnder(prefix);
     /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
-        const got = reader.with(`${prefix}${fileNameOf(key)}`, take, { wait: true });
+        const got = readWaited(reader, nameOf(key), take);
         return got === undefined || got === UNREAD || got === NO_ROOM ? null
             : /** @type {T} */ (got);
     };
+    const owned = own(frames);
+    const readRecord = recordReader(frames, writes, lookup);
     return {
         records: prefix,
-        /** @param {string} key */
-        nameOf: key=>`${prefix}${fileNameOf(key)}`,
+        nameOf,
         /** @param {string} key @param {Uint8Array} bytes @param {Uint8Array} [framed] */
         publish(key, bytes, framed){
             const { length, write } = framed ? asFramed(framed) : frames.framing(bytes);
-            return writes.write(`${prefix}${fileNameOf(key)}`, length, write);
+            return writes.write(nameOf(key), length, write);
         },
         /** @param {string} key @param {number} length */
-        roomFor: (key, length)=>writes.room(`${prefix}${fileNameOf(key)}`, length),
+        roomFor: (key, length)=>writes.room(nameOf(key), length),
         /** @param {string} key */
         warm: key=>lookup(key, ()=>true) === true,
         /** @param {string} key */
-        getNow: key=>lookup(key, own(frames)),
+        getNow: key=>lookup(key, owned),
         /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read */
-        readCurrent: (key, read)=>lookup(key, unframed(frames, writes, read)),
+        readCurrent: readRecord,
         /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
-        withRecord: (key, read)=>lookup(key, unframed(frames, writes, read)),
+        withRecord: readRecord,
         /** @param {string} key @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill */
         layRecord: (key, fill)=>lookup(key, laidBy(frames, fill)),
     };
@@ -289,6 +346,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     const prefix = recordsPrefixOf(name);
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
+    const nameOf = namesUnder(prefix);
     const counts = { hits: 0, misses: 0, puts: 0, refused: 0, keptElsewhere: 0, unreadable: 0 };
     /** The first `TRACED_KEYS` put or missed: how often put, whether kept yet,
      * whether missed (`sharing`).
@@ -393,26 +451,114 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     };
 
     /**
-     * Append before the link can reuse the incoming bytes. Lay a previous record
-     * directly into the new body, inflating there if needed.
+     * A record made longer, laid in a new body straight from the old, inflated there if needed;
+     * made of the rest alone where there was none, or none that reads.
+     *
+     * @param {string} recordName @param {number} more  by how many bytes
+     * @param {(into: Uint8Array) => void} write  the rest of it
+     */
+    const grow = (recordName, more, write)=>{
+        const longer = laidBy(frames, (length, old)=>keepWith(recordName, 1 + length + more, view=>{
+            view[0] = 0;
+            old(view.subarray(1, 1 + length));
+            write(view.subarray(1 + length));
+        }));
+        const answer = reader.with(bodyOf(recordName), longer, { wait: true });
+        return answer === undefined || answer === UNREAD
+            ? keepWith(recordName, 1 + more, view=>{
+                view[0] = 0;
+                write(view.subarray(1));
+            }) : answer;
+    };
+
+    /** A record's length as it reads, 0 where it is none. @param {string} recordName */
+    const lengthOf = recordName=>{
+        let length = 0;
+        reader.with(bodyOf(recordName), laidBy(frames, now=>{
+            length = now;
+            return true;
+        }), { wait: true });
+        return length;
+    };
+
+    /** The records that grew: their pieces' names, and how many are there.
+     * @type {Map<string, { names: string[], count: number }>} */
+    const grown = new Map();
+    /** @param {string} key */
+    const piecesOf = key=>{
+        let pieces = grown.get(key);
+        if (pieces === undefined)
+        {
+            const names = frames.pieceKeys(key).map(fileNameOf);
+            // Past the last there is, as one before it may have been let go for room.
+            let count = names.length;
+            while (count > 0 && reader.look(bodyOf(names[count - 1])) === null)
+            {
+                count--;
+            }
+            pieces = { names, count };
+            grown.set(key, pieces);
+        }
+        return pieces;
+    };
+
+    /**
+     * The pieces laid together, into the first of them, or into the record once they are as long
+     * as it: an addition is written a few times over in all, however long the record. Those laid
+     * go last: a run cut off between reads them twice, which says the same.
+     *
+     * @param {string} recordName @param {{ names: string[], count: number }} pieces
+     */
+    const join = (recordName, pieces)=>{
+        const lengths = pieces.names.slice(0, pieces.count).map(lengthOf);
+        const all = lengths.reduce((sum, length)=>sum + length, 0);
+        const whole = all >= lengthOf(recordName);
+        const from = whole ? 0 : 1;
+        const joined = grow(whole ? recordName : pieces.names[0], all - (whole ? 0 : lengths[0]),
+            into=>{
+                for (let i = from, at = 0; i < lengths.length; at += lengths[i++])
+                {
+                    const room = into.subarray(at, at + lengths[i]);
+                    lengths[i] > 0 && reader.with(bodyOf(pieces.names[i]),
+                        laidBy(frames, (_, write)=>{
+                            write(room);
+                            return true;
+                        }), { wait: true });
+                }
+            });
+        if (joined)
+        {
+            pieces.names.slice(from, pieces.count).forEach(piece=>
+                reader.drop(bodyOf(piece)));
+            pieces.count = from;
+        }
+        return joined;
+    };
+
+    /**
+     * An addition is a piece of its own beside the record (`pieceKeys`): laid behind it, 240
+     * bytes had the disk given the map of a large store's blocks whole, some 2.4 MB every three
+     * seconds. Read before the link can reuse the incoming bytes.
      *
      * @param {string} key @param {Uint8Array} bytes
      */
     const appendNow = (key, bytes)=>{
         const recordName = fileNameOf(key);
-        const grow = laidBy(frames, (length, write)=>keepWith(recordName, 1 + length + bytes.length,
-            view=>{
-                view[0] = 0;
-                write(view.subarray(1, 1 + length));
-                view.set(bytes, 1 + length);
-            }));
-        const previous = reader.with(bodyOf(recordName), grow, { wait: true });
-        if (previous === undefined || previous === UNREAD)
+        const lay = (/** @type {Uint8Array} */ into)=>into.set(bytes);
+        const there = reader.look(bodyOf(recordName)) !== null;
+        if (bytes.length === 0 && there)
         {
-            keepWith(recordName, 1 + bytes.length, view=>{
-                view[0] = 0;
-                view.set(bytes, 1);
-            });
+            return;
+        }
+        const pieces = piecesOf(key);
+        if (!there && pieces.count === 0)
+        {
+            grow(recordName, bytes.length, lay);
+            return;
+        }
+        if (pieces.count < pieces.names.length || join(recordName, pieces))
+        {
+            pieces.count += grow(pieces.names[pieces.count], bytes.length, lay) ? 1 : 0;
         }
     };
 
@@ -434,10 +580,10 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         {
             return null;
         }
-        const recordName = fileNameOf(key);
+        const recordAt = nameOf(key);
         try
         {
-            const got = reader.with(bodyOf(recordName), take, { wait: true });
+            const got = readWaited(reader, recordAt, take);
             if (got === undefined)
             {
                 counts.misses++;
@@ -464,7 +610,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 // A frame that does not read is no record: gone, and made again.
                 counts.unreadable++;
                 counts.misses++;
-                reader.drop(bodyOf(recordName));
+                reader.drop(recordAt);
                 return null;
             }
             counts.hits++;
@@ -475,6 +621,11 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             return null;
         }
     };
+    const owned = own(frames);
+    const readRecord = recordReader(frames, writes, lookup);
+    /** `withRecord` while a seed is on its way in, apart as its closure is.
+     * @template T @param {string} key @param {(record: Uint8Array) => T} read */
+    const readSeeded = (key, read)=>seeding.then(()=>readRecord(key, read));
     /** @param {string} key */
     const putting = key=>{
         const one = traceOf(key);
@@ -491,13 +642,25 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         }
         return one;
     };
+    /** @param {string} key @param {ReturnType<typeof traceOf>} one
+     * @param {import('../engine.js').Framed} framed */
+    const save = (key, one, framed)=>{
+        const written = writes.write(nameOf(key), framed.length, framed.write);
+        kept(written, one);
+        if (written === null && !lossSaid)
+        {
+            lossSaid = true;
+            said(`the translation store did not write ${key}: no room for its`
+                + ` ${framed.length} bytes in the run's cache`);
+        }
+    };
     /** @type {SeedableStore} */
     const store = {
         lent: true,
         /** The names its records lie under in the run's cache (`recordsIn`). */
         records: prefix,
         recordIndex: home.join?.()?.shared,
-        nameOf: key=>bodyOf(fileNameOf(key)),
+        nameOf,
         recorded(key, written){
             kept(written || null, putting(key));
         },
@@ -510,7 +673,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         },
         async get(key){
             await seeding;
-            return lookup(key, own(frames));
+            return lookup(key, owned);
         },
         /**
          * The record at once, without a turn of the event loop, or undefined
@@ -519,10 +682,10 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
          * @param {string} key
          */
         getNow(key){
-            return seedsTaking > 0 ? undefined : lookup(key, own(frames));
+            return seedsTaking > 0 ? undefined : lookup(key, owned);
         },
         readCurrent(key, read){
-            return seedsTaking > 0 ? undefined : lookup(key, unframed(frames, writes, read));
+            return seedsTaking > 0 ? undefined : readRecord(key, read);
         },
         /**
          * The record read where it lies, at once, or once a seed on its way in is.
@@ -530,8 +693,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
          * @template T @param {string} key @param {(record: Uint8Array) => T} read
          */
         withRecord(key, read){
-            const take = unframed(frames, writes, read);
-            return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
+            return seedsTaking > 0 ? readSeeded(key, read) : readRecord(key, read);
         },
         /**
          * The record laid where `fill` gives room for its length, inflated straight
@@ -552,7 +714,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 return null;
             }
             const one = putting(key);
-            const room = writes.room(bodyOf(fileNameOf(key)), length);
+            const room = writes.room(nameOf(key), length);
             if (room === null)
             {
                 kept(null, one);
@@ -577,31 +739,20 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         put(key, bytes, options){
             if (closing || brokenBy !== null)
             {
-                return Promise.resolve();
+                return;
             }
             const one = putting(key);
-            /** @param {import('../engine.js').Framed} framed */
-            const save = framed=>{
-                const written = writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write);
-                kept(written, one);
-                if (written === null && !lossSaid)
-                {
-                    lossSaid = true;
-                    said(`the translation store did not write ${key}: no room for its`
-                        + ` ${framed.length} bytes in the run's cache`);
-                }
-            };
             try
             {
-                save(options?.framed ? asFramed(options.framed) : frames.framing(bytes));
+                save(key, one, options?.framed ? asFramed(options.framed)
+                    : frames.framing(bytes));
             }
             catch (e){
                 breakOn('a put', e);
             }
-            return Promise.resolve();
         },
         /**
-         * Adds bytes to the end of a record, or makes one of them.
+         * Adds bytes to a record, as a piece beside it, or makes one of them.
          *
          * @param {string} key @param {Uint8Array} bytes
          */
@@ -623,15 +774,18 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         touch(key){
             if (brokenBy === null && !closing)
             {
-                reader.with(bodyOf(fileNameOf(key)), ()=>0);
+                reader.with(nameOf(key), ()=>0);
             }
+        },
+        /** @param {string} key */
+        dropModule(key){
+            store.forget(key);
         },
         /** Lets a record go: one this run wrote for nothing it ran. @param {string} key */
         forget(key){
             if (brokenBy === null && !closing)
             {
-                const recordName = fileNameOf(key);
-                reader.drop(bodyOf(recordName));
+                reader.drop(nameOf(key));
             }
         },
         /** What it holds and counted. @returns {StoreStats} */
@@ -873,9 +1027,19 @@ export function fileNameOf(key){
     let b = 0x1000193;
     for (let i = 0; i < key.length; i++)
     {
-        b = Math.imul(b + key.charCodeAt(i), 0x9e3779b1) >>> 0;
+        b = Math.imul(b + key.charCodeAt(i), 0x9e3779b1);
     }
-    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}.cork`;
+    // At once: made of padded halves it was six strings for one.
+    return String.fromCharCode(digitOf(a, 28), digitOf(a, 24), digitOf(a, 20), digitOf(a, 16),
+        digitOf(a, 12), digitOf(a, 8), digitOf(a, 4), digitOf(a, 0),
+        digitOf(b, 28), digitOf(b, 24), digitOf(b, 20), digitOf(b, 16),
+        digitOf(b, 12), digitOf(b, 8), digitOf(b, 4), digitOf(b, 0)) + RECORD_END;
+}
+
+/** A hex digit of a word, as its character's code. @param {number} word @param {number} shift */
+function digitOf(word, shift){
+    const digit = word >>> shift & 15;
+    return digit + (digit < 10 ? 48 : 87);
 }
 
 /**

@@ -35,7 +35,6 @@
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { listResources } from '../../loader/internal/resources.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 import { ERROR_DISK_FULL, NO_ROOM, fileRange, withFile } from './vfs.js';
 import { saveFile } from '../common/save-file.js';
 
@@ -571,7 +570,7 @@ export function createResourceUpdates(host){
 
     /** @param {boolean} wide */
     const begin = wide=>({
-        argBytes: 8,
+        sig: 'HANDLE BeginUpdateResource(LPCSTR pFileName, BOOL bDeleteExistingResources)',
         /** @param {number[]} args */
         handler: ([name, dropExisting])=>{
             if ((name >>> 0) === 0)
@@ -619,7 +618,8 @@ export function createResourceUpdates(host){
 
     /** @param {boolean} wide */
     const update = wide=>({
-        argBytes: 24,
+        sig: 'BOOL UpdateResource(HANDLE hUpdate, LPCSTR lpType, LPCSTR lpName, WORD wLanguage, '
+            + 'LPVOID lpData, DWORD cb)',
         /** @param {number[]} args */
         handler: ([handle, type, name, language, data, size])=>{
             const state = resolve(handle);
@@ -683,7 +683,7 @@ export function createResourceUpdates(host){
     };
 
     const end = {
-        argBytes: 8,
+        sig: 'BOOL EndUpdateResource(HANDLE hUpdate, BOOL fDiscard)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, discard])=>{
             const state = resolve(handle);
@@ -824,16 +824,14 @@ export function createResourceUpdates(host){
     };
 
     /**
-     * BOOL GetFileMUIInfo(DWORD dwFlags, PCWSTR pcwszFilePath,
-     *     PFILEMUIINFO pFileMUIInfo, DWORD *pcbFileMUIInfo)
-     *
      * The file's type is given whatever the flags ask, as Windows gives it.
      * Asked with no structure, it says the size the answer takes, and is
      * refused with ERROR_INSUFFICIENT_BUFFER when that holds more than the
      * fixed part. A structure must say MUI_FILEINFO_VERSION.
      */
     const getFileMuiInfo = {
-        argBytes: 16,
+        sig: 'BOOL GetFileMUIInfo(DWORD dwFlags, PCWSTR pcwszFilePath, '
+            + 'PFILEMUIINFO pFileMUIInfo, DWORD *pcbFileMUIInfo)',
         /** @param {number[]} args */
         handler: ([flags, name, info, sizeAt])=>{
             if ((name >>> 0) === 0 || (sizeAt >>> 0) === 0)
@@ -894,38 +892,18 @@ export function createResourceUpdates(host){
     };
 
     return {
-        GetFileMUIInfo: signed(
-            'BOOL GetFileMUIInfo(DWORD dwFlags, PCWSTR pcwszFilePath, '
-                + 'PFILEMUIINFO pFileMUIInfo, DWORD *pcbFileMUIInfo)',
-            getFileMuiInfo),
+        GetFileMUIInfo: getFileMuiInfo,
 
         /**
-         * HANDLE BeginUpdateResourceA/W(LPCSTR pFileName, BOOL bDeleteExistingResources)
-         * BOOL UpdateResourceA/W(HANDLE hUpdate, LPCSTR lpType, LPCSTR lpName,
-         *     WORD wLanguage, LPVOID lpData, DWORD cb)
-         * BOOL EndUpdateResourceA/W(HANDLE hUpdate, BOOL fDiscard)
-         *
          * A missing file is ERROR_FILE_NOT_FOUND, an empty one
          * ERROR_FILE_INVALID and anything else that is not a 32-bit image
          * ERROR_BAD_EXE_FORMAT. An update with no data deletes the resource
          * of that type, name and language.
          */
-        BeginUpdateResourceA: signed(
-            'HANDLE BeginUpdateResourceA(LPCSTR pFileName, '
-                + 'BOOL bDeleteExistingResources)',
-            begin(false)),
-        BeginUpdateResourceW: signed(
-            'HANDLE BeginUpdateResourceW(LPCSTR pFileName, '
-                + 'BOOL bDeleteExistingResources)',
-            begin(true)),
-        UpdateResourceA: signed(
-            'BOOL UpdateResourceA(HANDLE hUpdate, LPCSTR lpType, '
-                + 'LPCSTR lpName, WORD wLanguage, LPVOID lpData, DWORD cb)',
-            update(false)),
-        UpdateResourceW: signed(
-            'BOOL UpdateResourceW(HANDLE hUpdate, LPCSTR lpType, '
-                + 'LPCSTR lpName, WORD wLanguage, LPVOID lpData, DWORD cb)',
-            update(true)),
+        BeginUpdateResourceA: begin(false),
+        BeginUpdateResourceW: begin(true),
+        UpdateResourceA: update(false),
+        UpdateResourceW: update(true),
         EndUpdateResourceA: end,
         EndUpdateResourceW: end,
     };

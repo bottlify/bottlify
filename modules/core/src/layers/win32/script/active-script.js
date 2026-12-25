@@ -778,11 +778,18 @@ export function activeScript(host, language){
     return {
         interfaces: [activeScriptInterface, parseInterface, safetyInterface],
         state: { engine },
-        destroy: ()=>{
+        lastRelease: async()=>{
             // A program that released the engine without closing it: its
-            // references go now, on whichever thread last called in.
-            close().catch(e=>host.divergence?.('IActiveScript::Release',
-                `closing on release failed: ${e instanceof Error ? e.message : String(e)}`));
+            // references go now, on its thread, before its Release answers.
+            bridge.enter();
+            try
+            {
+                await close();
+            }
+            catch (e){
+                host.divergence?.('IActiveScript::Release',
+                    `closing on release failed: ${e instanceof Error ? e.message : String(e)}`);
+            }
         },
     };
 }

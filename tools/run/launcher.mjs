@@ -25,6 +25,7 @@
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { summarise } from '../lib/profile.mjs';
+import { describeThreadTime } from '../lib/thread-time.mjs';
 
 const argv = process.argv.slice(2);
 const bundleId = argv.find(arg=>!arg.startsWith('--'));
@@ -216,8 +217,8 @@ try
         + ` = ${(presented * 1000 / windowMs).toFixed(1)} per second`);
     console.log(`frames the browser composed for the screen: ${drawn}`
         + ` = ${(drawn * 1000 / windowMs).toFixed(1)} per second`);
-    console.log(`the thread was busy ${(summary.busyShare * 100).toFixed(0)}% of ${windowMs} ms`
-        + ` (${summary.sampledMs.toFixed(0)} ms sampled)`);
+    console.log(`the thread: ${describeThreadTime(summary.time)}; of ${windowMs} ms, ${
+        summary.sampledMs.toFixed(0)} sampled`);
     console.log('by file:');
     for (const row of summary.files)
     {

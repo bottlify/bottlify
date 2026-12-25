@@ -59,18 +59,19 @@
  *           it attaches to the same compiled module and linear memory rather
  *           than instantiate the binary again. Set by `createApp` on a rebuilt
  *           machine and not something a caller supplies.
- * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames.
+ * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames. What the
+ *           program is given past it lies in the page file.
  * @property {number} [machineMemory]
- *           The machine's memory in bytes: what lies in the guest's memory, every
- *           process of the run together, as Windows' processes share its RAM - the
- *           guests' memories and the run's cache's segments. A process's frames are
+ *           The machine's memory in bytes: what every process of the run is given
+ *           together, in memory and in the page file, as Windows' processes share its
+ *           commit limit, and the run's cache's segments. A process's frames are
  *           given only within it; a frame past it has the run's cache let
  *           cold bodies go first, and where that makes no room is the guest's
  *           allocation refused, said as a loss; a process asked for while it is
  *           full waits for others to end. It is the limit of the machine's account
  *           (`createRunAccount`); the engine's own parts and the translator's
- *           modules take nothing of it (`tabMemory`). Unset, the bottle's
- *           `memorySize`.
+ *           modules take nothing of it (`tabMemory`). Unset, the RAM
+ *           and the page file.
  * @property {number} [tabMemory]
  *           The tab's memory in bytes: what the shell holds outside the guest's
  *           memory - the engine's own parts and the translator's modules, which let
@@ -116,12 +117,11 @@
  * @property {'software'} [gpuAdapter]  The browser's software WebGPU adapter (SwiftShader,
  *     `forceFallbackAdapter`) in place of the GPU: pictures judged on a renderer a driver
  *     cannot distort. The browser has to offer one (Chrome: --enable-unsafe-swiftshader).
- * @property {'sm1' | 'sm2' | 'sm3' | 'sm4' | 'host'} [gpuProfile]  The profile the
- *     video adapter is shown with (`GPU_PROFILES` in `layers/graphics/seam/adapter.js`):
- *     a known card of that shader model, by its PCI ids and with its shader versions,
- *     for a program that picks its render path from the cards it knows and takes its
- *     weakest on one it does not. 'host' or absent, the adapter is shown with the
- *     browser's vendor and model 3. Its name stays Bottlify's either way.
+ * @property {'sm1' | 'sm2' | 'sm3' | 'sm4' | 'sm5' | 'host'} [gpuProfile]  The card the video
+ *     adapter is shown as (`VIDEO_CARDS` in `layers/win32/devices.js`): a known card of that
+ *     shader model, for a program that picks its render path from the cards it knows and
+ *     takes its weakest on one it does not. 'host': the browser's vendor and model 3. Absent,
+ *     a card of `graphicsApi`'s years (`layers/graphics/choice.js`). Its name is Bottlify's.
  * @property {boolean} [sampleJs]  Keep the browser's sampler of this thread's JavaScript
  *     running and report what it spends its time in, function by function, as the
  *     `js` table (`host/js-samples.js`). Needs `Document-Policy: js-profiling` on
@@ -171,7 +171,7 @@
  *     late to see any of it. `sequenceBase` is set by `createApp` on a rebuilt
  *     machine, `journal` and `now` on every process of the run; none is
  *     something a caller supplies.
- * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean,
+ * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean, soundRows?: boolean,
  *     memory?: { table: Uint8Array },
  *     beside?: boolean,
  *     opened?: (memory: { table: Uint8Array }) => void }} [audio]
@@ -182,6 +182,8 @@
  *     set by `createApp` on a rebuilt machine so the storage outlives the
  *     process that made it, and `opened`, told the output a machine made at its
  *     program's first sound device; neither is something a caller supplies.
+ *     `soundRows: false` leaves GetCurrentPosition, Lock and Unlock of a DirectSound buffer
+ *     to the host, the second path of their gates.
  * @property {'win2000' | 'winxp' | 'win7' | 'win10' | 'auto'} [windows]
  *     The Windows the machine is, a bottle's setting: 2000 SP4, XP SP3, 7 SP1
  *     or 10 (build 19045). Every place a program reads the version from agrees
@@ -191,9 +193,10 @@
  *     Windows 10 tells a program whose manifest does not declare it 6.2, as
  *     the real one does. `auto`: the Windows the program was made for, chosen
  *     once for the whole run from its image (`windowsFor`): the newest its
- *     manifest names, else its PE header's, 10 for one importing a library
- *     only 8 and later have, at least 7 for a 64-bit one; a `windows` event
- *     says which and why. Default `winxp`; any other name is refused.
+ *     manifest names, else its PE header's, raised to one that has all it
+ *     imports, XP for one that asks for nothing later, at least 7 for a 64-bit
+ *     one; a `windows` event and the report say which and why. Default `auto`;
+ *     any other name is refused.
  * @property {'x86' | 'amd64'} [machine]
  *     Whether the machine is a 32-bit or a 64-bit Windows. On a 64-bit one a
  *     32-bit process runs under WOW64 (IsWow64Process, GetNativeSystemInfo,
@@ -224,7 +227,7 @@
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
- *     handleWords?: boolean,
+ *     handleWords?: boolean, userWords?: boolean | string[],
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
@@ -236,7 +239,9 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates.
+ *     of their gates. `userWords: true` has user32's GetCursorPos, ShowCursor,
+ *     GetForegroundWindow and PeekMessage answered in the guest from words of
+ *     their own, a list of those names the ones in it; off by default.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's
@@ -250,8 +255,13 @@
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
- *           executorIdleMs?: number,
+ *           executorNeed?: Partial<
+ *               import('./layers/kernel/internal/executor-need.js').NeedRule>,
+ *           executorsAfterMs?: number, fillerBeside?: boolean,
  *           stretch?: boolean,
+ *           outlived?: { space: (at: number, page: number, pages: number) => void,
+ *               thread: (id: number) => void },
+ *           whileOutside?: (space: any) => void,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -259,18 +269,22 @@
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
  *           the process's own thread; 1 to 32. Unset, in a browser whose page can share
- *           memory two fewer than the host's processors, at most eight
+ *           memory two fewer than the host's processors, at most two
  *           (`automaticCores`); elsewhere, and in node unless `BOTTLIFY_CORES` names
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
  *           Named, they all open before the program starts; automatic, each opens
- *           when a thread wants it, some tens of milliseconds before it runs one, so
- *           a program of one thread pays for none. `eager` says which outright.
- *           Either way an executor that runs no thread for `executorIdleMs` (10 s) is
- *           closed, and opened again when a thread wants it; the processors the
- *           program is told of stay `cores`.
+ *           once its threads have waited long enough for one (`executorNeed`, the
+ *           kernel's rule unless given), or at once for a thread bound to it.
+ *           `eager` says which outright. Either way one long spare is closed and may
+ *           open again; the processors the program is told of stay `cores`.
+ *           `executorsAfterMs`, a debugging switch: none past the process's own opens
+ *           sooner after the start, for a run that measures what opening one costs.
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
+ *           `outlived`, a process's in a worker of its own: told what the run's thread ends
+ *           for it where it is killed (`process/outlived.js`). `whileOutside`, a gate's: told
+ *           as a thread leaves its section of the program's frames for a wait (`cork-host.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.
@@ -310,23 +324,28 @@
  * @property {any} [system]  The run's system half -- registry, volume, windows, ids, named
  *           objects -- for a process that joins another run's rather than making one: a
  *           process in a worker of its own is handed it across a link (`system-link.js`).
- * @property {{ budget?: number, reader?: any, figures?: () => any,
+ * @property {{ budget?: number, hotMost?: Record<string, number>, reader?: any,
+ *           figures?: () => any,
  *           join?: ((post: (message: any) => void) => any) | null,
  *           serve?: import('./layers/cache/module.js').Serve | null,
  *           own?: import('./layers/cache/module.js').Own | null,
  *           room?: ((bytes: number) => boolean) | null,
+ *           pageFile?: import('@bottlify/cellar').PageFile | null,
  *           home?: import('./layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *           answerAsked?: (() => void) | null
  *           }} [cache]  The run's
  *           cache (Cellar): `budget`, the bytes of shared memory it holds bodies in at most,
  *           its kind's ceiling in the run's account (`RUN_CACHE_BYTES` by default);
+ *           `hotMost`, a space's bytes in memory at most, by its name (`blocks`, `texels`,
+ *           `translations`): what is past it goes to the disk, where the run has one;
  *           `reader`, the reader a process reads it through,
  *           `figures`, its keeper's, where the keeper is on the process's thread, and `join`,
  *           how the process's other threads (its executors) are given readers of their own,
  *           `serve`, a channel a worker that writes the cache (the graphics worker) calls
  *           the keeper through, `own`, names an owner on the process's thread holds
  *           alone, numbered by the keeper, `room`, room made in the run's account,
- *           cold bodies let go for it, `home`, the cache as the bundles' blocks are
+ *           cold bodies let go for it, `pageFile`, where a process's cold frames go and come
+ *           back from, `home`, the cache as the bundles' blocks are
  *           kept in it, and `answerAsked`, what those channels asked answered at once,
  *           where the keeper is on the process's thread -- all set by the run, not by
  *           its caller.
@@ -370,15 +389,17 @@
  *           has finished and its process has stopped. On by default; a
  *           nonzero code is the page's error report instead.
  * @property {any} [device]          The GPU to draw on, when there is one.
+ * @property {import('./layers/graphics/webgpu/features.js').GpuFacts} [gpu]  Of the GPU that
+ *     draws, what programs are told: the run's own to fill, from who draws.
  * @property {{ presenter?: any, compressedTextures?: boolean, maxFrameLatency?: number,
- *     guestCode?: boolean, guestTraps?: string[], worker?: any,
+ *     videoMemory?: number, guestCode?: boolean, guestTraps?: string[], worker?: any,
  *     driverRules?: 'legacy' | 'current', display?: { send: (frame: any) => void,
  *     bytes: (length: number) => Uint8Array | null, figures?: () => Record<string, number> } }}
  *           [graphics]
  *           The graphics layer's configuration (docs/core/configuration.md,
  *           graphics), forwarded to it as given: `compressedTextures`
- *           turns the block-compressed upload path on where the device has the
- *           feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
+ *           false decodes DXT textures, which otherwise stay blocks where the device
+ *           has the feature (BC, or for OpenGL's DXT1 ASTC where there is no BC), and
  *           `maxFrameLatency` is how many frames the device may
  *           still be working on when a present answers (three; zero for no
  *           bound), a bound the run's presenter keeps. `graphics.presenter` is
@@ -412,6 +433,11 @@
  *           access (a worker); `false` keeps it all in memory: past the
  *           cache's budget what the program writes stays in the tab's memory;
  *           `{ root }` a directory handle of the caller's.
+ * @property {boolean} [watchLeft]
+ *           For a hunt: the rooms of the run's cache and the pages of its memory filled with a
+ *           pattern as they are given back and looked at as they are taken again, on every
+ *           thread. A write between, by who kept a view, is said on the console with whose the
+ *           room was. Slower: each is written and read once more.
  * @property {string} [id]           Names the session when storage does not.
  * @property {{ path: string, bytes: Uint8Array }[]} [files]
  *           The person's own edits to the title's files, laid over the

@@ -12,6 +12,7 @@ import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { GuestStream } from './guest-stream.js';
 import { processBytes } from '../../../system/byte-range.js';
 import { OwnedBytes, SharedBlock } from './owned-bytes.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 test('a stream reuses its reservation and survives a rejected append across capacities', ()=>{
     const guest = guestOver(Uint8Array.of(0, 3, 4, 5, 6));
@@ -43,7 +44,7 @@ test('a stream stays in the run across relocation and a refused append', async()
     const guest = guestOver(Uint8Array.of(0, 3, 4, 5, 6));
     const file = new OwnedBytes(Uint8Array.of(1, 2), run);
     file.append(guest, 1, 2, 4);
-    assert.equal(file.result().buffer, run.memory.buffer);
+    assert.ok(liesIn(file.result(), run.memory));
     file.reserve(131072);
     assert.equal(run.count(), 1);
     assert.deepEqual([...file.result()], [1, 2, 3, 4]);
@@ -107,7 +108,7 @@ test('shared handle blocks return once on the last release or process exit', asy
     const duplicate = block.retain();
     block.release();
     assert.equal(run.count(), 1);
-    assert.equal(duplicate.bytes.buffer, run.memory.buffer);
+    assert.ok(liesIn(duplicate.bytes, run.memory));
     assert.equal(duplicate.bytes[0], 7);
     duplicate.release();
     assert.equal(run.count(), 0);

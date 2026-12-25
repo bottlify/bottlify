@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createLinkMemory, linkBytes, linkMemoryAt } from '@bottlify/cellar';
+import { bufferReaching, createLinkMemory, linkBytes, linkMemoryAt } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 
 /**
@@ -75,12 +75,13 @@ async function readRange(run, fill, offset, length, use){
         return;
     }
     const size = Math.min(length, 65536);
-    const at = run.place(size);
+    const at = run.place(size, { name: 'msi' });
     try
     {
         for (let done = 0; done < length;)
         {
-            const into = new Uint8Array(run.memory.buffer, at, Math.min(size, length - done));
+            const into = new Uint8Array(bufferReaching(run.memory, at + size), at,
+                Math.min(size, length - done));
             const count = await fill(offset + done, into);
             if (!Number.isInteger(count) || count < 0 || count > into.length)
             {
@@ -136,7 +137,7 @@ async function connected(run, end, handlers, lost, work){
  * @returns {Promise<number | null>}
  */
 export async function serveCustomAction(run, start, methods, launch, lost){
-    const at = run.place(linkBytes(SHAPE));
+    const at = run.place(linkBytes(SHAPE), { name: 'msi' });
     try
     {
         const { a } = createLinkMemory({ ...SHAPE, memory: run.memory, at });

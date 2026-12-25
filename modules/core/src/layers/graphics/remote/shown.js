@@ -12,19 +12,23 @@
  * at its next frame and waits on the bell only while a frame is in flight.
  */
 
-import { createDoorbell, doorbellBytes, openDoorbell } from '@bottlify/cellar';
+import { bufferReaching, createDoorbell, doorbellBytes, openDoorbell } from '@bottlify/cellar';
 
 // The serial taken and the serial sent, then the time taken and the
 // sender's six timing fields. Only one picture can be in flight.
 export const SHOWN_BYTES = doorbellBytes() + 64;
 
 /**
- * The block at `at` of `buffer` (a multiple of 64), zeroed when `fresh`: the
+ * The block at `at` of `memory` (a multiple of 64), zeroed when `fresh`: the
  * showing side places it, the sending side opens what it was told.
  *
- * @param {SharedArrayBuffer} buffer @param {number} at @param {boolean} [fresh]
+ * @param {WebAssembly.Memory | SharedArrayBuffer} memory @param {number} at
+ * @param {boolean} [fresh]
  */
-export function openShown(buffer, at, fresh = false){
+export function openShown(memory, at, fresh = false){
+    // Told by another thread, which may have grown the memory for it.
+    const buffer = memory instanceof WebAssembly.Memory ? /** @type {SharedArrayBuffer} */ (
+        /** @type {unknown} */ (bufferReaching(memory, at + SHOWN_BYTES))) : memory;
     const bell = openDoorbell(fresh ? createDoorbell({ memory: buffer, at })
         : { buffer, index: at / 4 });
     const serial = new Int32Array(buffer, at + doorbellBytes(), 2);

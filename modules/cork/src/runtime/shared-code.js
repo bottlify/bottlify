@@ -28,7 +28,9 @@
  * for good (`SharedSwitch`) -- the process's translations are one, and an
  * executor that went on compiling the other way would keep the hazard the
  * switch was flipped for. And which executor relinks now: one at a time, so the
- * others take its modules as it made them.
+ * others take its modules as it made them. And which stored modules executors run whole, so
+ * that one wanting a few regions of such a module takes it whole too: V8 keeps one compiled code
+ * for the same bytes in every worker of a process, and regions cut out of them are other bytes.
  */
 
 import { Tables } from './layout.js';
@@ -36,12 +38,17 @@ import { Tables } from './layout.js';
 const PAGES = Tables.PAGE_FLAGS_SIZE;
 /** Unchecked stack pages, one bit per absolute page below 4 GiB. */
 const STACK_WORDS = PAGES / 32;
-/** The head, past the holders, by word: which executors opened the record (READERS), the
- * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages
- * the record is of, plus one, and when the window of the entered bytes began. */
-const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5;
-const HEAD_AT = PAGES * 4;
-const STACKS_AT = HEAD_AT + 64;
+/** The head, by word: which executors opened the record (READERS), the
+ * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages the
+ * record is of, plus one, when the window of the entered bytes began, and the page being let
+ * go, plus one, with the executor that does past `LEAVER`'s bits. */
+const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5, LEAVING = 6;
+const STACKS_AT = 64;
+/** Looks at the page being let go before one that would let go too, or that holds the page,
+ * goes on: it takes a few instructions, of a thread the host may have put off or ended. */
+const LEAVING_TRIES = 1 << 16, HOLD_TRIES = 1 << 26;
+/** The bits a page's number plus one takes there. */
+const LEAVER = 21, LEFT_PAGE = (1 << LEAVER) - 1;
 /** The marks of the regions executors are forming (`markForming`), four words each: the
  * candidate's key, low and high, its executor and when, in milliseconds of the wall clock. */
 const FORMING_SLOTS = 2048;
@@ -54,11 +61,39 @@ const FORMING_AT = STACKS_AT + STACK_WORDS * 4;
 const WRITTEN = 0, WORDS = PAGES / 32, GROUPS = WORDS + PAGES / 1024,
     TOP = GROUPS + PAGES / 32768;
 const MARKS_BYTES = Math.ceil((TOP + 1) * 4 / 64) * 64;
-const MARKS_AT = FORMING_AT + FORMING_SLOTS * 16;
+/** What an executor has of its own: its marks, and a bit for each page it holds code on. */
+const OWN_BYTES = MARKS_BYTES + WORDS * 4;
+/**
+ * The stored modules run whole (`holdModule`): places of four words - a key's hash, low and
+ * high, the executors that run it as bits, and the one that pays for its code, plus one - in
+ * groups a key's hash picks; a module whose group is full is not kept here. Before them a word
+ * that says which executor writes there, plus one.
+ */
+const MODULE_PLACES = 2048, MODULE_WAYS = 8;
+const MODULES_AT = FORMING_AT + FORMING_SLOTS * 16;
+const MARKS_AT = MODULES_AT + 64 + MODULE_PLACES * 16;
+/** Tries at that word before a change is given up: it is held for a few loads and stores, by a
+ * thread the host may have put off, or one that ended there. */
+const MODULE_TRIES = 1 << 16;
 
 /** Bytes the record takes, from where the host places it, for a process of so many executors.
  * @param {number} executors */
-export const sharedCodeBytes = executors=>MARKS_AT + executors * MARKS_BYTES;
+export const sharedCodeBytes = executors=>MARKS_AT + executors * OWN_BYTES;
+
+/** The two words of the hash `hashKey` took last: a pair made for each was garbage a second
+ * for each module held. */
+const keyHash = new Int32Array(2);
+/** Takes a store key's hash into `keyHash`. @param {string} key */
+function hashKey(key){
+    let low = 0x811c9dc5, high = 0x9e3779b9;
+    for (let i = 0; i < key.length; i++)
+    {
+        low = Math.imul(low ^ key.charCodeAt(i), 0x01000193);
+        high = Math.imul(high ^ key.charCodeAt(i), 0x85ebca6b) ^ high >>> 13;
+    }
+    keyHash[0] = low;
+    keyHash[1] = high;
+}
 
 /** The lowest bit of a word that has one. @param {number} word */
 const lowest = word=>31 - Math.clz32(word & -word);
@@ -67,10 +102,11 @@ const lowest = word=>31 - Math.clz32(word & -word);
  * What a runtime switches to for good and every executor of the process with it:
  * stores through esp tested (code was translated on a stack page), reads tested
  * (the program reached a page it cannot read), the frame table read (a host mapped
- * it past what flat addressing finds), or a page closed before that switch.
+ * it past what flat addressing finds), a page closed before that switch, or a thread's stack that
+ * does not lie at its place in the run (`stackAstray`).
  */
 export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2,
-    FRAMES_MAPPED: 4, CLOSED_UNDER_FLAT: 8 });
+    FRAMES_MAPPED: 4, CLOSED_UNDER_FLAT: 8, STACK_ASTRAY: 16 });
 
 /**
  * The shared record at `at` of `memory` (a multiple of 64), as executor `index` (below 32) sees
@@ -84,8 +120,7 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     {
         throw new Error(`shared code: executor ${index} at ${at}`);
     }
-    const holders = new Uint32Array(memory.buffer, at, PAGES);
-    const head = new Int32Array(memory.buffer, at + HEAD_AT, 16);
+    const head = new Int32Array(memory.buffer, at, 16);
     const stacks = new Int32Array(memory.buffer, at + STACKS_AT, STACK_WORDS);
     const marks = new Int32Array(memory.buffer, at + FORMING_AT, FORMING_SLOTS * 4);
     /** A key's slot, its first word. @param {number} key */
@@ -95,8 +130,36 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     const written = [];
     /** @param {number} reader */
     const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
-        at + MARKS_AT + reader * MARKS_BYTES, TOP + 1));
+        at + MARKS_AT + reader * OWN_BYTES, TOP + 1));
     const own = marksOf(index);
+    /**
+     * By executor, the pages written alone, sixteen a place: what `Atomics.or` answers of a whole
+     * word is, its high bits set, an object in Chrome (24 bytes; node's small integers have 32
+     * bits, so no test here sees it).
+     * @type {Uint16Array[]}
+     */
+    const halves = [];
+    /** @param {number} reader */
+    const halvesOf = reader=>(halves[reader] ??= new Uint16Array(memory.buffer,
+        at + MARKS_AT + reader * OWN_BYTES + WRITTEN * 4, WORDS * 2));
+    /** By executor, the pages it holds code on, a bit each. @type {Int32Array[]} */
+    const holders = [];
+    /** @param {number} reader */
+    const heldBy = reader=>(holders[reader] ??= new Int32Array(memory.buffer,
+        at + MARKS_AT + reader * OWN_BYTES + MARKS_BYTES, WORDS));
+    const held = heldBy(index);
+    /** Whether another executor holds code on the page. @param {number} page */
+    const heldElsewhere = page=>{
+        for (let others = Atomics.load(head, READERS) & ~bit; others !== 0;
+            others &= others - 1)
+        {
+            if ((Atomics.load(heldBy(lowest(others)), page >>> 5) & 1 << (page & 31)) !== 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     const block = codeBase / 2 ** 32 + 1;
     const opened = Atomics.compareExchange(head, BLOCK, 0, block);
     if (opened !== 0 && opened !== block)
@@ -105,21 +168,87 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         throw new Error(`shared code: a record of block ${opened - 1}, opened for ${block - 1}:`
             + ' a process of several executors has one block of code');
     }
+    const writer = new Int32Array(memory.buffer, at + MODULES_AT, 1);
+    const modules = new Int32Array(memory.buffer, at + MODULES_AT + 64, MODULE_PLACES * 4);
+    /** The change made with no other executor writing there; `otherwise` where none could be.
+     * @template T @param {() => T} change @param {T} otherwise */
+    const alone = (change, otherwise)=>{
+        for (let tries = 0; Atomics.compareExchange(writer, 0, 0, index + 1) !== 0; tries++)
+        {
+            if (tries === MODULE_TRIES)
+            {
+                return otherwise;
+            }
+        }
+        try
+        {
+            return change();
+        }
+        finally
+        {
+            Atomics.store(writer, 0, 0);
+        }
+    };
+    /** Where a key's place is, or a free one with `free`; -1 for none.
+     * @param {string} key @param {boolean} [free] */
+    const placeOf = (key, free = false)=>{
+        hashKey(key);
+        const low = keyHash[0], high = keyHash[1];
+        const group = (low >>> 0) % (MODULE_PLACES / MODULE_WAYS) * MODULE_WAYS * 4;
+        let empty = -1;
+        for (let place = group; place < group + MODULE_WAYS * 4; place += 4)
+        {
+            const by = Atomics.load(modules, place + 2);
+            if (by !== 0 && Atomics.load(modules, place) === low
+                && Atomics.load(modules, place + 1) === high)
+            {
+                return place;
+            }
+            empty = by === 0 && empty < 0 ? place : empty;
+        }
+        if (free && empty >= 0)
+        {
+            modules[empty] = low;
+            modules[empty + 1] = high;
+            Atomics.store(modules, empty + 3, 0);
+        }
+        return free ? empty : -1;
+    };
+    /** An executor's worker ended: it lets no page go and writes no module's place, holds no
+     * page, runs none of its modules any more, and pays for none. @param {number} gone */
+    const executorGone = gone=>{
+        const leaving = Atomics.load(head, LEAVING);
+        if (leaving !== 0 && leaving >>> LEAVER === gone)
+        {
+            Atomics.compareExchange(head, LEAVING, leaving, 0);
+        }
+        heldBy(gone).fill(0);
+        Atomics.compareExchange(writer, 0, gone + 1, 0);
+        for (let place = 0; place < modules.length; place += 4)
+        {
+            Atomics.compareExchange(modules, place + 3, gone + 1, 0);
+            Atomics.and(modules, place + 2, ~(1 << gone));
+        }
+    };
+    // One opened in the place of an executor that ended.
+    executorGone(index);
     // What was written before this executor existed reaches no code of its own.
     Atomics.or(head, READERS, bit);
     /** Of a diagnostics build: the stores told the others, the marks that were new to a reader,
      * the looks that found some and the pages they found. */
     const counts = { stores: 0, marked: 0, looks: 0, pages: 0 };
     /**
-     * Marks pages, `bits` of the word `word` of them, among a reader's marks. That word is
+     * Marks pages, `bits` of the sixteen from `half` * 16, among a reader's marks. Their word is
      * changed always, never first looked at for the bits: the change is what puts this thread's
      * store before it, which else could still wait to land while the reader takes the bits and
      * reads the bytes before it. The levels above are set only where not set yet: the reader
      * takes them before the word.
-     * @param {Int32Array} reader @param {number} word @param {number} bits
+     * @param {number} other  the reader @param {number} half @param {number} bits
      */
-    const markWord = (reader, word, bits)=>{
-        const before = Atomics.or(reader, WRITTEN + word, bits);
+    const markHalf = (other, half, bits)=>{
+        const before = Atomics.or(halvesOf(other), half, bits);
+        const reader = marksOf(other);
+        const word = half >>> 1;
         raise(reader, WORDS + (word >>> 5), 1 << (word & 31));
         raise(reader, GROUPS + (word >>> 10), 1 << (word >>> 5 & 31));
         raise(reader, TOP, 1 << (word >>> 10));
@@ -129,10 +258,39 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         index,
         /** What went through the marks (`counts`). */
         counts: ()=>({ ...counts }),
-        /** This executor holds code on the page. @param {number} page */
+        /**
+         * This executor holds code on the page. One letting it go that did not see so still
+         * clears its flag: waited for, before the page is marked.
+         * @param {number} page
+         */
         hold(page){
-            Atomics.or(holders, page, bit);
+            Atomics.or(held, page >>> 5, 1 << (page & 31));
+            let tries = 0;
+            while ((Atomics.load(head, LEAVING) & LEFT_PAGE) === page + 1 && tries < HOLD_TRIES)
+            {
+                tries++;
+            }
         },
+        /**
+         * Begins letting code on the page go, one executor at a time, till `left`: who else
+         * holds the page is asked and its flag cleared with no `hold` in between. False where
+         * another does not end: the flag then stays, which costs a look and loses nothing.
+         * @param {number} page
+         */
+        leaving(page){
+            for (let tries = 0; tries < LEAVING_TRIES; tries++)
+            {
+                if (Atomics.compareExchange(head, LEAVING, 0, page + 1 | index << LEAVER) === 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        },
+        left(){
+            Atomics.store(head, LEAVING, 0);
+        },
+        heldElsewhere,
         /**
          * Pages `first` to `last` hold a thread's stack.
          * @param {number} first @param {number} last
@@ -220,6 +378,46 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             return (began === 0 || (now - began + 2 ** 31) % 2 ** 31 >= ms)
                 && Atomics.compareExchange(head, WINDOW, began, now) === began && began !== 0;
         },
+        /**
+         * This executor runs the stored module of this key whole, from now to `dropModule`:
+         * `paid` where another pays for its code already, `pays` where this one does now, null
+         * where there is no room to say so.
+         * @param {string} key @returns {'paid' | 'pays' | null}
+         */
+        holdModule: key=>alone(()=>{
+            const place = placeOf(key, true);
+            if (place < 0)
+            {
+                return null;
+            }
+            Atomics.or(modules, place + 2, bit);
+            const payer = Atomics.compareExchange(modules, place + 3, 0, index + 1);
+            return payer === 0 || payer === index + 1 ? 'pays' : 'paid';
+        }, null),
+        /** Whether this executor pays for a module it holds from now on, the one that did having
+         * dropped it. @param {string} key */
+        payForModule(key){
+            const place = placeOf(key);
+            return place >= 0
+                && Atomics.compareExchange(modules, place + 3, 0, index + 1) === 0;
+        },
+        /** This executor runs it no more. @param {string} key */
+        dropModule(key){
+            const place = placeOf(key);
+            if (place >= 0)
+            {
+                Atomics.compareExchange(modules, place + 3, index + 1, 0);
+                Atomics.and(modules, place + 2, ~bit);
+            }
+        },
+        /** What an executor whose worker ended held (`dropModule`). */
+        executorGone,
+        /** Whether another executor runs the stored module of this key whole.
+         * @param {string} key */
+        moduleElsewhere(key){
+            const place = placeOf(key);
+            return place >= 0 && (Atomics.load(modules, place + 2) & ~bit) !== 0;
+        },
         /** Relinks whose records are in the store, of every executor: a count that moves. */
         relinksStored: ()=>Atomics.load(head, RELINKS),
         /**
@@ -227,7 +425,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
          * @param {number} page
          */
         release(page){
-            return (Atomics.and(holders, page, ~bit) & ~bit) !== 0;
+            Atomics.and(held, page >>> 5, ~(1 << (page & 31)));
+            return heldElsewhere(page);
         },
         /**
          * A store into code this executor met, for the others: the pages it reached, `first` to
@@ -240,17 +439,19 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             for (let others = Atomics.load(head, READERS) & ~bit; others !== 0;
                 others &= others - 1)
             {
-                const reader = marksOf(lowest(others));
-                for (let word = first >>> 5; word <= last >>> 5; word++)
+                const reader = lowest(others);
+                for (let half = first >>> 4; half <= last >>> 4; half++)
                 {
-                    const from = word === first >>> 5 ? first & 31 : 0;
-                    const to = word === last >>> 5 ? last & 31 : 31;
-                    const bits = -1 >>> 31 - (to - from) << from;
-                    const before = markWord(reader, word, bits);
+                    const from = half === first >>> 4 ? first & 15 : 0;
+                    const to = half === last >>> 4 ? last & 15 : 15;
+                    const bits = 0xffff >>> 15 - (to - from) << from;
+                    const before = markHalf(reader, half, bits);
                     counts.marked += (before & bits) === bits ? 0 : 1;
                 }
             }
         },
+        /** Whether pages were written since this executor last looked (`take`). */
+        waits: ()=>Atomics.load(own, TOP) !== 0,
         /**
          * The pages written since this executor last looked, each handed to `apply`, which drops
          * what was made of its bytes. Every level is taken before the one below it, and a page's

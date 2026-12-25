@@ -12,12 +12,16 @@
  * helpers of a shell view this build has none of.
  */
 
-import { signed } from '../../../system/signature.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { describe } from '../common/com-interface.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { folderByGuid } from '../common/known-folders.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -26,6 +30,7 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 const E_NOINTERFACE = 0x80004002 | 0;
 
 const MAX_PATH = 260;
+const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 const ERROR_ALREADY_EXISTS = 183;
@@ -33,6 +38,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const CSIDL_FLAG_DONT_VERIFY = 0x4000;
 const CSIDL_FLAG_CREATE = 0x8000;
 const KF_FLAG_CREATE = 0x8000;
+const KF_FLAG_DONT_VERIFY = 0x4000;
+const KF_FLAG_DEFAULT_PATH = 0x400;
+const KF_FLAG_NOT_PARENT_RELATIVE = 0x200;
 
 /** SHGetNewLinkInfo's flags. */
 const SHGNLI_PIDL = 0x1;
@@ -52,38 +60,6 @@ const CABINETSTATE_VERSION = 2;
  * the system's small, jumbo -- and the icon size of each.
  */
 const IMAGE_SIZES = Object.freeze([32, 16, 48, 16, 256]);
-
-/** The known folders this build has, as the CSIDL each is. */
-const KNOWN_FOLDERS = Object.freeze({
-    '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}': 0x0000, // FOLDERID_Desktop
-    '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}': 0x0005, // FOLDERID_Documents
-    '{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}': 0x001a, // FOLDERID_RoamingAppData
-    '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}': 0x001c, // FOLDERID_LocalAppData
-    '{905E63B6-C1BF-494E-B29C-65B732D3D21A}': 0x0026, // FOLDERID_ProgramFiles
-    '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}': 0x0025, // FOLDERID_System
-    '{F38BF404-1D43-42F2-9305-67DE0B28FC23}': 0x0024, // FOLDERID_Windows
-    '{0AC0837C-BBF8-452A-850D-79D08E667CA7}': 0x0011, // FOLDERID_ComputerFolder
-    '{625B53C3-AB48-4EC1-BA1F-A1EF4146FC19}': 0x000b, // FOLDERID_StartMenu
-    '{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}': 0x0002, // FOLDERID_Programs
-    '{B97D20BB-F46A-4C97-BA10-5E3608430854}': 0x0007, // FOLDERID_Startup
-    '{1777F761-68AD-4D8A-87BD-30B759FA33DD}': 0x0006, // FOLDERID_Favorites
-    '{4BD8D571-6D19-48D3-BE97-422220080E43}': 0x000d, // FOLDERID_Music
-    '{33E28130-4E1E-4676-835A-98395C3BC3BB}': 0x0027, // FOLDERID_Pictures
-    '{18989B1D-99B5-455B-841C-AB7C74E4DDFC}': 0x000e, // FOLDERID_Videos
-    '{FD228CB7-AE11-4AE3-864C-16F3910AB8FE}': 0x0014, // FOLDERID_Fonts
-    '{352481E8-33BE-4251-BA85-6007CAEDCF9D}': 0x0020, // FOLDERID_InternetCache
-    '{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}': 0x0029, // FOLDERID_SystemX86
-    '{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}': 0x0023, // FOLDERID_ProgramData
-    '{5E6C858F-0E22-4760-9AFE-EA3317B67173}': 0x0028, // FOLDERID_Profile
-    '{F7F1ED05-9F6D-47A2-AAAE-29D317C6F066}': 0x002b, // FOLDERID_ProgramFilesCommon
-    '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}': 0x002a, // FOLDERID_ProgramFilesX86
-    '{DE974D24-D9C6-4D3E-BF91-F4455120B917}': 0x002c, // FOLDERID_ProgramFilesCommonX86
-    '{A4115719-D62E-491D-AA7C-E74B8BE3B067}': 0x0016, // FOLDERID_CommonStartMenu
-    '{0139D44E-6AFE-49F2-8690-3DAFCAE6FFB8}': 0x0017, // FOLDERID_CommonPrograms
-    '{82A5EA35-D9CD-47C5-9629-E15D2F714E6E}': 0x0018, // FOLDERID_CommonStartup
-    '{C4AA340D-F20F-4863-AFEF-F87EF2E6BA25}': 0x0019, // FOLDERID_PublicDesktop
-    '{ED4824AF-DCE4-45A8-81E2-FC7965083634}': 0x002e, // FOLDERID_PublicDocuments
-});
 
 const IID_IIMAGELIST = '{46EB5926-582E-4017-9FDF-E8998DAA0950}';
 /** IImageList's methods after IUnknown's three. */
@@ -150,6 +126,8 @@ const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
  *           when a call is made, the table being built when these are.
  * @property {(path: string) => number} listFor  An item id list for a path; 0 for no memory.
  * @property {(path: string) => boolean} exists  Whether the volume has the path.
+ * @property {boolean} volume  whether there is one to look in
+ * @property {(name: string) => string | null} folderPath  a known folder's, by its name
  * @property {(name: string) => { text: string, attributes: number } | null} parse
  *           What the desktop folder's ParseDisplayName finds for a name.
  */
@@ -222,87 +200,90 @@ export function createShellExtras(host, parts){
     };
 
     /**
-     * DoEnvironmentSubst for either width: the string expanded into its own
-     * buffer when the answer fits -- with a character to spare in the ANSI
-     * spelling, as Windows documents -- and the length with TRUE; otherwise
+     * DoEnvironmentSubst: the string expanded into its own buffer when the
+     * answer fits, `spare` characters besides, and the length with TRUE; otherwise
      * the buffer as it was and its size with FALSE (Wine's
      * test_DoEnvironmentSubst).
      *
-     * @param {boolean} isWide
+     * @param {number[]} args @param {Text} text @param {number} [spare]
      */
-    const doEnvironmentSubst = isWide=>({
-        argBytes: 8,
-        /** @param {number[]} args */
-        handler: async([buffer, size])=>{
-            const room = size >>> 0;
-            const unit = isWide ? 2 : 1;
-            if ((buffer >>> 0) === 0)
+    const doEnvironmentSubst = ([buffer, size], text, spare = 0)=>{
+        const room = size >>> 0;
+        if ((buffer >>> 0) === 0)
+        {
+            return room & 0xffff;
+        }
+        return scratch(0x8000 * text.unit, async at=>{
+            const needed = await kernel32(text.wide ? 'ExpandEnvironmentStringsW'
+                : 'ExpandEnvironmentStringsA', [buffer, at, 0x8000]);
+            if (needed === 0 || needed + spare > room)
             {
                 return room & 0xffff;
             }
-            return scratch(0x8000 * unit, async at=>{
-                const needed = await kernel32(isWide ? 'ExpandEnvironmentStringsW'
-                    : 'ExpandEnvironmentStringsA', [buffer, at, 0x8000]);
-                const fits = needed !== 0 && (isWide ? needed <= room : needed < room);
-                if (!fits)
-                {
-                    return room & 0xffff;
-                }
-                guest.copy(buffer, at, needed * unit);
-                return ((1 << 16) | (needed & 0xffff)) >>> 0;
-            }, room & 0xffff);
-        },
-    });
+            guest.copy(buffer, at, needed * text.unit);
+            return ((1 << 16) | (needed & 0xffff)) >>> 0;
+        }, room & 0xffff);
+    };
+
+    /** A directory with those it lies in: 0, or the error. @param {string} path */
+    const makeDirectory = async path=>{
+        const made = await scratch((path.length + 1) * 2, async at=>{
+            guest.W.write(at, path);
+            return /** @type {number} */ (
+                await parts.table.SHCreateDirectoryExW.handler([0, at, 0])) >>> 0;
+        }, ERROR_NOT_ENOUGH_MEMORY);
+        return made === ERROR_ALREADY_EXISTS ? 0 : made;
+    };
+
+    /**
+     * Where a known folder is, or null: this Windows may not have it, and a 32-bit process is
+     * told of no 64-bit program folder.
+     *
+     * @param {import('../common/known-folders.js').KnownFolder} row
+     */
+    const pathOf = row=>(row.id.endsWith('X64') && guest.pointerSize !== 8 ? null
+        : parts.folderPath(row.name));
 
     /**
      * SHGetFolderPathAndSubDir for either width: the folder's path, the
      * subdirectory under it, verified or made as the CSIDL's flags say.
      *
-     * @param {boolean} isWide
+     * @param {number[]} args @param {Text} text
      */
-    const folderPathAndSubDir = isWide=>({
-        argBytes: 24,
-        /** @param {number[]} args */
-        handler: async([window, csidl, token, flags, subDir, path])=>{
-            if ((path >>> 0) === 0)
+    const folderPathAndSubDir = async([window, csidl, token, flags, subDir, path], text)=>{
+        if ((path >>> 0) === 0)
+        {
+            return E_INVALIDARG;
+        }
+        const folder = parts.table[text.wide ? 'SHGetFolderPathW' : 'SHGetFolderPathA'];
+        const status = /** @type {number} */ (await folder.handler([window,
+            (csidl & ~CSIDL_FLAG_CREATE) | CSIDL_FLAG_DONT_VERIFY, token, flags, path])) | 0;
+        if (status < 0)
+        {
+            return status;
+        }
+        const base = text.optional(path, 0x8000) ?? '';
+        const sub = text.optional(subDir, 0x8000) ?? '';
+        const full = sub === '' || sub === '\\' ? base : `${base}\\${sub.replace(/^\\+/, '')}`;
+        if (text.length(full) >= MAX_PATH)
+        {
+            return fromWin32(ERROR_FILENAME_EXCED_RANGE);
+        }
+        if ((csidl & CSIDL_FLAG_CREATE) !== 0 && !exists(full))
+        {
+            const made = await makeDirectory(full);
+            if (made !== 0)
             {
-                return E_INVALIDARG;
+                return fromWin32(made);
             }
-            const folder = parts.table[isWide ? 'SHGetFolderPathW' : 'SHGetFolderPathA'];
-            const status = /** @type {number} */ (await folder.handler([window,
-                (csidl & ~CSIDL_FLAG_CREATE) | CSIDL_FLAG_DONT_VERIFY, token, flags, path])) | 0;
-            if (status < 0)
-            {
-                return status;
-            }
-            const base = guest.optionalText(path, isWide, 0x8000) ?? '';
-            const sub = guest.optionalText(subDir, isWide, 0x8000) ?? '';
-            const full = sub === '' || sub === '\\' ? base : `${base}\\${sub.replace(/^\\+/, '')}`;
-            if (full.length >= MAX_PATH)
-            {
-                return fromWin32(ERROR_FILENAME_EXCED_RANGE);
-            }
-            if ((csidl & CSIDL_FLAG_CREATE) !== 0 && !exists(full))
-            {
-                const made = await scratch(utf16z(full).length, async at=>{
-                    guest.writeWide(at, full);
-                    return /** @type {number} */ (
-                        await parts.table.SHCreateDirectoryExW.handler([0, at, 0])) >>> 0;
-                }, ERROR_NOT_ENOUGH_MEMORY);
-                if (made !== 0 && made !== ERROR_ALREADY_EXISTS)
-                {
-                    return fromWin32(made);
-                }
-            }
-            else if ((csidl & CSIDL_FLAG_DONT_VERIFY) === 0 && !exists(full))
-            {
-                return fromWin32(ERROR_PATH_NOT_FOUND);
-            }
-            guest.setBytes(path, isWide ? utf16z(full)
-                : Uint8Array.from(`${full}\0`, c=>c.charCodeAt(0) & 0xff));
-            return S_OK;
-        },
-    });
+        }
+        else if ((csidl & CSIDL_FLAG_DONT_VERIFY) === 0 && !exists(full))
+        {
+            return fromWin32(ERROR_PATH_NOT_FOUND);
+        }
+        text.write(path, full);
+        return S_OK;
+    };
 
     /**
      * An item id list for a path the volume has, or 0: ILCreateFromPath and
@@ -471,72 +452,68 @@ export function createShellExtras(host, parts){
      * A target that is not there has no shortcut (Wine's
      * test_sh_new_link_info); a shortcut's target is copied, not linked to.
      *
-     * @param {boolean} isWide
+     * @type {PairedHandler}
      */
-    const newLinkInfo = isWide=>({
-        argBytes: 20,
-        /** @param {number[]} args */
-        handler: ([target, directory, out, mustCopy, flags])=>{
-            answerOut(mustCopy, 0);
-            const from = (flags & SHGNLI_PIDL) !== 0 ? null
-                : guest.optionalText(target, isWide, 0x8000);
-            const into = guest.optionalText(directory, isWide, 0x8000);
-            if (from === null || into === null || (out >>> 0) === 0 || !exists(from))
+    const newLinkInfo = ([target, directory, out, mustCopy, flags], text)=>{
+        answerOut(mustCopy, 0);
+        const from = (flags & SHGNLI_PIDL) !== 0 ? null
+            : text.optional(target, 0x8000);
+        const into = text.optional(directory, 0x8000);
+        if (from === null || into === null || (out >>> 0) === 0 || !exists(from))
+        {
+            return 0;
+        }
+        const leaf = from.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? from;
+        if (/\.lnk$/i.test(leaf))
+        {
+            answerOut(mustCopy, 1);
+        }
+        const stem = (flags & SHGNLI_PREFIXNAME) !== 0 ? `Shortcut to ${leaf}`
+            : `${leaf} - Shortcut`;
+        const extension = (flags & SHGNLI_NOLNK) !== 0 ? '' : '.lnk';
+        const base = `${into.replace(/\\+$/, '')}\\${stem}`;
+        const unique = (flags & SHGNLI_NOUNIQUE) === 0;
+        let name = `${base}${extension}`;
+        for (let n = 2; n < 0x10000; n++)
+        {
+            if (!unique || !exists(name))
             {
-                return 0;
+                break;
             }
-            const leaf = from.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? from;
-            if (/\.lnk$/i.test(leaf))
-            {
-                answerOut(mustCopy, 1);
-            }
-            const stem = (flags & SHGNLI_PREFIXNAME) !== 0 ? `Shortcut to ${leaf}`
-                : `${leaf} - Shortcut`;
-            const extension = (flags & SHGNLI_NOLNK) !== 0 ? '' : '.lnk';
-            const base = `${into.replace(/\\+$/, '')}\\${stem}`;
-            const unique = (flags & SHGNLI_NOUNIQUE) === 0;
-            let name = `${base}${extension}`;
-            for (let n = 2; n < 0x10000; n++)
-            {
-                if (!unique || !exists(name))
-                {
-                    break;
-                }
-                name = `${base} (${n})${extension}`;
-            }
-            guest.setBytes(out, isWide ? utf16z(name)
-                : Uint8Array.from(`${name}\0`, c=>c.charCodeAt(0) & 0xff));
-            return 1;
-        },
-    });
+            name = `${base} (${n})${extension}`;
+        }
+        text.write(out, name);
+        return 1;
+    };
 
     /** The notifications registered, by the number SHChangeNotifyRegister answered. */
     const notifications = new Set();
     let nextNotification = 1;
 
-    const functions = {
-        DoEnvironmentSubstA: doEnvironmentSubst(false),
-        DoEnvironmentSubstW: doEnvironmentSubst(true),
+    const functions = paired(guest, {
+        DoEnvironmentSubst: {
+            text: true,
+            sig: 'DWORD DoEnvironmentSubst(LPTSTR pszSrc, UINT cchSrc)',
+            handler: (args, text)=>doEnvironmentSubst(args, text),
+            A: {
+                why: 'documented: the answer has to leave a character of the buffer to spare',
+                handler: (args, text)=>doEnvironmentSubst(args, text, 1),
+            },
+        },
 
-        SHGetFolderPathAndSubDirA: signed(
-            'HRESULT SHGetFolderPathAndSubDirA(HWND hwnd, int csidl, HANDLE hToken, '
-            + 'DWORD dwFlags, LPCSTR pszSubDir, LPSTR pszPath)',
-            folderPathAndSubDir(false)),
-        SHGetFolderPathAndSubDirW: signed(
-            'HRESULT SHGetFolderPathAndSubDirW(HWND hwnd, int csidl, HANDLE hToken, '
-            + 'DWORD dwFlags, LPCSTR pszSubDir, LPSTR pszPath)',
-            folderPathAndSubDir(true)),
+        SHGetFolderPathAndSubDir: {
+            text: true,
+            sig: 'HRESULT SHGetFolderPathAndSubDir(HWND hwnd, int csidl, HANDLE hToken, DWORD '
+                + 'dwFlags, LPCTSTR pszSubDir, LPTSTR pszPath)',
+            handler: folderPathAndSubDir,
+        },
 
         /** NULL for a path not there. */
-        ILCreateFromPathA: {
-            sig: 'PIDLIST_ABSOLUTE ILCreateFromPathA(PCSTR pszPath)',
-            /** @param {number[]} args */
-            handler: ([path])=>listForPath(guest.optionalText(path, false, 0x8000)),
-        },
-        ILCreateFromPathW: {
-            sig: 'PIDLIST_ABSOLUTE ILCreateFromPathW(PCSTR pszPath)',
-            /** @param {number[]} args */
-            handler: ([path])=>listForPath(guest.optionalText(path, true, 0x8000)),
+        ILCreateFromPath: {
+            text: true,
+            bare: 'W',
+            sig: 'PIDLIST_ABSOLUTE ILCreateFromPath(PCTSTR pszPath)',
+            handler: ([path], text)=>listForPath(text.optional(path, 0x8000)),
         },
 
         /**
@@ -546,7 +523,7 @@ export function createShellExtras(host, parts){
         SHSimpleIDListFromPath: {
             sig: 'PIDLIST_ABSOLUTE SHSimpleIDListFromPath(PCWSTR pszPath)',
             /** @param {number[]} args */
-            handler: ([path])=>listForPath(guest.optionalText(path, true, 0x8000)),
+            handler: ([path])=>listForPath(guest.W.optional(path, 0x8000)),
         },
 
         SHILCreateFromPath: {
@@ -558,7 +535,7 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                const found = parse(guest.optionalText(path, true, 0x8000) ?? '');
+                const found = parse(guest.W.optional(path, 0x8000) ?? '');
                 answerPtr(out, 0);
                 if (found === null)
                 {
@@ -606,63 +583,79 @@ export function createShellExtras(host, parts){
             },
         },
 
-        /**
-         * The CSIDL's list for a known folder this build has; E_INVALIDARG
-         * for one it has not.
-         */
+        /** A list for a folder with a path or without one, and none for a GUID nobody knows. */
         SHGetKnownFolderIDList: {
             sig: 'HRESULT SHGetKnownFolderIDList(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
                 + 'HANDLE hToken, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([id, , token, out])=>{
-                if (wholeAddress(out) === 0 || (id >>> 0) === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                const csidl = KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
-                    guest.guid(id))];
-                if (csidl === undefined)
-                {
-                    answerPtr(out, 0);
-                    return E_INVALIDARG;
-                }
-                return parts.table.SHGetFolderLocation.handler([0, csidl, token, 0, out]);
-            },
-        },
-
-        /**
-         * The folder's path in task memory, the caller's to CoTaskMemFree;
-         * KF_FLAG_CREATE makes it. A null where it would go on any failure.
-         */
-        SHGetKnownFolderPath: {
-            sig: 'HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
-                + 'HANDLE hToken, PWSTR *ppszPath)',
-            /** @param {number[]} args */
-            handler: async([id, flags, token, out])=>{
                 if (wholeAddress(out) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const csidl = (id >>> 0) === 0 ? undefined
-                    : KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
-                        guest.guid(id))];
-                if (csidl === undefined)
+                if (id === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const create = ((flags >>> 0) & KF_FLAG_CREATE) !== 0 ? CSIDL_FLAG_CREATE : 0;
-                const found = await scratch(MAX_PATH * 2, async at=>{
-                    const hr = /** @type {number} */ (await parts.table.SHGetFolderPathW.handler(
-                        [0, csidl | create, token, 0, at])) | 0;
-                    return hr < 0 ? { hr, path: null } : { hr: S_OK, path: guest.optionalText(at,
-                        true, 0x8000) };
-                }, { hr: E_OUTOFMEMORY, path: null });
-                if (found.path === null)
+                const row = folderByGuid(guest.guid(id));
+                if (row?.csidl)
                 {
-                    return found.hr;
+                    return parts.table.SHGetFolderLocation.handler(
+                        [0, row.csidl[0], token, 0, out]);
                 }
-                const at = await taskString(found.path);
+                const name = row && (row.parsing ?? pathOf(row));
+                if (!name)
+                {
+                    return fromWin32(ERROR_FILE_NOT_FOUND);
+                }
+                const list = listFor(name);
+                answerPtr(out, list);
+                return list === 0 ? E_OUTOFMEMORY : S_OK;
+            },
+        },
+
+        /**
+         * The folder's path in task memory, the caller's to CoTaskMemFree, and a null there on
+         * any failure. One that is not on the volume is refused, unless the caller asks for it
+         * to be made or not looked for; one with no path at all is another error.
+         */
+        SHGetKnownFolderPath: {
+            sig: 'HRESULT SHGetKnownFolderPath(REFKNOWNFOLDERID rfid, DWORD dwFlags, '
+                + 'HANDLE hToken, PWSTR *ppszPath)',
+            /** @param {number[]} args */
+            handler: async([id, flags, , out])=>{
+                if (wholeAddress(out) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                answerPtr(out, 0);
+                if (id === 0
+                    || (flags & (KF_FLAG_NOT_PARENT_RELATIVE | KF_FLAG_DEFAULT_PATH))
+                        === KF_FLAG_NOT_PARENT_RELATIVE)
+                {
+                    return E_INVALIDARG;
+                }
+                const row = folderByGuid(guest.guid(id));
+                if (row?.parsing)
+                {
+                    return E_FAIL;
+                }
+                const path = row && pathOf(row);
+                if (!path)
+                {
+                    return fromWin32(ERROR_FILE_NOT_FOUND);
+                }
+                if (parts.volume && !exists(path))
+                {
+                    const made = (flags & KF_FLAG_CREATE) !== 0 ? await makeDirectory(path)
+                        : (flags & KF_FLAG_DONT_VERIFY) !== 0 ? 0 : ERROR_FILE_NOT_FOUND;
+                    if (made !== 0)
+                    {
+                        return fromWin32(made);
+                    }
+                }
+                const at = await taskString(path);
                 answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             },
@@ -940,14 +933,12 @@ export function createShellExtras(host, parts){
             },
         },
 
-        SHGetNewLinkInfoA: signed(
-            'BOOL SHGetNewLinkInfoA(LPCSTR pszLinkTo, LPCSTR pszDir, LPSTR pszName, '
-            + 'BOOL *pfMustCopy, UINT uFlags)',
-            newLinkInfo(false)),
-        SHGetNewLinkInfoW: signed(
-            'BOOL SHGetNewLinkInfoW(LPCSTR pszLinkTo, LPCSTR pszDir, LPSTR pszName, '
-            + 'BOOL *pfMustCopy, UINT uFlags)',
-            newLinkInfo(true)),
+        SHGetNewLinkInfo: {
+            text: true,
+            sig: 'BOOL SHGetNewLinkInfo(LPCTSTR pszLinkTo, LPCTSTR pszDir, LPTSTR pszName, BOOL '
+                + '*pfMustCopy, UINT uFlags)',
+            handler: newLinkInfo,
+        },
 
         /**
          * Nothing merged: the highest id is the adjustment, as for an empty
@@ -959,7 +950,6 @@ export function createShellExtras(host, parts){
             /** @param {number[]} args */
             handler: ([, , , adjust])=>adjust >>> 0,
         },
-    };
-    // The name without a spelling is the wide one, as on every NT shell.
-    return { ...functions, ILCreateFromPath: functions.ILCreateFromPathW };
+    });
+    return functions;
 }

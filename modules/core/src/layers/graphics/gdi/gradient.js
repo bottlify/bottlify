@@ -23,6 +23,7 @@
  * picture's (Wine's dib.c "GdiGradientFill").
  */
 
+import { DITHER } from './brush.js';
 import { intersectRect, isEmptyRect } from './surface.js';
 
 /** GradientFill's modes. */
@@ -45,9 +46,6 @@ export const GRADIENT_FILL_TRIANGLE = 2;
 
 /** The channels, in the order of the bytes they become, lowest first. */
 const CHANNELS = /** @type {const} */ (['blue', 'green', 'red', 'alpha']);
-
-/** The order a sixteen-bit surface's four by four pixels round up in. */
-const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
 /**
  * How a surface shows a colour of sixteen-bit channels at a point: the high byte of each, or

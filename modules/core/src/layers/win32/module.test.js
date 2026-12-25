@@ -33,6 +33,8 @@ import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
+import { testRun } from '../log/testing.fixture.js';
+import { testDirectory } from './user32/directory.fixture.js';
 
 /** SM_CXSCREEN and SM_CYSCREEN, the two a program sizes itself from. */
 const SM_CXSCREEN = 0;
@@ -102,6 +104,7 @@ function stubHost(){
             answeredElsewhere: ()=>{},
         },
         bridge: {
+            callerThread: ()=>apis.kernel.currentThread(),
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
@@ -125,7 +128,7 @@ function stubHost(){
 }
 
 test('a process without a filter graph never samples the film clock', async t=>{
-    const api = await win32Module.create({}, stubHost());
+    const api = await win32Module.create({ run: testRun }, stubHost());
     t.after(()=>win32Module.dispose());
     let samples = 0;
     const now = ()=>++samples + 0.125;
@@ -356,13 +359,17 @@ test('DirectX\'s setup library is answered here even where the program brought i
     await win32Module.dispose();
 });
 
-test('the D3DX helpers are the redistributables, and Windows\' own libraries are not', async()=>{
+test('the D3DX helpers and the VC runtimes are redistributables, Windows\' own are not', async()=>{
     // A bottle carries what an installation put in system32 except the
     // libraries the engine synthesises as Windows' own; these are the ones a
     // setup installs, whose table is only the fallback.
     const api = await createBrought({}, stubHost());
     const redistributable = api.redistributables();
-    assert.equal(redistributable.length, 33);
+    assert.equal(redistributable.length, 41);
+    assert.deepEqual(redistributable.filter((/** @type {string} */ name)=>/^msvc/i.test(name)),
+        ['MSVCR71.dll', 'MSVCP71.dll', 'MSVCP80.dll', 'MSVCR90.dll', 'MSVCP90.dll',
+            'MSVCR120.dll', 'MSVCP120.dll', 'MSVCP140.dll'],
+        'not MSVCR80, which is always the engine\'s');
     assert.ok(redistributable.includes('d3dx9_24.dll') && redistributable.includes('d3dx9_43.dll'));
     assert.ok(redistributable.includes('d3dx10_33.dll')
         && redistributable.includes('d3dx10_43.dll'));
@@ -564,8 +571,9 @@ test('the kernel\'s processors are the ones every library counts, and one mask i
             processorOf: (/** @type {any} */ thread)=>(thread === self ? 2 : 0),
             threads: ()=>[self, other], currentThread: ()=>self };
         const api = await createBrought({}, { ...machine.host,
-            requireApi: (/** @type {string} */ name)=>(name === 'kernel'
-                ? kernel : machine.host.requireApi(name)) });
+            requireApi: (/** @type {string} */ name)=>(name === 'kernel' ? kernel
+                : name === 'bridge' ? { ...machine.host.requireApi(name), callerThread: ()=>self }
+                    : machine.host.requireApi(name)) });
         const libraries = /** @type {Record<string, any>} */ (api.libraries());
         const kernel32 = libraries['KERNEL32.dll'];
         const ntdll = libraries['ntdll.dll'];
@@ -631,12 +639,12 @@ test('a program Windows 10 knows nothing of is told 6.2, and the machine stays 1
 });
 
 test('a Windows that is not one of the four is refused when the layer is made', async()=>{
-    await assert.rejects(win32Module.create({ windows: 'win98' }, stubHost()),
+    await assert.rejects(win32Module.create({ run: testRun, windows: 'win98' }, stubHost()),
         /win2000, winxp, win7, win10/);
 });
 
 test('a DirectX that is not one of the three is refused when the layer is made', async()=>{
-    await assert.rejects(win32Module.create({ directx: '6' }, stubHost()),
+    await assert.rejects(win32Module.create({ run: testRun, directx: '6' }, stubHost()),
         /unknown DirectX "6": the choices are 7, 8, 9/);
 });
 
@@ -653,7 +661,7 @@ test('the configured Windows\'s profile folders are made on the volume at start'
             made.push(path);
         },
     };
-    await win32Module.create({ windows: 'win7' }, /** @type {any} */ ({
+    await win32Module.create({ run: testRun, windows: 'win7' }, /** @type {any} */ ({
         ...host,
         requireApi: (/** @type {string} */ name)=>(name === 'filesystem'
             ? filesystem : host.requireApi(name)),
@@ -739,7 +747,9 @@ test('Win32 owns unread loopback data until the process leaves its network', asy
     const run = await trackedRun();
     const network = createLoopbackAdapter();
     const { host, view, put } = hostWithMemory();
-    const api = await createBrought({ run, network }, host);
+    // Its windows are the run's to give back, not the process's.
+    const api = await createBrought({ run, network, system: /** @type {any} */ (
+        { windows: testDirectory() }) }, host);
     const key = addressKey(false, { host: 0x7f000001, port: 6112 });
     try
     {

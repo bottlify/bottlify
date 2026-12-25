@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 
 /**
  * How deep translated code's wasm calls may nest on this thread's native stack

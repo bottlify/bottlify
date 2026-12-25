@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { SHELL32_ORDINALS, createShellFunctions } from './functions.js';
+import { ITEMS_OF_PATHS } from './shellitem.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
@@ -117,12 +118,12 @@ test('a special folder is answered as a list that turns back into its path', ()=
 
 test('a folder this machine does not have is refused, with the pointer and the path cleared', ()=>{
     const m = machineWithFolders();
-    const CSIDL_NETWORK = 0x12;
+    const CSIDL_FONTS = 0x14;
 
-    assert.equal(m.shell.SHGetSpecialFolderLocation.handler([0, CSIDL_NETWORK, 0x100]) | 0,
+    assert.equal(m.shell.SHGetSpecialFolderLocation.handler([0, CSIDL_FONTS, 0x100]) | 0,
         0x80070057 | 0);
     assert.equal(new DataView(m.memory.buffer).getUint32(0x100, true), 0);
-    assert.equal(m.shell.SHGetSpecialFolderPathA.handler([0, 0x200, CSIDL_NETWORK, 0]), 0);
+    assert.equal(m.shell.SHGetSpecialFolderPathA.handler([0, 0x200, CSIDL_FONTS, 0]), 0);
     assert.equal(m.memory[0x200], 0);
     assert.equal(argBytesOf(m.shell.SHGetSpecialFolderLocation), 12);
 });
@@ -981,14 +982,14 @@ test('SHGetKnownFolderPath answers a known folder\'s path in a block of the task
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]), 0);
         assert.equal(wideAt(view.getUint32(0x120, true)), 'C:\\Program Files');
 
-        // FOLDERID_Fonts: a folder this machine's table does not hold.
+        // FOLDERID_Fonts: a folder this machine does not have.
         putGuid(0x100, 'fd228cb7-ae11-4ae3-864c-16f3910ab8fe');
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]) | 0,
-            0x80070057 | 0);
+            0x80070002 | 0);
         assert.equal(view.getUint32(0x120, true), 0, 'and NULL where the path would go');
         putGuid(0x100, '00000000-0000-0000-0000-000000000001');
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]) | 0,
-            0x80070057 | 0);
+            0x80070002 | 0);
     });
 
 test('IsUserAnAdmin is shell32\'s ordinal 680 and says the one user is the administrator', ()=>{
@@ -1008,6 +1009,29 @@ test('SetCurrentProcessExplicitAppUserModelID takes an ID of up to 128 character
     assert.equal(m.shell.SetCurrentProcessExplicitAppUserModelID.handler([0x100]) | 0,
         0x80070057 | 0);
     assert.equal(m.shell.SetCurrentProcessExplicitAppUserModelID.handler([0]) | 0, 0x80070057 | 0);
+});
+
+test('DragAcceptFiles is over once the window has heard its style change', async()=>{
+    // SetWindowLong sends a program's window WM_STYLECHANGING and WM_STYLECHANGED on the
+    // caller's stack: the thread going on before them ran over its own (shell32:shellole).
+    /** @type {(answer: number) => void} */
+    let heard = ()=>{};
+    const shell = /** @type {any} */ (createShellFunctions({ guest: guestOver(new Uint8Array(0x100)),
+        library: name=>(name === 'USER32.dll' ? {
+            GetWindowLongA: { handler: ()=>0x100 },
+            SetWindowLongA: { handler: ()=>new Promise(resolve=>{
+                heard = resolve;
+            }) },
+        } : undefined) }));
+    let over = false;
+    const waited = Promise.resolve(shell.DragAcceptFiles.handler([0x40, 1])).then(answer=>{
+        over = true;
+        return answer;
+    });
+    await new Promise(resolve=>void setImmediate(resolve));
+    assert.equal(over, false);
+    heard(0x100);
+    assert.equal(await waited, 0);
 });
 
 test('DragAcceptFiles sets and clears the window\'s WS_EX_ACCEPTFILES', ()=>{
@@ -1031,4 +1055,13 @@ test('DragAcceptFiles sets and clears the window\'s WS_EX_ACCEPTFILES', ()=>{
     shell.DragAcceptFiles.handler([0x40, 0]);
     assert.equal(style, 0x100);
     assert.deepEqual(set.at(-1), [0x40, -20, 0x100]);
+});
+
+test('the library has the items an item dialog hands a program\'s sink', ()=>{
+    // The dialogs reach them through the finished table (win32/module.js).
+    const shell = /** @type {any} */ (createShellFunctions({ volume: /** @type {any} */ ({}),
+        guest: guestOver(new Uint8Array(0x200)), allocate: ()=>0x100, free: ()=>{},
+        publish: ()=>0x100 }));
+    assert.equal(typeof shell[ITEMS_OF_PATHS]?.item, 'function');
+    assert.equal(typeof shell[ITEMS_OF_PATHS]?.array, 'function');
 });

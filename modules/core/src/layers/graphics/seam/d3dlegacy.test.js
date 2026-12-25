@@ -49,7 +49,7 @@ import {
 import { D3DPRIMCAPS, D3DVERTEXBUFFERDESC } from './structs.js';
 import { guidBytes } from '../../../system/guid.js';
 import { bufferPort } from '../../../system/port.js';
-import { SHADOW } from './block.js';
+import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { DDSURFACEDESC, DDSURFACEDESC2, readSurfaceDesc, writeSurfaceDesc }
     from '../ddraw/structs.js';
@@ -57,9 +57,10 @@ import { d3dFormatOf } from '../d3d7/device.js';
 import { D3DFMT } from '../d3d7/constants.js';
 import {
     DDCKEY_SRCBLT, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_NOCOLORKEY,
-    DDERR_NOPALETTEATTACHED, DDPCAPS_8BIT, DDPF_PALETTEINDEXED8, DDPF_RGB, DDSCAPS_3DDEVICE,
-    DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, DDSCL_NORMAL, DDSD_CAPS,
-    DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH, DD_OK,
+    DDERR_NOPALETTEATTACHED, DDERR_OUTOFMEMORY, DDPCAPS_8BIT, DDPF_PALETTEINDEXED8, DDPF_RGB,
+    DDSCAPS_3DDEVICE,
+    DDPF_ZBUFFER, DDSCAPS_OFFSCREENPLAIN, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE,
+    DDSCAPS_ZBUFFER, DDSCL_NORMAL, DDSD_CAPS, DDSD_HEIGHT, DDSD_PIXELFORMAT, DDSD_WIDTH, DD_OK,
 } from '../ddraw/constants.js';
 import {
     D3DDEB_BUFSIZE, D3DDEB_CAPS, DDERR_ALREADYINITIALIZED,
@@ -69,11 +70,15 @@ import {
     D3DLIGHT_ACTIVE, D3DPTEXTURECAPS_POW2, D3D_OK, DDERR_INVALIDPARAMS, DDERR_NOTFOUND,
     DEVICE_IDS,
 } from '../d3d7/constants.js';
-import { D3DPT } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DPT } from '../d3d8/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { withPointers } from '../../memory/pointers.fixture.js';
+import { NAN_BITS, withPointers } from '../../memory/pointers.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const HWND = 0x00010044;
 const SCREEN = { width: 16, height: 16, bitsPerPixel: 32 };
@@ -139,11 +144,16 @@ function machine(){
             guest: memory.guest,
             /** @param {number} at @param {number} length */
             readMemory: (at, length)=>bytes.slice(at, at + length),
+            windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>bytes.subarray(at, at + length),
             /** @param {number} at @param {Uint8Array} value */
             writeMemory: (at, value)=>bytes.set(value, at),
         },
         /** @param {number} size */
         allocateStorage: size=>{
+            if (size > bytes.length)
+            {
+                return 0;
+            }
             const at = storageNext;
             storageNext += size + 0xfff & ~0xfff;
             return at;
@@ -206,8 +216,11 @@ function seamed(observe = ()=>null, assembly = {}){
     const allocateGuest = (/** @type {number} */ size)=>{
         const at = guestNext;
         guestNext += size + 0xfff & ~0xfff;
+        guestHeld.add(at);
         return at;
     };
+    /** What is out of it. @type {Set<number>} */
+    const guestHeld = new Set();
     /** @type {any[]} */
     const roots = [];
     /** @type {{ entry: number, args: number[], seen: any }[]} */
@@ -227,6 +240,7 @@ function seamed(observe = ()=>null, assembly = {}){
                 return root;
             },
             available: ()=>false,
+            card: ()=>videoCard(),
         },
         memory: assembly.guest ? { ...box.services, readU32: box.memory.readU32 } : box.services,
         publishInterface: box.publishInterface,
@@ -234,6 +248,8 @@ function seamed(observe = ()=>null, assembly = {}){
         publisher,
         present: ()=>{},
         allocate: assembly.guest ? allocateGuest : undefined,
+        free: at=>assert.ok(guestHeld.delete(at), 'what is freed was held'),
+        ringBytes: COMMAND_RING_BYTES,
         /** @param {{ entry: number, args: number[] }} call */
         callGuest: async({ entry, args })=>{
             callbacks.push({ entry, args: [...args], seen: observe(box, args) });
@@ -253,6 +269,7 @@ function seamed(observe = ()=>null, assembly = {}){
 
     const h = {
         box,
+        guestHeld,
         roots,
         publisher,
         callbacks,
@@ -485,6 +502,18 @@ test('IDirect3D3 is a query away from IDirectDraw4, and keeps the object alive w
         assert.equal(h.release(d3d), 0);
         h.assertAllReleased();
     });
+
+test('a third-generation device let go gives back the memory of the one under it', ()=>{
+    const h = seamed(undefined, { guest: true });
+    const given = [0, 1, 2].map(()=>{
+        const { device } = h.createDevice(h.create4());
+        assert.notEqual(h.box.memory.readU32(device + 4), 0, 'it has a block');
+        const during = h.guestHeld.size;
+        assert.equal(h.release(device), 0);
+        return during - h.guestHeld.size;
+    });
+    assert.deepEqual(given, [2, 2, 2], 'its block and its ring, each time');
+});
 
 test('CreateDevice makes a third-generation device that answers only its own interfaces', ()=>{
     const h = seamed();
@@ -1344,6 +1373,19 @@ test('each version lists and finds its own devices: the ramp emulation before ID
     h.assertAllReleased();
 });
 
+test('a matrix handle set and read back keeps a NaN\'s bits', ()=>{
+    const h = seamed();
+    const device = h.query(h.surface1(h.create1()), DEVICE_IDS.HAL).pointer;
+    const { memory } = h.box;
+    assert.equal(h.device1(device, 'CreateMatrix', [0x4600]), D3D_OK);
+    const handle = memory.readU32(0x4600);
+    const given = Array.from({ length: 16 }, (_, k)=>NAN_BITS[k % 4]);
+    given.forEach((bits, k)=>memory.writeU32(0x6000 + k * 4, bits));
+    assert.equal(h.device1(device, 'SetMatrix', [handle, 0x6000]), D3D_OK);
+    assert.equal(h.device1(device, 'GetMatrix', [handle, 0x6100]), D3D_OK);
+    assert.deepEqual(given.map((_, k)=>memory.readU32(0x6100 + k * 4)), given);
+});
+
 test('a surface asked for a device is one, with the surface\'s interfaces and count', ()=>{
     const h = seamed();
     const ddraw = h.create1();
@@ -1537,6 +1579,10 @@ test('an execute buffer takes its data as given, and refuses a wrong size', ()=>
     assert.equal(h.device1(device, 'CreateExecuteBuffer', [desc, 0x4600, 0]),
         DDERR_INVALIDPARAMS >>> 0, 'no size named');
     h.box.memory.writeU32(desc + D3DEXECUTEBUFFERDESC.dwFlags, D3DDEB_BUFSIZE | D3DDEB_CAPS);
+    h.box.memory.writeU32(desc + D3DEXECUTEBUFFERDESC.dwBufferSize, 0xfffffff0);
+    assert.equal(h.device1(device, 'CreateExecuteBuffer', [desc, 0x4600, 0]),
+        DDERR_OUTOFMEMORY >>> 0, 'more than there is');
+    h.box.memory.writeU32(desc + D3DEXECUTEBUFFERDESC.dwBufferSize, 1024);
     assert.equal(h.device1(device, 'CreateExecuteBuffer', [desc, 0x4600, 0]), D3D_OK);
     const buffer = h.box.memory.readU32(0x4600);
     const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>
@@ -1794,4 +1840,40 @@ test('a texture with a palette is loaded only into one that has a palette', ()=>
     assert.equal(load(), 0x8876023c, 'DDERR_NOPALETTEATTACHED');
     Object.defineProperty(h.publisher.objectAt(dest), 'palette', { value: palette });
     assert.equal(load(), D3D_OK);
+});
+
+const D16 = { size: 0x20, flags: DDPF_ZBUFFER, fourCC: 0, bitCount: 16, redMask: 0,
+    greenMask: 0xffff, blueMask: 0, alphaMask: 0 };
+
+test('a viewport with a background depth clears depth to that picture, within the rectangle', ()=>{
+    // IDirect3DViewport3::SetBackgroundDepth2 and ::Clear, DirectX 6 SDK: a game over painted
+    // rooms hides its figures behind what is painted.
+    const h = seamed();
+    const ddraw = h.create4();
+    const { device, target } = h.createDevice(ddraw);
+    h.device(device, 'GetDirect3D', [0x4500]);
+    const viewport = h.addViewport(h.box.memory.readU32(0x4500), device);
+    const [zbuffer, painted] = [1, 2].map(()=>h.surface(ddraw, DDSCAPS_ZBUFFER, D16));
+    const [depth, picture] = [zbuffer, painted].map(at=>h.publisher.objectAt(at));
+    assert.equal(h.publisher.objectAt(target).addAttachedSurface(depth), DD_OK);
+    const row = (/** @type {any} */ surface, /** @type {number} */ y)=>new Uint16Array(
+        h.box.bytes.slice(surface.buffer + y * surface.pitch,
+            surface.buffer + y * surface.pitch + 16).buffer);
+    for (let k = 0; k < 64; k++)
+    {
+        h.box.services.guest.set16(picture.buffer + (k >> 3) * picture.pitch + (k & 7) * 2, k + 1);
+    }
+    h.box.bytes.fill(0xee, depth.buffer, depth.buffer + depth.pitch * 8);
+    const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>h.box.call(viewport,
+        slot(IDIRECT3DVIEWPORT3_SLOTS, name), args);
+    [1, 2, 5, 8].forEach((value, k)=>h.box.memory.writeU32(0x6100 + 4 * k, value));
+    const uniqueness = depth.uniquenessValue();
+    assert.equal(call('Clear', [1, 0x6100, D3DCLEAR.ZBUFFER]), D3D_OK);
+    assert.deepEqual([...row(depth, 3)], new Array(8).fill(0xeeee), 'none set: the device clears');
+
+    assert.equal(call('SetBackgroundDepth2', [painted]), D3D_OK);
+    assert.equal(call('Clear', [1, 0x6100, D3DCLEAR.ZBUFFER]), D3D_OK);
+    assert.deepEqual([...row(depth, 1)], new Array(8).fill(0xeeee), 'above the rectangle');
+    assert.deepEqual([...row(depth, 3)], [0xeeee, 26, 27, 28, 29, 0xeeee, 0xeeee, 0xeeee]);
+    assert.ok(depth.uniquenessValue() > uniqueness, 'the renderer hears of it');
 });

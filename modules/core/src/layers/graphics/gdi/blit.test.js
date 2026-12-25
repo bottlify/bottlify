@@ -652,3 +652,19 @@ test('a plain copy moved a row at a time draws what the copy a pixel at a time d
             `round ${round}: ${JSON.stringify({ self, ...call, clip })}`);
     }
 });
+
+test('a blend, and a deep picture into eight bits, are looked up by five bits a channel', ()=>{
+    // 0x87 and 0x80 are one step, 0x84: nearer the second entry, where 0x87 itself is not.
+    const palette = [0x8a0000, 0x7f0000];
+    const src = createSurface({ width: 1, height: 1 });
+    src.write(0, 0, 0x870000);
+    /** @param {number} bitCount @param {(options: any) => any} draw */
+    const index = (bitCount, draw)=>{
+        const dest = createSurface({ width: 1, height: 1, bitCount, palette });
+        draw({ dest, src, x: 0, y: 0, width: 1, height: 1, srcX: 0, srcY: 0, srcWidth: 1,
+            srcHeight: 1, rop: 0xcc0020, constantAlpha: 255 });
+        return dest.bytes[0] >> (bitCount === 4 ? 4 : 0);
+    };
+    assert.deepEqual([8, 4].map(bits=>index(bits, bitBlt)), [1, 0]);
+    assert.deepEqual([8, 4].map(bits=>index(bits, alphaBlend)), [1, 1]);
+});

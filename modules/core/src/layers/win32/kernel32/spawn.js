@@ -47,7 +47,6 @@ import { INTERACTIVE_SESSION } from './teb.js';
 import { dropUnclaimed } from './pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -124,6 +123,30 @@ export function writeThroughProtection(memory, address, source, length = 0, move
 const attributeListLayout = struct([['MASK', 'u32'], ['ROOM', 'u32'], ['COUNT', 'u32'],
     [null, 'u32'], ['UNKNOWN', 'ptr']]);
 const attributeLayout = struct([['ATTRIBUTE', 'ptr'], ['LENGTH', 'ptr'], ['VALUE', 'ptr']]);
+
+/**
+ * Where the value of an attribute of the PROC_THREAD_ATTRIBUTE_LIST at `list` lies and its
+ * bytes; null for no list, or one without it.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} list
+ * @param {number} attribute @returns {{ at: number, length: number } | null}
+ */
+export function attributeValue(guest, list, attribute){
+    const LIST = attributeListLayout.at(guest.pointerSize);
+    const ENTRY = attributeLayout.at(guest.pointerSize);
+    const used = list === 0 ? 0 : guest.u32(list + LIST.COUNT);
+    for (let index = 0; index < used; index++)
+    {
+        const entry = list + LIST.SIZE + index * ENTRY.SIZE;
+        if (guest.u32(entry + ENTRY.ATTRIBUTE) === attribute)
+        {
+            return { at: guest.ptr(entry + ENTRY.VALUE), length: guest.u32(entry + ENTRY.LENGTH) };
+        }
+    }
+    return null;
+}
+/** The processors a thread is made on, a GROUP_AFFINITY. */
+export const PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY = 0x30003;
 /** The attribute that names the process a child is made as a child of. */
 const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = 0x20000;
 /** The attribute that names the handles a child inherits, and none else. */
@@ -145,7 +168,7 @@ const ATTRIBUTE_SIZES = new Map([
     [0x00020000, (size, width)=>size === width],
     [PROC_THREAD_ATTRIBUTE_HANDLE_LIST, (size, width)=>size % width === 0],
     [0x00030005, size=>size === 4],
-    [0x00030003, (size, width)=>size === width + 8],
+    [PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY, (size, width)=>size === width + 8],
     [0x00020007, size=>size === 4 || size === 8],
     [PROC_THREAD_ATTRIBUTE_JOB_LIST, (size, width)=>size % width === 0],
     [0x00020016, (size, width)=>size === width],
@@ -541,7 +564,9 @@ export function createSpawnFunctions(host){
         ...host.patchMemory ? { patchMemory: host.patchMemory } : {},
         // Without VirtualQuery's answers every mapped page is taken as
         // writable: a read of one that is not there still finds that out.
-        pageState: host.pageState ?? (()=>({ state: 0x1000, protect: 0x04 })),
+        pageState: host.pageState ?? ((address, until, into)=>{
+            into.set([0x1000, 0x04, until]);
+        }),
         processTarget,
         setLastError: host.setLastError,
         ...host.askChild ? { askChild: host.askChild } : {},
@@ -603,7 +628,8 @@ export function createSpawnFunctions(host){
      * @param {boolean} wide
      */
     const imageFileName = wide=>({
-        argBytes: 12,
+        sig: 'DWORD K32GetProcessImageFileName(HANDLE hProcess, LPSTR/LPWSTR lpImageFileName, '
+            + 'DWORD nSize)',
         /** @param {number[]} args */
         handler: ([handle, buffer, size])=>{
             const named = imagePathOf(handle);
@@ -639,7 +665,8 @@ export function createSpawnFunctions(host){
      * @param {boolean} wide
      */
     const queryImageName = wide=>({
-        argBytes: 16,
+        sig: 'BOOL QueryFullProcessImageName(HANDLE hProcess, DWORD dwFlags, '
+            + 'LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
         /** @param {number[]} args */
         handler: ([handle, flags, buffer, size])=>{
             const named = imagePathOf(handle);
@@ -802,23 +829,17 @@ export function createSpawnFunctions(host){
         {
             return null;
         }
-        const list = guest.ptr(startup + STARTUP.ATTRIBUTES);
-        if (list === 0)
+        const value = attributeValue(guest, guest.ptr(startup + STARTUP.ATTRIBUTES), attribute);
+        if (value === null)
         {
             return null;
         }
-        const used = guest.u32(list + LIST.COUNT);
-        for (let at = 0; at < used; at++)
+        const handles = [];
+        for (let at = 0; at + width <= value.length; at += width)
         {
-            const entry = list + LIST.SIZE + at * ENTRY.SIZE;
-            if (guest.u32(entry + ENTRY.ATTRIBUTE) === attribute)
-            {
-                const value = guest.ptr(entry + ENTRY.VALUE);
-                return Array.from({ length: Math.floor(guest.u32(entry + ENTRY.LENGTH) / width) },
-                    (_, index)=>guest.u32(value + index * width));
-            }
+            handles.push(guest.u32(value.at + at));
         }
-        return null;
+        return handles;
     };
 
     /**
@@ -993,7 +1014,6 @@ export function createSpawnFunctions(host){
                 + 'LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL bInheritHandles, '
                 + 'DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, '
                 + 'LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)',
-            argBytes: 40,
             /** @param {number[]} args */
             handler: ([application, commandLine, , , inherit, flags, environment, directory,
                 startup, information])=>create(
@@ -1199,14 +1219,8 @@ export function createSpawnFunctions(host){
 
         ...processMemory,
 
-        QueryFullProcessImageNameA: signed(
-            'BOOL QueryFullProcessImageNameA(HANDLE hProcess, '
-                + 'DWORD dwFlags, LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
-            queryImageName(false)),
-        QueryFullProcessImageNameW: signed(
-            'BOOL QueryFullProcessImageNameW(HANDLE hProcess, '
-                + 'DWORD dwFlags, LPSTR/LPWSTR lpExeName, PDWORD lpdwSize)',
-            queryImageName(true)),
+        QueryFullProcessImageNameA: queryImageName(false),
+        QueryFullProcessImageNameW: queryImageName(true),
 
         /**
          * psapi's: the image's path in the object manager's terms
@@ -1214,14 +1228,8 @@ export function createSpawnFunctions(host){
          * terminator; a buffer too small for both is refused with
          * ERROR_INSUFFICIENT_BUFFER (Wine's psapi test_GetProcessImageFileName).
          */
-        K32GetProcessImageFileNameA: signed(
-            'DWORD K32GetProcessImageFileNameA(HANDLE hProcess, '
-                + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
-            imageFileName(false)),
-        K32GetProcessImageFileNameW: signed(
-            'DWORD K32GetProcessImageFileNameW(HANDLE hProcess, '
-                + 'LPSTR/LPWSTR lpImageFileName, DWORD nSize)',
-            imageFileName(true)),
+        K32GetProcessImageFileNameA: imageFileName(false),
+        K32GetProcessImageFileNameW: imageFileName(true),
     };
 }
 

@@ -222,7 +222,7 @@ function watching(watch){
  * @param {any} app
  */
 function printMap(app){
-    const layout = app.diagnostics()
+    const layout = app.debug.tables()
         .find((/** @type {any} */ layer)=>layer.name === 'memory')?.metrics?.layout ?? [];
     console.log('\naddress space:');
     let previousEnd = 0;
@@ -254,7 +254,7 @@ function printMap(app){
  * @param {any} app @param {number[]} samples
  */
 function printProfile(app, samples){
-    const layout = app.diagnostics()
+    const layout = app.debug.tables()
         .find((/** @type {any} */ layer)=>layer.name === 'memory')?.metrics?.layout ?? [];
     /** @type {{ name: string, base: number, end: number }[]} */
     const regions = layout.map((/** @type {string} */ entry)=>{
@@ -345,9 +345,9 @@ async function report(app, { grep = null, calls = 24 } = {}){
     // Taken once: a snapshot walks every ring it publishes, and asking three
     // times over asks three times as much of the guest's address space.
     // The other executors answer between their slices: asked once, then read.
-    app.diagnostics();
+    app.debug.tables();
     await new Promise(resolve=>setTimeout(resolve, 500));
-    const layers = app.diagnostics();
+    const layers = app.debug.tables();
     for (const layer of layers)
     {
         const metrics = layer.metrics ?? {};
@@ -466,7 +466,7 @@ function parallelShare(now, before){
  * @returns {SeriesPoint}
  */
 function seriesRow(app, last, began){
-    const layers = app.diagnostics();
+    const layers = app.debug.tables();
     /** @param {string} name */
     const metricsOf = name=>layers.find((/** @type {any} */ layer)=>layer.name === name)
         ?.metrics ?? {};
@@ -675,7 +675,7 @@ async function main(){
     // imports into system libraries, and one of those missing is enough to kill
     // its load -- which looks like the library failing rather than like a
     // function nobody wrote.
-    const loader = app.diagnostics()
+    const loader = app.debug.tables()
         .find((/** @type {any} */ layer)=>layer.name === 'loader');
     const unresolved = byLibrary(loader?.metrics?.unresolved ?? app.image?.unresolved ?? []);
     if (unresolved.length === 0)
@@ -805,7 +805,7 @@ async function main(){
         printProfile(app, samples);
     }
     // A profiling run's account of its calls and transfers (`blockProfile`).
-    const cork = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu')
+    const cork = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
         ?.metrics?.cork;
     if (cork)
     {

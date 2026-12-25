@@ -26,6 +26,7 @@
 /** @typedef {import('../msvcrt/guest-code.js').u32} u32 */
 /** @typedef {import('../msvcrt/guest-code.js').ptr} ptr */
 /** @typedef {import('../msvcrt/guest-code.js').f32} f32 */
+/** @typedef {import('../msvcrt/guest-code.js').f32bits} f32bits */
 
 /** 1.0f's bits. */
 const ONE = 0x3f800000;
@@ -228,7 +229,8 @@ export function D3DXMatrixInverse({ f32, setF32 }, out, determinant, m){
  * the identity with the three in its last row, their bits as they came.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {ptr} out @param {u32} x @param {u32} y @param {u32} z
+ * @param {Guest} guest @param {ptr} out @param {f32bits} x @param {f32bits} y
+ * @param {f32bits} z
  * @returns {ptr}
  */
 export function D3DXMatrixTranslation({ setU32 }, out, x, y, z){

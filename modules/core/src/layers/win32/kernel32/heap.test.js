@@ -8,14 +8,16 @@ import { imageHeaders } from './image-protection.fixture.js';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
 import { testRun } from '../../cpu/testing.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
-    GUARD_PAGES, IMAGE_MAPPED, PROCESS_ALLOCATE, RELEASE_PART, TABLES, arenaRegion,
-    createAddressIndex, createHeapAllocator, createHeapFunctions,
+    GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
+    createAddressIndex, createHeapAllocator, createHeapFunctions, freeRunEnd, heapRunEnd,
 } from './heap.js';
+import { createPageRun } from './process-memory.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { GUEST_HEAP, createGuestHeap } from './guest-heap.js';
 
@@ -318,6 +320,25 @@ test('an allocation costs the same in a heap of a hundred thousand blocks as in 
     assert.equal(allocator.diagnostics().blocks, 100000);
 });
 
+test('a block allocated and freed makes its record and nothing beside it', async()=>{
+    // A level's load frees and allocates in thousands a second: its spans, its frames kept and
+    // its place by address made some two hundred bytes more each time.
+    const heap = createHeapAllocator({ base: 0x10000, size: 0x7ff00000, back: ()=>true,
+        unback(){}, clean: ()=>true });
+    const options = { owner: 7 };
+    const held = Array.from({ length: 300 }, (_, k)=>heap.allocate(100 + k * 40, options));
+    let step = 0;
+    for (const bytes of [100, 5000, 180_000])
+    {
+        const made = await bytesPerCall(()=>{
+            const at = step++ % held.length;
+            heap.free(held[at]);
+            held[at] = heap.allocate(bytes, options);
+        });
+        assert.ok(made < 100, `${bytes} bytes: ${made} made`);
+    }
+});
+
 test('handing the same address out and back many times does not grow the allocator', ()=>{
     // The maps by address are never deleted from -- see the allocator -- so
     // they are rebuilt once the entries that went away outnumber the ones
@@ -487,6 +508,46 @@ test('HEAP_ZERO_MEMORY zeroes the memory it hands over', ()=>{
         'the flag is the whole reason a program passes it');
     assert.equal(host.written(), 0,
         'arena nobody has had is zero already, and a memset over it is time the program pays');
+});
+
+test('a block of zeroes is zero to the end of its last pointer, whoever hands it over', ()=>{
+    // Wine's heap.c, test_heap_tail_zeroing: the bytes past an odd size are read as Windows
+    // leaves them, zero too.
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = fakeHost({ base: ARENA.base, size: 0x100000 }, undefined, width);
+        const fns = /** @type {Record<string, any>} */ (createHeapFunctions(host));
+        const heap = fns.GetProcessHeap.handler();
+        /** @type {Record<string, (size: number) => number>} */
+        const ways = {
+            HeapAlloc: size=>fns.HeapAlloc.handler([heap, HEAP_ZERO_MEMORY, size]),
+            GlobalAlloc: size=>fns.GlobalAlloc.handler([GMEM_ZEROINIT, size]),
+            LocalAlloc: size=>fns.LocalAlloc.handler([GMEM_ZEROINIT, size]),
+            'HeapReAlloc in place': size=>fns.HeapReAlloc.handler([heap, HEAP_ZERO_MEMORY,
+                fns.HeapAlloc.handler([heap, 0, size - 1]), size]),
+            'HeapReAlloc elsewhere': size=>{
+                const from = fns.HeapAlloc.handler([heap, 0, 1]);
+                fns.HeapAlloc.handler([heap, 0, 1]);
+                return fns.HeapReAlloc.handler([heap, HEAP_ZERO_MEMORY, from, size]);
+            },
+        };
+        for (const [name, allocate] of Object.entries(ways))
+        {
+            for (const size of [3, 17, 1025, 4097, 8193, 16385])
+            {
+                const whole = Math.ceil(size / width) * width;
+                const dirty = fns.HeapAlloc.handler([heap, 0, whole]);
+                assert.ok(dirty !== 0);
+                host.dirty(dirty, whole);
+                fns.HeapFree.handler([heap, 0, dirty]);
+                const at = allocate(size);
+                assert.ok(at !== 0);
+                // What it grew from is the program's; the last byte is asked for in every way.
+                assert.deepEqual([...host.bytes.subarray(at + size - 1, at + whole)],
+                    new Array(whole - size + 1).fill(0), `${name}, ${size}, ${width * 8} bits`);
+            }
+        }
+    }
 });
 
 test('memory handed out again does not carry the last owner\'s data into this one', ()=>{
@@ -1719,6 +1780,30 @@ test('VirtualQuery on a gap outside the arena answers the whole run up to the ne
     assert.equal(view.getUint32(buffer + MBI.Type, true), MEM_PRIVATE);
 });
 
+test('a walk of the space by RegionSize goes on past a region of a few bytes', ()=>{
+    // A crash handler's: a Unity game that faulted asked after the page at 0x7000 for ever.
+    const host = regionHost([{ base: 0x7000, size: 8 }, { base: 0x10000, size: 0x1234 },
+        { base: 0x20000, size: 0x1000 }]);
+    const fns = createHeapFunctions(host);
+    const buffer = host.arena.base;
+    const view = new DataView(host.bytes.buffer);
+    const sizeAt = (/** @type {number} */ address)=>{
+        assert.equal(fns.VirtualQuery.handler([address, buffer, MBI.SIZE]), MBI.SIZE);
+        assert.equal(view.getUint32(buffer + MBI.BaseAddress, true), address & ~0xfff);
+        return view.getUint32(buffer + MBI.RegionSize, true);
+    };
+    const met = [];
+    for (let at = 0x5000; at < 0x21000; at += sizeAt(at))
+    {
+        met.push(at);
+        assert.ok(met.length < 20, `standing at 0x${at.toString(16)}`);
+    }
+    assert.deepEqual(met, [0x5000, 0x7000, 0x8000, 0x10000, 0x12000, 0x20000]);
+    // Past its bytes, the page is the region's all the same.
+    assert.equal(sizeAt(0x7010), 0x1000);
+    assert.equal(view.getUint32(buffer + MBI.State, true), 0x1000, 'committed');
+});
+
 test('VirtualQuery on a mapped image answers MEM_IMAGE from the image base', ()=>{
     // The CRT's __except_handler3 validates a frame's scope table this way: a
     // table not in MEM_IMAGE is not trusted, the frame's filter is never run,
@@ -2357,6 +2442,13 @@ test('VirtualQuery of a copy-on-write view looks at the writes of the run it ans
     assert.ok(looked <= 2 * 10 + 1, `${looked} pages looked at for a run of ten`);
     assert.deepEqual(query((written + 1) * PAGE_SIZE), [(PAGES - 11) * PAGE_SIZE, 0x08],
         'the rest of the view, still copy-on-write');
+    // Who asks of a buffer is told to its end, and no page past it is looked at.
+    looked = 0;
+    const from = (written + 1) * PAGE_SIZE;
+    const run = createPageRun();
+    /** @type {any} */ (fns)[PAGE_STATE](from, from + 2 * PAGE_SIZE, run);
+    assert.deepEqual([...run], [0x1000, 0x08, from + 2 * PAGE_SIZE]);
+    assert.ok(looked <= 3, `${looked} pages looked at for a buffer of two`);
 });
 
 test('an image\'s view answers its sections and takes any protection, writes as copies', ()=>{
@@ -3051,9 +3143,18 @@ test('the VirtualQuery answer for an arena page outside every reservation is the
             {
                 continue;
             }
-            assert.deepEqual(arenaRegion(allocator, page, base, base + size,
-                one=>one.owner === reserve), walked(allocator, page, base + size, reservations),
-            `seed ${seed}, step ${step}, page 0x${page.toString(16)}`);
+            const at = `seed ${seed}, step ${step}, page 0x${page.toString(16)}`;
+            const whole = walked(allocator, page, base + size, reservations);
+            const free = freeRunEnd(allocator, page, base, base + size);
+            /** @param {number} [until] */
+            const used = until=>heapRunEnd(allocator, page, base, base + size,
+                one=>one.owner === reserve, until);
+            assert.deepEqual(free !== 0 ? { free: true, end: free } : { free: false, end: used() },
+                whole, at);
+            // Told to a bound: to it at least where the run goes on, and never past the run.
+            const until = page + 1 + next(0x8000);
+            const told = used(until);
+            assert.ok(free !== 0 || told <= whole.end && told >= Math.min(until, whole.end), at);
         }
     }
 });
@@ -3099,7 +3200,12 @@ test('the address index answers what one sorted array answers, across splits and
         assert.equal(index.atOrBefore(probe), modelAtOrBefore(probe), `step ${step} at ${probe}`);
         if (step % 500 === 0)
         {
-            assert.deepEqual([...index.above(probe)], model.filter(block=>block.address > probe),
+            const above = [];
+            for (let one = index.above(probe); one; one = index.next())
+            {
+                above.push(one);
+            }
+            assert.deepEqual(above, model.filter(block=>block.address > probe),
                 `step ${step} above ${probe}`);
         }
     }
@@ -3676,4 +3782,90 @@ test('a heap\'s block of frames of its own zeroes the kept frames it takes, and 
     assert.deepEqual(calls, [], 'kept');
     runs.allocator.giveBackKept();
     assert.deepEqual(calls, [[GRANULARITY, 9 * GRANULARITY]], 'the guest heap\'s too, in one call');
+});
+
+test('a 32-bit process\'s whole blocks lie as any others, side by side', ()=>{
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x100000 });
+    assert.deepEqual([1, 2, 3].map(()=>allocator.allocate(0x12000, { whole: true })),
+        [0x100000, 0x112000, 0x124000]);
+});
+
+test('a 64-bit process\'s whole block crosses no frame\'s edge or is backed in one call', ()=>{
+    const FRAME = 0x10000;
+    let state = 7;
+    /** @param {number} most */
+    const roll = most=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 0x1_0000_0000 * most);
+    };
+    /** What is backed, and by how many calls each: a call is one run of the memory. */
+    /** @type {Map<number, number>} */
+    const backed = new Map();
+    let call = 0;
+    const allocator = createHeapAllocator({ base: 0x100000, size: 0x4000000, alignment: 16,
+        back: (from, to)=>{
+            call++;
+            for (let frame = Math.floor(from / FRAME); frame * FRAME < to; frame++)
+            {
+                backed.set(frame, backed.get(frame) ?? call);
+            }
+            return true;
+        },
+        unback: (from, to)=>{
+            for (let frame = Math.floor(from / FRAME); frame * FRAME < to; frame++)
+            {
+                backed.delete(frame);
+            }
+        } });
+    /** @type {number[]} */
+    const live = [];
+    for (let turn = 0; turn < 2000; turn++)
+    {
+        if (live.length > 40 || (live.length > 0 && roll(3) === 0))
+        {
+            allocator.free(live.splice(roll(live.length), 1)[0]);
+            continue;
+        }
+        const whole = roll(2) === 0;
+        const bytes = 1 + roll(roll(2) === 0 ? 5000 : 0x60000);
+        const at = allocator.allocate(bytes, { whole });
+        assert.notEqual(at, 0, `turn ${turn}`);
+        live.push(at);
+        if (whole)
+        {
+            const runs = new Set();
+            for (let frame = Math.floor(at / FRAME); frame * FRAME < at + bytes; frame++)
+            {
+                runs.add(backed.get(frame));
+            }
+            assert.equal(runs.size, 1, `turn ${turn}: ${bytes} bytes at ${at.toString(16)}`);
+        }
+    }
+});
+
+test('an arena about to refuse a block asks for those on their way back, while any comes', ()=>{
+    /** @type {number[]} */
+    const leaving = [];
+    let asked = 0;
+    /** @type {ReturnType<typeof createHeapAllocator>} */
+    const allocator = createHeapAllocator({ base: 0x10000, size: 0x10000, returning: ()=>{
+        asked++;
+        const at = leaving.shift();
+        if (at !== undefined)
+        {
+            allocator.free(at);
+        }
+        return at !== undefined;
+    } });
+    const blocks = [1, 2, 3, 4].map(()=>allocator.allocate(0x3000));
+    assert.ok(blocks.every(at=>at !== 0));
+    assert.equal(asked, 0, 'nothing is waited for while there is room');
+    leaving.push(blocks[0], blocks[1]);
+    assert.notEqual(allocator.allocate(0x6000), 0, 'both had to come');
+    assert.equal(asked, 2);
+    assert.equal(allocator.diagnostics().refused.count, 0, 'and nothing was refused');
+    assert.equal(allocator.allocate(0x8000), 0);
+    assert.deepEqual([asked, allocator.diagnostics().refused.count], [3, 1]);
+    assert.equal(allocator.allocate(0x20000), 0, 'larger than the arena');
+    assert.equal(asked, 3, 'which nothing that comes back would cure');
 });

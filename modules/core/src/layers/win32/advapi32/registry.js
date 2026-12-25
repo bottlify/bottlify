@@ -31,8 +31,10 @@ import { foldName } from '../../../system/text.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_NAME, processorCount,
 } from '../kernel32/processor.js';
-import { windowsVersion } from '../kernel32/versions.js';
+import { WINDOWS_VERSIONS, windowsNumber, windowsVersion } from '../kernel32/versions.js';
 import { DOCUMENT_CLASSES } from '../msxml/dom.js';
+import { folderValues, shellFolders } from '../common/known-folders.js';
+import { PROXIED_INTERFACES } from '../oleaut32/proxied.js';
 import { USER_SID_TEXT } from './tokens.js';
 import { HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS } from './hkeys.js';
 
@@ -184,6 +186,16 @@ function terminate(type, data){
     return padded;
 }
 
+/** Not spread: that makes an object for each byte. @param {Uint8Array} bytes */
+function numbersOf(bytes){
+    const numbers = new Array(bytes.length);
+    for (let at = 0; at < bytes.length; at++)
+    {
+        numbers[at] = bytes[at];
+    }
+    return numbers;
+}
+
 /** @param {RegistryNode} key @returns {StoredKey} */
 function keyToJSON(key){
     return {
@@ -192,7 +204,7 @@ function keyToJSON(key){
         values: [...key.values.values()].map(value=>({
             name: value.name,
             type: value.type,
-            data: [...value.data],
+            data: numbersOf(value.data),
             ...value.furnished ? { furnished: true } : {},
         })),
         keys: [...key.keys.values()].map(keyToJSON),
@@ -239,112 +251,6 @@ function keyFromJSON(stored){
 
 /** @typedef {import('../kernel32/versions.js').WindowsVersion} WindowsVersion */
 
-/**
- * Where the shell keeps its folders, by the names the registry lists them
- * under. One table, because a program reads the same folder two ways -- the
- * registry value and the shell's own call -- and compares what it got.
- *
- * Windows Vista moved them: the profile from `Documents and Settings` to
- * `Users`, a roaming and a local `AppData` in it, and what every user shares
- * to `ProgramData` and `Users\Public`.
- *
- * A 64-bit Windows keeps its 32-bit programs in `Program Files (x86)`: a
- * 32-bit process's program folder is that one, a 64-bit one's `Program
- * Files`, and either names the 32-bit one and the 32-bit system folder
- * (SysWOW64) as the X86 folders, and the 64-bit program folder as the 64 ones
- * (CSIDL_PROGRAM_FILESX86, the ProgramW6432 variable). On a 32-bit Windows they
- * are all the one folder.
- *
- * @param {WindowsVersion} [windows]
- * @param {{ machine64?: boolean, long?: boolean }} [process]  a 64-bit Windows, and a
- *     64-bit process on it
- * @returns {Readonly<Record<string, string>>}
- */
-export function shellFolders(windows = windowsVersion(), { machine64 = false, long = false } = {}){
-    const { user, allUsers, public: shared } = windows.profiles;
-    const native = 'C:\\Program Files';
-    const narrow = machine64 ? 'C:\\Program Files (x86)' : native;
-    const own = machine64 && !long ? narrow : native;
-    const machine = {
-        Fonts: 'C:\\WINDOWS\\Fonts',
-        Windows: 'C:\\WINDOWS',
-        System: 'C:\\WINDOWS\\system32',
-        SystemX86: machine64 ? 'C:\\WINDOWS\\SysWOW64' : 'C:\\WINDOWS\\system32',
-        ProgramFiles: own,
-        CommonFiles: `${own}\\Common Files`,
-        ProgramFilesX86: narrow,
-        CommonFilesX86: `${narrow}\\Common Files`,
-        ProgramFiles64: native,
-        CommonFiles64: `${native}\\Common Files`,
-    };
-    if (shared === null)
-    {
-        return Object.freeze({
-            Desktop: `${user}\\Desktop`,
-            Programs: `${user}\\Start Menu\\Programs`,
-            'Start Menu': `${user}\\Start Menu`,
-            Startup: `${user}\\Start Menu\\Programs\\Startup`,
-            Personal: `${user}\\My Documents`,
-            AppData: `${user}\\Application Data`,
-            'Local AppData': `${user}\\Local Settings\\Application Data`,
-            Profile: user,
-            'Common Desktop': `${allUsers}\\Desktop`,
-            'Common Programs': `${allUsers}\\Start Menu\\Programs`,
-            'Common Start Menu': `${allUsers}\\Start Menu`,
-            'Common Startup': `${allUsers}\\Start Menu\\Programs\\Startup`,
-            'Common Documents': `${allUsers}\\Documents`,
-            'Common AppData': `${allUsers}\\Application Data`,
-            ...machine,
-        });
-    }
-    const roaming = `${user}\\AppData\\Roaming`;
-    const menu = `${roaming}\\Microsoft\\Windows\\Start Menu`;
-    const commonMenu = `${allUsers}\\Microsoft\\Windows\\Start Menu`;
-    return Object.freeze({
-        Desktop: `${user}\\Desktop`,
-        Programs: `${menu}\\Programs`,
-        'Start Menu': menu,
-        Startup: `${menu}\\Programs\\Startup`,
-        Personal: `${user}\\Documents`,
-        AppData: roaming,
-        'Local AppData': `${user}\\AppData\\Local`,
-        Profile: user,
-        'Common Desktop': `${shared}\\Desktop`,
-        'Common Programs': `${commonMenu}\\Programs`,
-        'Common Start Menu': commonMenu,
-        'Common Startup': `${commonMenu}\\Programs\\Startup`,
-        'Common Documents': `${shared}\\Documents`,
-        'Common AppData': allUsers,
-        ...machine,
-    });
-}
-
-/**
- * The directories a Windows's shell folders need on the volume, each parent
- * before its children: every folder the registry and SHGetFolderPath name --
- * the user's, the shared and the public profile's, and the machine's own, the
- * fonts folder among them -- and the directories that hold them. A setup
- * copies into a folder it was told of without making it first, and a folder
- * promised and absent fails that copy. A 64-bit Windows has both program
- * folders and both system folders.
- *
- * @param {WindowsVersion} [windows] @param {boolean} [machine64]
- * @returns {string[]}
- */
-export function shellFolderDirectories(windows = windowsVersion(), machine64 = false){
-    /** @type {Set<string>} */
-    const directories = new Set();
-    for (const folder of Object.values(shellFolders(windows, { machine64 })))
-    {
-        const parts = folder.split('\\');
-        for (let depth = 2; depth <= parts.length; depth++)
-        {
-            directories.add(parts.slice(0, depth).join('\\'));
-        }
-    }
-    return [...directories];
-}
-
 /** Where Windows lists its profiles, by the SID of the account each belongs to. */
 export const PROFILE_LIST = 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList';
 
@@ -377,6 +283,27 @@ const profileKeys = (windows, folders)=>{
                 State: 0 } },
     ];
 };
+
+/** Where a Windows says its version. */
+const VERSION_KEY = 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion';
+
+/**
+ * The Windows a saved hive (`toJSON`) says it is of: the one the bottle last ran on.
+ *
+ * @param {any} stored
+ * @returns {import('../kernel32/versions.js').WindowsName | null}
+ */
+export function savedWindows(stored){
+    let key = stored?.roots?.find((/** @type {any} */ root)=>root.id >>> 0 === HKEY_LOCAL_MACHINE)
+        ?.key;
+    for (const part of VERSION_KEY.split('\\'))
+    {
+        key = key?.keys?.find((/** @type {any} */ child)=>foldName(child.name) === foldName(part));
+    }
+    const build = key?.values?.find((/** @type {any} */ { name })=>name === 'CurrentBuildNumber');
+    const text = String.fromCharCode(...build?.data ?? []).replace(/\0/g, '');
+    return Object.values(WINDOWS_VERSIONS).find(one=>String(one.build) === text)?.name ?? null;
+}
 
 /** What NT 4, 2000 and XP keep in CurrentBuild; Vista put the build number there. */
 const OBSOLETE_BUILD = '1.511.1 () (Obsolete data - do not use)';
@@ -458,12 +385,6 @@ function installedVersionOf(version){
     return Uint8Array.of(0, 0, 0, Number(minor), 0, Number(release),
         parseInt(build.slice(0, 2), 16), parseInt(build.slice(2), 16));
 }
-
-/**
- * @param {Readonly<Record<string, string>>} table @param {string[]} names
- * @returns {Record<string, string>}
- */
-const pick = (table, names)=>Object.fromEntries(names.map(name=>[name, table[name]]));
 
 /** Where the kernel describes the processors, a key for each. */
 const PROCESSORS_KEY = 'HARDWARE\\DESCRIPTION\\System\\CentralProcessor';
@@ -592,6 +513,19 @@ const AUTOMATION_OBJECTS = Object.freeze([
     { clsid: '{0BE35203-8F91-11CE-9DE3-00AA004BB851}', progIds: ['StdFont'] },
 ]);
 
+/** What a setup asks for by name, from the Windows that has it on (`library-code.js`). */
+const SETUP_CLASSES = Object.freeze([
+    { clsid: '{304CE942-6E39-40D8-943A-B913C40C9CD4}', progIds: ['HNetCfg.FwMgr'], since: 5.1 },
+    { clsid: '{EC9846B3-2762-4A6B-A214-6ACB603462D2}',
+        progIds: ['HNetCfg.FwAuthorizedApplication'], since: 5.1 },
+    { clsid: '{0CA545C6-37AD-4A6C-BF92-9F7610067EF5}', progIds: ['HNetCfg.FwOpenPort'],
+        since: 5.1 },
+    { clsid: '{9A5EA990-3034-4D6F-9128-01F3C61022BC}',
+        progIds: ['gameux.GameExplorer.1', 'gameux.GameExplorer'], since: 6 },
+    { clsid: '{13709620-C279-11CE-A49E-444553540000}',
+        progIds: ['Shell.Application.1', 'Shell.Application'], since: 4 },
+]);
+
 /**
  * devenum's device moniker, by the name MkParseDisplayName reads off
  * "@device:..." to find the class that parses the rest.
@@ -621,10 +555,6 @@ const DEVICE_MONIKER = Object.freeze([
 const machineKeys = (windows, directx, processors, machine64 = false)=>{
     const numbers = Array.from({ length: processors.count }, (_, index)=>String(index));
     const folders = shellFolders(windows, { machine64, long: true });
-    const userFolders = pick(folders, ['Desktop', 'Programs', 'Start Menu', 'Startup',
-        'Personal', 'AppData', 'Local AppData', 'Fonts']);
-    const commonFolders = pick(folders, ['Common Desktop', 'Common Programs',
-        'Common Start Menu', 'Common Startup', 'Common Documents']);
     const windowsKey = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion';
     return Object.freeze(/** @type {MachineKey[]} */ ([
         { root: HKEY_LOCAL_MACHINE, path: MACHINE_CLASSES },
@@ -633,6 +563,15 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         // finds it missing takes the registry for broken and gives up.
         ...['CLSID', 'Interface', 'TypeLib', 'AppID'].map(name=>
             ({ root: HKEY_LOCAL_MACHINE, path: `${MACHINE_CLASSES}\\${name}` })),
+        // The interfaces COM marshals itself: with none under Interface, a program that clears
+        // up after itself deletes the key, which Windows refuses while it has subkeys.
+        ...PROXIED_INTERFACES.flatMap(({ iid, name, methods, proxy })=>
+            Object.entries({ '': name, '\\NumMethods': String(methods),
+                '\\ProxyStubClsid32': proxy }).map(([under, value])=>({
+                root: HKEY_LOCAL_MACHINE,
+                path: `${MACHINE_CLASSES}\\Interface\\${iid}${under}`,
+                values: { '': value },
+            }))),
         // The classes a system library serves in process, as their setup
         // registers them: CoCreateInstance finds the library here and asks its
         // DllGetClassObject for the class, which is how a program that never
@@ -646,7 +585,8 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         // picture and font, which CLSIDFromProgID reads for a host that asks
         // for "JScript", "Msxml2.DOMDocument" or "StdPicture" by name; the
         // classes themselves are served by the engine.
-        ...[...SCRIPT_ENGINES, ...DOCUMENT_CLASSES, ...DEVICE_MONIKER, ...AUTOMATION_OBJECTS]
+        ...[...SCRIPT_ENGINES, ...DOCUMENT_CLASSES, ...DEVICE_MONIKER, ...AUTOMATION_OBJECTS,
+            ...SETUP_CLASSES.filter(({ since })=>since <= windowsNumber(windows))]
             .flatMap(({ clsid, progIds })=>[
                 { root: HKEY_LOCAL_MACHINE, path: `${MACHINE_CLASSES}\\CLSID\\${clsid}\\ProgID`,
                     values: { '': progIds[0] } },
@@ -664,9 +604,9 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
                 path: `${MACHINE_CLASSES}\\${type}\\shell\\${verb}\\command`,
                 values: { '': `"${folders.Windows}\\system32\\msiexec.exe" ${option} "%1" %*` } })),
         { root: HKEY_LOCAL_MACHINE, path: windowsKey, values: {
-            ProgramFilesDir: folders.ProgramFiles64,
-            ProgramFilesPath: folders.ProgramFiles64,
-            CommonFilesDir: folders.CommonFiles64,
+            ProgramFilesDir: folders.ProgramFilesX64,
+            ProgramFilesPath: folders.ProgramFilesX64,
+            CommonFilesDir: folders.ProgramFilesCommonX64,
             ...machine64 ? programFolders64(folders) : {},
             SystemRoot: folders.Windows,
             MediaPath: 'C:\\WINDOWS\\Media',
@@ -677,7 +617,7 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
             path: `SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion`, values: {
                 ProgramFilesDir: folders.ProgramFilesX86,
                 ProgramFilesPath: folders.ProgramFilesX86,
-                CommonFilesDir: folders.CommonFilesX86,
+                CommonFilesDir: folders.ProgramFilesCommonX86,
                 ...programFolders64(folders),
                 SystemRoot: folders.Windows,
                 MediaPath: 'C:\\WINDOWS\\Media',
@@ -700,7 +640,7 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         { root: HKEY_LOCAL_MACHINE, path: `${windowsKey}\\RunOnce` },
         { root: HKEY_LOCAL_MACHINE,
             path: `${windowsKey}\\Explorer\\Shell Folders`,
-            values: commonFolders, owned: Object.keys(commonFolders) },
+            ...folderValues('common', folders) },
         { root: HKEY_LOCAL_MACHINE, path: 'SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
             values: {
                 ...versionValues(windows),
@@ -792,7 +732,7 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         { root: HKEY_CURRENT_USER, path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Run' },
         { root: HKEY_CURRENT_USER,
             path: 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders',
-            values: userFolders, owned: Object.keys(userFolders) },
+            ...folderValues('user', folders) },
         { root: HKEY_CURRENT_USER, path: 'Control Panel\\Desktop' },
         { root: HKEY_CURRENT_USER, path: USER_CLASSES },
     ]));
@@ -904,9 +844,9 @@ const bothViews = keys=>{
  */
 const programFolders64 = folders=>({
     'ProgramFilesDir (x86)': folders.ProgramFilesX86,
-    'CommonFilesDir (x86)': folders.CommonFilesX86,
-    ProgramW6432Dir: folders.ProgramFiles64,
-    CommonW6432Dir: folders.CommonFiles64,
+    'CommonFilesDir (x86)': folders.ProgramFilesCommonX86,
+    ProgramW6432Dir: folders.ProgramFilesX64,
+    CommonW6432Dir: folders.ProgramFilesCommonX64,
 });
 
 /**

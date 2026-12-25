@@ -242,16 +242,19 @@ function parseShader(chunk){
     {
         return null;
     }
-    const words = new Uint32Array(length - 2);
-    for (let index = 0; index < words.length; index++)
-    {
-        words[index] = dwordIn(chunk, 8 + index * 4);
-    }
     return {
         kind: version >>> 16,
         major: (version >>> 4) & 0xf,
         minor: version & 0xf,
-        tokens: words,
+        // Read as asked for and not kept: a copy of the bytecode beside the bytecode.
+        get tokens(){
+            const words = new Uint32Array(length - 2);
+            for (let index = 0; index < words.length; index++)
+            {
+                words[index] = dwordIn(chunk, 8 + index * 4);
+            }
+            return words;
+        },
     };
 }
 

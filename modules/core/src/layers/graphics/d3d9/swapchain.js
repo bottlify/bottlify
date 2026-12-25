@@ -24,7 +24,8 @@ import { D3DERR_INVALIDCALL, D3D_OK } from './constants.js';
  * @property {any} parameters
  *           The present parameters as normalised, with the window the chain
  *           presents into as `hDeviceWindow`. A back buffer count of zero is one.
- * @property {import('./resources.js').ReferenceCount} count  The chain's own.
+ * @property {() => import('./resources.js').ReferenceCount} count  The chain's own, made once
+ *           it has its back buffers.
  * @property {() => any} makeBackBuffer
  * @property {(backBuffer: any, shown: boolean) => number | Promise<number>} present
  *           The device's: whether it can present at all, and what showing or
@@ -40,20 +41,21 @@ import { D3DERR_INVALIDCALL, D3D_OK } from './constants.js';
 export function createAdditionalChain(options){
     const buffers = Array.from({ length: options.parameters.backBufferCount || 1 },
         ()=>options.makeBackBuffer());
+    const count = options.count();
     /** @type {any} the back buffer the last present handed over, or null before one */
     let presented = null;
     let presents = 0;
     return {
         get refCount(){
-            return options.count.value;
+            return count.value;
         },
         get destroyed(){
-            return options.count.destroyed;
+            return count.destroyed;
         },
-        addRef: ()=>options.count.addRef(),
+        addRef: ()=>count.addRef(),
         release(){
-            const left = options.count.release();
-            if (options.count.destroyed)
+            const left = count.release();
+            if (count.destroyed)
             {
                 for (const surface of buffers)
                 {

@@ -20,7 +20,8 @@
  *
  * The procedures that live on this side -- the default one and the system
  * classes' -- read and write the ANSI page, so a wide message to one of them
- * is converted as it would be for an ANSI procedure of the program's.
+ * is converted as it would be for an ANSI procedure of the program's; what
+ * they hold they answer in the asker's encoding (`toOurs`).
  */
 
 import { withGuestBlock } from '../common/kept.js';
@@ -30,6 +31,7 @@ import { addressParams, messageAddress } from '../common/pointers.js';
 const WM_CREATE = 0x0001;
 const WM_SETTEXT = 0x000c;
 const WM_GETTEXT = 0x000d;
+const WM_GETTEXTLENGTH = 0x000e;
 const WM_NCCREATE = 0x0081;
 const WM_CHAR = 0x0102;
 const WM_DEADCHAR = 0x0103;
@@ -169,11 +171,28 @@ const andThen = (value, then)=>(typeof value?.then === 'function'
  * @returns {number | Promise<number>}
  */
 export function translated(memory, message, toUnicode, call, style = undefined){
-    const fromUnicode = message.unicode === true;
-    if (fromUnicode === toUnicode)
-    {
-        return call(message);
-    }
+    return crossesAsItCame(message, toUnicode) ? call(message)
+        : converting(memory, message, toUnicode, call, style);
+}
+
+/**
+ * Whether a message is in the encoding of the procedure called, and so is handed on itself.
+ *
+ * @param {{ unicode?: boolean }} message @param {boolean} toUnicode
+ */
+export const crossesAsItCame = (message, toUnicode)=>(message.unicode === true) === toUnicode;
+
+/**
+ * `translated` for a message in the other encoding: apart, since what the conversions keep is
+ * made on entry, for a message with none too.
+ *
+ * @template {TextMessage} M
+ * @param {TextMemory} memory @param {M} message @param {boolean} toUnicode
+ * @param {(message: M) => number | Promise<number>} call @param {number} [style]
+ * @returns {number | Promise<number>}
+ */
+function converting(memory, message, toUnicode, call, style){
+    const fromUnicode = !toUnicode;
     /** @type {M} */
     const converted = { ...message, unicode: toUnicode };
     const source = messageAddress(message);
@@ -227,6 +246,17 @@ export function translated(memory, message, toUnicode, call, style = undefined){
                     return from.write(source, text, room);
                 }));
         }
+        case WM_GETTEXTLENGTH:
+            // The page's bytes are not the procedure's units: the text itself is measured
+            // (msg.c test_message_conversion). The other way bytes are never too few.
+            return !toUnicode || !memory.allocate ? call(converted)
+                : andThen(call(converted), units=>{
+                    const room = Math.max(0, units | 0) + 1;
+                    return lending(memory, room * 2, at=>memory.guest.fill(at, 0, 2),
+                        into=>andThen(call({ ...withAddress(memory, converted, into, WM_GETTEXT),
+                            wParam: room }), got=>from.length(
+                            to.read(into, Math.max(0, Math.min(got | 0, room))))));
+                });
         case EM_GETLINE:
         {
             if (source === 0 || !memory.allocate)
@@ -305,6 +335,27 @@ export function translated(memory, message, toUnicode, call, style = undefined){
         }
     }
 }
+
+/**
+ * The encoding a procedure on this side takes a message in: the ANSI page, but for the two that
+ * ask what text it holds. It holds UTF-16 and answers those by `message.unicode`, so that a wide
+ * caller loses nothing to the page.
+ *
+ * @param {{ message: number, unicode?: boolean }} message
+ */
+export const oursReads = message=>message.unicode === true
+    && (message.message === WM_GETTEXT || message.message === WM_GETTEXTLENGTH);
+
+/**
+ * A message to a procedure on this side, in the encoding it takes it in (`oursReads`).
+ *
+ * @template {TextMessage} M
+ * @param {TextMemory} memory @param {M} message
+ * @param {(message: M) => number | Promise<number>} call @param {number} [style]
+ * @returns {number | Promise<number>}
+ */
+export const toOurs = (memory, message, call, style = undefined)=>
+    translated(memory, message, oursReads(message), call, style);
 
 /**
  * @template {TextMessage} M

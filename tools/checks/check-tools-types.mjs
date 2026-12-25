@@ -61,6 +61,13 @@ export function faultsIn(said){
 export function judge(faults, baseline){
     const say = (/** @type {TypeFault} */ { file, line, code, text })=>
         `${file}:${line}: ${code} ${text}`;
+    // A file that does not parse (TS1xxx) keeps the compiler from the types of every other: it
+    // says nothing else then. In a comment it says one of these beside the rest.
+    if (faults.length > 0 && faults.every(({ code })=>/^TS1\d{3}$/.test(code)))
+    {
+        return { wrong: [...faults.map(say), 'types not read, in any file: mend that first'],
+            lower: baseline };
+    }
     const never = faults.filter(({ file, code })=>BROKEN.has(code)
         || !file.startsWith('tools/') || WHOLE.some(one=>one.test(file)));
     /** @type {Map<string, TypeFault[]>} */

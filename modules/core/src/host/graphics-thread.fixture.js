@@ -15,17 +15,19 @@ import { requireGraphicsWorker } from './graphics-worker.js';
 import { setTimeout } from 'node:timers/promises';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
-import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
+ * @param {{ vendor?: string, features?: string[], empty?: boolean }} [card]  its adapter
  */
-export function graphicsThread(open, look){
+export function graphicsThread(open, look, card){
     const { port1, port2 } = new MessageChannel();
     const thread = new Worker(new URL('../../../../tools/fixtures/fake-graphics-worker.mjs',
         import.meta.url), look
-        ? { workerData: { look, port: port2 }, transferList: [port2] } : {});
+        ? { workerData: { look, port: port2, card }, transferList: [port2] }
+        : { workerData: { card } });
     /**
      * Which of them it saw, and the draws submitted.
      *
@@ -68,24 +70,32 @@ export function graphicsThread(open, look){
  * A program run to its end with its devices in such a thread: its exit code, what it
  * printed, what the run reported as lost or diverging, the graphics layer's figures, and
  * which of `look`'s bytes its device was given and how many draws. The thread outlives the
- * process and may still be at its last frame: `draws` of them are waited for, two seconds at most.
+ * process and may still be at its last frames: `draws` of them and all of `look` are waited for,
+ * twenty seconds at most.
  *
  * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
+ * @param {object} [options]  the app's, beside them
+ * @param {Uint8Array[]} [never]  bytes the device should not be given: which of them it was, in
+ *     `given`
  */
-export async function runInGraphicsThread(executable, look, draws = 0){
+export async function runInGraphicsThread(executable, look, draws = 0, options = {}, never = []){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look);
+    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' },
+        look && [...look, ...never]);
     try
     {
-        const app = await createApp({ executable, device: { device: gpu.device, queue: gpu.queue,
-            screen: gpu.screen, canvas: gpu.canvas, openWorker,
+        const app = await createApp({ ...options, executable, device: { device: gpu.device,
+            queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas, openWorker,
             adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
         /** @type {string[]} */
         const divergences = [];
-        app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        for (const name of ['divergence', 'loss'])
+        {
+            app.on(name, (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        }
         /** @type {string[]} */
         const output = [];
         app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
@@ -95,12 +105,15 @@ export async function runInGraphicsThread(executable, look, draws = 0){
             layer.name === 'graphics')?.metrics;
         await app.dispose();
         let given = look ? await saw() : { seen: [], draws: 0 };
-        for (let tries = 0; given.draws < draws && tries < 100; tries++)
+        for (let tries = 0; (given.draws < draws
+            || given.seen.slice(0, look?.length).includes(false)) && tries < 1000;
+            tries++)
         {
             await setTimeout(20);
             given = await saw();
         }
-        return { code, text: output.join(''), divergences, graphics, ...given };
+        return { code, text: output.join(''), divergences, graphics, draws: given.draws,
+            seen: given.seen.slice(0, look?.length), given: given.seen.slice(look?.length) };
     }
     finally
     {

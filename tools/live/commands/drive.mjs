@@ -243,7 +243,7 @@ createServer(async(request, answer)=>{
                 const [records, presented, engine] = await Promise.all([
                     app.log.recent(${Number(arg('records') || 20000)}), app.presented(),
                     typeof app.report === 'function' ? app.report()
-                        : app.diagnostics().then(diagnostics=>({ diagnostics }))]);
+                        : app.debug.tables().then(diagnostics=>({ diagnostics }))]);
                 return { at: new Date().toISOString(), presented, engine, journal: records };
             })()`);
             const file = resolve(arg('file') || `${downloads}/live-report-${Date.now()}.json`);

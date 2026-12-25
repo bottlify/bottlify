@@ -29,6 +29,7 @@ import { createPageFile } from './page-file.js';
 import { pieceSpace } from './page-space.fixture.js';
 import { cacheSpace } from '../../cache/module.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { Walked } from '../../../system/walked.js';
 
 const DIRECTORIES = ['Windows', 'Temp', 'System32', 'Game', 'Data'];
 const FILES = ['cpuz.sys', 'Save.DAT', 'a.txt'];
@@ -116,7 +117,7 @@ async function run(seed, pageFile){
         source[r.file().join('\\')] = 'bundle';
     }
     const volume = { drives: new Map(), volumes: new Map(), writables: new Map(),
-        watchers: new Set(), pageFile };
+        watchers: new Walked(), pageFile };
     const layers = [createFilesystemModule(), createFilesystemModule()];
     const first = await layers[0].create({ volume }, await logHost());
     // The machine's own directories and files, made before the bundle is

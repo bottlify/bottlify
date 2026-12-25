@@ -48,10 +48,14 @@ import { Disposition, EH_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUA
     from '../kernel32/seh.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
+import { cdecl } from './cdecl.js';
 
 /** The exception code every C++ throw raises: 0xE0 followed by "msc". */
 export const EH_EXCEPTION_NUMBER = 0xe06d7363;
+
+/** What the dispatcher calls of a C++ frame, by its three or four names. @param {string} name */
+export const frameHandlerSig = name=>`EXCEPTION_DISPOSITION ${name}(EHExceptionRecord *pExcept, `
+    + 'EHRegistrationNode *pRN, void *pContext, DispatcherContext *pDC)';
 
 /** What the first parameter of such an exception says, one per compiler generation. */
 export const EH_MAGIC = Object.freeze({ V1: 0x19930520, V2: 0x19930521, V3: 0x19930522 });
@@ -109,9 +113,8 @@ const WALK_LIMIT = 4096;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number) => boolean} isMapped
  * @property {() => Record<string, number>} registers
- * @property {(options: { entry: number, args: number[], thread?: any,
- *              stackAtRest?: number, registers?: Record<string, number> })
- *              => Promise<number>} callGuest
+ * @property {(steps: import('../../../system/steps.js').Steps) => any} run
+ *           Runs steps that call the program: `seh.run`.
  * @property {(registers: Record<string, number>, options?: { below?: number }) => any} continueAt
  * @property {() => any} currentThread
  * @property {(what: { code: number, flags?: number, address: number, parameters?: number[] })
@@ -120,7 +123,8 @@ const WALK_LIMIT = 4096;
  *           continued; a catch continues elsewhere and nothing handling it
  *           ends the process.
  * @property {(targetFrame: number, address: number, options?: { record?: number,
- *              registers?: Record<string, number>, thread?: any }) => Promise<any>} unwind
+ *              registers?: Record<string, number>, thread?: any })
+ *              => import('../../../system/steps.js').Steps} unwindSteps
  * @property {(message: string) => void} abort  How `terminate` ends the process.
  * @property {() => any} park  The answer of a call that does not return, for
  *           the ones that end the process from where they stand.
@@ -243,6 +247,29 @@ export function createCxxExceptions(host){
     let terminateHandler = 0;
     let unexpectedHandler = 0;
 
+    /**
+     * What each thread is running for an exception that another may not leave:
+     * a destructor of an unwind (no C++ one), and the thrown object's own copy
+     * and destructor (none at all). `stack` is what the call was given.
+     *
+     * @type {WeakMap<object, { stack: number, any: boolean }[]>}
+     */
+    const closed = new WeakMap();
+    /**
+     * @param {import('../../../system/steps.js').GuestCall} call @param {boolean} any
+     * @returns {import('../../../system/steps.js').Steps}
+     */
+    const enclosed = function*(call, any){
+        const stack = call.stackAtRest ?? 0;
+        const inside = { stack, any };
+        // One given a stack below this one's was left by a jump.
+        closed.set(call.thread, [...(closed.get(call.thread) ?? [])
+            .filter(one=>one.stack > stack), inside]);
+        const answer = yield call;
+        closed.set(call.thread, (closed.get(call.thread) ?? []).filter(one=>one !== inside));
+        return answer;
+    };
+
     /** @param {number} at */
     const funcInfo = at=>{
         const magic = guest.u32(at + FUNC_INFO.MAGIC) & 0x1fffffff;
@@ -342,7 +369,7 @@ export function createCxxExceptions(host){
      * @param {number} target
      * @param {{ thread: any, stackAtRest: number }} how
      */
-    const unwindTo = async(frame, info, target, how)=>{
+    const unwindTo = function*(frame, info, target, how){
         let state = stateOf(frame);
         for (let guard = 0; state !== target && state >= 0 && state < info.maxState
             && guard < WALK_LIMIT; guard++)
@@ -353,13 +380,13 @@ export function createCxxExceptions(host){
             guest.set32(frame + EH_FRAME.STATE, next);
             if (action !== 0 && host.isMapped(action))
             {
-                await host.callGuest({
+                yield* enclosed({
                     entry: action,
                     args: [],
                     thread: how.thread,
                     stackAtRest: how.stackAtRest,
                     registers: { ebp: frame + EH_FRAME.EBP },
-                });
+                }, false);
             }
             state = next;
         }
@@ -372,7 +399,7 @@ export function createCxxExceptions(host){
      * @param {number} throwInfo
      * @param {{ thread: any, stackAtRest?: number }} how
      */
-    const destroy = async(object, throwInfo, how)=>{
+    const destroy = function*(object, throwInfo, how){
         if (object === 0 || throwInfo === 0)
         {
             return;
@@ -380,10 +407,10 @@ export function createCxxExceptions(host){
         const destructor = guest.u32(throwInfo + THROW_INFO.UNWIND);
         if (destructor !== 0 && host.isMapped(destructor))
         {
-            await host.callGuest({
+            yield* enclosed({
                 entry: destructor, args: [], thread: how.thread,
                 stackAtRest: how.stackAtRest, registers: { ecx: object },
-            });
+            }, true);
         }
     };
 
@@ -398,7 +425,7 @@ export function createCxxExceptions(host){
      * @param {number} object
      * @param {{ thread: any, stackAtRest: number }} how
      */
-    const buildCatchObject = async(frame, handler, catchable, object, how)=>{
+    const buildCatchObject = function*(frame, handler, catchable, object, how){
         const displacement = guest.i32(handler + HANDLER.CATCH_OBJECT);
         if (catchable === 0 || displacement === 0 || isEllipsis(handler))
         {
@@ -430,13 +457,13 @@ export function createCxxExceptions(host){
             guest.copy(into, source, size);
             return;
         }
-        await host.callGuest({
+        yield* enclosed({
             entry: copy,
             args: (properties & CT.VIRTUAL_BASE) !== 0 ? [source, 1] : [source],
             thread: how.thread,
             stackAtRest: how.stackAtRest,
             registers: { ecx: into },
-        });
+        }, true);
     };
 
     /**
@@ -452,7 +479,7 @@ export function createCxxExceptions(host){
      * @param {number} object
      * @param {{ thread: any, stackAtRest: number }} how
      */
-    const abandon = async(thread, frame, tryLow, catchHigh, object, how)=>{
+    const abandon = function*(thread, frame, tryLow, catchHigh, object, how){
         const list = caught(thread);
         while (list.length > 0)
         {
@@ -473,7 +500,7 @@ export function createCxxExceptions(host){
             }
             if (!last.rethrown && last.object !== object)
             {
-                await destroy(last.object, last.throwInfo, how);
+                yield* destroy(last.object, last.throwInfo, how);
             }
         }
     };
@@ -494,16 +521,17 @@ export function createCxxExceptions(host){
      * @param {number} found.throwInfo
      * @param {Record<string, number>} found.entry  Registers when the handler was called.
      * @param {{ thread: any, stackAtRest: number }} found.how
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const catchIt = async({ record, context, frame, info, tryEntry, handler, catchable, object,
-        throwInfo,
-        entry, how })=>{
+    const catchIt = function*(found){
+        const { record, context, frame, info, tryEntry, handler, catchable, object, throwInfo,
+            entry, how } = found;
         const { thread } = how;
         const tryLow = guest.i32(tryEntry + TRY_ENTRY.LOW);
         const tryHigh = guest.i32(tryEntry + TRY_ENTRY.HIGH);
         const catchHigh = guest.i32(tryEntry + TRY_ENTRY.CATCH_HIGH);
 
-        await host.unwind(frame, guest.u32(handler + HANDLER.ADDRESS), {
+        yield* host.unwindSteps(frame, guest.u32(handler + HANDLER.ADDRESS), {
             record, registers: { ...entry, esp: how.stackAtRest }, thread,
         });
         // The record is the exception's, and it is still being handled: a
@@ -511,11 +539,11 @@ export function createCxxExceptions(host){
         guest.set32(record + RECORD.FLAGS,
             guest.u32(record + RECORD.FLAGS) & ~(EH_UNWINDING | EXCEPTION_EXIT_UNWIND));
 
-        await buildCatchObject(frame, handler, catchable, object, how);
-        await unwindTo(frame, info, tryLow, how);
+        yield* buildCatchObject(frame, handler, catchable, object, how);
+        yield* unwindTo(frame, info, tryLow, how);
         guest.set32(frame + EH_FRAME.STATE, tryHigh + 1);
 
-        await abandon(thread, frame, tryLow, catchHigh, object, how);
+        yield* abandon(thread, frame, tryLow, catchHigh, object, how);
         const list = caught(thread);
         // The stack the function goes on at once the block is done, and the
         // line under which everything the thread was doing is over: the
@@ -538,7 +566,7 @@ export function createCxxExceptions(host){
         setPtr(block + THREAD.CURRENT_EXCEPTION, record);
         setPtr(block + THREAD.CURRENT_CONTEXT, context);
 
-        const continuation = await host.callGuest({
+        const continuation = (yield {
             entry: guest.u32(handler + HANDLER.ADDRESS),
             args: [],
             thread,
@@ -556,7 +584,7 @@ export function createCxxExceptions(host){
         }
         if (!mine.rethrown)
         {
-            await destroy(object, throwInfo, how);
+            yield* destroy(object, throwInfo, how);
         }
         guest.set32(frame + EH_FRAME.SAVED_ESP, saved);
         return host.continueAt({
@@ -570,7 +598,7 @@ export function createCxxExceptions(host){
      *
      * @param {number[]} args  record, frame, context, dispatcher
      */
-    const frameHandler = async([record, frame, context])=>{
+    const frameSteps = function*([record, frame, context]){
         const entry = host.registers();
         const thread = host.currentThread();
         const info = funcInfo(entry.ecx >>> 0);
@@ -586,23 +614,31 @@ export function createCxxExceptions(host){
             return Disposition.CONTINUE_SEARCH;
         }
 
+        const left = (closed.get(thread) ?? []).filter(one=>one.stack < at);
         if ((flags & EH_UNWINDING) !== 0)
         {
+            // Unwound past: a structured exception's way out of a destructor, or a jump's.
+            closed.set(thread, (closed.get(thread) ?? []).filter(one=>!left.includes(one)));
             if (info.maxState > 0)
             {
-                await unwindTo(at, info, EMPTY_STATE, how);
+                yield* unwindTo(at, info, EMPTY_STATE, how);
             }
             return Disposition.CONTINUE_SEARCH;
+        }
+        const code = guest.u32(wholeAddress(record) + RECORD.CODE);
+        const parameters = guest.u32(wholeAddress(record) + RECORD.PARAMETER_COUNT);
+        const isCxx = code === EH_EXCEPTION_NUMBER && parameters >= 3
+            && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
+        if (left.some(one=>one.any || isCxx))
+        {
+            return yield* terminating('an exception left what the runtime ran to handle another',
+                thread);
         }
         if (info.tryBlocks === 0)
         {
             return Disposition.CONTINUE_SEARCH;
         }
 
-        const code = guest.u32(wholeAddress(record) + RECORD.CODE);
-        const parameters = guest.u32(wholeAddress(record) + RECORD.PARAMETER_COUNT);
-        const isCxx = code === EH_EXCEPTION_NUMBER && parameters >= 3
-            && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
         const state = stateOf(at);
 
         const translator = translatorOf(thread);
@@ -614,10 +650,10 @@ export function createCxxExceptions(host){
             const pointers = (how.stackAtRest - 8) >>> 0;
             guest.set32(pointers, record >>> 0);
             guest.set32(pointers + 4, context >>> 0);
-            await host.callGuest({
+            yield {
                 entry: translator, args: [code, pointers], thread,
                 stackAtRest: pointers,
-            });
+            };
         }
 
         const object = isCxx ? guest.u32(wholeAddress(record) + RECORD.INFORMATION + 4) : 0;
@@ -644,7 +680,7 @@ export function createCxxExceptions(host){
                     // not at all by code built to leave them alone.
                     if (isEllipsis(handler) && (info.ehFlags & FI_EHS) === 0)
                     {
-                        return catchIt({ record: record >>> 0, context: context >>> 0,
+                        return yield* catchIt({ record: record >>> 0, context: context >>> 0,
                             frame: at, info, tryEntry, handler,
                             catchable: 0, object: 0, throwInfo: 0, entry, how });
                     }
@@ -655,7 +691,7 @@ export function createCxxExceptions(host){
                     const catchable = guest.u32(catchables + 4 + type * 4);
                     if (matches(handler, catchable, throwInfo))
                     {
-                        return catchIt({ record: record >>> 0, context: context >>> 0,
+                        return yield* catchIt({ record: record >>> 0, context: context >>> 0,
                             frame: at, info, tryEntry, handler,
                             catchable, object, throwInfo, entry, how });
                     }
@@ -665,26 +701,32 @@ export function createCxxExceptions(host){
         return Disposition.CONTINUE_SEARCH;
     };
 
+    /** @param {number[]} args  as `frameSteps` takes them */
+    const frameHandler = args=>host.run(frameSteps(args));
+
     /**
      * Ends the process the way `terminate` does: the program's own handler
      * first, then abort.
      *
-     * @param {string} why
+     * @param {string} why @param {any} thread
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const terminate = async why=>{
-        const thread = host.currentThread();
+    const terminating = function*(why, thread){
         if (terminateHandler !== 0)
         {
-            await host.callGuest({ entry: terminateHandler, args: [], thread });
+            yield { entry: terminateHandler, args: [], thread };
         }
         host.abort(why);
         return new Promise(()=>{});
     };
+    /** @param {string} why */
+    const terminate = why=>host.run(terminating(why, host.currentThread()));
 
     // The stub reaches here by a jump with the tables in EAX, and the trap
     // needs EAX for itself: `preserveResult` has the stub move it to ECX first.
     const frameHandlerEntry = {
-        convention: 'cdecl', argBytes: 16, preserveResult: true, handler: frameHandler,
+        sig: frameHandlerSig('__CxxFrameHandler'), convention: 'cdecl', preserveResult: true,
+        handler: frameHandler,
     };
 
     /**
@@ -705,19 +747,20 @@ export function createCxxExceptions(host){
             const entry = host.registers();
             const frame = guest.u32(at + 24);
             const info = funcInfo(guest.u32(at + 40));
-            return unwindTo(frame, info, guest.i32(at + 28), {
-                thread: host.currentThread(),
-                stackAtRest: (entry.esp - 0x10 & ~0xf) >>> 0,
-            }).then(()=>0);
+            return host.run((function*(){
+                yield* unwindTo(frame, info, guest.i32(at + 28), {
+                    thread: host.currentThread(),
+                    stackAtRest: (entry.esp - 0x10 & ~0xf) >>> 0,
+                });
+                return 0;
+            })());
         },
     };
 
     /** The thread's own: a translator is set for each thread. */
     const setTranslator = {
-        returns: 'pointer',
+        sig: '_se_translator_function _set_se_translator(_se_translator_function seTransFunction)',
         convention: 'cdecl',
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: ([handler])=>{
             const slot = threadData(host.currentThread()) + THREAD.TRANSLATOR;
@@ -727,30 +770,25 @@ export function createCxxExceptions(host){
         },
     };
 
-    /** @param {number} offset */
-    const slotOfThread = offset=>({
-        convention: 'cdecl',
-        returns: 'pointer',
-        argBytes: 0,
-        handler: ()=>threadData(host.currentThread()) + offset,
-    });
+    /** @param {string} sig @param {number} offset */
+    const slotOfThread = (sig, offset)=>cdecl(sig, ()=>threadData(host.currentThread()) + offset);
 
     return {
         frameHandler,
 
         table: {
             /**
-             * void **__current_exception(void), void **__current_exception_context(void),
-             * int *__processing_throw(void)
-             *
              * Where the calling thread keeps the record and context of the
              * exception its catch block handles and the count of exceptions
              * in flight: always the same addresses for a thread.
              */
             [UNIVERSAL_EH]: {
-                __current_exception: slotOfThread(THREAD.CURRENT_EXCEPTION),
-                __current_exception_context: slotOfThread(THREAD.CURRENT_CONTEXT),
-                __processing_throw: slotOfThread(THREAD.PROCESSING_THROW),
+                __current_exception: slotOfThread('void **__current_exception(void)',
+                    THREAD.CURRENT_EXCEPTION),
+                __current_exception_context: slotOfThread(
+                    'void **__current_exception_context(void)', THREAD.CURRENT_CONTEXT),
+                __processing_throw: slotOfThread('int *__processing_throw(void)',
+                    THREAD.PROCESSING_THROW),
                 // The C name the universal runtime gave the translator's setter.
                 _set_se_translator: setTranslator,
             },
@@ -762,10 +800,7 @@ export function createCxxExceptions(host){
              * compiler generations reading the same tables; the later ones
              * add fields the magic number announces.
              */
-            __CxxFrameHandler: signed(
-                'EXCEPTION_DISPOSITION __CxxFrameHandler(record, '
-                    + 'frame, context, dispatcher)',
-                frameHandlerEntry),
+            __CxxFrameHandler: frameHandlerEntry,
             __CxxFrameHandler2: frameHandlerEntry,
             __CxxFrameHandler3: frameHandlerEntry,
 
@@ -800,7 +835,7 @@ export function createCxxExceptions(host){
                         flags: EXCEPTION_NONCONTINUABLE,
                         address: host.registers().eip,
                         parameters: [EH_MAGIC.V1, thrown, info],
-                    }).then(()=>0);
+                    });
                 },
             },
 
@@ -824,9 +859,12 @@ export function createCxxExceptions(host){
                     {
                         return 0;
                     }
-                    return destroy(guest.u32(at + RECORD.INFORMATION + 4),
-                        guest.u32(at + RECORD.INFORMATION + 8), { thread: host.currentThread() })
-                        .then(()=>0);
+                    return host.run((function*(){
+                        yield* destroy(guest.u32(at + RECORD.INFORMATION + 4),
+                            guest.u32(at + RECORD.INFORMATION + 8),
+                            { thread: host.currentThread() });
+                        return 0;
+                    })());
                 },
             },
 
@@ -866,9 +904,8 @@ export function createCxxExceptions(host){
              */
             [guest.pointerSize === 8
                 ? '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z'
-                : '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z']: signed(
-                '_se_translator_function _set_se_translator(_se_translator_function)',
-                setTranslator),
+                : '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z']:
+                setTranslator,
 
             /**
              * The process ends with exit code 3, the runtime's own, and the

@@ -24,9 +24,11 @@
  */
 
 import { createDomInput } from '../layers/input/dom.js';
-import { journalPlaces, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { journalPlaces } from './journal-places.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
+import { sayLeaving } from '../system/leaving.js';
 import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
@@ -139,11 +141,11 @@ export async function createRemoteApp(wiring){
     /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
     const pending = new Map();
     // A controller lives as long as its canvas. Do not retain the input file
-    // through the callbacks that only need the run's concurrency and export mode.
-    const multiple = (options.concurrency ?? 1) > 1;
+    // through the callbacks that only need the run's export mode.
     const collect = Boolean(options.collectOnExit);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
-    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0,
+    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0,
+        'log-memory': 0,
         'page-link': 0 };
     /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
     const send = (message, handOver)=>{
@@ -170,6 +172,8 @@ export async function createRemoteApp(wiring){
      * @type {import('@bottlify/cellar').Link | null}
      */
     let pageLink = null;
+    /** Says that the page goes for good, once there is a run to say it in. @type {(() => void) | null} */
+    let leaving = null;
     /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
     const beforeLink = [];
     /** @param {(link: import('@bottlify/cellar').Link) => void} use */
@@ -208,7 +212,11 @@ export async function createRemoteApp(wiring){
     let frames = 0;
     let gone = false;
     /** Why the worker went, told to every request after it, not only those waiting then. */
-    let goneWhy = '';
+    let goneWhy = /** @type {Error & { reason?: string }} */ (new Error(''));
+    /** What is asked once it went, refused with why. @param {string} what */
+    const refused = what=>Object.assign(
+        new Error(`${what}: the worker is gone (${goneWhy.message})`),
+        goneWhy.reason === undefined ? {} : { reason: goneWhy.reason });
 
     /**
      * @param {string} method
@@ -219,7 +227,7 @@ export async function createRemoteApp(wiring){
     const request = (method, args = [], handOver = [])=>new Promise((resolve, reject)=>{
         if (gone)
         {
-            reject(new Error(`${method}: the worker is gone (${goneWhy})`));
+            reject(refused(method));
             return;
         }
         // Only start precedes the run's link.
@@ -230,7 +238,7 @@ export async function createRemoteApp(wiring){
                 link.call('engine', 'request', [method, args]).then(value=>{
                     traffic.answer++;
                     resolve(value);
-                }, e=>reject(gone ? new Error(`${method}: ${goneWhy}`) : e));
+                }, e=>reject(gone ? refused(method) : e));
             });
             return;
         }
@@ -249,7 +257,7 @@ export async function createRemoteApp(wiring){
     /** @param {Error} why */
     const abandon = why=>{
         gone = true;
-        goneWhy = why.message;
+        goneWhy = why;
         if (!/disposed/.test(why.message))
         {
             // The engine's own thread failed while the page goes on: said, not only
@@ -313,32 +321,12 @@ export async function createRemoteApp(wiring){
     const ask = (name, args = [])=>new Promise((resolve, reject)=>{
         if (gone || keeperGone || !keeperLink)
         {
-            reject(new Error(`${name}: the keeper is gone`));
+            reject(gone ? refused(`log.${name}`) : new Error(`${name}: the keeper is gone`));
             return;
         }
         keeperLink.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
             ? new Error(`${name}: the log keeper was disposed`) : e));
     });
-
-    /**
-     * The frames or the profile of the process that presents, one read for
-     * `frames`, `drops` and `profile`. With concurrency each process keeps its
-     * own in its worker and the run's block holds none, so the engine asks the
-     * process that presents (`presentingLog`); otherwise the keeper reads them
-     * from the run's block. Null where no process has a frame to read.
-     *
-     * @param {'frames' | 'profile'} read @param {number} arg
-     * @returns {Promise<any>}
-     */
-    const presenting = async(read, arg)=>{
-        if (multiple)
-        {
-            return request('debug.presentingLog', [read, arg]);
-        }
-        const answer = await ask(read, [arg]);
-        const none = read === 'frames' ? answer?.length === 0 : answer?.frames === 0;
-        return none ? null : answer;
-    };
 
     /** The run's sound table, where it came after the start (`sound-table`, `id: 'run'`). @type {Uint8Array | null} */
     let runTable = null;
@@ -390,6 +378,8 @@ export async function createRemoteApp(wiring){
         }
         if (message.type === 'page-link')
         {
+            const memory = /** @type {WebAssembly.Memory} */ (message.end.memory);
+            leaving = ()=>sayLeaving(memory, message.leaving);
             // The first journal can already be waiting when the page begins serving.
             keeperLink?.close();
             const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
@@ -417,7 +407,8 @@ export async function createRemoteApp(wiring){
                 await ready;
             };
             pageLink?.close();
-            const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal);
+            const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal,
+                async(id, places)=>void await toKeeper.call('keeper', 'process', [id, places]));
             pageLink = link;
             for (const use of beforeLink.splice(0))
             {
@@ -441,6 +432,13 @@ export async function createRemoteApp(wiring){
 
     /** @type {import('./messages.js').Started['audio']} */
     let audio = null;
+    const sound = ()=>{
+        if (!audio)
+        {
+            throw gone ? refused('audio') : new Error('this run has no sound output');
+        }
+        return audio;
+    };
     const stopInput = ()=>{
         stopWatching?.();
         stopWatching = null;
@@ -474,6 +472,8 @@ export async function createRemoteApp(wiring){
             keeperLink?.close();
             keeper.close();
             pageLink = null;
+            // It holds the memory of the run, which a page may keep the app of.
+            leaving = null;
             keeperLink = null;
             latestLog = null;
             runTable = null;
@@ -495,7 +495,20 @@ export async function createRemoteApp(wiring){
             const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
             tellSeen();
             page.addEventListener('visibilitychange', tellSeen);
-            stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
+            // A browser's graphics process may keep what no one destroyed after the tab is gone.
+            // Nothing else of the run is let go of: the browser ends its threads meanwhile.
+            const view = page.defaultView;
+            const left = (/** @type {any} */ event)=>{
+                if (!event.persisted)
+                {
+                    leaving?.();
+                }
+            };
+            view?.addEventListener('pagehide', left);
+            stopWatching = ()=>{
+                page.removeEventListener('visibilitychange', tellSeen);
+                view?.removeEventListener('pagehide', left);
+            };
         }
 
         const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
@@ -637,7 +650,8 @@ export async function createRemoteApp(wiring){
                 ? (/** @type {any[]} */ ...args)=>request(`debug.${name}`, args)
                 : undefined),
         }),
-        /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] }>} */
+        /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] | null,
+         *     notRecorded?: string }>}  no history where the graphics worker shows the frames */
         presented: ()=>request('presented'),
         frameClock: ()=>request('frameClock'),
 
@@ -721,8 +735,22 @@ export async function createRemoteApp(wiring){
              */
             memory: ()=>latestLog,
 
-            /** @param {number} [count] */
-            recent: (count = 100)=>ask('recent', [count]),
+            /**
+             * The newest `count` records, asked for in as many answers as they take: one is no
+             * longer than the link gathers with no room elsewhere.
+             *
+             * @param {number} [count]
+             */
+            async recent(count = 100){
+                /** @type {any[]} */
+                let records = await ask('recent', [count]);
+                for (let more = records; more.length > 0 && records.length < count;)
+                {
+                    more = await ask('recent', [count - records.length, records[0].sequence]);
+                    records = [...more, ...records];
+                }
+                return records;
+            },
             /** @param {number} [since] @param {number} [limit] */
             drain: (since = 0, limit = 1000)=>ask('drain', [since, limit]),
             /**
@@ -745,17 +773,19 @@ export async function createRemoteApp(wiring){
             ],
 
             /** @param {number} [worst] */
-            profile: async worst=>(await presenting('profile', worst ?? 5))
-                ?? { notMeasured: NO_TIMED_FRAME },
+            profile: async worst=>{
+                const profile = await ask('profile', [worst ?? 5]);
+                return profile.frames > 0 ? profile : { notMeasured: NO_TIMED_FRAME };
+            },
             /** @param {number} [count] */
-            frames: async count=>(await presenting('frames', count ?? 240)) ?? [],
+            frames: count=>ask('frames', [count ?? 240]),
             /**
              * The last `count` frames' drops, each told why, and the rates of
              * the slowest frames (`frame-drops.js`), read on this thread.
              *
              * @param {number} [count]
              */
-            drops: async count=>frameDrops((await presenting('frames', count ?? 1000)) ?? []),
+            drops: async count=>frameDrops(await ask('frames', [count ?? 1000])),
             /** @param {string} layer */
             counters: layer=>ask('counters', [layer]),
             /**
@@ -796,42 +826,34 @@ export async function createRemoteApp(wiring){
                 // `written` is the last record's sequence plus one rather than
                 // a counter of its own: the sequence is what the ring
                 // publishes, and one decoded record is the cost of asking.
-                const [tail, lost, own] = await Promise.all([
+                const [tail, lost, rejected] = await Promise.all([
                     ask('recent', [1]),
                     ask('lost'),
-                    ask('counters', ['log']),
+                    ask('rejected'),
                 ]);
                 return {
                     written: tail.length > 0 ? tail[0].sequence + 1 : 0,
                     capacity,
                     lost,
-                    rejected: own.rejected ?? 0,
+                    rejected,
                 };
             },
         },
 
         soundOutput(){
-            if (!audio?.output)
+            const { output } = sound();
+            if (!output)
             {
                 throw new Error('this run has no sound output');
             }
-            return audio.output;
+            return output;
         },
         audio: {
             /** `{ table }` or `{ control, samples }`; see `Started` in messages.js. */
-            memory: ()=>{
-                if (!audio)
-                {
-                    throw new Error('this run has no sound output');
-                }
-                return audio.memory ?? (runTable ? { table: runTable } : null);
-            },
+            memory: ()=>sound().memory ?? (runTable ? { table: runTable } : null),
             format: ()=>{
-                if (!audio)
-                {
-                    throw new Error('this run has no sound output');
-                }
-                return { sampleRate: audio.sampleRate, channels: audio.channels };
+                const { sampleRate, channels } = sound();
+                return { sampleRate, channels };
             },
         },
         adapter: started.adapter,
@@ -919,7 +941,8 @@ export async function createRemoteApp(wiring){
             }
             finally
             {
-                release(new Error('the engine was disposed'));
+                release(Object.assign(new Error('the engine was disposed'),
+                    { reason: 'disposed' }));
             }
         },
     };

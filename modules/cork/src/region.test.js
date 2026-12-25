@@ -10,6 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DecodeWorkspace, MODE_64 } from './decode/decoder.js';
 import { fingerprint } from './helpers.js';
 import { random } from './testing/sequences.js';
+import { eachCall, summaryOf, trackedAt, usesX87 } from './runtime/summary.js';
 import { emptyCode, formRegion, formShared, inlineReturns, instructionCount } from './region.js';
 
 /** A region over bytes placed at `base`. @param {number[]} bytes @param {number} [base] */
@@ -591,30 +592,6 @@ test('anything else is not marked', ()=>{
     }
 });
 
-test('a region\'s sources copied a span at once are the bytes read one at a time', ()=>{
-    // Every cork-bench image, a region at its start and at each block start of that one,
-    // formed with a copy of each span at once (`bytesOf`) and without: the same in every
-    // field, the sources among them.
-    const images = new URL('../bench/micro/images/', import.meta.url);
-    let regions = 0;
-    for (const name of readdirSync(images).filter(file=>file.endsWith('.bin')))
-    {
-        const image = readFileSync(new URL(name, images));
-        const read = (/** @type {number} */ address)=>image[address - 0x401000] ?? 0;
-        /** @param {number} from @param {number} to */
-        const bytesOf = (from, to)=>Uint8Array.from({ length: to - from }, (_, at)=>
-            read(from + at));
-        const first = formRegion(read, 0x401000);
-        for (const entry of [0x401000, ...first.blocks.map(block=>block.start)])
-        {
-            assert.deepEqual(formRegion(read, entry, { bytesOf }), formRegion(read, entry),
-                `${name} at ${entry.toString(16)}`);
-            regions++;
-        }
-    }
-    assert.equal(regions, 160);
-});
-
 test('a region formed beside others is the one formed alone, what it read and asked too', ()=>{
     // Every cork-bench image, a region at each direct call's target, formed after all the
     // others with what they found (`formShared`) and alone: the same in every field - its
@@ -646,7 +623,7 @@ test('a region formed beside others is the one formed alone, what it read and as
         {
             formRegion(read, entry, { translatable, shared: found });
         }
-        shared += found.leaves.size;
+        shared += found.size;
         for (const entry of targets)
         {
             assert.deepEqual(formRegion(read, entry, { translatable, shared: found }),
@@ -655,6 +632,21 @@ test('a region formed beside others is the one formed alone, what it read and as
         }
     }
     assert.ok(regions > 100 && shared > 50, `${regions} regions, ${shared} leaf tests shared`);
+});
+
+test('a region formed in the record of the one before it answers nothing of that one\'s', ()=>{
+    // fld1; call +n; ret, or no x87: what a region is summed and tracked by differs each time.
+    const codes = [[0xd9, 0xe8, 0xe8, ...le32(0x100), 0xc3], [0xe8, ...le32(0x200), 0xc3],
+        [0xd9, 0xe8, 0xd9, 0xe8, 0xe8, ...le32(0x300), 0xc3], [0x40, 0xc3]];
+    const answers = (/** @type {boolean} */ once)=>codes.map(code=>{
+        const region = formRegion(at=>code[at - 0x1000] ?? 0xcc, 0x1000, { once, records: false });
+        /** @type {number[][]} */
+        const calls = [];
+        eachCall(summaryOf(region, 2), 2, (callee, top)=>calls.push([callee, top]));
+        return [calls, usesX87(region), region.entries.slice(), region.hash,
+            trackedAt(region, 2).ends.map(end=>end?.top)];
+    });
+    assert.deepEqual(answers(true), answers(false));
 });
 
 test('a 32-bit region never loses its last page to a wrapped instruction pointer', ()=>{
@@ -781,7 +773,9 @@ test('worker blocks and exits are borrowed across jobs, including split tails', 
         assert.ok(exits.has(block.exit));
     }
     const last = formRegion(read, 4, { workspace });
-    assert.deepEqual(last.blocks[0].exit, { kind: 'ret', targets: [], next: 5, backEdge: false });
+    assert.deepEqual({ ...last.blocks[0].exit }, { kind: 'ret', targets: [], next: 5,
+        backEdge: false, refusal: undefined, table: undefined, predicted: undefined,
+        apart: undefined, quiet: undefined, cold: undefined });
 });
 
 test('nested and failed formation leave the outer tables and owned results intact', ()=>{
@@ -799,4 +793,19 @@ test('nested and failed formation leave the outer tables and owned results intac
     }, 0x1000);
     assert.ok(nested);
     assert.deepEqual(actual, expected);
+});
+
+test('what is asked of a region in the last one\'s room is not the last one\'s answer', ()=>{
+    // call leaf; ret; the leaf a ret at one place or the other: as many blocks, other returns.
+    const codeOf = (/** @type {number} */ gap)=>[...Array(gap).fill(0x40), 0xe8, 2, 0, 0, 0,
+        0x90, 0xc3, 0x41, 0xc3];
+    const workspace = new DecodeWorkspace();
+    for (const gap of [1, 5, 2, 7])
+    {
+        const code = codeOf(gap);
+        const read = (/** @type {number} */ at)=>code[at] ?? 0xcc;
+        const kept = [...inlineReturns(formRegion(read, 0))];
+        assert.equal(kept.length, 1);
+        assert.deepEqual([...inlineReturns(formRegion(read, 0, { workspace, once: true }))], kept);
+    }
 });

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createMetrics } from './metrics.js';
-import { NoRoom, openTable, tableBytes } from '@bottlify/cellar';
+import { openTable, tableBytes } from '@bottlify/cellar';
 import { inRun, testRun } from '../testing.fixture.js';
 
 test('a layer registers its counters once and updates them in place', ()=>{
@@ -90,13 +90,13 @@ test('the tables lie in the run\'s memory, one place grown by each, and go back 
                 sizes.push(bytes);
                 return at;
             },
-            grow: (/** @type {number} */ at, /** @type {number} */ bytes)=>{
+            growIfRoom: (/** @type {number} */ at, /** @type {number} */ bytes)=>{
                 if (held)
                 {
-                    throw new NoRoom('a place', bytes, 'after', { what: 'memory', detail: 'held' });
+                    return -1;
                 }
                 sizes[placed.indexOf(at)] = bytes;
-                return testRun.grow(at, bytes);
+                return testRun.growIfRoom(at, bytes);
             },
             give: (/** @type {number} */ at)=>{
                 given.push(at);

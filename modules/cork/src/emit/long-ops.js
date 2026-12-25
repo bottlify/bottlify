@@ -56,7 +56,7 @@ const LONG_SIMD_LEFT = new Set(['maskmovq', 'maskmovdqu']);
 
 /** The SIMD operations whose general operand may be a quadword register. */
 const LONG_SIMD_QUAD = new Set(['movd', 'cvtsi2ss', 'cvtsi2sd', 'cvttss2si', 'cvtss2si',
-    'cvttsd2si', 'cvtsd2si']);
+    'cvttsd2si', 'cvtsd2si', 'pextrd', 'pinsrd']);
 
 /**
  * Whether the emitter translates a long-mode instruction: its operation one

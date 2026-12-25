@@ -141,7 +141,7 @@ export async function packBundle({ files, directories = [], write, onProgress,
 
     for (const given of files)
     {
-        const file = given.read && !given.pieces && !given.contents
+        const file = given.read && !given.pieces
             ? { path: given.path, bytes: await given.read() } : given;
         const firstBlock = blocks.length;
         // A block at a time out of the file's pieces: a file of a gigabyte is

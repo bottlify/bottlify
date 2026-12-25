@@ -25,23 +25,33 @@ function setup({ room = true } = {}){
     let heap = 0x00900000;
     let stacks = 0x00500000;
     /** @type {Record<string, number>} */
-    let registers = { ebx: 1, esi: 2, edi: 3, ebp: 4, esp: 0x00120000, eip: 0x00401000 };
+    const registers = { ebx: 1, esi: 2, edi: 3, ebp: 4, esp: 0x00120000, eip: 0x00401000 };
     /** @type {Record<string, number>[]} */
     const set = [];
     /** @type {number[]} */
     const errors = [];
     /** @type {any[]} */
     const released = [];
+    /** @type {number[][]} */
+    const named = [];
     /** @type {number[]} */
     const exits = [];
     const thread = { stackBase: 0x00130000, stackLimit: 0x00030000 };
+    const guest = /** @type {any} */ ({ pointerSize: 4,
+        u32: (/** @type {number} */ at)=>words.get(at >>> 0) ?? 0,
+        set32: (/** @type {number} */ at, /** @type {number} */ value)=>
+            words.set(at >>> 0, value >>> 0) });
+    Object.assign(guest, { ptr: guest.u32, setPtr: guest.set32 });
     const fns = createFiberFunctions({
-        readU32: address=>words.get(address >>> 0) ?? 0,
-        writeU32: (address, value)=>words.set(address >>> 0, value >>> 0),
-        registers: ()=>registers,
-        setRegisters: values=>{
-            set.push(values);
-            registers = { ...registers, ...values };
+        guest,
+        register: name=>registers[name],
+        setRegister: (name, value)=>{
+            registers[name] = Number(value);
+            // The instruction pointer goes last.
+            if (name === 'eip')
+            {
+                set.push({ ...registers });
+            }
         },
         currentThread: ()=>thread,
         teb: ()=>TEB_AT,
@@ -60,6 +70,7 @@ function setup({ room = true } = {}){
             stacks += 0x10000;
             return { base, top: base + 0x10000 };
         },
+        nameStack: (low, high)=>named.push([low, high]),
         releaseStack: stack=>released.push(stack),
         threadReturn: ()=>RETURN_STUB,
         exitThread: code=>exits.push(code),
@@ -72,12 +83,12 @@ function setup({ room = true } = {}){
     const setWord = (/** @type {number} */ at, /** @type {number} */ value)=>{
         words.set(at >>> 0, value >>> 0);
     };
-    return { fns, word, setWord, set, errors, released, exits, thread };
+    return { fns, word, setWord, set, errors, released, named, exits, thread };
 }
 
 test('a switch keeps where the caller resumes and takes up the other fiber, thread block and'
     + ' kernel stack bounds with it', ()=>{
-    const { fns, word, set, thread } = setup();
+    const { fns, word, set, thread, named } = setup();
     const home = fns.ConvertThreadToFiber.handler([0xaa]);
     assert.equal(word(TEB_AT + TEB.FIBER_DATA), home, 'GetCurrentFiber reads it');
     assert.equal(word(home), 0xaa, 'GetFiberData reads the parameter');
@@ -108,6 +119,8 @@ test('a switch keeps where the caller resumes and takes up the other fiber, thre
     fns.SwitchToFiber.handler([fiber], { restingStack: 0x0011fff8, hostReturn: 0x00401234 });
     assert.equal(set.at(-1)?.eip, 0x00402040, 'and the fiber where it left off');
     assert.equal(set.at(-1)?.esp, 0x0050fff0);
+    assert.deepEqual(named, [[0x00500000, 0x00510000], [0x00030000, 0x00130000],
+        [0x00500000, 0x00510000]], 'each stack named to the translator as it is taken up');
 });
 
 test('deleting a fiber gives its stack back, and deleting the running one ends the thread', ()=>{

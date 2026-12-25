@@ -291,6 +291,9 @@ function captureConstants(floats, ints, bools, file){
     }
 }
 
+/** A boolean register's value, handed to its setter. */
+const ONE = [0];
+
 /**
  * @param {Map<number, Float32Array>} floats
  * @param {Map<number, Int32Array>} ints
@@ -300,15 +303,16 @@ function captureConstants(floats, ints, bools, file){
 function applyConstants(floats, ints, bools, file){
     for (const [register, values] of floats)
     {
-        file.floats.set(values, register * 4);
+        file.setF(register, values, 1);
     }
     for (const [register, values] of ints)
     {
-        file.ints.set(values, register * 4);
+        file.setI(register, values, 1);
     }
     for (const [register, value] of bools)
     {
-        file.bools[register] = value;
+        ONE[0] = value;
+        file.setB(register, ONE, 1);
     }
 }
 
@@ -439,7 +443,7 @@ export function applyRecord(record, view){
     });
     for (const [type, matrix] of record.transforms)
     {
-        view.transforms.set(type, Float32Array.from(matrix));
+        view.transforms.set(type, new Float32Array(matrix));
     }
     if (record.lights.size > 0)
     {
@@ -466,7 +470,7 @@ export function applyRecord(record, view){
     }
     for (const [index, plane] of record.clipPlanes)
     {
-        view.clipPlanes.set(index, Float32Array.from(plane));
+        view.clipPlanes.set(index, new Float32Array(plane));
     }
     if (record.material)
     {

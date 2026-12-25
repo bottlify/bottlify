@@ -75,7 +75,8 @@ function buildProgram(){
 
 test('a thread\'s fibre-local value is called back on it when it returns', { timeout: 60000 },
     async t=>{
-        const app = await createApp({ executable: buildProgram(), imagePath: 'C:\\App\\Fls.exe',
+        const app = await createApp({ windows: 'auto',
+            executable: buildProgram(), imagePath: 'C:\\App\\Fls.exe',
             cpu: { cores: 2 } });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 40000 }), VALUE);
@@ -106,7 +107,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`a fibre-local callback that faults as its thread ends does not end the process, ${
         bits}-bit`, { timeout: 60_000 }, async t=>{
-        const app = await createApp({ executable: faultingProgram(bits) });
+        const app = await createApp({ windows: 'auto', executable: faultingProgram(bits) });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 40_000 }), VALUE);
     });

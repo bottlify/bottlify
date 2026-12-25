@@ -7,11 +7,12 @@
 import { guestOver } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { createAudioClients, readStreamFormat, validateFormat } from './audio-client.js';
 import { LONG_RSP, callLong } from '../../bridge/internal/long-machine.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
-import { tableViews } from '../../audio/output/mix.js';
+import { SLOTS, mixBlock } from '../../audio/output/mix.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -118,10 +119,11 @@ function fakeTrack(){
  *     audio layer's shared table gives, the audio adapter's, not fakes.
  */
 function setup(options = {}){
-    const table = options.output === 'table' ? createMixer({ made: soundMemory() }) : null;
+    let time = 1000;
+    const table = options.output === 'table'
+        ? createMixer({ made: soundMemory(), now: ()=>time }) : null;
     const bytes = new Uint8Array(0x100000);
     const view = new DataView(bytes.buffer);
-    let time = 1000;
     let nextPointer = 0x80000;
     let nextBlock = 0x10000;
     /** @type {Map<number, any>} */
@@ -485,7 +487,7 @@ function fed(halves, deviceRate, burstMs, lateMs){
     assert.equal(s.call(client, 'Start'), S_OK);
     const [track] = s.tracks;
     // The audio thread's end of the slot: what it read, against what was written.
-    const { ring } = tableViews(/** @type {any} */ (s.table).table).slots[track.slot];
+    const { ring } = ringOf(/** @type {any} */ (s.table).table, track.slot);
     const pull = /** @type {()=>boolean} */ (s.whens[0]);
     const every = s.timers[0].delay;
     const period = RATE / 100;
@@ -563,7 +565,7 @@ test('the grouping GUID is retained in the session run across clients', ()=>{
     const snapshot = s.guest.snapshot;
     let writes = 0;
     s.guest.snapshot = (address, length, into)=>{
-        assert.equal(into?.buffer, s.guest.run?.memory.buffer);
+        assert.ok(into && liesIn(into, s.guest.run?.memory));
         writes++;
         return snapshot(address, length, into);
     };
@@ -655,3 +657,41 @@ test('render compacts only a split loan and can drain during GetBuffer', ()=>{
     s.write(render, 1);
     assert.equal(track.from.at(-1), at);
 });
+
+for (const [why, held] of /** @type {const} */ ([['every slot of the output held', true],
+    ['the sound device standing', false]]))
+{
+    test(`a stream is asked for a second of sound in a second, ${why}`, ()=>{
+        const s = setup({ output: 'table' });
+        const mixer = /** @type {any} */ (s.table);
+        const played = playedIn(mixer.table);
+        const wanted = { sampleRate: RATE, channels: 2, bitsPerSample: 16 };
+        Array.from({ length: held ? SLOTS : 0 }, ()=>mixer.open(wanted));
+        const client = s.activate();
+        s.bytes.set(format(), FORMAT);
+        assert.equal(s.call(client, 'Initialize', [0, 0, 0, 0, 0, 0, FORMAT, 0]), S_OK);
+        assert.equal(s.call(client, 'GetBufferSize', [OUT]), S_OK);
+        const size = s.view.getUint32(OUT, true);
+        const render = s.service(client, 'IAudioRenderClient');
+        s.write(render, size);
+        assert.equal(s.call(client, 'Start'), S_OK);
+        const block = new Float32Array(RATE / 100 * 2);
+        let asked = 0;
+        for (let ms = 10; ms <= 3000; ms += 10)
+        {
+            s.advance(10);
+            held && mixBlock(played, block, RATE / 100);
+            mixer.pump();
+            // Asked round and round between two moments, it finds no more room than went by.
+            for (let look = 0; look < 5; look++)
+            {
+                const room = size - s.padding(client);
+                room > 0 && s.write(render, room);
+                asked += ms > 1000 ? room : 0;
+            }
+        }
+        const seconds = asked / RATE;
+        assert.ok(seconds > 1.98 && seconds < 2.02, `${seconds} s of sound in 2`);
+        assert.equal(s.tracks[0].slot >= 0, !held);
+    });
+}

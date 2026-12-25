@@ -2605,3 +2605,31 @@ test('picture reads report I/O failure separately from a missing file and releas
         assert.equal(lib.live.size, before);
         assert.equal(lib.u32(SLOT), 0);
     });
+
+test('VarNeg and VariantChangeType between R4 and R8: each keeps a NaN\'s bits', ()=>{
+    // Left as a JavaScript number, a NaN has neither sign nor payload in Safari's engine.
+    setUp();
+    const [IN, OUT] = [0x1000, 0x1040];
+    /**
+     * @param {string} name @param {number} from @param {number} high @param {number} low
+     * @param {number[]} rest
+     */
+    const answered = (name, from, high, low, ...rest)=>{
+        host.putU32(IN, from);
+        host.putU32(IN + 8, low);
+        host.putU32(IN + 12, high);
+        assert.equal(call(name, name === 'VarNeg' ? [IN, OUT] : [OUT, IN, ...rest]), S_OK);
+        return [host.u32(OUT + 12), host.u32(OUT + 8)];
+    };
+    const [R4, R8, DATE] = [4, 5, 7];
+    for (const type of [R8, DATE])
+    {
+        assert.deepEqual(answered('VarNeg', type, 0xfff80001, 0x23456780),
+            [0x7ff80001, 0x23456780]);
+        assert.deepEqual(answered('VarNeg', type, 0x7ff80000, 1), [0xfff80000, 1]);
+    }
+    assert.equal(answered('VarNeg', R4, 0, 0xffc12345)[1], 0x7fc12345);
+    assert.deepEqual(answered('VariantChangeType', R4, 0, 0xffc12345, 0, R8),
+        [0xfff82468, 0xa0000000]);
+    assert.equal(answered('VariantChangeType', R8, 0xfff82468, 0xa0000000, 0, R4)[1], 0xffc12345);
+});

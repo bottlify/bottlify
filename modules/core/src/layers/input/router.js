@@ -252,17 +252,10 @@ export function createInputRouter(
     const windowHears = kind=>exclusive?.(kind) !== true;
 
     /**
-     * Virtual keys that are down as the thread sees them: what GetKeyState
-     * and GetKeyboardState read, and what SetKeyboardState rewrites. Indexed
-     * by VK, both the paired and the sided.
+     * Virtual keys that are down now, by VK, both the paired and the sided:
+     * what GetAsyncKeyState reads, and a thread's own table begins from.
      */
     const keys = new Uint8Array(256);
-    /**
-     * Virtual keys that are physically down: what GetAsyncKeyState reads.
-     * SetKeyboardState leaves this alone -- a table that says A is down does
-     * not press A.
-     */
-    const physical = new Uint8Array(256);
     /**
      * Whether a toggle key is toggled on, the low bit GetKeyboardState and
      * GetKeyState report for CapsLock, NumLock and ScrollLock.
@@ -279,6 +272,17 @@ export function createInputRouter(
     /** @type {Set<string>} */
     const pressed = new Set();
     const cursor = { x: 0, y: 0 };
+    /** Who is told where the cursor is at every move. @type {((x: number, y: number) => void)[]} */
+    const cursorListeners = [];
+    /** Every move of the cursor goes through here. @param {number} x @param {number} y */
+    const putCursor = (x, y)=>{
+        cursor.x = x;
+        cursor.y = y;
+        for (const listener of cursorListeners)
+        {
+            listener(x, y);
+        }
+    };
     /**
      * The space the program reckons the cursor in, when it has declared one
      * with ClipCursor, or null. A menu built for 640x480 shown in a larger
@@ -400,8 +404,8 @@ export function createInputRouter(
         if (event.down)
         {
             held.set(code, mapping);
-            keys[mapping.vk] = physical[mapping.vk] = 1;
-            keys[mapping.vkSide] = physical[mapping.vkSide] = 1;
+            keys[mapping.vk] = 1;
+            keys[mapping.vkSide] = 1;
             // A repeat is the same press still held, not a new one: the
             // async low bit is owed on the transition only.
             if (!wasDown)
@@ -417,11 +421,10 @@ export function createInputRouter(
         else
         {
             held.delete(code);
-            keys[mapping.vkSide] = physical[mapping.vkSide] = 0;
+            keys[mapping.vkSide] = 0;
             // A modifier is two keys and one virtual key: letting go of the
             // left shift while the right is down does not mean shift is up.
-            keys[mapping.vk] = physical[mapping.vk] =
-                [...held.values()].some(other=>other.vk === mapping.vk) ? 1 : 0;
+            keys[mapping.vk] = [...held.values()].some(other=>other.vk === mapping.vk) ? 1 : 0;
         }
 
         // ALT held without CONTROL, as the keys stand after this one, makes
@@ -615,8 +618,7 @@ export function createInputRouter(
             nx = confineRange(nx, from.x, from.x + box.width);
             ny = confineRange(ny, from.y, from.y + box.height);
         }
-        cursor.x = nx;
-        cursor.y = ny;
+        putCursor(nx, ny);
 
         if (cursor.x !== px || cursor.y !== py)
         {
@@ -647,16 +649,16 @@ export function createInputRouter(
         // GetAsyncKeyState and GetKeyboardState read.
         if (event.down)
         {
-            if (!physical[vk])
+            if (!keys[vk])
             {
                 pressedSinceRead[vk] = 1;
             }
-            keys[vk] = physical[vk] = 1;
+            keys[vk] = 1;
             pressed.add(String(event.button));
         }
         else
         {
-            keys[vk] = physical[vk] = 0;
+            keys[vk] = 0;
             pressed.delete(String(event.button));
         }
 
@@ -807,10 +809,10 @@ export function createInputRouter(
             const box = confinedTo?.() ?? null;
             const px = cursor.x;
             const py = cursor.y;
-            cursor.x = clip ? confineRange(x | 0, clip.left, clip.right)
-                : box ? confine(x | 0, box.width) : x | 0;
-            cursor.y = clip ? confineRange(y | 0, clip.top, clip.bottom)
-                : box ? confine(y | 0, box.height) : y | 0;
+            putCursor(clip ? confineRange(x | 0, clip.left, clip.right)
+                : box ? confine(x | 0, box.width) : x | 0,
+            clip ? confineRange(y | 0, clip.top, clip.bottom)
+                : box ? confine(y | 0, box.height) : y | 0);
             placed = true;
             residualX = 0;
             residualY = 0;
@@ -889,7 +891,7 @@ export function createInputRouter(
          */
         asyncKeyState(vk){
             const index = vk & 0xff;
-            const answer = (physical[index] ? 0x8000 : 0) | (pressedSinceRead[index] ? 1 : 0);
+            const answer = (keys[index] ? 0x8000 : 0) | (pressedSinceRead[index] ? 1 : 0);
             pressedSinceRead[index] = 0;
             return answer;
         },
@@ -912,23 +914,17 @@ export function createInputRouter(
             return state;
         },
 
-        /**
-         * Makes the 256-byte table the synchronous state: the down bits and
-         * the toggle bits in it become what GetKeyState answers. The physical
-         * state GetAsyncKeyState reads is not the thread's to set.
-         *
-         * @param {Uint8Array} bytes
-         */
-        setKeyboardState(bytes){
-            for (let index = 0; index < 256; index++)
-            {
-                keys[index] = (bytes[index] & 0x80) ? 1 : 0;
-                toggles[index] = bytes[index] & 1;
-            }
-        },
-
         /** Where the cursor is, in client coordinates. */
         cursor: ()=>({ x: cursor.x, y: cursor.y }),
+        /**
+         * Tells `listener` where the cursor is, now and at every move.
+         *
+         * @param {(x: number, y: number) => void} listener
+         */
+        whenCursorMoves(listener){
+            cursorListeners.push(listener);
+            listener(cursor.x, cursor.y);
+        },
 
         /**
          * The pad, as the last poll left it. There is no DirectInput joystick

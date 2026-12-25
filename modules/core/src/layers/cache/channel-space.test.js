@@ -13,6 +13,7 @@ import {
 } from '@bottlify/cellar';
 import { createCacheModule } from './module.js';
 import { openRunCache } from '../../process/run-cache.js';
+import { liesIn } from '../../system/buffer-now.js';
 
 test('a worker\'s bodies reach the keeper as the only copy for this run, to its disk and never '
     + 'named for the next', { timeout: 60_000 }, async()=>{
@@ -119,7 +120,7 @@ test('two owners of one kind - two roots\' texels - the run serves names of thei
         assert.notEqual(served[0].prefix, served[1].prefix);
         const joined = run.join();
         assert.equal(run.under('channels/').bodies, 2);
-        assert.equal(served[1].channel.buffer, joined.shared.memory.buffer);
+        assert.ok(liesIn(served[1].channel, joined.shared.memory));
         assert.notEqual(served[0].channel.byteOffset, served[1].channel.byteOffset);
         const said = await inWorker(`
             const a = channelSpace(joined, channels[0]);
@@ -251,7 +252,7 @@ test('an owner that leaves bodies past what it held, or goes without letting go,
             const memory = await createMemory({ memory: { hot: 4 << 20 } });
             const said = await inWorker(`
                 const here = openMemory(memory);
-                const space = channelSpace(joined, channels[0], here.identity);
+                const space = channelSpace(joined, channels[0], { identity: here.identity });
                 space.put('a', new Uint8Array(10));
                 space.put('b', new Uint8Array(20));
                 post({ prefix: space.prefix, id: here.identity.id });`,
@@ -495,9 +496,10 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
         // Each room is all the cache places for it.
         const heldBytes = grainsOf(300_000) + grainsOf(50_000) + grainsOf(20 << 20);
         assert.deepEqual(said.during.figures, { scratches: 1, holds: 2, held: 3, heldBytes,
-            grows: 2, refused: 0, byName: { blit: { held: 1, bytes: grainsOf(300_000) },
-                resource: { held: 1, bytes: grainsOf(50_000) },
-                large: { held: 1, bytes: grainsOf(20 << 20) } },
+            grows: 2, refused: 0, byName: Object.fromEntries(
+                Object.entries({ blit: 300_000, resource: 50_000, large: 20 << 20 })
+                    .map(([name, length])=>[name, { held: 1, bytes: grainsOf(length),
+                        most: grainsOf(length) }])),
             spare: { rooms: 0, bytes: 0, asked: { resource: 1, large: 1 },
                 taken: { blit: 2, resource: 1, large: 1 } } });
         assert.deepEqual(said.during.holding, { holds: 3, bytes: heldBytes },

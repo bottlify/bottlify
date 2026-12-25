@@ -33,7 +33,8 @@
  * thing.
  */
 
-import { D3DFOG, D3DLIGHT, D3DTA, D3DTOP, argumentsRead } from './fixedfunction.js';
+import { D3DFOG, D3DLIGHT } from './fixedfunction.js';
+import { D3DTA, D3DTOP, argumentsRead } from './stage-words.js';
 
 /** Bytes per pixel, everywhere in this engine. */
 const BPP = 4;

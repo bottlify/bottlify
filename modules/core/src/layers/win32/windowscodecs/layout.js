@@ -7,199 +7,329 @@
 /**
  * The Windows Imaging Component's interfaces and GUIDs, as wincodec.h
  * publishes them: each interface's IID, the one it derives from and its own
- * methods in vtable order with the bytes a stdcall call to each pops (`this`
- * and a double eight). Data, not behaviour: `objects.js` gives the methods
- * their meaning.
+ * methods' signatures in vtable order. Data, not behaviour: `objects.js`
+ * gives the methods their meaning.
  */
 
-/**
- * How a 64-bit caller passes a method's wide arguments, by their first dword
- * counting `this`: a ULARGE_INTEGER in one slot, a double in an XMM register
- * among the first four (the bridge's `quadwords` and `floats`).
- *
- * @typedef {{ quadwords?: number[], floats?: Record<number, 'f64'> }} Marshal
- */
+import { slotsOf } from '../../../system/signature.js';
 
-/**
- * @typedef {{ iid: string, base: string, methods: [string, number, Marshal?][] }} InterfaceLayout
- */
+/** @typedef {{ iid: string, base: string, methods: ReturnType<typeof slotsOf> }} InterfaceLayout */
 
 /** @type {Record<string, InterfaceLayout>} */
 export const INTERFACES = {
     IStream: {
         iid: '{0000000C-0000-0000-C000-000000000046}', base: 'IUnknown',
-        methods: [
-            ['Read', 16], ['Write', 16], ['Seek', 20, { quadwords: [1] }],
-            ['SetSize', 12, { quadwords: [1] }], ['CopyTo', 24, { quadwords: [2] }],
-            ['Commit', 8], ['Revert', 4], ['LockRegion', 24, { quadwords: [1, 3] }],
-            ['UnlockRegion', 24, { quadwords: [1, 3] }], ['Stat', 12], ['Clone', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT Read(void *pv, ULONG cb, ULONG *pcbRead)',
+            'HRESULT Write(const void *pv, ULONG cb, ULONG *pcbWritten)',
+            'HRESULT Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, ULARGE_INTEGER *plibNewPosition)',
+            'HRESULT SetSize(ULARGE_INTEGER libNewSize)',
+            'HRESULT CopyTo(IStream *pstm, ULARGE_INTEGER cb, ULARGE_INTEGER *pcbRead, '
+                + 'ULARGE_INTEGER *pcbWritten)',
+            'HRESULT Commit(DWORD grfCommitFlags)',
+            'HRESULT Revert(void)',
+            'HRESULT LockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType)',
+            'HRESULT UnlockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD dwLockType)',
+            'HRESULT Stat(STATSTG *pstatstg, DWORD grfStatFlag)',
+            'HRESULT Clone(IStream **ppstm)',
+        ]) },
     IWICColorContext: {
         iid: '{3C613A02-34B2-44EA-9A7C-45AEA9C6FD6D}', base: 'IUnknown',
-        methods: [
-            ['InitializeFromFilename', 8], ['InitializeFromMemory', 12],
-            ['InitializeFromExifColorSpace', 8], ['GetType', 8], ['GetProfileBytes', 16],
-            ['GetExifColorSpace', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT InitializeFromFilename(LPCWSTR wzFilename)',
+            'HRESULT InitializeFromMemory(const BYTE *pbBuffer, UINT cbBufferSize)',
+            'HRESULT InitializeFromExifColorSpace(UINT value)',
+            'HRESULT GetType(WICColorContextType *pType)',
+            'HRESULT GetProfileBytes(UINT cbBuffer, BYTE *pbBuffer, UINT *pcbActual)',
+            'HRESULT GetExifColorSpace(UINT *pValue)',
+        ]) },
     IWICBitmapSource: {
         iid: '{00000120-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IUnknown',
-        methods: [
-            ['GetSize', 12], ['GetPixelFormat', 8], ['GetResolution', 12], ['CopyPalette', 8],
-            ['CopyPixels', 20]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetSize(UINT *puiWidth, UINT *puiHeight)',
+            'HRESULT GetPixelFormat(WICPixelFormatGUID *pPixelFormat)',
+            'HRESULT GetResolution(double *pDpiX, double *pDpiY)',
+            'HRESULT CopyPalette(IWICPalette *pIPalette)',
+            'HRESULT CopyPixels(const WICRect *prc, UINT cbStride, UINT cbBufferSize, '
+                + 'BYTE *pbBuffer)',
+        ]) },
     IWICBitmapLock: {
         iid: '{00000123-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IUnknown',
-        methods: [
-            ['GetSize', 12], ['GetStride', 8], ['GetDataPointer', 12], ['GetPixelFormat', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetSize(UINT *puiWidth, UINT *puiHeight)',
+            'HRESULT GetStride(UINT *pcbStride)',
+            'HRESULT GetDataPointer(UINT *pcbBufferSize, WICInProcPointer *ppbData)',
+            'HRESULT GetPixelFormat(WICPixelFormatGUID *pPixelFormat)',
+        ]) },
     IWICBitmapFlipRotator: {
         iid: '{5009834F-2D6A-41CE-9E1B-17C5AFF7A782}', base: 'IWICBitmapSource',
-        methods: [
-            ['Initialize', 12]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IWICBitmapSource *pISource, WICBitmapTransformOptions options)',
+        ]) },
     IWICBitmap: {
         iid: '{00000121-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IWICBitmapSource',
-        methods: [
-            ['Lock', 16], ['SetPalette', 8],
-            ['SetResolution', 20, { floats: { 1: 'f64', 3: 'f64' } }]
-        ] },
+        methods: slotsOf([
+            'HRESULT Lock(const WICRect *prcLock, DWORD flags, IWICBitmapLock **ppILock)',
+            'HRESULT SetPalette(IWICPalette *pIPalette)',
+            'HRESULT SetResolution(double dpiX, double dpiY)',
+        ]) },
     IWICPalette: {
         iid: '{00000040-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IUnknown',
-        methods: [
-            ['InitializePredefined', 12], ['InitializeCustom', 12], ['InitializeFromBitmap', 16],
-            ['InitializeFromPalette', 8], ['GetType', 8], ['GetColorCount', 8], ['GetColors', 16],
-            ['IsBlackWhite', 8], ['IsGrayscale', 8], ['HasAlpha', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT InitializePredefined(WICBitmapPaletteType ePaletteType, '
+                + 'BOOL fAddTransparentColor)',
+            'HRESULT InitializeCustom(WICColor *pColors, UINT cCount)',
+            'HRESULT InitializeFromBitmap(IWICBitmapSource *pISurface, UINT cCount, '
+                + 'BOOL fAddTransparentColor)',
+            'HRESULT InitializeFromPalette(IWICPalette *pIPalette)',
+            'HRESULT GetType(WICBitmapPaletteType *pePaletteType)',
+            'HRESULT GetColorCount(UINT *pcCount)',
+            'HRESULT GetColors(UINT cCount, WICColor *pColors, UINT *pcActualColors)',
+            'HRESULT IsBlackWhite(BOOL *pfIsBlackWhite)',
+            'HRESULT IsGrayscale(BOOL *pfIsGrayscale)',
+            'HRESULT HasAlpha(BOOL *pfHasAlpha)',
+        ]) },
     IWICComponentInfo: {
         iid: '{23BC3F0A-698B-4357-886B-F24D50671334}', base: 'IUnknown',
-        methods: [
-            ['GetComponentType', 8], ['GetCLSID', 8], ['GetSigningStatus', 8], ['GetAuthor', 16],
-            ['GetVendorGUID', 8], ['GetVersion', 16], ['GetSpecVersion', 16],
-            ['GetFriendlyName', 16]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetComponentType(WICComponentType *pType)',
+            'HRESULT GetCLSID(CLSID *pclsid)',
+            'HRESULT GetSigningStatus(DWORD *pStatus)',
+            'HRESULT GetAuthor(UINT cchAuthor, WCHAR *wzAuthor, UINT *pcchActual)',
+            'HRESULT GetVendorGUID(GUID *pguidVendor)',
+            'HRESULT GetVersion(UINT cchVersion, WCHAR *wzVersion, UINT *pcchActual)',
+            'HRESULT GetSpecVersion(UINT cchSpecVersion, WCHAR *wzSpecVersion, UINT *pcchActual)',
+            'HRESULT GetFriendlyName(UINT cchFriendlyName, WCHAR *wzFriendlyName, '
+                + 'UINT *pcchActual)',
+        ]) },
     IWICMetadataQueryReader: {
         iid: '{30989668-E1C9-4597-B395-458EEDB808DF}', base: 'IUnknown',
-        methods: [
-            ['GetContainerFormat', 8], ['GetLocation', 16], ['GetMetadataByName', 12],
-            ['GetEnumerator', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetContainerFormat(GUID *pguidContainerFormat)',
+            'HRESULT GetLocation(UINT cchMaxLength, WCHAR *wzNamespace, UINT *pcchActualLength)',
+            'HRESULT GetMetadataByName(LPCWSTR wzName, PROPVARIANT *pvarValue)',
+            'HRESULT GetEnumerator(IEnumString **ppIEnumString)',
+        ]) },
     IWICBitmapFrameDecode: {
         iid: '{3B16811B-6A43-4EC9-A813-3D930C13B940}', base: 'IWICBitmapSource',
-        methods: [
-            ['GetMetadataQueryReader', 8], ['GetColorContexts', 16], ['GetThumbnail', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetMetadataQueryReader(IWICMetadataQueryReader **ppIMetadataQueryReader)',
+            'HRESULT GetColorContexts(UINT cCount, IWICColorContext **ppIColorContexts, '
+                + 'UINT *pcActualCount)',
+            'HRESULT GetThumbnail(IWICBitmapSource **ppIThumbnail)',
+        ]) },
     IWICPixelFormatInfo: {
         iid: '{E8EDA601-3D48-431A-AB44-69059BE88BBE}', base: 'IWICComponentInfo',
-        methods: [
-            ['GetFormatGUID', 8], ['GetColorContext', 8], ['GetBitsPerPixel', 8],
-            ['GetChannelCount', 8], ['GetChannelMask', 20]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetFormatGUID(GUID *pFormat)',
+            'HRESULT GetColorContext(IWICColorContext **ppIColorContext)',
+            'HRESULT GetBitsPerPixel(UINT *puiBitsPerPixel)',
+            'HRESULT GetChannelCount(UINT *puiChannelCount)',
+            'HRESULT GetChannelMask(UINT uiChannelIndex, UINT cbMaskBuffer, BYTE *pbMaskBuffer, '
+                + 'UINT *pcbActual)',
+        ]) },
     IWICPixelFormatInfo2: {
         iid: '{A9DB33A2-AF5F-43C7-B679-74F5984B5AA4}', base: 'IWICPixelFormatInfo',
-        methods: [
-            ['SupportsTransparency', 8], ['GetNumericRepresentation', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT SupportsTransparency(BOOL *pfSupportsTransparency)',
+            'HRESULT GetNumericRepresentation('
+                + 'WICPixelFormatNumericRepresentation *pNumericRepresentation)',
+        ]) },
     IWICBitmapCodecInfo: {
         iid: '{E87A44C4-B76E-4C47-8B09-298EB12A2714}', base: 'IWICComponentInfo',
-        methods: [
-            ['GetContainerFormat', 8], ['GetPixelFormats', 16], ['GetColorManagementVersion', 16],
-            ['GetDeviceManufacturer', 16], ['GetDeviceModels', 16], ['GetMimeTypes', 16],
-            ['GetFileExtensions', 16], ['DoesSupportAnimation', 8], ['DoesSupportChromaKey', 8],
-            ['DoesSupportLossless', 8], ['DoesSupportMultiframe', 8], ['MatchesMimeType', 12]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetContainerFormat(GUID *pguidContainerFormat)',
+            'HRESULT GetPixelFormats(UINT cFormats, GUID *pguidPixelFormats, UINT *pcActual)',
+            'HRESULT GetColorManagementVersion(UINT cchColorManagementVersion, '
+                + 'WCHAR *wzColorManagementVersion, UINT *pcchActual)',
+            'HRESULT GetDeviceManufacturer(UINT cchDeviceManufacturer, '
+                + 'WCHAR *wzDeviceManufacturer, UINT *pcchActual)',
+            'HRESULT GetDeviceModels(UINT cchDeviceModels, WCHAR *wzDeviceModels, '
+                + 'UINT *pcchActual)',
+            'HRESULT GetMimeTypes(UINT cchMimeTypes, WCHAR *wzMimeTypes, UINT *pcchActual)',
+            'HRESULT GetFileExtensions(UINT cchFileExtensions, WCHAR *wzFileExtensions, '
+                + 'UINT *pcchActual)',
+            'HRESULT DoesSupportAnimation(BOOL *pfSupportAnimation)',
+            'HRESULT DoesSupportChromaKey(BOOL *pfSupportChromakey)',
+            'HRESULT DoesSupportLossless(BOOL *pfSupportLossless)',
+            'HRESULT DoesSupportMultiframe(BOOL *pfSupportMultiframe)',
+            'HRESULT MatchesMimeType(LPCWSTR wzMimeType, BOOL *pfMatches)',
+        ]) },
     IWICBitmapDecoderInfo: {
         iid: '{D8CD007F-D08F-4191-9BFC-236EA7F0E4B5}', base: 'IWICBitmapCodecInfo',
-        methods: [
-            ['GetPatterns', 20], ['MatchesPattern', 12], ['CreateInstance', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetPatterns(UINT cbSizePatterns, WICBitmapPattern *pPatterns, '
+                + 'UINT *pcPatterns, UINT *pcbPatternsActual)',
+            'HRESULT MatchesPattern(IStream *pIStream, BOOL *pfMatches)',
+            'HRESULT CreateInstance(IWICBitmapDecoder **ppIBitmapDecoder)',
+        ]) },
     IWICBitmapDecoder: {
         iid: '{9EDDE9E7-8DEE-47EA-99DF-E6FAF2ED44BF}', base: 'IUnknown',
-        methods: [
-            ['QueryCapability', 12], ['Initialize', 12], ['GetContainerFormat', 8],
-            ['GetDecoderInfo', 8], ['CopyPalette', 8], ['GetMetadataQueryReader', 8],
-            ['GetPreview', 8], ['GetColorContexts', 16], ['GetThumbnail', 8], ['GetFrameCount', 8],
-            ['GetFrame', 12]
-        ] },
+        methods: slotsOf([
+            'HRESULT QueryCapability(IStream *pIStream, DWORD *pdwCapability)',
+            'HRESULT Initialize(IStream *pIStream, WICDecodeOptions cacheOptions)',
+            'HRESULT GetContainerFormat(GUID *pguidContainerFormat)',
+            'HRESULT GetDecoderInfo(IWICBitmapDecoderInfo **ppIDecoderInfo)',
+            'HRESULT CopyPalette(IWICPalette *pIPalette)',
+            'HRESULT GetMetadataQueryReader(IWICMetadataQueryReader **ppIMetadataQueryReader)',
+            'HRESULT GetPreview(IWICBitmapSource **ppIBitmapSource)',
+            'HRESULT GetColorContexts(UINT cCount, IWICColorContext **ppIColorContexts, '
+                + 'UINT *pcActualCount)',
+            'HRESULT GetThumbnail(IWICBitmapSource **ppIThumbnail)',
+            'HRESULT GetFrameCount(UINT *pCount)',
+            'HRESULT GetFrame(UINT index, IWICBitmapFrameDecode **ppIBitmapFrame)',
+        ]) },
     IWICBitmapFrameEncode: {
         iid: '{00000105-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IUnknown',
-        methods: [
-            ['Initialize', 8], ['SetSize', 12],
-            ['SetResolution', 20, { floats: { 1: 'f64', 3: 'f64' } }], ['SetPixelFormat', 8],
-            ['SetColorContexts', 12], ['SetPalette', 8], ['SetThumbnail', 8], ['WritePixels', 20],
-            ['WriteSource', 12], ['Commit', 4], ['GetMetadataQueryWriter', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IPropertyBag2 *pIEncoderOptions)',
+            'HRESULT SetSize(UINT uiWidth, UINT uiHeight)',
+            'HRESULT SetResolution(double dpiX, double dpiY)',
+            'HRESULT SetPixelFormat(WICPixelFormatGUID *pPixelFormat)',
+            'HRESULT SetColorContexts(UINT cCount, IWICColorContext **ppIColorContext)',
+            'HRESULT SetPalette(IWICPalette *pIPalette)',
+            'HRESULT SetThumbnail(IWICBitmapSource *pIThumbnail)',
+            'HRESULT WritePixels(UINT lineCount, UINT cbStride, UINT cbBufferSize, BYTE *pbPixels)',
+            'HRESULT WriteSource(IWICBitmapSource *pIBitmapSource, WICRect *prc)',
+            'HRESULT Commit(void)',
+            'HRESULT GetMetadataQueryWriter(IWICMetadataQueryWriter **ppIMetadataQueryWriter)',
+        ]) },
     IWICBitmapEncoderInfo: {
         iid: '{94C9B4EE-A09F-4F92-8A1E-4A9BCE7E76FB}', base: 'IWICBitmapCodecInfo',
-        methods: [
-            ['CreateInstance', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT CreateInstance(IWICBitmapEncoder **ppIBitmapEncoder)',
+        ]) },
     IWICBitmapEncoder: {
         iid: '{00000103-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IUnknown',
-        methods: [
-            ['Initialize', 12], ['GetContainerFormat', 8], ['GetEncoderInfo', 8],
-            ['SetColorContexts', 12], ['SetPalette', 8], ['SetThumbnail', 8], ['SetPreview', 8],
-            ['CreateNewFrame', 12], ['Commit', 4], ['GetMetadataQueryWriter', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IStream *pIStream, WICBitmapEncoderCacheOption cacheOption)',
+            'HRESULT GetContainerFormat(GUID *pguidContainerFormat)',
+            'HRESULT GetEncoderInfo(IWICBitmapEncoderInfo **ppIEncoderInfo)',
+            'HRESULT SetColorContexts(UINT cCount, IWICColorContext **ppIColorContext)',
+            'HRESULT SetPalette(IWICPalette *pIPalette)',
+            'HRESULT SetThumbnail(IWICBitmapSource *pIThumbnail)',
+            'HRESULT SetPreview(IWICBitmapSource *pIPreview)',
+            'HRESULT CreateNewFrame(IWICBitmapFrameEncode **ppIFrameEncode, '
+                + 'IPropertyBag2 **ppIEncoderOptions)',
+            'HRESULT Commit(void)',
+            'HRESULT GetMetadataQueryWriter(IWICMetadataQueryWriter **ppIMetadataQueryWriter)',
+        ]) },
     IWICFormatConverter: {
         iid: '{00000301-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IWICBitmapSource',
-        methods: [
-            ['Initialize', 32, { floats: { 5: 'f64' } }], ['CanConvert', 16]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IWICBitmapSource *pISource, REFWICPixelFormatGUID dstFormat, '
+                + 'WICBitmapDitherType dither, IWICPalette *pIPalette, '
+                + 'double alphaThresholdPercent, WICBitmapPaletteType paletteTranslate)',
+            'HRESULT CanConvert(REFWICPixelFormatGUID srcPixelFormat, '
+                + 'REFWICPixelFormatGUID dstPixelFormat, BOOL *pfCanConvert)',
+        ]) },
     IWICFormatConverterInfo: {
         iid: '{9F34FB65-13F4-4F15-BC57-3726B5E53D9F}', base: 'IWICComponentInfo',
-        methods: [
-            ['GetPixelFormats', 16], ['CreateInstance', 8]
-        ] },
+        methods: slotsOf([
+            'HRESULT GetPixelFormats(UINT cFormats, WICPixelFormatGUID *pPixelFormatGUIDs, '
+                + 'UINT *pcActual)',
+            'HRESULT CreateInstance(IWICFormatConverter **ppIConverter)',
+        ]) },
     IWICStream: {
         iid: '{135FF860-22B7-4DDF-B0F6-218F4F299A43}', base: 'IStream',
-        methods: [
-            ['InitializeFromIStream', 8], ['InitializeFromFilename', 12],
-            ['InitializeFromMemory', 12],
-            ['InitializeFromIStreamRegion', 24, { quadwords: [2, 4] }]
-        ] },
+        methods: slotsOf([
+            'HRESULT InitializeFromIStream(IStream *pIStream)',
+            'HRESULT InitializeFromFilename(LPCWSTR wzFileName, DWORD dwDesiredAccess)',
+            // The header's WICInProcPointer, a `BYTE *`.
+            'HRESULT InitializeFromMemory(BYTE *pbBuffer, DWORD cbBufferSize)',
+            'HRESULT InitializeFromIStreamRegion(IStream *pIStream, ULARGE_INTEGER ulOffset, '
+                + 'ULARGE_INTEGER ulMaxSize)',
+        ]) },
     IWICBitmapScaler: {
         iid: '{00000302-A8F2-4877-BA0A-FD2B6645FB94}', base: 'IWICBitmapSource',
-        methods: [
-            ['Initialize', 20]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IWICBitmapSource *pISource, UINT uiWidth, UINT uiHeight, '
+                + 'WICBitmapInterpolationMode mode)',
+        ]) },
     IWICBitmapClipper: {
         iid: '{E4FBCF03-223D-4E81-9333-D635556DD1B5}', base: 'IWICBitmapSource',
-        methods: [
-            ['Initialize', 12]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IWICBitmapSource *pISource, const WICRect *prc)',
+        ]) },
     IWICColorTransform: {
         iid: '{B66F034F-D0E2-40AB-B436-6DE39E321A94}', base: 'IWICBitmapSource',
-        methods: [
-            ['Initialize', 20]
-        ] },
+        methods: slotsOf([
+            'HRESULT Initialize(IWICBitmapSource *pIBitmapSource, '
+                + 'IWICColorContext *pIContextSource, IWICColorContext *pIContextDest, '
+                + 'REFWICPixelFormatGUID pixelFmtDest)',
+        ]) },
     IWICImagingFactory: {
         iid: '{EC5EC8A9-C395-4314-9C77-54D7A935FF70}', base: 'IUnknown',
-        methods: [
-            ['CreateDecoderFromFilename', 24], ['CreateDecoderFromStream', 20],
-            ['CreateDecoderFromFileHandle', 20], ['CreateComponentInfo', 12],
-            ['CreateDecoder', 16], ['CreateEncoder', 16], ['CreatePalette', 8],
-            ['CreateFormatConverter', 8], ['CreateBitmapScaler', 8], ['CreateBitmapClipper', 8],
-            ['CreateBitmapFlipRotator', 8], ['CreateStream', 8], ['CreateColorContext', 8],
-            ['CreateColorTransformer', 8], ['CreateBitmap', 24], ['CreateBitmapFromSource', 16],
-            ['CreateBitmapFromSourceRect', 28], ['CreateBitmapFromMemory', 32],
-            ['CreateBitmapFromHBITMAP', 20], ['CreateBitmapFromHICON', 12],
-            ['CreateComponentEnumerator', 16], ['CreateFastMetadataEncoderFromDecoder', 12],
-            ['CreateFastMetadataEncoderFromFrameDecode', 12], ['CreateQueryWriter', 16],
-            ['CreateQueryWriterFromReader', 16]
-        ] },
+        methods: slotsOf([
+            'HRESULT CreateDecoderFromFilename(LPCWSTR wzFilename, const GUID *pguidVendor, '
+                + 'DWORD dwDesiredAccess, WICDecodeOptions metadataOptions, '
+                + 'IWICBitmapDecoder **ppIDecoder)',
+            'HRESULT CreateDecoderFromStream(IStream *pIStream, const GUID *pguidVendor, '
+                + 'WICDecodeOptions metadataOptions, IWICBitmapDecoder **ppIDecoder)',
+            'HRESULT CreateDecoderFromFileHandle(ULONG_PTR hFile, const GUID *pguidVendor, '
+                + 'WICDecodeOptions metadataOptions, IWICBitmapDecoder **ppIDecoder)',
+            'HRESULT CreateComponentInfo(REFCLSID clsidComponent, IWICComponentInfo **ppIInfo)',
+            'HRESULT CreateDecoder(REFGUID guidContainerFormat, const GUID *pguidVendor, '
+                + 'IWICBitmapDecoder **ppIDecoder)',
+            'HRESULT CreateEncoder(REFGUID guidContainerFormat, const GUID *pguidVendor, '
+                + 'IWICBitmapEncoder **ppIEncoder)',
+            'HRESULT CreatePalette(IWICPalette **ppIPalette)',
+            'HRESULT CreateFormatConverter(IWICFormatConverter **ppIFormatConverter)',
+            'HRESULT CreateBitmapScaler(IWICBitmapScaler **ppIBitmapScaler)',
+            'HRESULT CreateBitmapClipper(IWICBitmapClipper **ppIBitmapClipper)',
+            'HRESULT CreateBitmapFlipRotator(IWICBitmapFlipRotator **ppIBitmapFlipRotator)',
+            'HRESULT CreateStream(IWICStream **ppIWICStream)',
+            'HRESULT CreateColorContext(IWICColorContext **ppIWICColorContext)',
+            'HRESULT CreateColorTransformer(IWICColorTransform **ppIWICColorTransform)',
+            'HRESULT CreateBitmap(UINT uiWidth, UINT uiHeight, REFWICPixelFormatGUID pixelFormat, '
+                + 'WICBitmapCreateCacheOption option, IWICBitmap **ppIBitmap)',
+            'HRESULT CreateBitmapFromSource(IWICBitmapSource *pIBitmapSource, '
+                + 'WICBitmapCreateCacheOption option, IWICBitmap **ppIBitmap)',
+            'HRESULT CreateBitmapFromSourceRect(IWICBitmapSource *pIBitmapSource, UINT x, UINT y, '
+                + 'UINT width, UINT height, IWICBitmap **ppIBitmap)',
+            'HRESULT CreateBitmapFromMemory(UINT uiWidth, UINT uiHeight, '
+                + 'REFWICPixelFormatGUID pixelFormat, UINT cbStride, UINT cbBufferSize, '
+                + 'BYTE *pbBuffer, IWICBitmap **ppIBitmap)',
+            'HRESULT CreateBitmapFromHBITMAP(HBITMAP hBitmap, HPALETTE hPalette, '
+                + 'WICBitmapAlphaChannelOption options, IWICBitmap **ppIBitmap)',
+            'HRESULT CreateBitmapFromHICON(HICON hIcon, IWICBitmap **ppIBitmap)',
+            'HRESULT CreateComponentEnumerator(DWORD componentTypes, DWORD options, '
+                + 'IEnumUnknown **ppIEnumUnknown)',
+            'HRESULT CreateFastMetadataEncoderFromDecoder(IWICBitmapDecoder *pIDecoder, '
+                + 'IWICFastMetadataEncoder **ppIFastEncoder)',
+            'HRESULT CreateFastMetadataEncoderFromFrameDecode('
+                + 'IWICBitmapFrameDecode *pIFrameDecoder, '
+                + 'IWICFastMetadataEncoder **ppIFastEncoder)',
+            'HRESULT CreateQueryWriter(REFGUID guidMetadataFormat, const GUID *pguidVendor, '
+                + 'IWICMetadataQueryWriter **ppIQueryWriter)',
+            'HRESULT CreateQueryWriterFromReader(IWICMetadataQueryReader *pIQueryReader, '
+                + 'const GUID *pguidVendor, IWICMetadataQueryWriter **ppIQueryWriter)',
+        ]) },
     IWICImagingFactory2: {
         iid: '{7B816B45-1996-4476-B132-DE9E247C8AF0}', base: 'IWICImagingFactory',
-        methods: [
-            ['CreateImageEncoder', 12]
-        ] },
+        methods: slotsOf([
+            'HRESULT CreateImageEncoder(ID2D1Device *pD2DDevice, '
+                + 'IWICImageEncoder **ppWICImageEncoder)',
+        ]) },
     IWICComponentFactory: {
         iid: '{412D0C3A-9650-44FA-AF5B-DD2A06C8E8FB}', base: 'IWICImagingFactory',
-        methods: [
-            ['CreateMetadataReader', 24], ['CreateMetadataReaderFromContainer', 24],
-            ['CreateMetadataWriter', 20], ['CreateMetadataWriterFromReader', 16],
-            ['CreateQueryReaderFromBlockReader', 12], ['CreateQueryWriterFromBlockWriter', 12],
-            ['CreateEncoderPropertyBag', 16]
-        ] },
+        methods: slotsOf([
+            'HRESULT CreateMetadataReader(REFGUID guidMetadataFormat, const GUID *pguidVendor, '
+                + 'DWORD dwOptions, IStream *pIStream, IWICMetadataReader **ppIReader)',
+            'HRESULT CreateMetadataReaderFromContainer(REFGUID guidContainerFormat, '
+                + 'const GUID *pguidVendor, DWORD dwOptions, IStream *pIStream, '
+                + 'IWICMetadataReader **ppIReader)',
+            'HRESULT CreateMetadataWriter(REFGUID guidMetadataFormat, const GUID *pguidVendor, '
+                + 'DWORD dwMetadataOptions, IWICMetadataWriter **ppIWriter)',
+            'HRESULT CreateMetadataWriterFromReader(IWICMetadataReader *pIReader, '
+                + 'const GUID *pguidVendor, IWICMetadataWriter **ppIWriter)',
+            'HRESULT CreateQueryReaderFromBlockReader(IWICMetadataBlockReader *pIBlockReader, '
+                + 'IWICMetadataQueryReader **ppIQueryReader)',
+            'HRESULT CreateQueryWriterFromBlockWriter(IWICMetadataBlockWriter *pIBlockWriter, '
+                + 'IWICMetadataQueryWriter **ppIQueryWriter)',
+            'HRESULT CreateEncoderPropertyBag(PROPBAG2 *ppropOptions, UINT cCount, '
+                + 'IPropertyBag2 **ppIPropertyBag)',
+        ]) },
 };
 
 /** The GUIDs, by their names in wincodec.h, braced and in capitals. */

@@ -10,9 +10,10 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
-    closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables, optionalTables,
-    placeWorkspace, placeWorkspaceIn, placeWorkerWorkspace,
-    releaseWorkspace, u8Table, workspaceMost, workspacePlaced, workspaceTranslation,
+    atWorkspaceEnd, byteTable, closeTables, f64Table, fillWords, i32Table, lastingI32Table,
+    LastingWords, leaveWorkspace, listOf, openTables, optionalTables, placeWorkerWorkspace,
+    placeWorkspace, placeWorkspaceIn, releaseWorkspace, u16Table, u8Table, wordTable,
+    workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
 
 test('a thread with no workspace placed refuses to translate, naming the thread', async()=>{
@@ -25,6 +26,23 @@ test('a thread with no workspace placed refuses to translate, naming the thread'
     const said = await new Promise(resolve=>worker.once('message', resolve));
     await worker.terminate();
     assert.match(String(said), /no translation workspace was placed on thread 'emitter'/);
+});
+
+test('a worker placed again in its range of a memory that grew meanwhile keeps what it kept', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 8, maximum: 32, shared: true });
+    let left = 0;
+    atWorkspaceEnd(()=>left++);
+    placeWorkerWorkspace(memory, 65536, 65536);
+    left = 0;
+    for (let batch = 0; batch < 3; batch++)
+    {
+        memory.grow(1);
+        placeWorkerWorkspace(memory, 65536, 65536);
+    }
+    assert.equal(left, 0);
+    placeWorkerWorkspace(memory, 2 * 65536, 65536);
+    assert.equal(left, 1, 'another range');
+    releaseWorkspace();
 });
 
 test('a table taken outside every scope is an error', ()=>{
@@ -280,6 +298,43 @@ test('every kind of table is a view of its own bytes, whichever kept header it t
     }
 });
 
+test('a word table is its own words alone, however far its view runs on', ()=>{
+    const bytes = 8192;
+    placeWorkspace(new SharedArrayBuffer(bytes), 0, bytes, ()=>{
+        throw new Error('grew');
+    }, ()=>{});
+    try
+    {
+        const views = new Set();
+        for (let count = 33; count <= 64; count++)
+        {
+            openTables();
+            i32Table(200).fill(7);
+            closeTables();
+            openTables();
+            const table = wordTable(count, -1);
+            const after = i32Table(8).fill(5);
+            assert.deepEqual(listOf(table, count), new Array(count).fill(-1));
+            fillWords(table, 3, 0, count);
+            assert.deepEqual([...after], new Array(8).fill(5), 'the next table is not touched');
+            assert.equal(table[count], count < 64 ? 7 : undefined, 'nor what lies between');
+            views.add(table);
+            closeTables();
+        }
+        assert.equal(views.size, 1, 'tables of near lengths share one view');
+        openTables();
+        // 96 words are left: a table of 65 whose view would span 128.
+        i32Table(bytes / 4 - 96);
+        const last = /** @type {Int32Array} */ (wordTable(65));
+        assert.ok(last.byteOffset + last.byteLength <= bytes, 'none runs past the range');
+        closeTables();
+    }
+    finally
+    {
+        releaseWorkspace();
+    }
+});
+
 test('lasting words keep what was written as they grow, and take no more than they hold', ()=>{
     placeWorkspace(new SharedArrayBuffer(65536), 0, 65536, ()=>{
         throw new Error('grew');
@@ -304,8 +359,105 @@ test('lasting words keep what was written as they grow, and take no more than th
             assert.equal(words.get(at), ~at);
         }
         assert.equal(words.room, 1024);
-        assert.equal(words.chunks.reduce((sum, chunk)=>sum + chunk.length, 0), 1024);
+        assert.equal(new Set(words.starts).size, 4);
+        assert.ok(words.starts.every(at=>words.starts.every(other=>
+            at === other || Math.abs(at - other) >= 256)), 'no two chunks share a word');
         closeTables();
+    }
+    finally
+    {
+        releaseWorkspace();
+    }
+});
+
+/** A run whose places are counted. @param {string} name */
+const countedRun = name=>{
+    const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+    let at = 0;
+    const run = { name, memory, held: 0,
+        place(/** @type {number} */ bytes){
+            run.held++;
+            at += bytes;
+            return at - bytes;
+        },
+        give(){ run.held--; },
+        pages: /** @type {any} */ (null) };
+    return run;
+};
+
+/** The memory a translation's tables lie in now. */
+const tablesIn = ()=>{
+    openTables();
+    try
+    {
+        return i32Table(4).buffer;
+    }
+    finally
+    {
+        closeTables();
+    }
+};
+
+test('a run\'s last runtime takes the tables with it, and the next run\'s lie in its own memory',
+    ()=>{
+        const [first, second] = [countedRun('first'), countedRun('second')];
+        placeWorkspaceIn(first);
+        placeWorkspaceIn(first);
+        assert.equal(tablesIn(), first.memory.buffer);
+        leaveWorkspace(first);
+        assert.equal(tablesIn(), first.memory.buffer, 'another runtime of the run is left');
+        leaveWorkspace(first);
+        assert.equal(first.held, 0, 'its range is given back');
+        assert.equal(workspacePlaced(), false, 'and nothing of the run is held');
+        placeWorkspaceIn(second);
+        assert.equal(tablesIn(), second.memory.buffer);
+        leaveWorkspace(second);
+        assert.equal(second.held, 0);
+        assert.equal(workspacePlaced(), false);
+    });
+
+test('a run that ends before another on its thread leaves the tables to the other', ()=>{
+    const [first, second] = [countedRun('first'), countedRun('second')];
+    placeWorkspaceIn(first);
+    placeWorkspaceIn(second);
+    assert.equal(tablesIn(), first.memory.buffer);
+    leaveWorkspace(first);
+    assert.equal(first.held, 0);
+    assert.equal(tablesIn(), second.memory.buffer);
+    leaveWorkspace(first);
+    assert.equal(tablesIn(), second.memory.buffer, 'a run left twice takes nothing more');
+    leaveWorkspace(second);
+    assert.equal(workspacePlaced(), false);
+});
+
+test('a table of bytes or half words begins as asked and leaves what lies past it alone', ()=>{
+    const memory = new SharedArrayBuffer(1 << 14);
+    placeWorkspace(memory, 0, 1 << 14, ()=>{
+        throw new Error('unexpected growth');
+    }, ()=>{});
+    try
+    {
+        for (const length of [1, 127, 128, 129, 700])
+        {
+            for (const [make, value, bytes] of /** @type {const} */ ([
+                [()=>byteTable(length, 7), 7, 1], [()=>u16Table(length), 0, 2]]))
+            {
+                openTables();
+                // Up to the lasting table at the range's end, which a view may run on into.
+                const lasting = lastingI32Table(8).fill(-1);
+                const room = i32Table(1);
+                new Uint8Array(memory, room.byteOffset, lasting.byteOffset - room.byteOffset)
+                    .fill(0x55);
+                closeTables();
+                openTables();
+                const kept = lastingI32Table(8).fill(-1);
+                assert.deepEqual(listOf(make(), length), new Array(length).fill(value));
+                assert.ok(kept.every(word=>word === -1));
+                const after = new Uint8Array(memory, length * bytes, 128);
+                assert.ok(after.every(byte=>byte === 0x55), `${length} past the table`);
+                closeTables();
+            }
+        }
     }
     finally
     {

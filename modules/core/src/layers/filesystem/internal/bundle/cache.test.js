@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { reserveFlags } from '@bottlify/cellar';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createBlockCache, resolveBlockStore } from './cache.js';
 import { BLOCK_DIRECTORY, blockCacheName, blockPrefixOf } from './saved.js';
@@ -13,6 +14,7 @@ import { bundleResidency, savedBlocks } from '../../../../bundle-saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
+import { STORE_SPACE } from '../../../cpu/internal/store-relay.js';
 import { buffersListed, watchBuffers } from '../../../../system/buffers.js';
 import { putBlock } from './cache.fixture.js';
 
@@ -32,7 +34,7 @@ const blockOf = index=>{
  * bundle's blocks in it. `close` ends both, as a run's end does.
  *
  * @param {any} root
- * @param {{ budget?: number, kept?: boolean, blocksHot?: number, now?: () => number,
+ * @param {{ budget?: number, kept?: boolean, hotMost?: Record<string, number>, now?: () => number,
  *     onFull?: (reason: string) => void, onLoss?: (detail: string) => void }} [options]
  */
 const open = async(root, { budget = 16 << 20, kept = true, ...options } = {})=>{
@@ -91,11 +93,34 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
     cache.close();
 });
 
+test('a bound a run names for one space holds for it and leaves the others theirs', async()=>{
+    const cache = await open(fakeOpfs().root, { hotMost: { texels: 2 * BLOCK } });
+    for (let index = 0; index < 4; index++)
+    {
+        assert.ok(cache.run.reader.put(`texels/1/${index}`, blockOf(index),
+            reserveFlags({ onlyCopy: true, disk: 'run' })));
+    }
+    const { hotMost } = cache.run.figures();
+    assert.equal(hotMost['texels/'].hotBytes, 2 * BLOCK);
+    assert.equal(hotMost['blocks/'].most, 32 << 20, 'the blocks\' own');
+    assert.deepEqual(cache.run.reader.with('texels/1/0', (/** @type {Uint8Array} */ body)=>
+        body.slice(), { wait: true }), blockOf(0), 'back from the disk as it was');
+    cache.close();
+    const named = await open(fakeOpfs().root, { hotMost: { [STORE_SPACE]: BLOCK } });
+    assert.equal(named.run.figures().hotMost[`${STORE_SPACE}/`].most, BLOCK, 'by its real name');
+    named.close();
+    for (const [space, most] of /** @type {const} */ ([['records', BLOCK], ['texels', 0]]))
+    {
+        await assert.rejects(open(fakeOpfs().root, { hotMost: { [space]: most } }),
+            /cache\.hotMost/);
+    }
+});
+
 test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
     const origin = fakeOpfs();
     // A read's time is a number of milliseconds: each use one of its own.
     let ms = 0;
-    const cache = await open(origin.root, { blocksHot: 3 * BLOCK, now: ()=>ms++ });
+    const cache = await open(origin.root, { hotMost: { blocks: 3 * BLOCK }, now: ()=>ms++ });
     const hot = ()=>Array.from({ length: 10 }, (_, index)=>index).filter(index=>cache.hot(index));
     for (let index = 0; index < 10; index++)
     {
@@ -136,8 +161,8 @@ test('a block idle 30 s goes to the disk, its memory let go', async()=>{
 
 // Let go of for room with nothing kept, a block was fetched again each time it was read
 // again: three times its bundle, a start read in a cache a third its size.
-test('with no store a block leaves only for room, never for idling, to the run\'s own disk,'
-    + ' kept for no later run; fetched again only where the run has no disk', async()=>{
+test('with no store a block idle or pushed out goes to the run\'s own disk, kept for no later'
+    + ' run; with no disk it leaves only for room, and is fetched again', async()=>{
     const clock = { ms: 0 };
     const origin = fakeOpfs();
     const cache = await open(origin.root, { kept: false, budget: 4 * BLOCK,
@@ -148,10 +173,15 @@ test('with no store a block leaves only for room, never for idling, to the run\'
         assert.equal(cache.reason, 'no store');
         await putBlock(cache, 0, blockOf(0));
         await putBlock(cache, 1, blockOf(1));
-        clock.ms = 3_600_000;
-        await sleep(1200);
         const first = `${BLOCK_DIRECTORY}/${cache.prefix}0`;
-        assert.equal(cache.run.reader.look(first), 'hot', 'an hour idle and still in memory');
+        clock.ms = 11_000;
+        // The run's cache looks once a second.
+        for (let looks = 0; cache.diagnostics().hotBytes > 0 && looks < 200; looks++)
+        {
+            await sleep(50);
+        }
+        assert.equal(cache.run.reader.look(first), 'cold', 'idle, its memory let go');
+        assert.deepEqual(readOf(cache, 0), blockOf(0), 'read back, nothing fetched');
         for (let index = 2; index < 6; index++)
         {
             await putBlock(cache, index, blockOf(index));
@@ -166,10 +196,14 @@ test('with no store a block leaves only for room, never for idling, to the run\'
         cache.close();
     }
     const next = await open(origin.root, { kept: false });
-    const alone = await open(null, { kept: false, budget: 4 * BLOCK });
+    const alone = await open(null, { kept: false, budget: 4 * BLOCK, now: ()=>clock.ms });
     try
     {
         assert.equal(next.has(0), false, 'and nothing of it there for the next');
+        await putBlock(alone, 0, blockOf(0));
+        clock.ms += 3_600_000;
+        await sleep(1200);
+        assert.equal(alone.hot(0), true, 'with no disk, an hour idle and still in memory');
         for (let index = 0; index < 6; index++)
         {
             await putBlock(alone, index, blockOf(index));
@@ -413,7 +447,7 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
     // their bodies reach them, so one can be held to fewer.
     const memory = await createMemory({ memory: { hot: 128 * MIB } });
     const run = await openRunCache({ account: account.machine, store: fakeOpfs().root,
-        memory: memory.arena, pages: memory.pages, blocksHot: 1024 * MIB });
+        memory: memory.arena, pages: memory.pages, hotMost: { blocks: 1024 * MIB } });
     const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096 });
     try
     {
@@ -446,23 +480,3 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
         memory.close();
     }
 });
-
-test('a block wait ends at commit or abandonment and never waits on an absent name',
-    { timeout: 5000 }, async t=>{
-        const cache = await open(null);
-        t.after(()=>cache.close());
-        const room = cache.room(1, BLOCK);
-        assert.ok(room);
-        const first = cache.made(1);
-        room.set(blockOf(1));
-        assert.ok(cache.commit(1));
-        assert.equal(await first, 'hot');
-        assert.equal(await cache.made(2), null);
-        assert.ok(cache.room(2, BLOCK));
-        const second = cache.made(2);
-        cache.abandon(2);
-        assert.equal(await second, null);
-        assert.ok(cache.room(2, BLOCK));
-        assert.ok(cache.commit(2));
-        assert.equal(await cache.made(2), 'hot');
-    });

@@ -8,6 +8,8 @@ and tessellation as compute passes. Direct3D 11 makes devices at feature levels 
 10.0.
 
 - **Left in Direct3D 11:** video (`D3D11_CREATE_DEVICE_VIDEO_SUPPORT`, ID3D11VideoDevice: decision
-  A80), feature level 11.1 and the 9.x levels, a 64-bit process's command ring (it traps every
-  call), deferred contexts' command lists played by the device.
+  A80), feature level 11.1 and the 9.x levels. The immediate context's setters, draws, clears,
+  buffer maps and small buffer updates run in the guest at 32 and 64 bits (`d3d10-inguest.js`);
+  still a trap each: the getters, queries, textures' maps and updates, the hull, domain and
+  compute stages, indirect draws, copies, and every call of a deferred context.
 - **Direct3D 12:** after 11. No code.

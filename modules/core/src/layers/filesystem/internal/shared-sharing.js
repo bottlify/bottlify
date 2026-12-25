@@ -16,21 +16,18 @@
  * holds, and an open is settled under a lock held for that check: the same
  * terms, the same answer, on whichever thread asks.
  *
- * A slot holds one open: its token, its terms and its key. A key is compared
- * whole where it fits in a slot -- every path a program names short of the
- * longest Windows allows -- and past that by two hashes of it, the only place
- * two keys could be taken for one.
+ * A slot holds one open: its token, its terms, and its key's length and two
+ * hashes that know nothing of each other, 64 bits: with every slot taken, two
+ * paths are taken for one once in 10^13 such runs. The paths themselves took
+ * 1.2 MiB of the bottle, whatever was open.
  */
 
 import { ErrorCode, fsError } from './errors.js';
-import { lockOwned, unlockOwned } from '@bottlify/cellar';
-import { FNV_OFFSET, fnv1aString } from '../../../system/hash.js';
+import { bufferReaching, lockOwned, unlockOwned } from '@bottlify/cellar';
+import { fnv1aString, mixedString } from '../../../system/hash.js';
 
 /** How many files the run may hold open at once, across every process. */
 export const SLOTS = 2048;
-
-/** UTF-16 units of a key kept whole; a longer one is kept by its hashes. */
-const KEY_UNITS = 300;
 
 /** The lock (`lockOwned`): the id of the thread that holds it, 0 when free. */
 const LOCK = 0;
@@ -40,14 +37,13 @@ const SEQUENCE_MASK = 0x7ffff;
 const INDEXED = SEQUENCE_MASK + 1;
 const HEADER = 4;
 
-// A slot: its token (0: free), its terms, its key's length and hashes, its key.
+// A slot: its token (0: free), its terms, its key's length and hashes.
 const TOKEN = 0;
 const TERMS = 1;
 const LENGTH = 2;
 const HASH_A = 3;
 const HASH_B = 4;
-const KEY = 5;
-const SLOT_WORDS = KEY + KEY_UNITS / 2;
+const SLOT_WORDS = 5;
 
 // The low byte contains the open's terms. The remaining bits count slots
 // from this bucket to its last open, independent of who occupies this slot.
@@ -73,18 +69,22 @@ const ACCESS = READ | WRITE | DELETE | IMAGE;
  * The words of a run's sharing, placed in the run's memory for the run's life and
  * handed to every thread that opens files.
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @returns {Int32Array}
  */
 export function createSharingMemory(run){
     const words = HEADER + SLOTS * SLOT_WORDS;
-    // Placed before the buffer is read, which a place may grow; a place is zeros.
-    const at = run.place(words * 4);
-    return new Int32Array(run.memory.buffer, at, words);
+    // A place is zeros.
+    const at = run.place(words * 4, { name: 'files' });
+    return new Int32Array(bufferReaching(run.memory, at + words * 4), at, words);
 }
 
-/** Signed, as the slot's Int32Array reads it back. @param {string} key @param {number} seed */
-const hashOf = (key, seed)=>fnv1aString(key, seed) | 0;
+// Signed, as the slot's Int32Array reads them back; the first names the slot a key starts at.
+/** @param {string} key */
+const homeHash = key=>fnv1aString(key) | 0;
+/** @param {string} key */
+const otherHash = key=>mixedString(key) | 0;
 
 /** @param {import('./handles.js').OpenTerms} terms */
 const bitsOf = terms=>(terms.access.read ? READ : 0) | (terms.access.write ? WRITE : 0)
@@ -151,32 +151,12 @@ export function openSharedSharing(words, identity){
     };
 
     /**
-     * Whether the slot at `at` holds the key: whole, or by its hashes past
-     * what a slot holds.
+     * Whether the slot at `at` holds the key.
      *
      * @param {number} at @param {string} key @param {number} a @param {number} b
      */
-    const holds = (at, key, a, b)=>{
-        if (words[at + LENGTH] !== key.length || words[at + HASH_A] !== a
-            || words[at + HASH_B] !== b)
-        {
-            return false;
-        }
-        if (key.length > KEY_UNITS)
-        {
-            return true;
-        }
-        for (let index = 0; index < key.length; index += 2)
-        {
-            const pair = words[at + KEY + (index >> 1)];
-            if ((pair & 0xffff) !== key.charCodeAt(index)
-                || (index + 1 < key.length && (pair >>> 16) !== key.charCodeAt(index + 1)))
-            {
-                return false;
-            }
-        }
-        return true;
-    };
+    const holds = (at, key, a, b)=>words[at + LENGTH] === key.length
+        && words[at + HASH_A] === a && words[at + HASH_B] === b;
 
     /** Shrink only after unpublishing the tail. @param {number} slot @param {number} home */
     const trim = (slot, home)=>{
@@ -199,8 +179,8 @@ export function openSharedSharing(words, identity){
     return {
         admit(terms){
             const key = terms.key;
-            const a = hashOf(key, FNV_OFFSET);
-            const b = hashOf(key, 0x2545f491);
+            const a = homeHash(key);
+            const b = otherHash(key);
             const home = a & SLOT_MASK;
             const mine = bitsOf(terms);
             lock();
@@ -242,14 +222,6 @@ export function openSharedSharing(words, identity){
                 words[at + LENGTH] = key.length;
                 words[at + HASH_A] = a;
                 words[at + HASH_B] = b;
-                if (key.length <= KEY_UNITS)
-                {
-                    for (let index = 0; index < key.length; index += 2)
-                    {
-                        const next = index + 1 < key.length ? key.charCodeAt(index + 1) : 0;
-                        words[at + KEY + (index >> 1)] = key.charCodeAt(index) | (next << 16);
-                    }
-                }
                 words[at + TOKEN] = token;
                 return token;
             }
@@ -280,8 +252,8 @@ export function openSharedSharing(words, identity){
             }
         },
         isOpen(key){
-            const a = hashOf(key, FNV_OFFSET);
-            const b = hashOf(key, 0x2545f491);
+            const a = homeHash(key);
+            const b = otherHash(key);
             const home = a & SLOT_MASK;
             lock();
             try

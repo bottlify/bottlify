@@ -51,11 +51,12 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 /**
  * @typedef {Object} RingMemory
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
+ * @property {import('../remote/read-back.js').Outside} [outsideFrames]  the memory layer's
  * @property {import('../../../system/port.js').Port} guest
+ * @property {(address: number, length: number) => void} [unpinRun]  lets go of one placed
  * @property {(address: number, length: number) => number} [placedRun]  where a span
  *     lies whole in the shared RAM, or -1 (the frame table's place)
- * @property {() => Uint8Array | null} [sharedMemory]  the RAM over shared memory, byte 0 at
- *     address 0: the ring read where it lies
+ * @property {() => Uint8Array | null} [sharedMemory]  the RAM shared, from address 0
  */
 
 /**
@@ -75,16 +76,18 @@ const MAP_WRITE_NO_OVERWRITE = 5;
 /**
  * @param {Object} deps
  * @param {(bytes: number) => number} deps.allocate  guest memory, 0 when there is none
+ * @param {(address: number) => void} [deps.free]  where it goes back (`close`)
  * @param {RingMemory} deps.memory
  * @param {any} deps.device  the device whose calls the records are
  * @param {(pointer: number) => any} deps.objectAt  what a pointer the guest passed is
  * @param {(detail: string) => void} deps.refuse
  * @param {number} [deps.ringBytes]
- * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => void,
+ * @returns {{ address: () => number, slow: (raised: boolean) => void, sync: () => number,
  *     taken: () => number, counters: () => RingCounters,
  *     attachBuffer: (buffer: any, mapped: boolean) => number,
  *     hostMap: (buffer: any, type: number) => void,
- *     hostUnmap: (buffer: any) => boolean, released: (buffer: any) => void } | null}
+ *     hostUnmap: (buffer: any) => boolean, released: (buffer: any) => void,
+ *     close: () => void } | null}
  *     null where there is no memory for one
  */
 export function createDeviceRing(deps){
@@ -93,9 +96,19 @@ export function createDeviceRing(deps){
     const ringBytes = deps.ringBytes ?? COMMAND_RING_BYTES;
     // Pages of their own: a write near translated code drops what the
     // translator made of it, and the routines write the block every call.
+    /** The heap's blocks, as the heap gave them (`close`). @type {number[]} */
+    const spans = [];
+    /** The device let go of, and its memory given back. */
+    let over = false;
+    let closed = false;
+    let taking = false;
     /** @param {number} bytes */
     const pages = bytes=>{
         const span = deps.allocate(bytes + PAGE);
+        if (span !== 0)
+        {
+            spans.push(span);
+        }
         // Unsigned, as the guest reads it back: past 2 GB the alignment's
         // signed result is another number for the same page.
         return span === 0 ? 0 : ((span + PAGE - 1) & ~(PAGE - 1)) >>> 0;
@@ -104,6 +117,7 @@ export function createDeviceRing(deps){
     const ring = block === 0 ? 0 : pages(ringBytes);
     if (block === 0 || ring === 0)
     {
+        spans.forEach(span=>deps.free?.(span));
         return null;
     }
     guest.fill(block, 0, SHADOW.SIZE);
@@ -119,6 +133,7 @@ export function createDeviceRing(deps){
         bytes: ringBytes,
         guest: guest,
         shared: memory.sharedMemory, placedRun: memory.placedRun,
+        unpinRun: memory.unpinRun,
         take: records=>device.commands(records,
             D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap, runObjects)),
         refuse,
@@ -188,8 +203,8 @@ export function createDeviceRing(deps){
             otherwise: 0 } };
     // The device's lock, taken for the host while it reads the ring: a
     // routine on another executor may be writing a record.
-    const { hold, letGo } = deviceLock(guest, ()=>block + SHADOW.HELD, refuse,
-        memory.pumpMemory);
+    const { hold, letGo } = deviceLock(guest, ()=>(closed ? 0 : block + SHADOW.HELD), refuse,
+        memory.pumpMemory, memory.outsideFrames);
     return {
         address: ()=>block,
         /**
@@ -255,7 +270,7 @@ export function createDeviceRing(deps){
          */
         released(buffer){
             const at = blocks.get(buffer);
-            if (at !== undefined)
+            if (at !== undefined && !closed)
             {
                 write(at + BUFFER10.FLAGS, FLAG_SLOW_PATH);
             }
@@ -354,18 +369,46 @@ export function createDeviceRing(deps){
             }
             return true;
         },
+        /** The guest's records made; how many milliseconds it took. @returns {number} */
         sync(){
+            if (closed)
+            {
+                return 0;
+            }
             const from = performance.now();
+            const outer = !taking;
             hold();
             try
             {
+                taking = true;
                 reader.take();
             }
             finally
             {
+                taking = !outer;
+                // A device let go of inside a take is over once that is.
+                closed = over && outer;
                 letGo();
                 counted.syncs++;
-                counted.syncMs += performance.now() - from;
+            }
+            const spent = performance.now() - from;
+            counted.syncMs += spent;
+            if (closed)
+            {
+                reader.close();
+                spans.splice(0).forEach(span=>deps.free?.(span));
+            }
+            return spent;
+        },
+        /**
+         * The device's last reference went: the ring is played to its end and its memory goes
+         * back, a routine of another thread out of it by the lock.
+         */
+        close(){
+            over = true;
+            if (!taking)
+            {
+                this.sync();
             }
         },
         counters: ()=>({ ...counted, syncMs: Math.round(counted.syncMs),

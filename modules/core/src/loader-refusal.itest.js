@@ -8,19 +8,23 @@
  * A static import found nowhere: Windows creates the process and its loader
  * ends it in its first thread with STATUS_DLL_NOT_FOUND, before any of it runs;
  * a library Windows carries that the engine does not recreate is the engine's
- * gap, and the program starts (decisions.md A256).
+ * gap, and the program starts (decisions.md A256). A function that came with a later Windows ends
+ * the start too, with STATUS_ENTRYPOINT_NOT_FOUND, and refuses a library that imports it (A346).
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
 
 const STATUS_DLL_NOT_FOUND = 0xc0000135;
+const STATUS_ENTRYPOINT_NOT_FOUND = 0xc0000139;
+const ERROR_PROC_NOT_FOUND = 127;
 
 /**
  * A program that imports one function of `library` and, if it runs at all,
@@ -94,3 +98,52 @@ test('a child whose static import is found nowhere is started and ends with STAT
         t.after(()=>app.dispose());
         assert.equal((await app.run({ timeoutMs: 30_000 })) >>> 0, STATUS_DLL_NOT_FOUND);
     });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a program that imports a later Windows's function does not start on XP, ${bits}-bit`,
+        { timeout: 60_000 }, async t=>{
+            // It never calls it: the import alone ends the start, as the loader binds them all.
+            const executable = widthProgram(bits, { imports: { 'KERNEL32.dll': ['FlsAlloc',
+                'GetTickCount64', 'Sleep', 'ExitProcess'] } }, w=>w.exit());
+            /** @type {any[]} */
+            const refused = [];
+            const run = async(/** @type {any} */ windows)=>{
+                const app = await createApp({ executable, windows });
+                t.after(()=>app.dispose());
+                app.on('functions-not-found', (/** @type {any} */ event)=>
+                    refused.push(event.names));
+                return (await app.run({ timeoutMs: 30_000 })) >>> 0;
+            };
+            assert.equal(await run('winxp'), STATUS_ENTRYPOINT_NOT_FOUND);
+            assert.deepEqual(refused, [['KERNEL32.dll!FlsAlloc', 'KERNEL32.dll!GetTickCount64']]);
+            assert.equal(await run('auto'), 0, 'it is given a Windows that has them');
+            assert.equal(refused.length, 1);
+        });
+
+    test(`a library that imports a later Windows's function is not loaded on XP, ${bits}-bit`,
+        { timeout: 60_000 }, async t=>{
+            // What loads it asks why, and goes on: a driver's helper a game does without.
+            const library = buildExe({ bits, dll: true, imageBase: 0x15000000,
+                imports: { 'KERNEL32.dll': ['FlsAlloc'] },
+                code: ()=>[0xb8, ...u32(1), ...bits === 32 ? [0xc2, 0x0c, 0] : [0xc3]] });
+            const executable = widthProgram(bits, { imports: { 'KERNEL32.dll': ['LoadLibraryA',
+                'GetLastError', 'SetLastError', 'ExitProcess'] }, text: { helper: 'helper.dll' } },
+            w=>{
+                w.call('SetLastError', [0]);
+                w.call('LoadLibraryA', [at('helper')]);
+                w.call('GetLastError');
+                w.fold();
+                w.exit();
+            });
+            for (const [windows, error] of /** @type {const} */ ([['winxp', ERROR_PROC_NOT_FOUND],
+                ['win7', 0]]))
+            {
+                const app = await createApp({ executable, windows,
+                    imagePath: 'C:\\App\\program.exe',
+                    files: [{ path: 'C:\\App\\helper.dll', bytes: library }] });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 30_000 }), error, windows);
+            }
+        });
+}

@@ -20,6 +20,7 @@ import { openIso } from './internal/iso/iso9660.js';
 import { createIsoSource } from './internal/iso/source.js';
 import { logHost, testRun } from '../log/testing.fixture.js';
 import { createMetrics } from '../log/internal/metrics.js';
+import { Walked } from '../../system/walked.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -379,7 +380,63 @@ test('a disposed volume answers not found rather than throwing', async()=>{
     assert.doesNotThrow(()=>fs.onChanged(()=>{}));
 });
 
-test('a rename moves a file the program wrote, and copies one the source holds', async()=>{
+test('a bundle\'s file renamed, linked, written and cut by one process is the same file to'
+    + ' another that has it open, its pieces the bundle\'s still', async()=>{
+    const whole = new Uint8Array(3 * PIECE_SIZE + 9).map((_, at)=>(at * 7) & 0xff);
+    const held = createMemoryStore({ 'big.pak': whole });
+    let read = 0;
+    const shared = { drives: new Map(), volumes: new Map(), writables: new Map(),
+        watchers: new Walked(), pageFile: await testPageFile() };
+    const layers = [createFilesystemModule(), createFilesystemModule()];
+    const [first, second] = /** @type {any[]} */ (await Promise.all(layers.map(async layer=>
+        layer.create({ volume: shared }, await logHost()))));
+    first.mount('C', { source: { ...held,
+        /** @param {string} path @param {number} at @param {number} length @param {any} put */
+        readInto(path, at, length, put){
+            read += length;
+            return held.readInto?.(path, at, length, put);
+        } } });
+    const everyone = { read: true, write: true, shareRead: true, shareWrite: true,
+        shareDelete: true };
+    const open = second.open('C:\\big.pak', everyone);
+    /** @param {any} fs @param {any} file @param {number} at @param {number} length */
+    const readAt = (fs, file, at, length)=>{
+        fs.seek(file, at);
+        return [...fs.read(file, length)];
+    };
+
+    first.rename('C:\\big.pak', 'C:\\moved.pak');
+    first.link('C:\\second.pak', 'C:\\moved.pak');
+    assert.equal(read, 0, 'neither reads the file');
+    assert.deepEqual(readAt(second, open, 2 * PIECE_SIZE, 3), [...whole.subarray(2 * PIECE_SIZE,
+        2 * PIECE_SIZE + 3)], 'open by its old name');
+    // Written through the handle opened before, read by the new name, and the other way.
+    second.seek(open, PIECE_SIZE + 1);
+    second.write(open, Uint8Array.of(255, 254));
+    const linked = first.open('C:\\second.pak', everyone);
+    assert.deepEqual(readAt(first, linked, PIECE_SIZE, 4),
+        [whole[PIECE_SIZE], 255, 254, whole[PIECE_SIZE + 3]]);
+    first.seek(linked, 2 * PIECE_SIZE + 5);
+    first.setEndOfFile(linked);
+    assert.equal(second.stat('C:\\moved.pak').size, 2 * PIECE_SIZE + 5, 'cut for both');
+    first.seek(linked, 2 * PIECE_SIZE + 8);
+    first.write(linked, Uint8Array.of(9));
+    assert.deepEqual(readAt(second, open, 2 * PIECE_SIZE + 3, 9),
+        [...whole.subarray(2 * PIECE_SIZE + 3, 2 * PIECE_SIZE + 5), 0, 0, 0, 9],
+        'grown again by the other: zeroes past the cut');
+    // The name that owns the bytes goes; the other keeps them.
+    first.close(linked);
+    second.close(open);
+    first.deleteFile('C:\\moved.pak');
+    const left = second.open('C:\\second.pak', everyone);
+    assert.deepEqual(readAt(second, left, 7, 3), [...whole.subarray(7, 10)]);
+    second.close(left);
+    assert.equal(first.stat('C:\\big.pak'), null);
+    assert.ok(read < PIECE_SIZE + 64, 'one piece brought in, for the write');
+    await Promise.all(layers.map(layer=>layer.dispose()));
+});
+
+test('a rename moves a file, whichever layer holds it', async()=>{
     // An installer unpacks every file under a temporary name and renames it,
     // a gigabyte at a time; a copy was seconds of the install for each.
     const writable = createMemoryStore();
@@ -390,11 +447,6 @@ test('a rename moves a file the program wrote, and copies one the source holds',
         write: (path, offset, data)=>{
             written += data.length;
             writable.write(path, offset, data);
-        },
-        /** @type {typeof writable.append} */
-        append: (path, length, read)=>{
-            written += length;
-            writable.append(path, length, read);
         },
     };
     const fs = await filesystemModule.create({ pageFile: await testPageFile(), drives: { C: {
@@ -423,7 +475,7 @@ test('a rename moves a file the program wrote, and copies one the source holds',
     assert.deepEqual(fs.list('C:\\Temp'), []);
 
     fs.rename('C:\\Game\\Setup.EXE', 'C:\\Game\\Setup.old');
-    assert.equal(written, 6, 'what the source holds is copied');
+    assert.equal(written, 0, 'what the source holds is laid over it');
     assert.equal(fs.stat('C:\\Game\\Setup.EXE'), null, 'and its name does not come back');
     assert.throws(()=>fs.rename('C:\\Steam\\Content.gcf', 'C:\\Game\\Setup.old'),
         /already exists/);
@@ -643,7 +695,7 @@ test('what changed after a generation is named, and what a quiet apply put in is
 async function twoProcesses(){
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
-        watchers: new Set() };
+        watchers: new Walked() };
     const first = createFilesystemModule();
     const second = createFilesystemModule();
     const one = await first.create({ volume: run }, await logHost());
@@ -772,6 +824,46 @@ test('a directory is not moved into itself: refused, and left where it was', asy
     fs.rename('C:\\Data', 'C:\\Database');
     assert.equal(fs.stat('C:\\Database\\save.dat')?.size, 4,
         'a name that only begins with the directory\'s is not inside it');
+});
+
+test('a folder is moved by itself: not into itself by a junction, and a junction without what it'
+    + ' stands for', async()=>{
+    const fs = await createFilesystemModule().create({ pageFile: await testPageFile() },
+        await logHost());
+    const names = (/** @type {string} */ path)=>fs.list(path).map(
+        (/** @type {any} */ entry)=>entry.name).sort();
+    fs.createDirectory('C:\\Data');
+    fs.createDirectory('C:\\Data\\Inner');
+    fs.apply([{ path: 'C:\\Data\\save.dat', bytes: bytes('save') }]);
+    fs.createDirectory('C:\\Way');
+    fs.setReparse('C:\\Way', { tag: 0xa0000003, data: null, target: 'C:\\Data\\Inner' });
+    assert.throws(()=>fs.rename('C:\\Data', 'C:\\Way\\Data'), { code: 'SHARING_VIOLATION' });
+    assert.deepEqual([names('C:\\Data'), names('C:\\Way')], [['Inner', 'save.dat'], []]);
+
+    fs.setReparse('C:\\Way', { tag: 0xa0000003, data: null, target: 'C:\\Data' });
+    fs.rename('C:\\Way', 'C:\\Road');
+    assert.equal(fs.stat('C:\\Way'), null);
+    assert.equal(fs.stat('C:\\Road').reparseTag, 0xa0000003);
+    assert.equal(fs.stat('C:\\Road\\save.dat')?.size, 4);
+    assert.deepEqual(names('C:\\Data'), ['Inner', 'save.dat'], 'what it stands for has not moved');
+    fs.rename('C:\\Data', 'C:\\Database');
+    assert.equal(fs.stat('C:\\Road\\save.dat'), null, 'it stands for the place, not the folder');
+});
+
+test('the files opened are published as each is, and one not found is none', async t=>{
+    const metrics = createMetrics(testRun);
+    const layer = createFilesystemModule();
+    const fs = await layer.create({ pageFile: await testPageFile() },
+        { requireApi: ()=>({ metrics }) });
+    t.after(()=>layer.dispose());
+    const counted = metrics.find('filesystem', 'counters');
+    assert.equal(counted?.get(0, 0), 0);
+    for (let opened = 1; opened <= 3; opened++)
+    {
+        fs.close(fs.open('C:\\a.tmp', { write: true, disposition: fs.Disposition.OPEN_ALWAYS }));
+        assert.throws(()=>fs.open('C:\\none.tmp', { read: true }));
+        assert.equal(counted?.get(0, 0), opened);
+    }
 });
 
 test('a frame counts a shared page file once without building its report', async t=>{

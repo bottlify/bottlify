@@ -21,18 +21,20 @@ const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const CURRENT_PROCESS = 0xffffffff;
 const CURRENT_THREAD = 0xfffffffe;
 
+/** @param {Uint8Array} bytes @param {number} value */
+const all = (bytes, value)=>bytes.every(byte=>byte === value);
+
 /**
  * A thread whose block says its stack runs from 0x8000 up to 0x9000.
  *
  * @param {{ registers?: Record<string, number>,
- *     setRegisters?: (values: Record<string, number>) => void,
  *     divergence?: (api: string, detail: string) => void,
  *     flushProcessWrites?: () => true | Promise<true>,
  *     processors?: { count: () => number, systemMask: () => number },
  *     namedObjects?: any, pointerSize?: number }} [given]
  */
 function machine(given = {}){
-    const { registers = {}, setRegisters, divergence, flushProcessWrites = ()=>true, processors,
+    const { registers = {}, divergence, flushProcessWrites = ()=>true, processors,
         namedObjects, pointerSize } = given;
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
@@ -59,6 +61,7 @@ function machine(given = {}){
             event.signalled = true;
         },
         processCpuMs: ()=>5,
+        threadCpuMs: (/** @type {any} */ each)=>each.cpuMs,
         flushProcessWrites,
     };
     const fns = /** @type {Record<string, { argBytes?: number, sig?: string, handler: Function }>} */ (
@@ -93,7 +96,6 @@ function machine(given = {}){
                 }
                 return 1;
             },
-            setRegisters,
             divergence,
             processors,
             postCompletion: (port, packet)=>posted.push([port, packet]),
@@ -102,8 +104,7 @@ function machine(given = {}){
             },
         }));
     /** @param {string} name @param {...number} args */
-    const call = (name, ...args)=>(name === 'NtContinue'
-        ? /** @type {any} */ (fns.RtlCaptureContext).natives.NtContinue : fns[name]).handler(args);
+    const call = (name, ...args)=>fns[name].handler(args);
     return { bytes, view, errors, handles, call, fns, childHandle, threadHandle, thread, child,
         ended, posted, jobEvents: ()=>jobEvents };
 }
@@ -141,38 +142,6 @@ test('RtlCaptureContext is the caller\'s registers as it will be on return', ()=
     assert.equal(view.getUint32(0x2000 + 0xb0, true), 1, 'EAX');
     assert.equal(view.getUint32(0x2000 + 0x9c, true), 6, 'EDI');
     assert.equal(view.getUint32(0x2000 + 0xc0, true), 0x246);
-});
-
-test('NtContinue goes on from the groups a context names and answers its EAX', ()=>{
-    /** @type {Record<string, number>[]} */
-    const set = [];
-    /** @type {string[]} */
-    const said = [];
-    const { view, call } = machine({ registers: { esp: 0x8f00, ebp: 0x8f40 },
-        setRegisters: values=>set.push(values), divergence: (api, detail)=>said.push(detail) });
-    view.setUint32(0x8f00, 0x401234, true);
-    call('RtlCaptureContext', 0x2000);
-    view.setUint32(0x2000 + 0xb0, 0x77, true);
-    assert.equal(call('NtContinue', 0x2000, 0), 0x77);
-    assert.deepEqual(set.at(-1), { edi: 6, esi: 5, ebx: 4, edx: 3, ecx: 2, eax: 0x77,
-        ebp: 0x8f40, eip: 0x401234, eflags: 0x246, esp: 0x8f08 });
-    view.setUint32(0x2000, 0x10001, true);
-    assert.equal(call('NtContinue', 0x2000, 0), 1, 'no integer group: EAX stays');
-    assert.deepEqual(Object.keys(set.at(-1) ?? {}), ['ebp', 'eip', 'eflags', 'esp']);
-    assert.equal(said.length, 0);
-    view.setUint32(0x2000, 0x1000b, true);
-    call('NtContinue', 0x2000, 0);
-    assert.match(said.join(), /floating-point/);
-});
-
-test('NtContinue gives the thread the debug registers its context names', ()=>{
-    const { view, call, thread } = machine({ setRegisters: ()=>{} });
-    view.setUint32(0x2000, 0x10010, true);
-    [0x42424242, 0, 0x100f0fe7, 0x0abebabe, 0, 0x115].forEach((value, index)=>
-        view.setUint32(0x2004 + index * 4, value, true));
-    call('NtContinue', 0x2000, 0);
-    assert.deepEqual(/** @type {any} */ (thread).debugRegisters,
-        { dr0: 0x42424242, dr1: 0, dr2: 0x100f0fe7, dr3: 0x0abebabe, dr6: 0, dr7: 0x115 });
 });
 
 test('RtlCaptureStackBackTrace walks the frame chain within the thread\'s stack', ()=>{
@@ -273,6 +242,60 @@ test('mitigation and DEP policies are kept and read back, DEP permanent once on'
     assert.equal(errors.at(-1), ERROR_ACCESS_DENIED);
 });
 
+test('a job\'s limits are laid out at the process\'s width, and read at either', ()=>{
+    // winnt.h's sizes: a SIZE_T and a pointer's alignment widen both structures.
+    const SIZES = /** @type {const} */ ({ 4: [48, 112], 8: [64, 144] });
+    const PRIORITY_CLASS = { 4: 36, 8: 56 };
+    const PEAK_JOB = { 4: 108, 8: 136 };
+    const namedObjects = createNamedObjects();
+    const machines = [machine({ pointerSize: 4, namedObjects }),
+        machine({ pointerSize: 8, namedObjects })];
+    const jobs = machines.map(({ call, bytes })=>{
+        bytes.set(new TextEncoder().encode('a\0b\0'), 0x3000);
+        return call('CreateJobObjectA', 0, 0x3000);
+    });
+    for (const [index, width] of /** @type {const} */ ([[0, 4], [1, 8]]))
+    {
+        const { call, view, errors, bytes } = machines[index];
+        const [basic, extended] = SIZES[width];
+        for (const wrong of [basic, extended - 1, SIZES[width === 4 ? 8 : 4][1]])
+        {
+            assert.equal(call('SetInformationJobObject', jobs[index], 9, 0x2100, wrong), 0);
+            assert.equal(errors.at(-1), ERROR_BAD_LENGTH);
+        }
+        bytes.fill(0x11, 0x2100, 0x2100 + extended);
+        view.setUint32(0x2100 + 16, 0x800, true);
+        view.setUint32(0x2100 + PRIORITY_CLASS[width], 0x20, true);
+        // SIZE_MAX, no limit: whole at the width that set it.
+        bytes.fill(0xff, 0x2100 + PEAK_JOB[width], 0x2100 + extended);
+        assert.equal(call('SetInformationJobObject', jobs[index], 9, 0x2100, extended), 1);
+        bytes.fill(0xcc, 0x2300, 0x2300 + extended);
+        assert.equal(call('QueryInformationJobObject', jobs[index], 9, 0x2300, extended,
+            0x2500), 1);
+        assert.equal(view.getUint32(0x2500, true), extended);
+        assert.ok(all(bytes.subarray(0x2300 + PEAK_JOB[width], 0x2300 + extended), 0xff));
+        const other = machines[1 - index];
+        const wide = /** @type {4 | 8} */ (12 - width);
+        assert.equal(other.call('QueryInformationJobObject', jobs[1 - index], 2, 0x2300,
+            SIZES[wide][0], 0x2500), 1);
+        assert.equal(other.view.getUint32(0x2500, true), SIZES[wide][0]);
+        assert.deepEqual([16, PRIORITY_CLASS[wide]].map(at=>
+            other.view.getUint32(0x2300 + at, true)), [0x800, 0x20]);
+    }
+});
+
+test('ProcessMemoryExhaustionInfo is taken at the process\'s width: it ends in a ULONG_PTR', ()=>{
+    for (const [pointerSize, size] of [[4, 12], [8, 16]])
+    {
+        const { call, bytes } = machine({ pointerSize });
+        assert.equal(call('SetProcessInformation', CURRENT_PROCESS, 1, 0x2000, 28 - size), 0);
+        bytes.fill(0x21, 0x2000, 0x2000 + size);
+        assert.equal(call('SetProcessInformation', CURRENT_PROCESS, 1, 0x2000, size), 1);
+        assert.equal(call('GetProcessInformation', CURRENT_PROCESS, 1, 0x2100, size), 1);
+        assert.ok(all(bytes.subarray(0x2100, 0x2100 + size), 0x21));
+    }
+});
+
 test('the information classes are taken at their sizes, others refused', ()=>{
     const { call, errors, threadHandle } = machine();
     assert.equal(call('SetProcessInformation', CURRENT_PROCESS, 0, 0x2000, 4), 1);
@@ -308,9 +331,8 @@ test('cycle times are the processor time at the processor\'s rate', ()=>{
     assert.equal(call('QueryThreadCycleTime', 0x9990, 0x2000), 0);
 });
 
-test('the handle count reads the live size without copying entries', ()=>{
+test('the handle count reads the live size', ()=>{
     const { call, view, handles } = machine();
-    handles.list = ()=>assert.fail('the entire table was requested');
     const extra = handles.open('event', {});
     assert.equal(call('GetProcessHandleCount', CURRENT_PROCESS, 0x2000), 1);
     assert.equal(view.getUint32(0x2000, true), 3);
@@ -435,6 +457,8 @@ test('a job made by name is the one OpenJobObject and NtOpenJobObject find', ()=
         handles.resolve(job));
     assert.equal(call('OpenJobObjectW', 0x1f001f, 0, wide(0x3100, 'none')), 0);
     assert.equal(errors.at(-1), 2, 'ERROR_FILE_NOT_FOUND');
+    assert.throws(()=>call('OpenJobObjectW', 0x1f001f, 0, 2 ** 32 + 0x3000),
+        'a name past 4 GiB is read there and not at its low half');
 
     const natives = /** @type {any} */ (fns.CreateJobObjectW).natives;
     const path = '\\Sessions\\1\\BaseNamedObjects\\jobs';

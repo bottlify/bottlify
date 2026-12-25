@@ -138,6 +138,24 @@ test('a delete takes files, directories and what a wildcard matches', async()=>{
     assert.ok(!w.exists('testdir4'), 'FOF_NORECURSION still takes the subdirectories');
 });
 
+test('a delete of a tree takes a link in it, and leaves what the link stands for', async()=>{
+    const w = await workspace();
+    w.volume.mkdir('C:\\work\\testdir6\\link');
+    w.fs.setReparse('C:\\work\\testdir6\\link',
+        { tag: 0xa0000003, data: null, target: 'C:\\work\\testdir2' });
+    assert.ok(w.exists('testdir6\\link\\one.txt'));
+    assert.equal(await w.run(FO_DELETE, FOF_NO_UI, ['testdir6']), 0);
+    assert.ok(!w.exists('testdir6') && w.exists('testdir2\\one.txt'));
+
+    w.volume.mkdir('C:\\work\\link');
+    w.fs.setReparse('C:\\work\\link', { tag: 0xa0000003, data: null,
+        target: 'C:\\work\\testdir2' });
+    w.volume.mkdir('C:\\work\\into');
+    w.volume.mkdir('C:\\work\\into\\link');
+    assert.equal(await w.run(FO_MOVE, FOF_NO_UI, ['link'], ['into']), ERROR_ACCESS_DENIED);
+    assert.ok(w.exists('testdir2\\one.txt'), 'nor is it merged out through the link');
+});
+
 test('a rename stays in its directory and does not cross a file and a folder', async()=>{
     // test_rename.
     const w = await workspace();

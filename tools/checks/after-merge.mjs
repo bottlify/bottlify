@@ -20,7 +20,7 @@
 import { execFileSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 import { runChecks } from './run-checks.mjs';
 
@@ -28,6 +28,10 @@ import { runChecks } from './run-checks.mjs';
 export const DERIVED = [
     { files: /^modules\/core\/src\/.*\.(?:x86|x64|calls)\.js$/,
         make: 'modules/core/scripts/build-guest-code.mjs' },
+    { files: /^modules\/core\/src\/layers\/win32\/d3dx9\/compiler-version\.js$/,
+        make: 'modules/core/scripts/build-compiler-version.mjs' },
+    { files: /^modules\/core\/src\/process\/library-sizes\.js$/,
+        make: 'modules/core/scripts/build-library-sizes.mjs' },
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
     // Its tables only: the page around them is written by hand, so a conflict there is a source's.
     { files: null, make: 'tools/checks/check-cork-settings.mjs --write' },
@@ -39,10 +43,15 @@ export const BASELINES = {
     'tools/checks/copies-baseline.json': 'tools/checks/check-copies.mjs',
     'tools/checks/copy-inventory-baseline.json': 'tools/checks/copy-inventory.mjs',
     'tools/checks/crossings-baseline.json': 'tools/checks/check-crossings.mjs',
-    'tools/checks/engine-thread-baseline.json': 'tools/checks/check-engine-thread.mjs',
+    'tools/checks/float-copies-baseline.json': 'tools/checks/check-float-copies.mjs',
+    'tools/checks/rare-closures-baseline.json': 'tools/checks/check-rare-closures.mjs',
+    'tools/checks/caller-after-wait-baseline.json': 'tools/checks/check-caller-after-wait.mjs',
+    'tools/checks/thread-loads-baseline.json': 'tools/checks/check-thread-loads.mjs',
     'tools/checks/guest-access-baseline.json': 'tools/checks/check-guest-access.mjs',
     'tools/checks/machine-buffer-baseline.json': 'tools/checks/check-machine-buffer.mjs',
     'tools/checks/method-signatures-baseline.json': 'tools/checks/check-method-signatures.mjs',
+    'tools/checks/no-room-baseline.json': 'tools/checks/check-no-room.mjs',
+    'tools/checks/signatures-baseline.json': 'tools/checks/check-signatures.mjs',
     'tools/checks/pointer-outs-baseline.json': 'tools/checks/check-pointer-outs.mjs',
     'tools/checks/struct-tables-baseline.json': 'tools/checks/check-struct-tables.mjs',
     'tools/checks/text-pairs-baseline.json': 'tools/checks/check-text-pairs.mjs',
@@ -51,11 +60,16 @@ export const BASELINES = {
 
 /** Not made here: what each needs of a person. @type {Record<string, string>} */
 export const JUDGED = {
+    'tools/checks/cellar-commit.json': 'written by hand: the later of the two sides\' commits',
     'tools/checks/control-structs-baseline.json': 'written by hand, a reason for each',
     'tools/checks/emit-density.json': 'check-emit-density.mjs --write, once the density is meant',
     'tools/checks/emit-digest.json': 'emit-digest.mjs --write, once the translation\'s change is'
         + ' meant',
+    'tools/checks/export-releases.json': 'written by hand: each new name dated or looked up',
     'tools/checks/garbage-baseline.json': 'check-garbage.mjs --write, timed on a quiet machine',
+    'tools/checks/garbage-chrome-baseline.json':
+        'check-garbage.mjs --chrome --write, on a quiet machine: ten minutes to look at',
+    'tools/checks/region-makes.json': 'check-region-makes.mjs --write, once the counts are meant',
     'tools/checks/wide-addresses-high.json': 'written by hand, a reason for each',
     'tools/checks/wide-addresses-known.json': 'written by hand, a reason for each',
 };
@@ -181,7 +195,7 @@ export async function afterMerge(say, where = {}){
         { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
     const names = (/** @type {string[]} */ ...args)=>git(...args).split('\n').filter(Boolean);
     const jobs = availableParallelism();
-    const open = existsSync(join(root, git('rev-parse', '--git-path', 'MERGE_HEAD').trim()));
+    const open = existsSync(resolve(root, git('rev-parse', '--git-path', 'MERGE_HEAD').trim()));
     const [mine, other] = open ? ['HEAD', 'MERGE_HEAD'] : ['HEAD^1', 'HEAD^2'];
     let base;
     try

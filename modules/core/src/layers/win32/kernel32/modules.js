@@ -20,9 +20,9 @@
  * instruction is the address that works at the last.
  */
 
+import { afterWait } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -182,6 +182,8 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  *           Ends the calling thread as ExitThread does, parking it: for a call
  *           still in flight.
  * @property {() => any} [currentThread]
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread: any, code: number) => Promise<number> | null} [endThread]
  *           Ends a thread that ended itself, without parking it: for a call
  *           that has already been suspended, whose thread is no longer the one
@@ -222,6 +224,7 @@ function definedExport(module, name, ordinal){
  */
 export function createModuleFunctions(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     /**
      * Where a module's file is, as a program asking about it expects.
      *
@@ -307,7 +310,7 @@ export function createModuleFunctions(host){
                 system: (search & SEARCH_SYSTEM32) !== 0,
                 loadDirectory: (search & SEARCH_DLL_LOAD_DIR) !== 0,
             });
-            return typeof found === 'number' ? settle(found) : found.then(base=>settle(base));
+            return andThen(found, base=>settle(base));
         }
         const answer = loadOnce(name, flags);
         // The directory SetDllDirectory named, for a bare name nothing else
@@ -330,11 +333,9 @@ export function createModuleFunctions(host){
                 return settle(base, next === 0 ? name : besides[next - 1]);
             }
             const again = loadOnce(besides[next], flags);
-            return typeof again === 'number' ? retry(again, next + 1)
-                : again.then(found=>retry(found, next + 1));
+            return andThen(again, found=>retry(found, next + 1));
         };
-        return typeof answer === 'number' ? retry(answer, 0)
-            : answer.then(found=>retry(found, 0));
+        return andThen(answer, found=>retry(found, 0));
     };
 
     /**
@@ -414,7 +415,7 @@ export function createModuleFunctions(host){
      * @param {boolean} wide
      */
     const moduleFileName = (handle, buffer, size, wide)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(handle >>> 0);
+        const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
         if (!module)
         {
             host.setLastError(ERROR_MOD_NOT_FOUND);
@@ -442,7 +443,7 @@ export function createModuleFunctions(host){
      * @param {boolean} wide @param {boolean} baseName
      */
     const moduleText = (handle, buffer, size, wide, baseName)=>{
-        const module = handle === 0 ? host.find(null) : host.byBase(handle >>> 0);
+        const module = handle === 0 ? host.find(null) : host.byBase(wholeAddress(handle));
         if (!module)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
@@ -481,7 +482,8 @@ export function createModuleFunctions(host){
      * @param {boolean} wide
      */
     const mappedFileName = wide=>({
-        argBytes: 16,
+        sig: 'DWORD K32GetMappedFileName(HANDLE hProcess, LPVOID lpv, LPSTR/LPWSTR lpFilename, '
+            + 'DWORD nSize)',
         /** @param {number[]} args */
         handler: ([process, address, buffer, size])=>{
             // Another process's memory is not this one's to read.
@@ -531,7 +533,8 @@ export function createModuleFunctions(host){
 
     /** @param {number} handle */
     const freeLibrary = handle=>{
-        const module = host.byBase(handle >>> 0) ?? host.dataFile?.(handle >>> 0) ?? null;
+        const base = wholeAddress(handle);
+        const module = host.byBase(base) ?? host.dataFile?.(base) ?? null;
         if (!module)
         {
             // A handle with the low bits set is a data file's, and one
@@ -552,12 +555,12 @@ export function createModuleFunctions(host){
      * @param {number} handles @param {number} size @param {number} needed
      */
     const enumModules = (handles, size, needed)=>{
-        if ((needed >>> 0) === 0)
+        if (wholeAddress(needed) === 0)
         {
             host.setLastError(ERROR_NOACCESS);
             return 0;
         }
-        const bases = (host.list?.() ?? []).map(module=>module.base >>> 0);
+        const bases = (host.list?.() ?? []).map(module=>module.base);
         const fits = Math.min(bases.length, Math.floor((size >>> 0) / handleSize));
         for (let at = 0; at < fits; at++)
         {
@@ -648,7 +651,6 @@ export function createModuleFunctions(host){
         },
 
         /**
-         * BOOL SetDllDirectoryA/W(LPCSTR lpPathName) and
          * The directory LoadLibrary looks in for a bare name (`load`); NULL
          * puts the default search back. Getting it answers as the path calls
          * do: the length without the terminator when it fits, the size
@@ -860,7 +862,7 @@ export function createModuleFunctions(host){
                 const found = host.exportOf
                     ? host.exportOf(module, ordinal === null ? wanted : null, ordinal)
                     : definedExport(module, ordinal === null ? wanted : null, ordinal);
-                return found instanceof Promise ? found.then(answer) : answer(found);
+                return andThen(found, answer);
             },
         },
 
@@ -974,14 +976,8 @@ export function createModuleFunctions(host){
             handler: ([, handle, buffer, size])=>moduleText(handle, buffer, size, true, true),
         },
 
-        K32GetMappedFileNameA: signed(
-            'DWORD K32GetMappedFileNameA(HANDLE hProcess, '
-                + 'LPVOID lpv, LPSTR/LPWSTR lpFilename, DWORD nSize)',
-            mappedFileName(false)),
-        K32GetMappedFileNameW: signed(
-            'DWORD K32GetMappedFileNameW(HANDLE hProcess, '
-                + 'LPVOID lpv, LPSTR/LPWSTR lpFilename, DWORD nSize)',
-            mappedFileName(true)),
+        K32GetMappedFileNameA: mappedFileName(false),
+        K32GetMappedFileNameW: mappedFileName(true),
 
         GetModuleFileNameA: {
             sig: 'DWORD GetModuleFileNameA(HMODULE hModule, LPSTR lpFilename, DWORD nSize)',

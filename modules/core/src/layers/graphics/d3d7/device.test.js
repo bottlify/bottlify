@@ -14,6 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NoRoom } from '../../cache/scratch.js';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { bufferLockFlags, createDirect3D7, d3dFormatOf } from './device.js';
 import {
@@ -26,7 +27,7 @@ import {
 import { D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { UNIFORM_AT } from '../d3d8/render.js';
 import { createDirectDraw, depthFormatForDepth } from '../ddraw/objects.js';
 import {
@@ -757,7 +758,8 @@ test('the material, clip status and clip planes read back as copies', ()=>{
  *
  * @param {{ driverRules?: 'legacy' | 'current',
  *     divergence?: (api: string, detail: string, severity?: 'loss') => any,
- *     reuse?: boolean, compressedTextures?: boolean, far?: Uint8Array }} [options]
+ *     reuse?: boolean, compressedTextures?: boolean, far?: Uint8Array,
+ *     holds?: (name: string, length: number) => any }} [options]
  *     Whether the device may write guest memory, the renderer's rules, where it diverges,
  *     whether the heap hands a freed address out again, and whether DXT blocks stay blocks
  *     (on a GPU that samples BC).
@@ -805,6 +807,7 @@ function recorded(options = {}){
         ...(options.driverRules ? { driverRules: options.driverRules } : {}),
         ...(options.divergence ? { divergence: options.divergence } : {}),
         compressedTextures: options.compressedTextures === true,
+        ...(options.holds ? { holds: options.holds } : {}),
         presenter: {
             claim: buffer=>claimed.push(buffer),
             release: buffer=>released.push(buffer),
@@ -841,6 +844,23 @@ function vertices(corners, textured){
     });
     return out;
 }
+
+test('recorded: a frame lost for want of room is said, and not only counted', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    const f = recorded({
+        divergence: (api, detail, severity)=>said.push(`${api} ${severity}: ${detail}`),
+        // A cache with no room for a draw's uniforms, as a root joined to none has.
+        holds: name=>{
+            throw new NoRoom(name, 0);
+        } });
+    f.device.Clear(0, null, D3DCLEAR.TARGET, 0xff112233, 1, 0);
+    f.device.DrawPrimitive(D3DPT.TRIANGLELIST, FVF_TL,
+        vertices([[0, 0], [8, 0], [0, 8]], false), 3);
+    await f.device.Present(f.target.buffer);
+    await f.device.idle();
+    assert.ok(said.some(text=>/^Direct3D loss: lost: no room in the run's cache/.test(text)), said.join('\n'));
+});
 
 test('recorded: the report samples each material and light draws were lit by', async()=>{
     const { device, target } = recorded();
@@ -1232,6 +1252,34 @@ test('recorded: a texture drawn into and then sampled reads what was drawn', asy
     device.present(target.buffer);
     await device.idle();
     assert.equal(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'), 2);
+});
+
+test('recorded: a texture the program let go of leaves the GPU, its record with it', async()=>{
+    const f = recorded();
+    const { device, gpu, root, target } = f;
+    const frame = async(/** @type {any} */ texture)=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetTexture(0, texture), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, ON_TARGET, 4), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        device.present(target.buffer);
+        await device.idle();
+    };
+    const alive = ()=>gpu.of('createTexture').map((/** @type {any} */ call)=>call.texture)
+        .filter((/** @type {any} */ one)=>one && !one.destroyed).length;
+    await frame(null);
+    const before = [alive(), device.diagnostics().textureRecords.length];
+    for (let level = 0; level < 5; level++)
+    {
+        const texture = surface(root, { caps: DDSCAPS_TEXTURE, width: 4, height: 4,
+            pixelFormat: ARGB32 });
+        await frame(texture);
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        assert.equal(texture.release(), 0);
+    }
+    await frame(null);
+    await frame(null);
+    assert.deepEqual([alive(), device.diagnostics().textureRecords.length], before);
 });
 
 test('recorded: a texture sampled first and drawn into later is one texture too', async()=>{

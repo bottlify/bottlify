@@ -6,6 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
 
 import {
     buildStub, createThunkTable, DEFAULT_THUNK_CAPACITY, FORWARD_SAVE, STUB_SIZE,
@@ -213,4 +214,21 @@ test('table output fills the original guest frames, holes and split slots includ
             assert.deepEqual(out, table.image());
         }
     }
+});
+
+test('a plain stub keeps its bytes to pop alone, one with something of its own all it has', ()=>{
+    const COUNT = 20_000;
+    const table = createThunkTable({ base: 0x100000, port: PORT, capacity: (COUNT + 8) * 16 });
+    const kept = heapGrownBy(()=>{
+        for (let i = 0; i < COUNT; i++)
+        {
+            table.register('X!Add', i % 5 * 4);
+        }
+    }) / COUNT;
+    assert.ok(kept < 16, `${kept.toFixed(1)} bytes each`);
+    assert.deepEqual(table.stub(3), buildStub({ trapId: 3, port: PORT, popBytes: 8 }));
+    const forwards = table.register('X!On', 0, { forwardTo: 0x37c49a8 });
+    assert.deepEqual(table.stub(forwards.id), buildStub({ trapId: forwards.id, port: PORT,
+        popBytes: 0, forwardTo: 0x37c49a8, address: forwards.address }));
+    assert.equal(table.stubAt(forwards.address), null, 'it runs nowhere else');
 });

@@ -11,7 +11,7 @@ import { createUcrtbaseFunctions } from './ucrtbase.js';
 import { createMsvcr80Functions } from './msvcr80.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
-import { fusedMultiplyAdd } from './ucrt-math.js';
+import { createUcrtMathFunctions, fusedMultiplyAdd } from './ucrt-math.js';
 import { moduleKeyOf } from '../../../process/libraries.js';
 
 const STANDARD_SNPRINTF_BEHAVIOR = 0x2;
@@ -326,6 +326,32 @@ test('lround and lroundf round half away from zero; a value no long holds is 0 a
     const single = new DataView(new ArrayBuffer(4));
     single.setFloat32(0, -0.5, true);
     assert.equal(ucrt.lroundf.handler([single.getUint32(0, true)]), -1);
+});
+
+test('rint and nearbyint round as the control word says, SSE\'s at 64 bits', ()=>{
+    const view = new DataView(new ArrayBuffer(8));
+    const values = [2.5, 3.5, -2.5, 0.49999999999999994, -0.2, 2 ** 53 - 1, -Infinity];
+    const wanted = [[2, 4, -2, 0, -0, 2 ** 53 - 1, -Infinity],
+        [2, 3, -3, 0, -1, 2 ** 53 - 1, -Infinity], [3, 4, -2, 1, -0, 2 ** 53 - 1, -Infinity],
+        [2, 3, -2, 0, -0, 2 ** 53 - 1, -Infinity]];
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        wanted.forEach((answers, mode)=>{
+            let answered = NaN;
+            const table = createUcrtMathFunctions(/** @type {any} */ ({ errno: ()=>{},
+                guest: guestWindow(new Uint8Array(16), { pointerSize }),
+                fpu: { setResult: (/** @type {number} */ value)=>{
+                    answered = value;
+                }, controlWord: ()=>(pointerSize === 4 ? mode : 0) << 10 | 0x37f,
+                mxcsr: ()=>(pointerSize === 8 ? mode : 0) << 13 | 0x1f80 } }));
+            assert.deepEqual(values.map(x=>{
+                view.setFloat64(0, x, true);
+                table[mode % 2 ? 'rint' : 'nearbyint'].handler([view.getInt32(0, true),
+                    view.getInt32(4, true)]);
+                return answered;
+            }), answers, `mode ${mode} at ${pointerSize * 8} bits`);
+        });
+    }
 });
 
 test('fma rounds once: the error of a product is kept, ties go to even, floats round as'

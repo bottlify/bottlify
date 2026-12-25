@@ -102,6 +102,37 @@ test('a body that trickles for longer than the limit in all arrives', async t=>{
     assert.deepEqual([[...place], said], [[0, 1, 2, 3, 4, 5], []]);
 });
 
+test('a line that falls to a crawl under a read waiting for more is heard, not stopped', async t=>{
+    const pass = handClock(t);
+    /** @type {any} */
+    let line;
+    const stream = new ReadableStream({ type: 'bytes', start(controller){ line = controller; } });
+    const { get, said } = retried((offset, places, watch)=>pour(stream, places, watch));
+    const bytes = new Uint8Array(100 << 10).map((_, at)=>at * 7);
+    const place = new Uint8Array(bytes.length);
+    const got = get(0, [place]);
+    let at = 0;
+    const send = async(/** @type {number} */ count)=>{
+        line.enqueue(bytes.slice(at, at += count));
+        await settle();
+    };
+    // Fast to begin with, so that a read waits for a whole buffer; then 512 bytes a second.
+    for (let k = 0; k < 8; k++)
+    {
+        await send(8 << 10);
+    }
+    while (at < bytes.length)
+    {
+        await pass(1);
+        await send(512);
+    }
+    line.close();
+    line.byobRequest?.respond(0);
+    await got;
+    assert.deepEqual(said, []);
+    assert.deepEqual(place, bytes);
+});
+
 test('an attempt stopped is waited for to its end before the places are another\'s', async t=>{
     const pass = handClock(t);
     let asked = 0;

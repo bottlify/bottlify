@@ -410,7 +410,7 @@ END
     assert.match(code, /let s\d+_0 = input\.color;/);
     assert.match(code, /let s\d+_1 = input\.tc2;/);
     assert.match(code, /let s\d+_1 = input\.secondary;/);
-    assert.match(code, /let s\d+_1 = vec4f\(input\.fogCoord\);/);
+    assert.match(code, /let s\d+_1 = vec4f\(input\.fogCoord, 0\.0, 0\.0, 1\.0\);/);
     assert.match(code, /let s\d+_1 = vec4f\(input\.position\.x, 0\.0 - input\.position\.y,/);
     assert.equal(needs.readsFogCoord, true);
 });
@@ -474,8 +474,9 @@ END
 `, { varyings: { texcoords: [1, 2], fogCoord: true } });
     assert.match(code, /out\.secondary = v\d+;/, 'a secondary colour output writes the secondary');
     assert.match(code, /out\.tc2 = v\d+;/);
-    assert.match(code, /out\.fogCoord = v\d+;/);
-    assert.match(code, /out\.color = v\d+;/, 'the back colour lands in the one colour varying');
+    assert.match(code, /resultFogCoord = v\d+;/);
+    assert.doesNotMatch(code, /out\.(color|backColor) = v\d+;/,
+        'a back colour goes nowhere where two-sided colours are off, least over the front one');
     assert.doesNotMatch(code, /out\.tc1 = v\d+/, 'a coordinate set with no varying is dropped');
     assert.equal(needs.writesPointSize, true);
     assert.equal(needs.writesBackColour, true);

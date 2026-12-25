@@ -181,7 +181,7 @@ async function run(executable, executors){
         const began = performance.now();
         const code = await app.run({ timeoutMs: 600_000, maxTurns: Number.MAX_SAFE_INTEGER });
         const seconds = (performance.now() - began) / 1000;
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const kernel = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'kernel');
         const scheduler = kernel?.metrics?.scheduler ?? kernel?.metrics ?? {};
         // "name instructions state ... xN" per thread, " | " between: N its

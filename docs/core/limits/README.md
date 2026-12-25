@@ -12,8 +12,8 @@ event, an error. Neither stops the program.
   vcruntime140 go, structured and C++ exceptions, floating-point arguments and results, and a window program's classes,
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
-  64 bits (`roadmap/x64.md`), nor rpcrt4's runtime for a MIDL proxy/stub DLL and RPC stubs (its
-  `Ndr` entry points are not exported, so such a DLL fails to load). A message
+  64 bits (`roadmap/x64.md`), nor a program's own RPC stubs that call `NdrClientCall2` and
+  `NdrServerCall2` (at either width; a COM interface's MIDL proxy and stub are interpreted). A message
   sent to another process keeps 32 bits of its WPARAM and LPARAM there. A run whose
   first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64.
   A 64-bit process's space (its RAM 16 GiB at most, past 4 GiB a memory64) has 16 GiB of
@@ -87,9 +87,10 @@ event, an error. Neither stops the program.
   em, and may be a pixel a character off Windows' (`roadmap/decisions.md` A266); other faces with
   no file here measure at one fixed pitch.
 - An import nothing implements returns 0 when its argument size is known (a decorated name, a cdecl
-  library, a library the program brought). Otherwise the program stops with `unimplemented import`
+  library, a library the program brought), and is a `loss` in the report where the library is the
+  engine's. Otherwise the program stops with `unimplemented import`
   and the function's name.
-- The run's memory is one account, bounded by `machineMemory` where it is named, otherwise by the bottle's RAM (`memorySize`), and never past the RAM and page file (the RAM alone where the run has no disk for one); what a process is given past that RAM fails with `ERROR_COMMITMENT_LIMIT`, wherever in its address space it lies
+- The run's memory is one account, bounded by `machineMemory` where it is named and by the RAM (`memorySize`) and page file (the RAM alone where the run has no disk for one). What a process is given past the RAM lies in the page file and is slower: a program that works over more than its RAM reads the disk all the time. A gift past both fails with `ERROR_COMMITMENT_LIMIT`, wherever in its address space it lies
   ([configuration.md](../configuration.md#memory-zones)). Not every pool of the engine's own heaps
   is in it yet: the zones' table names each, by its bytes or `not measured`, under `notAccounted`.
 - A process's frames that find no free page in the RAM ask the others for one through Cellar's
@@ -112,6 +113,18 @@ event, an error. Neither stops the program.
   buffer at Play, not as the cursor reaches it. A buffer whose last reference goes does not
   release its effects: a program's own DMO keeps one reference more than on Windows.
 - No capture: recording answers `DSERR_NODRIVER`.
+- PlaySound plays a WAVE file, resource or image in memory of PCM (8 to 32 bits, or 32-bit float),
+  A-law, mu-law, Microsoft or IMA ADPCM; GSM and MPEG audio, which Windows decodes through ACM
+  codecs this build does not have, answer FALSE. No system sound is defined: a name
+  (`SystemAsterisk`) is played only as a file of that name, one given by `SND_ALIAS_ID` not at all,
+  and the default sound never stands in for one not found. Each is said once.
+- MCI has two drivers: `waveaudio`, which plays a WAVE file (or a device named by the file, as
+  `play sound.wav` opens and closes one) from and to a position in milliseconds, bytes or samples,
+  with `notify` and `wait`; and the digital-video devices, for films. A play's notice waits through
+  a pause, on both. Every other type Windows
+  registers (`cdaudio`, `sequencer`, `mpegvideo`) fails to load its driver, as on a machine without
+  that hardware. With no capture device `record` answers `MCIERR_WAVE_INPUTSUNSUITABLE`; `save` and
+  `delete` are refused and said, and `sound` answers `MCIERR_HARDWARE`, as with no default sound.
 - WASAPI (`IMMDevice::Activate` for `IAudioClient`) plays in shared mode only, as XAudio2's
   redistributable and FMOD do on Vista and later: exclusive mode answers
   `AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED`, as on a machine whose user has not allowed it, and a
@@ -173,6 +186,10 @@ event, an error. Neither stops the program.
   revocation, when asked, is unknown and offline (`CRYPT_E_REVOCATION_OFFLINE` under the SSL
   policy). Only RSA signatures are verified: a certificate signed with an ECDSA key fails as
   not signature valid.
+- WebKit seems to drop what came and was not read yet when a connection breaks, so a bundle's
+  request goes on from further back: a server on the same machine that broke at every megabyte of
+  16 MiB cost up to 393 KB a break, and sending as fast as it could it was given up on after 6
+  attempts (WebKitGTK 2.52.6, one run a speed; Chrome lost nothing).
 
 ## Files
 

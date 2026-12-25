@@ -4,59 +4,44 @@
  * See LICENSE for details
  */
 
+import { SLIST_I386 } from './slist-i386.js';
+import { SLIST_LONG } from './slist-long.js';
+import { guestException } from '../common/raise.js';
+import { STATUS } from '../ntdll/status.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
 
 /**
  * Interlocked singly linked lists: a LIFO of entries the program owns, each
- * an SLIST_ENTRY whose first word is the next one's address, under an
- * SLIST_HEADER of three fields on a 32-bit system -- the first entry, the
- * depth as a WORD and a WORD sequence that moves with every change.
- *
- * On Windows each operation is one `lock cmpxchg8b` on the header. Here each
- * is one host call, and the header moves by one compare-and-swap of its
- * eight bytes (`compareExchangeU64`): a thread on another executor -- one of
- * these on the same list, or a program's own compare-exchange -- changing it
- * meanwhile makes the call look again. The header is kept as Windows keeps
- * it, so a program that reads it or pushes with its own compare-exchange
- * finds the same words.
+ * starting with the next one's address, under an SLIST_HEADER whose sequence
+ * moves with every change. The header is Windows' own and changes by one
+ * compare-and-swap, so another executor's change, or a program's own, makes the
+ * call look again. The calls are guest code (`slist-i386.js`, `slist-long.js`),
+ * as no swap of the host's spans every address a header may have; these
+ * handlers are the reference, for one thread.
  */
 
 /** SLIST_HEADER on a 32-bit system. */
-const HEADER = Object.freeze({
-    NEXT: 0,
-    DEPTH: 4,
-    SEQUENCE: 6,
-    SIZE: 8,
-});
+const HEADER = struct([['NEXT', 'u32'], ['DEPTH', 'u16'], ['SEQUENCE', 'u16']]).at(4);
+/** SLIST_HEADER (x64): COUNTS the depth in 16 bits and the sequence in 48, NEXT over 4 spare. */
+const HEADER_64 = struct([['COUNTS', 'u64'], ['NEXT', 'u64']]).at(8);
 
 /**
  * @typedef {Object} SListHost
  * @property {import('../common/guest.js').Guest} guest
- * @property {(address: number, expected: bigint, value: bigint) => bigint} [compareExchangeU64]
- *           A quadword swapped only if it holds `expected`, indivisible against
- *           the guest's threads on the process's other executors; answers what it held.
- * @property {(bytes: number) => number} allocate
- * @property {(bytes: number) => number} [allocateCode]
- *           Guest memory the processor executes, for the fastcall push.
+ * @property {number} [pointerSize]  8 in a 64-bit process; absent, 4.
  */
-
-/**
- * What the export binding hands a guest-code entry: the means to register the
- * trap it jumps to, answering the trap's address.
- *
- * @typedef {{ register: (name: string,
- *     fn: { argBytes?: number, sig?: string, handler: Function }) => number }} TrapBuilder
- */
-
-/** The fastcall push's code: four one-byte instructions and a `jmp rel32`. */
-const FAST_PUSH_LENGTH = 9;
 
 /**
  * @param {SListHost} host
  */
 export function createSListFunctions(host){
     const { guest } = host;
+    const long = host.pointerSize === 8;
+
+    /** A name's code at either width. @param {keyof typeof SLIST_LONG} name */
+    const inGuest = name=>({ code: ()=>SLIST_I386[name], long: ()=>SLIST_LONG[name] });
 
     /** The header's fields, out of its quadword read once. @param {bigint} quad */
     const fieldsOf = quad=>({
@@ -66,13 +51,28 @@ export function createSListFunctions(host){
     });
 
     /** @param {number} header */
-    const readHeader = header=>fieldsOf(guest.u64(header));
+    const readHeader = header=>{
+        if (!long)
+        {
+            return fieldsOf(guest.u64(header));
+        }
+        const counts = guest.u64(header + HEADER_64.COUNTS);
+        return { next: Number(guest.u64(header + HEADER_64.NEXT) & ~15n),
+            depth: Number(counts & 0xffffn), sequence: Number(counts >> 16n) };
+    };
 
     /**
      * @param {number} header @param {number} next @param {number} depth
      * @param {number} sequence
      */
     const writeHeader = (header, next, depth, sequence)=>{
+        if (long)
+        {
+            guest.set64(header + HEADER_64.COUNTS, BigInt.asUintN(64,
+                (BigInt(sequence) << 16n) + BigInt(depth)));
+            guest.set64(header + HEADER_64.NEXT, BigInt(next));
+            return;
+        }
         const bytes = new Uint8Array(HEADER.SIZE);
         const view = new DataView(bytes.buffer);
         view.setUint32(HEADER.NEXT, next >>> 0, true);
@@ -82,8 +82,7 @@ export function createSListFunctions(host){
     };
 
     /**
-     * The header moved from what it holds to what `step` makes of it, as one
-     * `lock cmpxchg8b`: changed by another thread meanwhile, `step` looks again.
+     * The header moved from what it holds to what `step` makes of it.
      *
      * @template T
      * @param {number} header
@@ -92,27 +91,12 @@ export function createSListFunctions(host){
      * @returns {T}
      */
     const change = (header, step)=>{
-        for (;;)
+        const { header: next, answer } = step(readHeader(header));
+        if (next !== undefined)
         {
-            const was = guest.u64(header);
-            const { header: next, answer } = step(fieldsOf(was));
-            if (next === undefined)
-            {
-                return answer;
-            }
-            const [first, depth, sequence] = next;
-            if (host.compareExchangeU64 === undefined)
-            {
-                writeHeader(header, first, depth, sequence);
-                return answer;
-            }
-            const value = BigInt(first >>> 0) | BigInt(depth & 0xffff) << 32n
-                | BigInt(sequence & 0xffff) << 48n;
-            if (host.compareExchangeU64(header, was, value) === was)
-            {
-                return answer;
-            }
+            writeHeader(header, ...next);
         }
+        return answer;
     };
 
     /**
@@ -122,47 +106,16 @@ export function createSListFunctions(host){
      * @param {number} header @param {number} first @param {number} last @param {number} count
      */
     const pushList = (header, first, last, count)=>change(header, now=>{
-        guest.set32(last, now.next);
-        return { header: [first, now.depth + count, now.sequence + 1], answer: now.next };
+        guest.setPtr(last, now.next);
+        return { header: [first, now.depth + (count & 0xffff), now.sequence + 1],
+            answer: now.next };
     });
 
-    /** Where the fastcall push's code was placed, once. */
-    let fastPush = 0;
-
-    /**
-     * __fastcall, the header in ECX and the list in EDX: kernel32's sync tests
-     * call it through a thunk that loads them so. The count is added to the
-     * depth as given, whatever the chain holds. A trap cannot be bound
-     * fastcall, so the export is four instructions that put the two
-     * registers on the stack under the return address and go on to a stdcall
-     * trap of all four arguments, which pops the two the caller pushed with
-     * them:
-     *
-     *     pop eax; push edx; push ecx; push eax; jmp <slist-push-list>
-     */
-    const pushListFast = {
-        argBytes: 16,
-        /** @param {TrapBuilder} builder */
-        guest: builder=>{
-            if (fastPush === 0)
-            {
-                const trap = builder.register('<slist-push-list>', {
-                    argBytes: 16,
-                    /** @param {number[]} args */
-                    handler: ([header, first, last, count])=>
-                        pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
-                            count >>> 0),
-                });
-                fastPush = (host.allocateCode ?? host.allocate)(FAST_PUSH_LENGTH);
-                const relative = (trap - (fastPush + FAST_PUSH_LENGTH)) | 0;
-                guest.setBytes(fastPush, new Uint8Array([
-                    0x58, 0x52, 0x51, 0x50, 0xe9,
-                    relative & 0xff, relative >>> 8 & 0xff,
-                    relative >>> 16 & 0xff, relative >>> 24 & 0xff,
-                ]));
-            }
-            return fastPush;
-        },
+    const pushListPlain = {
+        ...inGuest('RtlInterlockedPushListSListEx'),
+        /** @param {number[]} args */
+        handler: ([header, first, last, count])=>pushList(wholeAddress(header),
+            wholeAddress(first), wholeAddress(last), count >>> 0),
     };
 
     return {
@@ -170,45 +123,49 @@ export function createSListFunctions(host){
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>{
-                guest.fill(wholeAddress(header), 0, HEADER.SIZE);
+                if (long && (wholeAddress(header) & 15) !== 0)
+                {
+                    throw guestException(STATUS.DATATYPE_MISALIGNMENT);
+                }
+                guest.fill(wholeAddress(header), 0, long ? HEADER_64.SIZE : HEADER.SIZE);
                 return 0;
             },
         },
 
         QueryDepthSList: {
             sig: 'USHORT QueryDepthSList(PSLIST_HEADER ListHead)',
+            ...inGuest('QueryDepthSList'),
             /** @param {number[]} args */
             handler: ([header])=>readHeader(wholeAddress(header)).depth,
         },
 
         InterlockedPushEntrySList: {
             sig: 'PSLIST_ENTRY InterlockedPushEntrySList(PSLIST_HEADER, PSLIST_ENTRY)',
+            ...inGuest('InterlockedPushEntrySList'),
             /** @param {number[]} args */
             handler: ([header, entry])=>pushList(wholeAddress(header), wholeAddress(entry),
                 wholeAddress(entry), 1),
             natives: {
+                // __fastcall at 32 bits, which its code answers for; x86-64 has the one convention.
                 RtlInterlockedPushListSList: signed(
                     'PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER, '
                         + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
-                    pushListFast),
+                    { ...pushListPlain, code: ()=>SLIST_I386.RtlInterlockedPushListSList }),
                 /** The same push, as an ordinary stdcall. */
-                RtlInterlockedPushListSListEx: {
-                    sig: 'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '
+                RtlInterlockedPushListSListEx: signed(
+                    'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '
                         + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
-                    /** @param {number[]} args */
-                    handler: ([header, first, last, count])=>
-                        pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
-                            count >>> 0),
-                },
+                    pushListPlain),
             },
         },
 
         InterlockedPopEntrySList: {
             sig: 'PSLIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER)',
+            ...inGuest('InterlockedPopEntrySList'),
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header), now=>(now.next === 0
                 ? { answer: 0 }
-                : { header: [guest.u32(now.next), now.depth - 1, now.sequence + 1],
+                : { header: [guest.ptr(now.next), now.depth - 1, now.sequence + 1],
                     answer: now.next })),
         },
 
@@ -219,6 +176,7 @@ export function createSListFunctions(host){
          */
         InterlockedFlushSList: {
             sig: 'PSLIST_ENTRY InterlockedFlushSList(PSLIST_HEADER)',
+            ...inGuest('InterlockedFlushSList'),
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header),
                 now=>(now.next === 0 ? { answer: 0 } : {

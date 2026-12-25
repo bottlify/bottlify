@@ -82,7 +82,7 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
     // Between two render targets of a device that draws elsewhere, each
     // rectangle within its surface or none (`STRETCH_GUARD`): a copy or a
     // stretch the GPU makes.
-    StretchRect: { args: 5, objects: [0, 2], within: [{ arg: 4, ranges: [[0, 3]] }],
+    StretchRect: { args: 5, objects: [0, 2], within: [{ arg: 4, ranges: [[0, 2]] }],
         rects: [1, 3],
         make: (d, c)=>d.StretchRect(c.object(), c.arg(1) === 0 ? null : rectIn(c, 0, 0),
             c.object(), c.arg(3) === 0 ? null : rectIn(c, 4, 1), c.arg(4)) },

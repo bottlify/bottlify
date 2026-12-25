@@ -18,24 +18,28 @@
  *
  *     node tools/run/game.mjs <bundle-id> [--turns N] [--wait SECONDS] [--run-seconds N]
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
- *                                  [--digest-texels]
+ *                                  [--digest-texels] [--verify-block]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
- *                                  [--cork-config JSON]
+ *                                  [--cork-config JSON] [--cache-hot JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
  *                                  [--graphics-worker] [--fake-gpu] [--journal-calls]
  *                                  [--command-line STRING] [--args STRING] [--windows NAME]
- *                                  [--gpu sm1|sm2|sm3|sm4|host]
+ *                                  [--gpu sm1|sm2|sm3|sm4|sm5|host]
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old] [--heap-only]]
+ *                                  [--as-shipped]
+ *                                  [--profile-load]  (the window ends as the load does)
+ *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
- *                                  [--allocations]
- *                                  [--memory-dump S[,S...]] [--memory-pressure]
+ *                                  [--allocations] [--watch-left]
+ *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
+ *                                  [--gpu-trace FROM,TO]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -50,7 +54,8 @@
  * carries is pressed.
  */
 
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync,
+    writeFileSync }
     from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -58,38 +63,59 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { shippedScript } from '../lib/shipped-script.mjs';
+import { commitHere } from '../lib/commit.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
 import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise,
     workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
-import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
+import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
+    from '../lib/memory-dump.mjs';
+import { takeTab } from '../lib/take-tab.mjs';
+import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeRelinked,
-    describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+import { describeNeed, describeWakes,
+    describeAway,
+    describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
+    describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
+    describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
+    describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeEntryHash, describePaging,
+    describeWatchedLeft,
+    describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
+    describeMappings,
+    describeMemoryRoad, describeSoundTaken, describeTabMemory,
+    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+import { describeMadeTwice } from '../lib/made-twice.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
-import { GPU_PROFILES } from '../../modules/core/src/layers/graphics/seam/adapter.js';
+import { VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { disassemble } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
 import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/shader-asm.js';
-import { modeOf } from './play/modes.js';
+import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
+import { flatBytesOf } from '../../modules/core/src/app.js';
+import { describeLoadWindow, describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
+/** A row of the run loop's empty rounds this long is no wait but a fault, ms. */
+const IDLE_ROW_MS = 100;
 /**
  * When an action happens: a presented-frame count (`120`), or a time since
  * the first presented frame (`12s`) -- the clock, not the frame count, is
@@ -191,8 +217,18 @@ const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
 // A checkout without bundles of its own (a worktree) names the folder that has them.
 const REPORTS_DIR = join(TOOL_ROOT, 'reports');
 
+/** What the engine says each thread of the program waits for, by the page; null where its own
+ * thread does not answer. */
+const PROGRAM_WAITS = `Promise.race([window.__bottlify__.debug('tables').then(tables=>{
+    const of = name=>tables?.find(layer=>layer.name === name)?.metrics ?? {};
+    return [...of('kernel').waiting ?? [], ...(of('bridge').suspendedCalls ?? []).map(call=>
+        call.thread + ': the call ' + call.name + ', ' + Math.round(call.forMs / 1000) + ' s')];
+}), new Promise(done=>setTimeout(done, 2000, null))])`;
+
 /** Lines per round trip when draining the call log. */
 const LOG_CHUNK = 20000;
+/** Between two looks at what the browser's processes hold, a tenth of a second each. */
+const FOOTPRINT_EVERY_MS = 10_000;
 
 /**
  * A compiled shader as text. The reference machine's listing first, which says
@@ -332,9 +368,18 @@ function parse(argv){
         // address space a player's does (the system's shared page inside RAM,
         // the heap as large).
         memory: number('--memory', 2048),
+        // The program's own line that says it began to play, where its files do not tell.
+        openedBy: argv.includes('--opened-by') ? argv[argv.indexOf('--opened-by') + 1] : undefined,
+        // Seconds with no frame after which each thread's place is told; 0, never.
+        stands: number('--stands', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
+        // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
+        watchLeft: argv.includes('--watch-left'),
+        // MiB of each space of the run's cache in memory at most (`cache.hotMost`), as JSON.
+        cacheHot: argv.includes('--cache-hot')
+            ? JSON.parse(argv[argv.indexOf('--cache-hot') + 1]) : null,
         watch: number('--watch', 0),
         // With --watch: the files under this directory of the volume, counted
         // at every look and listed whenever they change.
@@ -369,6 +414,7 @@ function parse(argv){
         // runtime, the layers -- the engine thread's time went to.
         cpuProfile: number('--cpu-profile', 0),
         cpuProfileFrom: number('--cpu-profile-from', 0),
+        profileLoad: argv.includes('--profile-load'),
         // With --cpu-profile: the same workers' allocations sampled over the
         // same window, garbage included (`old`: only what lived to be
         // promoted), and their heaps read every second -- what a long
@@ -377,6 +423,10 @@ function parse(argv){
         // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
         copies: argv.includes('--copies') || argv.includes('--allocations')
             || argv.includes('--heap-walk'),
+        // Counted anew from these seconds into the run on, past the load, and by the frame.
+        copiesFrom: number('--copies-from', 0),
+        // Each compared with what it writes over: how many changed nothing. Slower still.
+        copiesSame: argv.includes('--copies-same'),
         // Walk once while the workers live, or at the end if no time was given.
         heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
@@ -392,13 +442,23 @@ function parse(argv){
         heapSnapshots: argv.includes('--heap-snapshot')
             ? argv[argv.indexOf('--heap-snapshot') + 1].split(',').map(Number) : [],
         memoryPressure: argv.includes('--memory-pressure'),
+        // At this second the whole tab in one table that adds up: the dump, the bottle by who has
+        // room in it, both threads' heaps by module, what is left unnamed (`tab-account.mjs`).
+        tab: number('--tab', 0),
+        // From this second to that, what the browser's GPU process did (`gpu-trace.mjs`).
+        gpuTrace: argv.includes('--gpu-trace')
+            ? argv[argv.indexOf('--gpu-trace') + 1].split(',').map(Number) : null,
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
         nativeHeap: number('--native-heap', 0),
+        heapOnly: argv.includes('--heap-only'),
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
+        // The instruments a shipped bundle leaves out are left out here too (`shippedScript`):
+        // what a run costs or makes is then a player's, and the report says less.
+        asShipped: argv.includes('--as-shipped'),
         // V8 flags for the browser ("--no-liftoff", "--liftoff-only"): how a run
         // depends on the wasm tiers.
         jsFlags: argv.includes('--js-flags') ? argv[argv.indexOf('--js-flags') + 1] : undefined,
@@ -499,6 +559,8 @@ function parse(argv){
         // Every OpenGL upload digested, on both sides: a millisecond a megabyte of the thread
         // the upload holds, so only where the report is to compare them.
         digestTexels: argv.includes('--digest-texels'),
+        // What guest code keeps of an OpenGL context held against it at each call into the host.
+        verifyBlock: argv.includes('--verify-block'),
         keepImages: argv.includes('--keep-images')
             ? argv[argv.indexOf('--keep-images') + 1].split(',').map(Number) : [],
         skipTexture: argv.includes('--skip-texture')
@@ -655,17 +717,19 @@ function parse(argv){
         fog: !argv.includes('--no-fog'),
         mips: !argv.includes('--no-mips'),
         // Fields of the graphics layer's configuration, as `createApp` takes
-        // them: `--graphics-config {"compressedTextures":true}`. Generic, so a
-        // run can turn on any switch the layer has without a flag of its own.
+        // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
+        // run can turn any switch the layer has without a flag of its own.
         graphics: argv.includes('--graphics-config')
             ? JSON.parse(argv[argv.indexOf('--graphics-config') + 1])
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
-        // frames to keep marked during the run (`captureFrames(n)`).
-        graphicsCapture: argv.includes('--graphics-capture')
-            ? argv[argv.indexOf('--graphics-capture') + 1]
-            : null,
+        // frames to keep marked during the run (`captureFrames(n)`); it stops
+        // at `--capture-limit` megabytes before compression.
+        graphicsCapture: argv.includes('--graphics-capture') ? {
+            file: argv[argv.indexOf('--graphics-capture') + 1],
+            limit: number('--capture-limit', 4096) * 2 ** 20,
+        } : null,
         // A stretch of the run to run again without the engine: `--stretch FILE`, begun
         // `--stretch-after` seconds in, of `--stretch-millions` million instructions.
         stretch: argv.includes('--stretch') ? {
@@ -711,11 +775,14 @@ function parse(argv){
         placement: argv.includes('--placement') ? argv[argv.indexOf('--placement') + 1] : null,
         // Direct3D and OpenGL drawn in a graphics worker, the program's thread
         // keeping only their state, as the player runs them.
-        // Its frames come back as pictures, as the player's do; as bytes only
-        // on SwiftShader, which loses `mapAsync` once a worker holds a WebGPU
-        // canvas. Bytes cost the program's thread a texture upload a frame.
+        // It has the canvas and shows there, as the player's does; on SwiftShader, which
+        // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
+        // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
         graphicsWorker: argv.includes('--graphics-worker')
-            && (argv.some(arg=>/--use-webgpu-adapter=swiftshader/.test(arg)) ? 'pixels' : true),
+            && (/^(canvas|bitmap|pixels)$/.exec(argv[argv.indexOf('--graphics-worker') + 1]
+                ?? '')?.[0]
+                ?? (argv.some(arg=>/--use-webgpu-adapter=swiftshader/.test(arg)) ? 'pixels'
+                    : true)),
         // A GPU that takes every call and draws nothing, the devices played in
         // a graphics worker over it: what measures the engine alone, with no
         // software rasteriser taking the machine's cores and holding it for frames.
@@ -795,7 +862,7 @@ async function poll(cdp, sessionId, expression, timeoutMs, gone = ()=>null){
             }
         }
         catch (e){
-            if (!/timed out/.test(e.message))
+            if (!(e instanceof Error && /timed out/.test(e.message)))
             {
                 throw e;
             }
@@ -942,6 +1009,24 @@ function symbolName(at, symbols){
 }
 
 /**
+ * How long a turn of the engine's thread went to the translator, by what held it, the longest
+ * first: past `heldOver` it is time a frame has not got.
+ * @param {any} cork
+ */
+function describeHeld({ held, heldOver }){
+    if (held === undefined)
+    {
+        return 'the engine\'s thread held by the translator: not measured (timings off)';
+    }
+    const rows = Object.entries(held).sort(([, a], [, b])=>b.longestMs - a.longestMs);
+    return rows.length === 0
+        ? `the engine's thread held by the translator: never ${heldOver} ms`
+        : `ABOVE ${heldOver} MS, the engine's thread held by the translator: ${rows.map(
+            ([what, { times, longestMs }])=>`${what} ${times} times, ${longestMs.toFixed(1)} ms at`
+                + ' most').join('; ')}`;
+}
+
+/**
  * The translator's own account: the share of retired instructions it ran, why
  * the rest ran interpreted (the refused opcodes and the untranslated exits by
  * target), and how much translating cost. The loading-phase question -- is a
@@ -953,10 +1038,11 @@ function symbolName(at, symbols){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    const share = cork.translatedShare ?? 0;
-    say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
-        + `, share ${(share * 100).toFixed(1)}%`
-        + ` (retired ${cork.retired ?? 0})`
+    say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
+    say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
+        + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
+            + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
+        + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
@@ -978,8 +1064,19 @@ function describeCork(cork, say){
             + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
                 `${n} ${why}`).join(', ')}`);
     }
+    if (cork.firstCalls)
+    {
+        const { functions, bytes, largest, left } = cork.firstCalls;
+        say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
+            + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
+                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
+            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
+    }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
+    say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
+    say(`    ${describeRelinkWave(cork)}`);
+    say(`    ${describeRelinkTook(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
@@ -991,14 +1088,21 @@ function describeCork(cork, say){
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
         + ` ${mib(cork.moduleBytes ?? 0)} MB made (${cork.adoptedBytes === undefined
             ? 'taken: not measured' : `${mib(cork.adoptedBytes)} MB of it taken from the store`})`
+        + (cork.heldElsewhereBytes > 0 ? `, and ${mib(cork.heldElsewhereBytes)} MB that another`
+            + ' executor runs too and counts' : '')
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
-        + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
+        + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.madeLog)
+    {
+        describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
+        describeCauses(cork.entered ?? {}).forEach(line=>say(`    why held, ${line}`));
+    }
     if (cork.entered)
     {
         // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
@@ -1047,6 +1151,8 @@ function describeCork(cork, say){
                         + ' instructions'});`
             + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
             + (cork.runHomes ? ` ${describeRun(cork)};` : '')
+            + (cork.stacksNamed ? ` ${cork.stacksNamed.apart} of ${cork.stacksNamed.all} thread`
+                + ' stacks not in one row;' : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);
@@ -1064,7 +1170,8 @@ function describeCork(cork, say){
         // What a guest byte of the running regions costs in held wasm, and the functions
         // their batches keep for regions gone (cork's `heldWeight`).
         say(`    weight: ${cork.heldGuestBytes > 0
-            ? `${(cork.heldBytes / cork.heldGuestBytes).toFixed(1)} wasm bytes a guest byte`
+            ? `${((cork.heldBytes + (cork.heldElsewhereBytes ?? 0)) / cork.heldGuestBytes)
+                .toFixed(1)} wasm bytes a guest byte`
             : 'no guest code held'} (${cork.heldGuestBytes} bytes of guest code held);`
             + ` functions of regions gone ${mib(cork.heldDeadBytes ?? 0)} MB of the held`
             + ' (by their share of their module)'
@@ -1219,12 +1326,14 @@ function describeCork(cork, say){
                 + ` ${row.perInstruction.toFixed(0).padStart(5)} B ${part}`);
         }
     }
+    say(`    ${describeHeld(cork)}`);
     if (cork.stalls?.length)
     {
         // The engine thread's long holds (host ms): laid beside the audio
         // layer's staleAt, the stall a repeated sound sat through.
         say(`    stalls: ${cork.stalls.map((/** @type {any} */ s)=>`${s.what}@${s.at}+${s.ms}`).join(' ')}`);
     }
+    describeStretches(cork).forEach(line=>say(`    ${line}`));
     if (cork.staleAt?.length)
     {
         say(`    repeated sound at: ${cork.staleAt.join(' ')}`);
@@ -1244,7 +1353,11 @@ function describeCork(cork, say){
         + `  reads tested: ${cork.readSwitches ?? 'not measured'}`
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
         + `  held entries: ${cork.heldEntries ?? 'not measured'}`
-        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`);
+        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`
+        + `  asking for closed pages: ${cork.framesClosed ?? 'not measured'}`
+        // What code made for the space's one run left as it lies outside, and who gave the run up.
+        + `  accesses past the run: ${cork.runMisses ?? 'not measured'}`
+        + `  regions on the frame table for them: ${cork.tabled ?? 'not measured'}`);
     if (typeof cork.translateMs === 'number')
     {
         say(`    translate ms: ${cork.translateMs.toFixed(1)}`
@@ -1314,9 +1427,30 @@ function describe(result, context, calls, symbols){
     const say = text=>lines.push(text);
 
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
+    for (const line of result.stands ?? [])
+    {
+        say(`  ${line}`);
+    }
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
+    for (const line of describeTogether(result.together))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeNeed(result.executorNeed, result.executorRoom))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeWakes(result.wakes,
+        (result.executors?.remotes ?? []).map((/** @type {any} */ one)=>one.spent)))
+    {
+        say(`  ${line}`);
+    }
     const executors = result.executors;
+    for (const line of describeOpenings(executors?.opened ?? [], result.frameRecords ?? []))
+    {
+        say(`  ${line}`);
+    }
     if (executors?.refused)
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
@@ -1345,6 +1479,19 @@ function describe(result, context, calls, symbols){
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
+        }
+        const series = /** @type {any[]} */ (result.series ?? []);
+        const half = series[Math.floor(series.length / 2)];
+        say(`    ${describeTakenOff('the run', takenOff({ own, remotes: (executors.remotes ?? [])
+            .map((/** @type {any} */ one)=>({ index: one.index,
+                slicesMs: one.spent?.slicesMs ?? null,
+                answerWaitMs: one.spent?.answerWaitMs ?? null })) }))}`);
+        if (series.length > 2)
+        {
+            // Its load and its play are not one figure.
+            say(`    ${describeTakenOff(`its last ${((series[series.length - 1].at - half.at)
+                / 1000).toFixed(0)} s`, takenOff(series[series.length - 1].executors,
+                half.executors))}`);
         }
         for (const one of executors.remotes ?? [])
         {
@@ -1415,26 +1562,31 @@ function describe(result, context, calls, symbols){
                 say('      answers by wait: not measured');
             }
         }
-        // Every executor holds the modules it took from the store too: the sum of what each
-        // made and holds counts a module once, what they took may be held by several.
+        // A module several executors run whole is counted by one of them (`heldElsewhereBytes`
+        // at the others): the sums have it once.
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
+        say(`    ${describeHeldTwice(corks)}`);
+        describeMadeTwice(corks).forEach(line=>say(`    ${line}`));
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
                 total + of(cork), 0) / 1048576).toFixed(1);
             say(`    held by the process: ${sum(cork=>cork.heldBytes - cork.adoptedBytes)} MB made`
                 + ` by the executor holding it, and ${sum(cork=>cork.adoptedBytes)} MB taken from`
-                + ' the store, some held by more than one');
+                + ` the store; ${sum(cork=>cork.heldElsewhereBytes ?? 0)} MB of it run by a second`
+                + ' executor or more, counted once');
         }
         else
         {
             say('    held by the process: not measured');
         }
     }
+    say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
+    say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
@@ -1532,10 +1684,16 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
+    say(`  ${describeRunPlaces(result.runPlaces)}`);
+    say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
+    result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
+    say(`  ${describeFootprint(result.footprint ?? [])}`);
     say(`  ${describeTabMemory(result.tabMemory)}`);
+    say(`  ${describeMappings(result.fileMappings)}`);
     for (const line of describeLinks(result))
     {
         say(`  ${line}`);
@@ -1556,13 +1714,20 @@ function describe(result, context, calls, symbols){
                 value !== null && typeof value === 'object' ? JSON.stringify(value) : value}`)
             .join(' ');
         say(`  ${layer.name} [${layer.status}] ${metrics}`);
+        const row = layer.metrics?.idleRow;
+        if (row?.ms >= IDLE_ROW_MS)
+        {
+            say(`  !!! THE RUN LOOP WENT ROUND IDLE ${row.ms} ms on end, ${row.rounds} rounds:`
+                + ' idleRow above says why (process/idle-rounds.js) !!!');
+        }
     }
     // What the graphics worker's lends cost the program (memory/internal/page-holds.js):
     // stores that waited on a page a lend held, how long, and holds refused.
     const holds = (result.layers ?? []).find(layer=>layer.name === 'memory')?.metrics?.pageHolds;
     say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
-        + ` ${holds.refused} holds refused, ${holds.untested === undefined ? 'not measured'
+        + ` ${holds.refused} holds refused (${holds.refusedFor === undefined ? 'why: not measured'
+            : holds.refusedFor || 'none'}), ${holds.untested === undefined ? 'not measured'
             : holds.untested} over pages whose stores test none,`
         + ` ${(holds.held / 1048576).toFixed(1)} MB held so far,`
         + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
@@ -1570,6 +1735,8 @@ function describe(result, context, calls, symbols){
         : '  page holds: not measured');
     say('');
 
+    say(`  ${describePageFile(result.layers)}`);
+    say(`  ${describeAway(result.layers)}`);
     if (result.cork)
     {
         describeCork({ ...result.cork, staleAt: result.staleAt, staleTrail: result.staleTrail },
@@ -1606,16 +1773,35 @@ function describe(result, context, calls, symbols){
             say(`    OpenGL host time, estimated: playing the ring ${graphics.openglMs.ring} ms,`
                 + ` the calls ${graphics.openglMs.calls} ms`);
         }
+        // A host call's time holds the guest's calls before it, which it played first: a cheap
+        // call after many draws reads as a dear one.
+        const { playedFor, hostMaps, rings } = graphics.direct3d10 ?? {};
+        if (playedFor)
+        {
+            const dear = Object.entries(playedFor).sort((a, b)=>b[1].playedMs - a[1].playedMs);
+            say('    Direct3D 10 and 11, in the time of a host call the calls before it, played on'
+                + ` its way in: ${dear.slice(0, 12).map(([name, { calls: count, playedMs }])=>
+                    `${name} ${count} ${playedMs} ms`).join(', ') || 'none'}`);
+            say(`    maps the host made: ${Object.entries(hostMaps).sort((a, b)=>
+                b[1].maps - a[1].maps).map(([kind, { maps, bytes }])=>
+                `${kind} ${maps} of ${Math.round(bytes / maps)} bytes`).join(', ') || 'none'}`);
+            say(`    their rings, and why a dynamic buffer's map left the guest: ${rings}`);
+        }
         if (graphics.sentToWorker)
         {
-            const { batches, bytes, ms, fences, fenceMs, openFlushes } = graphics.sentToWorker;
+            const { batches, bytes, ms, fences, fenceMs, unlent, openFlushes }
+                = graphics.sentToWorker;
             say(`    to the graphics worker: ${batches} batches, ${bytes} bytes, posting them`
                 + ` ${ms} ms; ${fences ?? 'not measured'} fences waited`
-                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms,`
+                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms`
+                + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
+            say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
-                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms`);
+                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
+                + ` ${ring.waitedMost?.toFixed(1) ?? 'not measured'};`
+                + ` ${ring.waitedLong ?? 'not measured'} past a second`);
             // Each a task on the other thread: the batches there, these here.
             const back = graphics.receivedFromWorker;
             say(`      messages back: ${back ? Object.entries(back)
@@ -1644,6 +1830,27 @@ function describe(result, context, calls, symbols){
                     + ` ${lent.noSlot ?? 'not measured'}, a frame that would not pin`
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
+            }
+            const long = lent?.longWaits;
+            if (lent)
+            {
+                say(`      waits for room or an answer over 20 ms: ${long?.long
+                    ?? 'not measured'}`);
+            }
+            for (const wait of [...long?.longest ?? []].sort((a, b)=>b.ms - a.ms).slice(0, 10))
+            {
+                const mb = (/** @type {any} */ size)=>(Number(size) / 2 ** 20).toFixed(1);
+                const stash = Object.entries(wait.stash)
+                    .sort((a, b)=>Number(b[1]) - Number(a[1]))
+                    .map(([kind, held])=>`${kind} ${mb(held)}`).join(', ');
+                say(`        ${wait.ms} ms for ${wait.for}${wait.bytes === 0 ? ''
+                    : `, a copy of ${wait.bytes} bytes; the stash held ${mb(wait.stashed)} MB:`
+                        + ` ${stash || 'nothing unread'}`}`);
+                for (const one of wait.worker)
+                {
+                    say(`          ${String(one.ms).padStart(5)} ms  ${one.did}${one.short > 0
+                        ? `, after ${one.short} under 1 ms` : ''}`);
+                }
             }
             if (graphics.callsToWorker)
             {
@@ -1745,7 +1952,13 @@ function describe(result, context, calls, symbols){
         // What the graphics worker's device holds at the end, by label: a
         // run that made and let go of several devices should hold one's.
         const gpuHeld = graphics.gpuMemory;
-        if (gpuHeld)
+        if (gpuHeld?.names)
+        {
+            say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${gpuHeld.buffers.bytes} bytes),`
+                + ` textures ${gpuHeld.textures.count} (${gpuHeld.textures.bytes} bytes);`
+                + ` by name ${gpuHeld.names}`);
+        }
+        else if (gpuHeld)
         {
             const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
             say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${mb(gpuHeld.buffers.bytes)} MB),`
@@ -1755,6 +1968,14 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // The browser's graphics process holds its half of each until the collector comes.
+            say(`      with no destroy(), alive of made: ${gpuHeld.byCollector
+                ? Object.entries(gpuHeld.byCollector).map(([kind, one])=>
+                    `${kind} ${one.alive} of ${one.made}`).join(', ') : 'not measured'}`);
+            // Those that waited say how many a load asked for in one go.
+            say(`      shader modules: ${gpuHeld.shaders ? `${gpuHeld.shaders.builds} made,`
+                + ` ${gpuHeld.shaders.reused} asked for again, at most`
+                + ` ${gpuHeld.shaders.waitedMost} waiting their turn` : 'not measured'}`);
             // A held count that only grows is groups kept over objects the program let go of.
             const groups = gpuHeld.bindGroups;
             say(groups ? `      bind groups: made ${groups.created}, found again ${groups.reused},`
@@ -1762,6 +1983,13 @@ function describe(result, context, calls, symbols){
                 + ` generations; misses by what they met first: ${Object.entries(
                     groups.missedFor).map(([kind, count])=>`${kind} ${count}`).join(', ')
                     || 'none'}` : '      bind groups: not measured');
+            // A load shows no frame: its texels are memory until the GPU has taken them.
+            const under = gpuHeld.uploadsUnderWay;
+            say(under ? `      texture uploads under way: at most ${mb(under.mostFlying)} MB`
+                + ` submitted and not done, ${mb(under.mostLoose)} MB with no submit between;`
+                + ` ${under.submits} submits of their own, ${under.waits} waits for the GPU;`
+                + ` staging buffers at most ${mb(gpuHeld.holders?.staging?.peakBytes ?? NaN)} MB`
+                : '      texture uploads under way: not measured');
             // Copies through a view mean the run's memory was not opted into one buffer.
             const copies = gpuHeld.copies;
             say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`
@@ -1790,6 +2018,19 @@ function describe(result, context, calls, symbols){
                 : 'not measured'}; pipelines built: fixed-function`
                 + ` ${device.fixedPipelines?.built ?? 'not measured'}, shader programs`
                 + ` ${device.programs?.built ?? 'not measured'}`);
+            // Whether a shader's text could be compiled as the program makes the shader.
+            for (const [kind, use] of Object.entries(device.shaderUse ?? {}))
+            {
+                say(`      ${kind} shaders: ${device.shadersMade?.[kind] ?? 'not measured'} made,`
+                    + ` ${use.drawn} drawn with, in ${use.texts} texts, at most ${use.most} of one;`
+                    + ` first drawn ${use.leadMs === null ? 'not measured'
+                        : `${Math.round(use.leadMs)} ms`} after its making in the middle,`
+                    + ` ${use.within100} within 100 ms; ${use.firstKinds} kinds of first text`);
+                for (const [tag, count] of use.first)
+                {
+                    say(`        ${count} first as ${tag}`);
+                }
+            }
             const verified = device.verifyDynamic;
             if (verified)
             {
@@ -2001,7 +2242,10 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
-    say(`  frames presented: ${result.presents ?? 0}`);
+    const seconds = result.seconds ?? [];
+    const opening = openingOf(seconds, result.openedLine ?? null);
+    say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
+    say(`  ${describeOpening(seconds, opening)}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
@@ -2014,6 +2258,8 @@ function describe(result, context, calls, symbols){
     }
     // How the page read the sound: the shared table a worklet reads, or the ring.
     say(`  sound drained through: ${result.drain ?? '?'}`);
+    say(`  ${describeSoundTaken((result.layers ?? [])
+        .find(layer=>layer.name === 'audio')?.metrics)}`);
     if (result.steady)
     {
         const steady = result.steady;
@@ -2033,10 +2279,14 @@ function describe(result, context, calls, symbols){
         }
     }
     // Every frame the profiler recorded, each drop told why (frame-drops.js).
-    const evenly = frameDrops(result.frameRecords ?? []);
+    // Those of the play alone where the load is told from it.
+    const evenly = frameDrops((result.frameRecords ?? []).filter((/** @type {any} */ frame)=>
+        !opening || frame.startedAt - (result.began ?? 0) >= opening.at));
     if (evenly.frames > 0)
     {
-        say(`  how evenly ${evenly.frames} frames came: ${evenly.fps.toFixed(1)} fps on average,`
+        say(`  how evenly ${evenly.frames} frames came${opening ? ' once it played' : ''}: ${
+            opening ? `${evenly.fps.toFixed(1)} fps on average`
+                : 'no average, the load is not told from the play'},`
             + ` 1% low ${evenly.low1.toFixed(1)}, 0.1% low ${evenly.low01.toFixed(1)};`
             + ` median ${evenly.medianMs.toFixed(1)} ms,`
             + ` worst ${evenly.worstMs.map(ms=>ms.toFixed(0)).join(' ')} ms`);
@@ -2193,6 +2443,24 @@ function describe(result, context, calls, symbols){
             say(`  ${line}`);
         }
     }
+    if (result.gpuTrace)
+    {
+        say('');
+        say(`the browser's GPU process from ${result.gpuTrace.span.join(' to ')} s:`);
+        for (const line of result.gpuTrace.lines)
+        {
+            say(`  ${line}`);
+        }
+    }
+    if (result.tab)
+    {
+        say('');
+        say(`the tab at ${result.tab.at} s, in MB of 2^20 bytes:`);
+        for (const line of result.tab.lines)
+        {
+            say(`  ${line}`);
+        }
+    }
     const dumps = result.memoryDumps ?? [];
     const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
     if (spoiled)
@@ -2254,7 +2522,13 @@ function describe(result, context, calls, symbols){
         say(result.allocationsCounted
             ? 'copies of the guest memory and buffers made, by worker and the line that made them:'
             : 'copies of the guest memory, by worker and the line that made them:');
-        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25))
+        if (options.copiesFrom > 0)
+        {
+            say(result.copiesFrom === null ? '  the run ended before --copies-from: all of it'
+                : `  from ${result.copiesFrom} s on, ${result.copiesFrames} frames presented`);
+        }
+        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25,
+            result.copiesFrames, options.copiesSame))
         {
             say(`  ${line}`);
         }
@@ -2338,9 +2612,9 @@ export async function game(options){
     // A profile the adapter does not know would be shown as the browser's
     // card without a word: refused here instead.
     const gpuProfile = options.gpu ?? manifest.gpuProfile ?? undefined;
-    if (gpuProfile !== undefined && gpuProfile !== 'host' && !(gpuProfile in GPU_PROFILES))
+    if (gpuProfile !== undefined && gpuProfile !== 'host' && !(gpuProfile in VIDEO_CARDS))
     {
-        throw new Error(`--gpu ${gpuProfile}: not one of ${Object.keys(GPU_PROFILES).join(', ')}`
+        throw new Error(`--gpu ${gpuProfile}: not one of ${Object.keys(VIDEO_CARDS).join(', ')}`
             + ', host');
     }
 
@@ -2397,6 +2671,7 @@ export async function game(options){
             ? await steam.ownershipTickets(options.steamSession, [steamAppOf(manifest)]) : {} }
         : {};
     const server = await serveStatic({
+        ...options.asShipped ? { script: shippedScript } : {},
         sandboxDir: PACKAGE_DIR,
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [
@@ -2415,7 +2690,8 @@ export async function game(options){
         port: options.port,
         // What the page hands back that no answer over the protocol carries.
         receive: [...options.graphicsCapture
-            ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture }] : [],
+            ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture.file, pieces: true }]
+            : [],
         ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
     const browser = await launchWithGpu({ profileDir: options.userDataDir ?? undefined,
@@ -2431,6 +2707,7 @@ export async function game(options){
         });
     }
     mkdirSync(REPORTS_DIR, { recursive: true });
+    const machine = watchMachine();
 
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
@@ -2468,6 +2745,22 @@ export async function game(options){
             thrown.push(`exception: ${params.exceptionDetails?.exception?.description
                 ?? JSON.stringify(params)}`);
         });
+        if (options.watchLeft)
+        {
+            // Said on the console of whichever thread found it, a worker's of a worker too.
+            cdp.on('Target.attachedToTarget', (/** @type {any} */ params)=>{
+                params.targetInfo?.type === 'worker'
+                    && cdp?.send('Runtime.enable', {}, params.sessionId).catch(()=>{});
+            });
+            cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+                const text = String(params.args?.[0]?.value ?? '');
+                if (/was written after it was given back/.test(text))
+                {
+                    thrown.push(text);
+                    console.log(`  ${((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
+                }
+            });
+        }
 
         const gpu = await poll(cdp, sessionId,
             'window.__bottlify__ && window.__bottlify__.gpu'
@@ -2509,7 +2802,10 @@ export async function game(options){
             sidecarHooks,
             hooks: options.watches,
             record: options.record,
+            openedBy: options.openedBy,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
+            watchLeft: options.watchLeft || undefined,
+            cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0
@@ -2523,8 +2819,8 @@ export async function game(options){
             concurrency: options.concurrency,
             maxMs: options.runSeconds > 0 ? options.runSeconds * 1000 : null,
             // A harness run is a diagnostic one: the translator's timings and its
-            // record of long holds are on unless the run turns them off.
-            cork: { config: { timings: true, ...options.corkConfig,
+            // record of long holds are on unless the run turns them off, or is as shipped.
+            cork: { config: { timings: !options.asShipped, ...options.corkConfig,
                 // A stretch is of a run on the guest's own clock.
                 ...options.stretch ? { clock: 'virtual' } : {} } },
             steamClientUrls: steamClient ? Object.fromEntries(Object.keys(steamClient.files)
@@ -2567,11 +2863,13 @@ export async function game(options){
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,
             digestTexels: options.digestTexels,
+            verifyBlock: options.verifyBlock,
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
-            captureGraphics: Boolean(options.graphicsCapture),
-            captureGraphicsTo: options.graphicsCapture ? GRAPHICS_CAPTURE_PATH : undefined,
+            captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
+                limit: options.graphicsCapture.limit,
+                commit: commitHere() } : undefined,
             graphicsApi: options.graphicsApi ?? undefined,
             audio: options.audio ?? undefined,
             captureAudio: options.captureAudio ?? undefined,
@@ -2620,9 +2918,17 @@ export async function game(options){
             pressure: options.memoryPressure };
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
-            ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
+            ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile,
+                cpu: !options.heapOnly }) : null;
         const copies = options.copies
-            ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
+            ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
+                same: options.copiesSame }) : null;
+        /** When the copies are counted from, by the clock the presents are told in. */
+        let copiesSince = 0;
+        const copiesTimer = copies && options.copiesFrom > 0 ? setTimeout(async()=>{
+            await copies.restart();
+            copiesSince = Date.now();
+        }, options.copiesFrom * 1000) : null;
         /** @type {{ at: number, dumped: Promise<any> }[]} */
         const memoryDumped = [];
         /** @type {Promise<any[]> | null} */
@@ -2657,12 +2963,56 @@ export async function game(options){
         }, at * 1000));
         // One dump at a time: each collects every isolate, and two at once would mix.
         let dumping = Promise.resolve();
+        /** @type {Promise<string[] | string> | null} */
+        let gpuTraced = null;
+        const [traceFrom, traceTo] = options.gpuTrace ?? [0, 0];
+        const gpuTimer = traceTo > traceFrom ? setTimeout(()=>{
+            const path = memoryTrace().replace(/-memory\.json$/, '-gpu.json');
+            // In the dumps' turn: the browser takes one trace at a time.
+            const taken = dumping.then(()=>takeGpuTrace(/** @type {CdpEndpoint} */ (cdp),
+                (traceTo - traceFrom) * 1000, path))
+                .then(events=>[...gpuTraceLines(events), `the trace: ${path}`])
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            gpuTraced = taken;
+        }, traceFrom * 1000) : null;
+        /** @type {Promise<string[] | string> | null} */
+        let tabTaken = null;
+        const tabTimer = options.tab > 0 ? setTimeout(()=>{
+            const taken = dumping.then(()=>takeTab({ cdp: /** @type {CdpEndpoint} */ (cdp),
+                sessionId, page, path: memoryTrace().replace(/-memory\.json$/, '-tab') }))
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            tabTaken = taken;
+        }, options.tab * 1000) : null;
         const memoryTimers = options.memoryDumps.map(at=>setTimeout(()=>{
             const dumped = dumping.then(()=>dumpMemory(cdp, memoryTrace(), page))
                 .catch(e=>`not measured: ${e?.message ?? e}`);
             dumping = dumped.then(()=>undefined);
             memoryDumped.push({ at, dumped });
         }, at * 1000));
+        /** @type {Parameters<typeof describeFootprint>[0]} */
+        const footprint = [];
+        const footprintFrom = Date.now();
+        let looking = false;
+        const footprintTimer = setInterval(()=>{
+            // Behind a dump of minutes, one look waits and not one for each interval.
+            if (looking)
+            {
+                return;
+            }
+            looking = true;
+            const at = Math.round((Date.now() - footprintFrom) / 1000);
+            // In the dumps' turn: the browser takes one trace at a time.
+            dumping = dumping.then(()=>footprintNow(/** @type {CdpEndpoint} */ (cdp)))
+                .then(held=>void footprint.push({ at, held }),
+                    e=>void footprint.push({ at, failed: e?.message ?? String(e) }))
+                .then(()=>{
+                    looking = false;
+                });
+        }, FOOTPRINT_EVERY_MS);
+        // A run that fails leaves it: it holds the tool no longer than the browser does.
+        footprintTimer.unref();
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
         /** @type {{ url: string, name: string, profile: any, allocations: any,
@@ -2676,8 +3026,12 @@ export async function game(options){
                     .catch(()=>{});
             }, 1000)
             : null;
-        const stopProfiling = async()=>{
-            if (profiler === null || cpuProfiles !== null)
+        /** @type {Promise<void> | null} */
+        let stopping = null;
+        // Once, whoever asks: a second stop has nothing to read, and would take the first's place.
+        const stopProfiling = ()=>stopping ??= readProfiles();
+        const readProfiles = async()=>{
+            if (profiler === null)
             {
                 return;
             }
@@ -2696,6 +3050,21 @@ export async function game(options){
             : setTimeout(()=>{
                 stopProfiling().catch(()=>{});
             }, (options.cpuProfileFrom + options.cpuProfile) * 1000);
+        /** Where the program began to play, as told when the profile ended there. */
+        let loadedAt = /** @type {number | null} */ (null);
+        const loadTimer = profiler === null || !options.profileLoad ? null : setInterval(()=>{
+            /** @type {CdpEndpoint} */ (cdp).send('Runtime.evaluate', { returnByValue: true,
+                awaitPromise: true, expression: 'window.__bottlify__.seconds?.() ?? []' },
+            sessionId).then(told=>{
+                const opening = openingOf(told.result.value);
+                if (opening !== null && stopping === null)
+                {
+                    loadedAt = opening.at;
+                    return stopProfiling();
+                }
+            }).catch(()=>{});
+        }, 1000);
+        loadTimer?.unref();
         if (profiler !== null && options.cpuProfileFrom > 0)
         {
             setTimeout(()=>{
@@ -2723,7 +3092,8 @@ export async function game(options){
                         JSON.stringify({ ...one.allocations, bottlify: { name: one.name,
                             url: one.url, seconds: one.windowMs / 1000,
                             frames: presents ? framesIn(one, presents) : null,
-                            garbage: options.heapProfile, interval: HEAP_INTERVAL } }));
+                            garbage: options.heapProfile, interval: HEAP_INTERVAL,
+                            ...options.profileLoad ? { loadedAt } : {} } }));
                 }
             }
             if (heapSeries.length > 0)
@@ -2840,6 +3210,16 @@ export async function game(options){
         // device has finished everything queued before that read: said as it
         // happens, so a wait for the device does not read as a page that hangs.
         const startedAt = Date.now();
+        // Counted on the page, which answers when the engine's own thread does not.
+        const stands = options.worker && options.stands > 0 ? watchStands({
+            forMs: options.stands * 1000,
+            presents: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                expression: 'window.__bottlify__?.presentsNow?.() ?? null' }, sessionId))
+                ?.result?.value ?? null,
+            look: ()=>lookAtThreads(browser.browserWs, pageUrl),
+            ask: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                awaitPromise: true, expression: PROGRAM_WAITS }, sessionId))?.result?.value ?? null,
+            say: lines=>lines.forEach(line=>console.log(`  ${line}`)) }) : null;
         /** @type {import('../lib/device-lag.mjs').DeviceState | null} */
         let lastDevice = null;
         const deviceTimer = deviceWatched
@@ -3019,7 +3399,11 @@ export async function game(options){
                     }
                     result.heapWalk = await (walked ?? copies.walk());
                 }
+                clearTimeout(copiesTimer ?? undefined);
                 result.copies = await copies.collect();
+                result.copiesFrom = copiesSince > 0 ? options.copiesFrom : null;
+                result.copiesFrames = copiesSince > 0 ? (result.presentTimes ?? []).filter(
+                    (/** @type {number} */ at)=>at >= copiesSince).length : 0;
                 result.allocationsCounted = options.allocations;
             }
             if (options.nativeHeap > 0)
@@ -3037,6 +3421,21 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            if (options.gpuTrace)
+            {
+                clearTimeout(gpuTimer ?? undefined);
+                const traced = await (gpuTraced ?? 'not measured: the run ended first');
+                result.gpuTrace = { span: options.gpuTrace, lines: [traced].flat() };
+            }
+            if (tabTimer !== null)
+            {
+                clearTimeout(tabTimer);
+                const taken = await (tabTaken ?? 'not measured: the run ended first');
+                result.tab = { at: options.tab, lines: [taken].flat() };
+            }
+            clearInterval(footprintTimer);
+            result.footprint = footprint;
+            result.browser = browser.browser;
             result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
                 dump: await memoryDumped.find(one=>one.at === at)?.dumped
                     ?? 'not measured: the run ended first' })));
@@ -3066,17 +3465,18 @@ export async function game(options){
             if (options.graphicsCapture && result.graphicsCapture)
             {
                 const capture = result.graphicsCapture;
-                const counts = capture.counts ?? {};
+                const { counts } = capture;
+                const { file } = options.graphicsCapture;
                 const mb = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(0);
-                console.log(capture.posted?.bytes > 0
-                    ? `graphics capture: ${options.graphicsCapture} (${
-                        (capture.posted.bytes / 1048576).toFixed(1)} MB; ${counts.batches}`
-                        + ` batches, ${counts.presents} presents, ${mb(counts.sent)} MB sent, ${
-                            mb(counts.zeroed)} MB of it zeroed${
-                            counts.stopped ? '' : '; never marked: the whole run'})`
-                    : `graphics capture: none written (${capture.posted?.failed
-                        ?? capture.notAnswered ?? `${capture.bytes} bytes captured`}${counts.failed
-                        ? `; it stopped: ${counts.failed}` : ''})`);
+                console.log(counts
+                    ? `graphics capture: ${file} (${(statSync(file).size / 1048576).toFixed(1)}`
+                        + ` MB; ${counts.batches} batches, ${counts.presents} presents, ${
+                            mb(counts.sent)} MB sent, ${counts.ranges} ranges of memory, ${
+                            mb(counts.rangeBytes)} MB${
+                            counts.left < 0 ? '; never marked: the whole run' : ''}${
+                            counts.failed ? `; it stopped: ${counts.failed}` : ''})`
+                    : `graphics capture: ${file} is not known to be whole (${
+                        capture.notAnswered ?? 'the graphics worker made none'})`);
             }
         }
         catch (e){
@@ -3161,6 +3561,7 @@ the run as it stands: ${path}`;
                 clearInterval(shotsTimer);
             }
             control?.close();
+            stands?.end();
             if (framesPoll !== null)
             {
                 clearInterval(framesPoll);
@@ -3188,6 +3589,10 @@ the run as it stands: ${path}`;
         }
         await stopProfiling().catch(()=>{});
         saveProfiles(stamp, result.presentTimes ?? []);
+        if (options.profileLoad)
+        {
+            console.log(`  ${describeLoadWindow(loadedAt, openingOf(result.seconds ?? []))}`);
+        }
         // Every present's wall-clock time, for comparing two runs over the same
         // frames rather than the same seconds (tools/run/frame-span.mjs).
         writeFileSync(join(REPORTS_DIR, `game-${stamp}-presents.json`),
@@ -3299,6 +3704,10 @@ the run as it stands: ${path}`;
             delete result.translations;
         }
 
+        result.machine = await machine.end();
+        result.stands = stands?.end();
+        // The engine's thread has the frames, by its own clock.
+        result.frameRecords &&= withoutHolds(result.frameRecords, stands?.holds('worker.js') ?? []);
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,
@@ -3331,6 +3740,21 @@ the run as it stands: ${path}`;
                     regions: result.cork.regionBytes }));
             delete result.cork.blockCounts;
             delete result.cork.regionBytes;
+        }
+        // Every executor's live regions (`regionRows` in --cork-config), for
+        // tools/translator/two-writers.mjs.
+        if (result.cork?.regionRows)
+        {
+            const path = join(REPORTS_DIR, `game-${stamp}-regions.json`);
+            const rows = [{ index: 0, cork: result.cork }, ...result.executors?.remotes ?? []]
+                .filter(({ cork })=>cork?.regionRows)
+                .map(({ index, cork, answeredMsAgo, closed })=>{
+                    const { regionRows, heldDigests } = cork;
+                    delete cork.regionRows;
+                    return { index, answeredMsAgo, closed, cork: { regionRows, heldDigests } };
+                });
+            writeFileSync(path, JSON.stringify(rows));
+            console.log(`regions of executors ${rows.map(({ index })=>index).join(', ')}: ${path}`);
         }
 
         // The graphics layer's whole account as JSON beside the report: the
@@ -3431,6 +3855,7 @@ the run as it stands: ${path}`;
             ok: result.ok === true,
             measured: true,
             adapter: gpu.adapter,
+            browser: browser.browser,
             pageUrl,
             report: text,
             reportPath,

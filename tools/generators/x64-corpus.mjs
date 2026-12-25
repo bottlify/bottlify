@@ -9,7 +9,7 @@
  * processor, with what they did, for the 64-bit reference model to be judged
  * by (`modules/cork/src/ir64-corpus.test.js`).
  *
- *   node tools/generators/x64-corpus.mjs [cases] [seed] [out]
+ *   node tools/generators/x64-corpus.mjs [cases] [seed] [out] [--sse4]
  *
  * Each case is one to four instructions drawn from templates of the integer
  * set (arithmetic, shifts, bit tests, multiplies and divides, moves and
@@ -24,6 +24,9 @@
  * changed, and a fault's signal and address with the registers as they stood
  * before the faulting instruction.
  *
+ * With `--sse4` the cases are of SSSE3, SSE4.1 and SSE4.2, and the forms of the moves to a
+ * general register with REX.W: a file of their own, `x64-sse4-corpus.json.gz`.
+ *
  * Needs an x86-64 Linux host with clang, llvm-mc and llvm-objcopy. Writes
  * `modules/cork/src/x64-corpus.json.gz`.
  */
@@ -35,9 +38,11 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const CASES = Number(process.argv[2] ?? 4000);
-let state = Number(process.argv[3] ?? 0x5eed) >>> 0 || 1;
-const OUT = process.argv[4] ?? join(ROOT, 'modules/cork/src/x64-corpus.json.gz');
+const SSE4 = process.argv.includes('--sse4');
+const given = process.argv.slice(2).filter(word=>word !== '--sse4');
+const CASES = Number(given[0] ?? 4000);
+let state = Number(given[1] ?? 0x5eed) >>> 0 || 1;
+const OUT = given[2] ?? join(ROOT, `modules/cork/src/x64-${SSE4 ? 'sse4-' : ''}corpus.json.gz`);
 if (platform() !== 'linux' || arch() !== 'x64')
 {
     console.error('the corpus runs natively: an x86-64 Linux host is needed');
@@ -140,6 +145,10 @@ const CONDITIONS = ['o', 'no', 'b', 'ae', 'e', 'ne', 'be', 'a', 's', 'ns', 'p', 
 
 /** One instruction's text (or a few, where one needs a set-up). @returns {string[]} */
 function instruction(){
+    if (SSE4)
+    {
+        return extension();
+    }
     return below(5) < 3 ? integer() : vector();
 }
 
@@ -371,6 +380,97 @@ function vector(){
             }
         default:
             return [`lddqu ${xmm()}, xmmword ptr [${NAMES[8][pick(POINTERS)]} + ${below(64)}]`];
+    }
+}
+
+const THREE_BYTE = ['pshufb', 'phaddw', 'phaddd', 'phaddsw', 'pmaddubsw', 'phsubw', 'phsubd',
+    'phsubsw', 'psignb', 'psignw', 'psignd', 'pmulhrsw', 'pabsb', 'pabsw', 'pabsd', 'pmuldq',
+    'pcmpeqq', 'pcmpgtq', 'packusdw', 'pminsb', 'pminsd', 'pminuw', 'pminud', 'pmaxsb', 'pmaxsd',
+    'pmaxuw', 'pmaxud', 'pmulld', 'phminposuw', 'ptest'];
+/** The widening moves by the bytes of memory they read. @type {[string, number][]} */
+const WIDENING = [['bw', 8], ['bd', 4], ['bq', 2], ['wd', 8], ['wq', 4], ['dq', 8]];
+/** The rounding modes: the four, MXCSR's, and each with inexact left unsaid. */
+const ROUNDING = [0, 1, 2, 3, 4, 8, 9, 10, 11, 12];
+
+/** An SSSE3, SSE4.1 or SSE4.2 instruction. @returns {string[]} */
+function extension(){
+    const source = ()=>(below(3) ? xmm() : aligned());
+    switch (below(16))
+    {
+        case 0: case 1: case 2: case 3: return [`${pick(THREE_BYTE)} ${xmm()}, ${source()}`];
+        case 4:
+        {
+            const [widths, bytes] = pick(WIDENING);
+            return [`pmov${pick(['s', 'z'])}x${widths} ${xmm()}, ${below(2) ? xmm() : mem(bytes)}`];
+        }
+        case 5:
+            return [`${pick(['pblendvb', 'blendvps', 'blendvpd'])} ${xmm()}, ${source()}, xmm0`];
+        case 6:
+            return [`${pick(['blendps', 'blendpd', 'pblendw', 'palignr', 'mpsadbw'])} ${xmm()},`
+                + ` ${source()}, ${below(64)}`];
+        case 7: case 8:
+        {
+            // Small numbers made of integers, so the sums are of ordinary size.
+            const [a, b] = [xmm(), xmm()];
+            const pair = pick(['ps', 'pd']);
+            const small = below(2) ? [a, b].map(to=>`cvtdq2${pair} ${to}, ${xmm()}`) : [];
+            return [...small, `dp${pair} ${a}, ${b}, ${below(256)}`];
+        }
+        case 9: case 10:
+        {
+            const a = xmm();
+            const [kind, bytes] = pick(/** @type {[string, number][]} */ (
+                [['ps', 16], ['pd', 16], ['ss', 4], ['sd', 8]]));
+            const double = kind.endsWith('d');
+            // A quarter of an integer: halves, and numbers a mode takes either way.
+            const near = [`cvtdq2${double ? 'pd' : 'ps'} ${a}, ${a}`, `movmskps eax, ${a}`,
+                'mov ecx, 4', `cvtsi2s${double ? 'd' : 's'} xmm1, ecx`,
+                `div${double ? 'sd' : 'ss'} ${a}, xmm1`];
+            const at = below(3) ? a : bytes === 16 ? aligned() : mem(bytes);
+            return [...below(2) ? ['psrad xmm2, 24', `movdqa ${a}, xmm2`, ...near] : [],
+                `round${kind} ${xmm()}, ${at}, ${pick(ROUNDING)}`];
+        }
+        case 11:
+            switch (below(4))
+            {
+                case 0: return [`pextrb ${below(2) ? reg(4) : mem(1)}, ${xmm()}, ${below(16)}`];
+                case 1: return [`pextrw ${mem(2)}, ${xmm()}, ${below(8)}`];
+                case 2: return [`pextrd ${below(2) ? reg(4) : mem(4)}, ${xmm()}, ${below(4)}`];
+                default: return [`pextrq ${below(2) ? reg(8) : mem(8)}, ${xmm()}, ${below(2)}`];
+            }
+        case 12:
+            switch (below(4))
+            {
+                case 0: return [`pinsrb ${xmm()}, ${below(2) ? reg(4) : mem(1)}, ${below(16)}`];
+                case 1: return [`pinsrd ${xmm()}, ${below(2) ? reg(4) : mem(4)}, ${below(4)}`];
+                case 2: return [`pinsrq ${xmm()}, ${below(2) ? reg(8) : mem(8)}, ${below(2)}`];
+                default: return [`extractps ${below(2) ? reg(4) : mem(4)}, ${xmm()}, ${below(4)}`];
+            }
+        case 13: return [`insertps ${xmm()}, ${below(2) ? xmm() : mem(4)}, ${below(256)}`];
+        case 14:
+        {
+            // Strings of few letters, some ended by a zero; the lengths where they are given.
+            const [a, b] = [xmm(), xmm()];
+            const few = [`psrlw ${a}, 14`, `psrlw ${b}, 14`, ...below(2) ? [`packuswb ${a}, ${a}`,
+                `packuswb ${b}, ${b}`] : []];
+            const op = pick(['pcmpistri', 'pcmpistrm', 'pcmpestri', 'pcmpestrm']);
+            const at = below(3) ? b : `xmmword ptr [${NAMES[8][pick(POINTERS)]} + ${below(64)}]`;
+            return [...few, ...op.includes('e') ? [`mov eax, ${below(40) - 20}`,
+                `mov edx, ${below(40) - 20}`] : [], `${op} ${a}, ${at}, ${below(128)}`];
+        }
+        default:
+            switch (below(5))
+            {
+                // pmovmskb, movmskps and pextrw with REX.W: the same dword register.
+                case 0: return [`.byte 0x66, 0x48, 0x0f, 0xd7, ${0xc0 | below(8)}`];
+                case 1: return [`.byte 0x48, 0x0f, 0x50, ${0xc0 | below(8)}`];
+                case 2: return [`.byte 0x66, 0x48, 0x0f, 0xc5, ${0xc0 | below(8)}, ${below(8)}`];
+                case 3: return [`movntdqa ${xmm()}, ${aligned()}`];
+                default:
+                    return [`movnti ${below(2) ? `${mem(4)}, ${reg(4)}`
+                        : `${mem(8)}, ${reg(8)}`}`,
+                    `${pick(['prefetcht0', 'prefetchnta', 'prefetchw'])} byte ptr [rbx]`];
+            }
     }
 }
 

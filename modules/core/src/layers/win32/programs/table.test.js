@@ -27,6 +27,12 @@ test('a program is one of the system folder\'s, however its path is spelled', ()
     assert.equal(systemProgramAt('C:\\App\\msiexec.exe'), null, 'only there');
     assert.equal(systemProgramAt('C:\\WINDOWS\\system32\\sub\\msiexec.exe'), null);
     assert.equal(systemProgramAt('C:\\WINDOWS\\system32\\calc.exe'), null);
+    for (const blank of [' ', '\t'])
+    {
+        assert.equal(systemProgramAt(`C:\\Windows\\${blank}notepad.exe`), null,
+            'a blank before the name is part of it');
+        assert.equal(systemProgramAt(`${blank}C:\\Windows\\notepad.exe${blank}`), 'notepad');
+    }
     assert.equal(systemProgramAt('msiexec.exe'), null, 'a bare name is the spawner\'s to find');
 });
 

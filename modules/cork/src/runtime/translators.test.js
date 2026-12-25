@@ -15,8 +15,11 @@ import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { relinkBatch } from './emit-built.js';
+import { tablesSize } from './layout.js';
+import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 test('three translators take a batch each, all out at once, and each is published', async()=>{
     // With forming unbounded: a first region formed on a cold start takes the
@@ -195,6 +198,35 @@ test('a worker that says it goes on keeps its batch past the limit, and the answ
         }
     });
 
+test('a worker is given the whole memory, though this thread sees it as before another grew it',
+    async()=>{
+        // Node hands a worker the whole of a short buffer; Chrome as short as it is here, and
+        // a page past its end read as zeros is a batch refused.
+        const m = machine({ worker: true, translators: 0 }, { shared: true, room: 1 });
+        const fake = fakeTranslator();
+        try
+        {
+            m.runtime.attachTranslator?.(fake.adapter);
+            m.write(0x2000, piece(1, 100, 3).code);
+            const { at, buffer } = growElsewhere(m.memory, 1);
+            assert.equal(m.memory.buffer.byteLength, at);
+            m.runtime.noteHot(0x2000, 0, 2);
+            while (fake.batches.length === 0)
+            {
+                await m.runtime.translatePending();
+                await later(5);
+            }
+            const [{ id, relink, layout, features, options }] = fake.batches;
+            assert.equal(relink.ram.buffer.byteLength, buffer.byteLength);
+            fake.say({ id, batch: relinkBatch(relink, layout, features, options), compiled: null });
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
 test('a worker gone silent on a region loses its batch and goes; the region is not asked for again',
     async()=>{
         const m = machine({ worker: true, translators: 0, inFlightMs: 150 });
@@ -296,15 +328,22 @@ test('a relink has a worker compile ahead the functions the program entered, and
                     m.runtime.run(m.runtime.entryOf(at), 1000);
                 }
             }
-            while (fake.batches.length === answered)
+            // The one that ran and the one that did not, each in a chunk of its own.
+            for (const [at, compiled] of /** @type {const} */ ([[starts[0], ['r0']],
+                [starts[1], []]]))
             {
-                await m.runtime.translatePending();
-                await later(5);
+                while (fake.batches.length === answered)
+                {
+                    await m.runtime.translatePending();
+                    await later(5);
+                }
+                const { id, relink, layout, features, options, ahead }
+                    = fake.batches[answered++];
+                assert.deepEqual(relink.jobs.map((/** @type {any} */ job)=>job.entry), [at]);
+                assert.deepEqual(ahead, compiled);
+                fake.say({ id, compiled: null,
+                    batch: relinkBatch(relink, layout, features, options) });
             }
-            const { relink, ahead } = fake.batches[answered];
-            const jobs = relink.jobs.map((/** @type {any} */ job)=>job.entry);
-            assert.deepEqual(new Set(jobs), new Set(starts));
-            assert.deepEqual(ahead, [`r${jobs.indexOf(starts[0])}`]);
         }
         finally
         {
@@ -343,7 +382,7 @@ test('a batch and a relink hand a worker the pages where they lie when the memor
             assert.deepEqual(asked.relink.jobs.map((/** @type {any} */ job)=>job.entry), [0x2000]);
             assertPagesGiven(asked, shared, m);
             const batch = relinkBatch(asked.relink, asked.layout, asked.features, asked.options);
-            assert.ok(batch.results.every(result=>result.ok), 'formed as the run formed it');
+            assert.ok(resultsOf(batch).every(result=>result.ok), 'formed as the run formed it');
             fake.say({ id: asked.id, batch, compiled: null });
             await translateUntil(m, ()=>(m.runtime.diagnostics().relinked ?? 0) >= 1);
             assert.equal(m.runtime.run(m.runtime.entryOf(0x2000), 1000).kind, 'halt',
@@ -367,8 +406,13 @@ test('a silent loan names the current job and a late answer cannot read its work
     const space = run.place(WORKER_WORKSPACE_BYTES);
     const m = machine({ worker: true, translators: 0, inFlightMs: 100, holdMs: 0,
         batchRegions: 2, maxBatchRegions: 2, run: { memory: run.memory, pages: run.pages,
-            place: ()=>space,
-            give(){ returned = true; } } });
+            // The workspace's range, and the runtime's tables in places of their own.
+            place: (/** @type {number} */ bytes)=>(bytes === WORKER_WORKSPACE_BYTES ? space
+                : run.place(bytes)),
+            give(/** @type {number} */ from){
+                returned ||= from === space;
+                from !== space && run.give(from);
+            } } });
     try
     {
         m.runtime.attachTranslator?.(fake.adapter);
@@ -405,3 +449,247 @@ test('a silent loan names the current job and a late answer cannot read its work
         run.give(at);
     }
 });
+
+test('what holds the engine\'s thread past its share is told, by what it was and for how long',
+    async t=>{
+        const m = machine({ worker: true, translators: 1, timings: true });
+        try
+        {
+            await untilTranslatorsLoaded(m, 1);
+            // Every look at the clock finds a millisecond gone.
+            let passed = 0;
+            const { now } = performance;
+            t.mock.method(performance, 'now', ()=>now.call(performance) + ++passed);
+            m.write(0x2000, piece(0, 100, 3).code);
+            m.runtime.noteHot(0x2000, 0, 64);
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+            const { held, heldOver } = /** @type {any} */ (m.runtime.diagnostics());
+            assert.ok(held['a batch\'s answer'].times === 1, JSON.stringify(held));
+            for (const { times, longestMs } of Object.values(held))
+            {
+                assert.ok(times >= 1 && longestMs >= heldOver);
+            }
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
+test('a run that ends in the middle of publishing a batch has stored the whole of it', async()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            records.set(key, bytes.slice());
+        } };
+    // A share of the thread so small that a call publishes one region.
+    const m = machine({ worker: true, translators: 0, store, bundleId: 'test', holdMs: 1e-6,
+        leafCalls: false, formsApart: false });
+    const fake = fakeTranslator();
+    const starts = Array.from({ length: 12 }, (_, k)=>0x2000 + k * 0x200);
+    m.runtime.attachTranslator?.(fake.adapter);
+    starts.forEach((at, k)=>m.write(at, piece(k, 20, 2).code));
+    starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    const published = ()=>starts.filter(at=>m.runtime.entryOf(at) >= 0).length;
+    let answered = 0;
+    while (published() === 0)
+    {
+        await m.runtime.translatePending();
+        await later(1);
+        for (; answered < fake.batches.length; answered++)
+        {
+            const { id, relink, layout, features, options } = fake.batches[answered];
+            fake.say({ id, compiled: null,
+                batch: relinkBatch(relink, layout, features, options) });
+        }
+    }
+    const made = fake.batches.reduce((sum, { relink })=>sum + relink.jobs.length, 0);
+    assert.ok(published() < made, `${published()} of ${made} published`);
+    await m.runtime.flush();
+    const regions = [...records.keys()].filter(key=>!key.includes('/module/'));
+    assert.equal(regions.length, made, regions.join(' '));
+});
+
+for (const [when, config, wait] of /** @type {const} */ ([
+    ['its answer comes', { translators: 0 }, 'batch'],
+    ['a batch is half published', { translators: 0, holdMs: 1e-6 }, 'one'],
+]))
+{
+    test(`a runtime that ended writes nothing more into its tables: ended as ${when}`, async()=>{
+        // An executor closed and opened again has the same pages, cleared for it. The one before,
+        // its worker not stopped at once, published a translator's answer there: the new one's
+        // code called functions its table never had.
+        const m = machine({ worker: true, leafCalls: false, formsApart: false, ...config });
+        const fake = fakeTranslator();
+        const starts = Array.from({ length: 12 }, (_, k)=>0x2000 + k * 0x200);
+        m.runtime.attachTranslator?.(fake.adapter);
+        starts.forEach((at, k)=>m.write(at, piece(k, 20, 2).code));
+        starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+        const answers = ()=>fake.batches.splice(0).forEach(
+            ({ id, relink, layout, features, options })=>fake.say({ id, compiled: null,
+                batch: relinkBatch(relink, layout, features, options) }));
+        const published = ()=>starts.filter(at=>m.runtime.entryOf(at) >= 0).length;
+        while (wait === 'batch' ? fake.batches.length === 0 : published() === 0)
+        {
+            await m.runtime.translatePending();
+            await later(1);
+            if (wait === 'one')
+            {
+                answers();
+            }
+        }
+        assert.ok(published() < starts.length, `${published()} published`);
+        m.runtime.releaseModules?.();
+        const tables = new Uint8Array(m.memory.buffer, m.layout.tables, tablesSize(m.layout));
+        tables.fill(0);
+        answers();
+        for (let turn = 0; turn < 20; turn++)
+        {
+            await later(2);
+        }
+        const written = tables.findIndex(byte=>byte !== 0);
+        assert.equal(written, -1, `byte ${written} of its tables`);
+    });
+}
+
+/** A batch of three regions a translator answered, the second with a function its first call
+ * would be felt of. */
+async function withOneLarge(config = {}){
+    const m = machine({ worker: true, translators: 0, leafCalls: false, formsApart: false,
+        ...config }, { placed: true });
+    const fake = fakeTranslator();
+    const starts = [0x2000, 0x3000, 0x4000];
+    m.runtime.attachTranslator?.(fake.adapter);
+    starts.forEach((at, k)=>m.write(at, piece(k + 1, 20, 2).code));
+    starts.forEach(at=>m.runtime.noteHot(at, 0, 64));
+    while (fake.batches.length === 0)
+    {
+        await m.runtime.translatePending();
+        await later(1);
+    }
+    const { id, relink, layout, features, options } = fake.batches[0];
+    const batch = relinkBatch(relink, layout, features, options);
+    const entries = relink.jobs.map((/** @type {any} */ job)=>job.entry);
+    assert.equal(entries.length, 3);
+    fake.say({ id, batch, large: ['r1'],
+        compiled: new WebAssembly.Module(/** @type {any} */ (batch.module)) });
+    const has = ()=>entries.map((/** @type {number} */ at)=>m.runtime.entryOf(at) >= 0);
+    while (!has()[0] || !has()[2])
+    {
+        await m.runtime.translatePending();
+        await later(1);
+    }
+    return { m, fake, held: entries[1], published: ()=>has()[1] };
+}
+
+test('a region with a function its first call would be felt of waits for it, and no other does',
+    async()=>{
+        const { m, fake, held, published } = await withOneLarge();
+        try
+        {
+            const [, asked] = fake.batches;
+            assert.deepEqual([asked.ahead, published()], [['r1'], false]);
+            // Its loop's head met meanwhile is on its way: not formed again. Another is taken.
+            m.write(0x5000, piece(9, 20, 2).code);
+            m.runtime.noteHot(held + piece(0, 0, 0).loop, 0, 64);
+            m.runtime.noteHot(0x5000, 0, 64);
+            while (fake.batches.length === 2)
+            {
+                await m.runtime.translatePending();
+                await later(1);
+            }
+            assert.deepEqual(fake.batches[2].relink.jobs.map((/** @type {any} */ job)=>job.entry),
+                [0x5000]);
+            assert.equal(published(), false);
+            fake.say({ compile: asked.compile, compiledAhead: 1 });
+            await translateUntil(m, published);
+            assert.ok(published());
+            const { waitedCompiled } = /** @type {any} */ (m.runtime.diagnostics());
+            assert.equal(waitedCompiled, 1);
+            m.setReg(4, 0x80000);
+            assert.equal(m.runtime.run(m.runtime.entryOf(held), 1000).kind, 'halt');
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
+test('nothing takes over running regions while one waits for its large function', async()=>{
+    const { m, fake, published } = await withOneLarge({ relinkAfter: 1, relinkQuiet: 0 });
+    try
+    {
+        for (let turn = 0; turn < 20; turn++)
+        {
+            await m.runtime.translatePending();
+            await later(1);
+        }
+        assert.equal(fake.batches.length, 2, 'the batch and the compile asked for, no relink');
+        fake.say({ compile: fake.batches[1].compile, compiledAhead: 1 });
+        await translateUntil(m, ()=>published() && fake.batches.length > 2);
+        assert.equal(fake.batches[2]?.relink.jobs.length, 3, 'then all three are relinked');
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
+test('a translator silent over a large function does not keep its region from running', async()=>{
+    const { m, published } = await withOneLarge({ inFlightMs: 60 });
+    try
+    {
+        assert.equal(published(), false);
+        await translateUntil(m, published);
+        assert.ok(published());
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
+test('a region that waits for its large function is not published once its code is written',
+    async()=>{
+        const { m, fake, held, published } = await withOneLarge();
+        try
+        {
+            m.write(held, piece(77, 20, 2).code);
+            m.runtime.stored(held, 16);
+            fake.say({ compile: fake.batches[1].compile, compiledAhead: 1 });
+            await later(5);
+            await m.runtime.translatePending();
+            assert.equal(published(), false);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
+test('a region that waits for its large function is in the store meanwhile', async()=>{
+    /** @type {Map<string, Uint8Array>} */
+    const records = new Map();
+    const { m, published } = await withOneLarge({ bundleId: 'test',
+        store: { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+            put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+                records.set(key, bytes.slice());
+            } } });
+    const stored = ()=>[...records.keys()].filter(key=>!key.includes('/module/')).length;
+    assert.deepEqual([published(), stored()], [false, 3]);
+    await m.runtime.flush();
+    assert.equal(stored(), 3);
+});
+
+for (const seed of [21, 22])
+{
+    test(`held back for its functions to be compiled, every region runs the same (seed ${seed})`,
+        async()=>{
+            const { runs: inline } = await observe(seed, {}, undefined, { placed: true });
+            const { runs, waited } = await observe(seed, { worker: true, translators: 2,
+                firstCallBytes: 1 }, undefined, { placed: true });
+            assert.deepEqual(runs, inline);
+            assert.ok(waited >= 12, `${waited} waited`);
+        });
+}

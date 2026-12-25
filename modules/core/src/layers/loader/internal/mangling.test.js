@@ -69,6 +69,5 @@ test('a name that is not a decorated function is not read as one', ()=>{
     assert.equal(mangledCall('?_Min_int@?$numeric_limits@H@std@@2HB'), null, 'a data member');
     assert.equal(mangledCall('??_7type_info@@6B@'), null, 'a vtable');
     assert.equal(mangledCall('?f@@Y'), null, 'cut short before the convention');
-    assert.deepEqual(mangledCall('?f@@YG'), { convention: 'stdcall', argBytes: null },
-        'and after it');
+    assert.equal(mangledCall('?f@@YG'), null, 'and after it');
 });

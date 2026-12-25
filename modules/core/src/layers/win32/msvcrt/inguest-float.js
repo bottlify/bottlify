@@ -841,6 +841,31 @@ export function _fdsign({ floatBits }, x){
 }
 
 /**
+ * int _dpcomp(double x, double y)
+ *
+ * What Visual C++'s isless, isgreater and their kin read: 1 less, 2 equal, 4
+ * greater, and 0 where either is a NaN.
+ *
+ * @guestCode cdecl
+ * @param {f64} x @param {f64} y
+ * @returns {i32}
+ */
+export function _dpcomp(x, y){
+    return x < y ? 1 : x > y ? 4 : x === y ? 2 : 0;
+}
+
+/**
+ * int _fdpcomp(float x, float y)
+ *
+ * @guestCode cdecl
+ * @param {f32} x @param {f32} y
+ * @returns {i32}
+ */
+export function _fdpcomp(x, y){
+    return x < y ? 1 : x > y ? 4 : x === y ? 2 : 0;
+}
+
+/**
  * double wcstod(const wchar_t *text, wchar_t **end) -- strtod over units:
  * the number is ASCII as it is in a narrow string, a unit past it stopping
  * the reading, the end two bytes a character.

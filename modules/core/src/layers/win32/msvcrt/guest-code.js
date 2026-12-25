@@ -27,8 +27,10 @@
  * bytes -- the export is its handler's trap there.
  */
 
-import { setSingle } from './float.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { isNaNWords, leaveResult, leaveSigned, nanOf, singleNaN, widened } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
+import { VARIADIC } from './cdecl.js';
 import { createGuest } from '../common/guest.js';
 import { writeMade } from '../../../system/port.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -69,6 +71,30 @@ const FLOAT_BIT_HELPERS = {
     int64: (low, high)=>BigInt.asIntN(64, BigInt(high >>> 0) << 32n | BigInt(low >>> 0)),
 };
 
+/**
+ * The bits a function asks of a NaN it was given, by the argument's words: as a number it has
+ * none left in JavaScriptCore. Of two NaNs given, the first's.
+ *
+ * @param {number[]} args @param {readonly string[]} params
+ */
+function nanBits(args, params){
+    let slot = 0;
+    for (const type of params)
+    {
+        const [low, high] = [args[slot] >>> 0, args[slot + 1] >>> 0];
+        if (type === 'f64' ? nanOf([low, high]) : type === 'f32' && singleNaN(low))
+        {
+            const of = (/** @type {'doubleLow' | 'doubleHigh' | 'floatBits'} */ name,
+                /** @type {number} */ bits)=>(/** @type {number} */ value)=>
+                (Number.isNaN(value) ? bits : FLOAT_BIT_HELPERS[name](value));
+            return type === 'f32' ? { floatBits: of('floatBits', low) }
+                : { doubleLow: of('doubleLow', low), doubleHigh: of('doubleHigh', high) };
+        }
+        slot += type === 'f64' || type === 'i64' ? 2 : type === 'x87' ? 0 : 1;
+    }
+    return {};
+}
+
 /** @typedef {number} i32  A signed 32-bit stack slot, or EAX. */
 /** @typedef {number} u32  An unsigned 32-bit stack slot, or EAX (zero-extended into RAX at 64 bits). */
 /** @typedef {number} ptr  A pointer: a u32 in the i386, the whole of RAX at 64 bits. */
@@ -95,21 +121,22 @@ const FLOAT_BIT_HELPERS = {
  *
  * @typedef {Object} CodeBuilder
  * @property {(trap: { convention: string, argBytes?: number, sig?: string, handler: Function,
- *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] })
- *     => number} register
- *     Answers the trap's address.
+ *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] },
+ *     label?: string) => number} register
+ *     Answers the trap's address; `label` is what the journal calls it, the export unless given.
  * @property {(at: number, target: number) => void} jump
  *     The four bytes at `at` in the code are a jump's displacement to `target`.
  */
 
 /**
- * The host's handler of a function the guest's code hands a call to: the
- * function as it was before it was code.
+ * The host's handler of a function the guest's code hands a call to.
  *
  * @typedef {Object} HostFallback
  * @property {number} [argBytes]
  * @property {string} [sig]
  * @property {(args: number[]) => number} handler
+ * @property {number} [noRoom]  The answer where there is no memory for the call.
+ * @property {() => Record<string, number>} [tables]  The address each table named holds.
  */
 
 /**
@@ -149,6 +176,9 @@ const FLOAT_BIT_HELPERS = {
  *     32-bit process, a quadword in a 64-bit one.
  * @property {(address: number, value: number) => void} setPtr  A pointer stored, by the
  *     process's width.
+ * @property {() => number} teb  The calling thread's block (TEB): what FS:[0x18]
+ *     holds in a 32-bit process, GS:[0x30] in a 64-bit one.
+ * @property {() => number} tscLow  The time-stamp counter's low dword, as `rdtsc` reads it.
  * @property {(address: number, expected: number, value: number) => number} compareExchange
  *     The dword at the address replaced by the value where it held `expected`,
  *     answering what it held, as `lock cmpxchg` does: the 32-bit kernel's
@@ -215,6 +245,8 @@ function x87Words(fpu){
  *     A guest function run to its return, synchronously: a test's stand-in.
  *     The engine has none -- running the guest from the host is a wait --
  *     so a function that calls one has no handler, only its x86.
+ * @property {() => number} [teb]  The block of the thread whose call is answered.
+ * @property {() => number} [tscLow]  The counter a program's `rdtsc` reads, its low dword.
  * @property {number} [pointerSize]  8 in a 64-bit process, with the two raw
  *     accessors: what `ptr` and `setPtr` move. A view carries its own.
  */
@@ -341,6 +373,20 @@ export function guestMemory(host){
         setF64: (address, value)=>guest.setF64(at(address), value),
         ptr: address=>guest.ptr(at(address)),
         setPtr: (address, value)=>guest.setPtr(at(address), value),
+        teb: ()=>{
+            if (!host.teb)
+            {
+                throw new Error('guest code: no thread\'s block is given here');
+            }
+            return at(host.teb());
+        },
+        tscLow: ()=>{
+            if (!host.tscLow)
+            {
+                throw new Error('guest code: no time-stamp counter is given here');
+            }
+            return host.tscLow() >>> 0;
+        },
         copyUp: (destination, source, count)=>{
             const length = count >>> 0;
             // Apart, or the destination below: a copy of the whole reads the
@@ -411,12 +457,27 @@ export function guestMemory(host){
  *     Where a double's result goes and an x87 argument comes from.
  * @property {(values: Record<string, number>) => void} [setRegisters]
  *     Where an i64 result's high half goes.
+ * @property {() => number} [teb]  As GuestHost has it.
+ * @property {() => number} [tscLow]  The same.
  * @property {(fn: number, args: number[]) => number} [call]
  *     A guest function run to its return, synchronously; without it a
  *     function that calls one has no handler.
+ * @property {boolean} [signs]  The function changes only a sign, a NaN's too (`leaveSigned`).
  * @property {number} [pointerSize]  8 in a 64-bit process, the `pointerBytes`
  *     its handler runs the source with; absent, the view's, or 4.
  */
+
+/**
+ * A function's code at a width, the tables it reads filled from `addresses`.
+ *
+ * @param {import('../../../system/guest-code.js').GuestFunction} fn @param {4 | 8} pointer
+ * @param {Record<string, number>} addresses
+ */
+export const codeWith = (fn, pointer, addresses)=>{
+    const compiled = fn.at(pointer === 8 ? 64 : 32);
+    return compiledAt(compiled, 0, 0, Object.fromEntries(
+        Object.keys(compiled?.tables ?? {}).map(table=>[table, addresses[table]])));
+};
 
 /**
  * An export that is the compiled x86, with no handler: what a
@@ -431,7 +492,8 @@ export function guestMemory(host){
  * instead of `code`: its hand-over jumps to the trap with the arguments where
  * the x64 convention passes them, which the bridge's 64-bit trap reads.
  *
- * Either is read as it is bound, when the process's width is loaded.
+ * Either is read as it is bound, when the process's width is loaded. The
+ * export is of its handler's signature, where that has one.
  *
  * @param {GuestFunction} compiled
  * @param {HostFallback} [fallback]
@@ -484,9 +546,14 @@ export function guestExport(compiled, fallback){
     // signed one (no `returns`) by its sign. One source, the function's own.
     const returns = compiled.returns === 'ptr' ? 'pointer'
         : compiled.returns === 'u32' ? 'u32' : undefined;
-    const declared = { ...Object.keys(floats).length > 0 ? { floats } : {},
-        ...quadwords.length > 0 ? { quadwords } : {},
-        ...addresses.length > 0 ? { addresses } : {}, ...returns ? { returns } : {} };
+    // A C prototype says all of it, the handler's before the code's own (_ltow runs _itow's);
+    // what has none - a method, a routine of the engine's - is declared by the types it was
+    // compiled for.
+    const sig = fallback?.sig ?? compiled.sig;
+    const declared = { ...sig !== undefined ? { sig }
+        : { argBytes, ...Object.keys(floats).length > 0 ? { floats } : {},
+            ...quadwords.length > 0 ? { quadwords } : {},
+            ...addresses.length > 0 ? { addresses } : {} }, ...returns ? { returns } : {} };
     /**
      * A width's code with its jump to the trap filled in, where it has one.
      *
@@ -509,19 +576,19 @@ export function guestExport(compiled, fallback){
         // convention is one, and `this` is in RCX either way.)
         const trap = builder.register({
             convention: convention === 'thiscall' ? 'stdcall' : convention,
-            argBytes, ...declared, handler: fallback.handler });
+            ...declared, handler: fallback.handler,
+            ...fallback.noRoom === undefined ? {} : { noRoom: fallback.noRoom } });
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
-            return record.code;
+            return fallback.tables ? compiledAt({ ...record, host: undefined }, 0, 0,
+                fallback.tables()) : record.code;
         }
         // The address itself, which no placement moves: the trap's stub is the bridge's.
-        const bytes = record.code.slice();
-        new DataView(bytes.buffer).setUint32(host, trap >>> 0, true);
-        return bytes;
+        return compiledAt(record, 0, trap, fallback.tables?.());
     };
     return {
-        convention, argBytes, ...declared,
+        convention, ...declared,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>bound(32, builder),
         ...compiled.wide ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             bound(64, builder) } : {},
@@ -578,25 +645,43 @@ export function guestEntry(source, compiled, host, fallback){
     const handler = args=>{
         /** @type {(number | bigint)[]} */
         const values = [];
+        /** The first NaN given, by its words. @type {import('./float.js').Words | null} */
+        let nan = null;
+        /** Each NaN given, by its place in `values`. @type {Map<number, import('./float.js').Words>} */
+        const nans = new Map();
+        const seen = (/** @type {import('./float.js').Words} */ given)=>{
+            if (isNaNWords(given))
+            {
+                nans.set(values.length - 1, given);
+                nan ??= nanOf(given);
+            }
+        };
         let slot = 0;
         let x87 = onStack;
         for (const type of params)
         {
             if (type === 'x87')
             {
-                values.push(/** @type {import('./float.js').FloatHost} */ (host.fpu).get(--x87));
+                const stack = /** @type {import('./float.js').FloatHost} */ (host.fpu);
+                values.push(stack.get(--x87));
+                seen(stack.getWords?.(x87) ?? [0, 0]);
             }
             else if (type === 'f64')
             {
                 SCRATCH.setUint32(0, args[slot] >>> 0, true);
                 SCRATCH.setUint32(4, args[slot + 1] >>> 0, true);
                 values.push(SCRATCH.getFloat64(0, true));
+                seen([args[slot] >>> 0, args[slot + 1] >>> 0]);
                 slot += 2;
             }
             else if (type === 'f32')
             {
                 SCRATCH.setUint32(0, args[slot] >>> 0, true);
                 values.push(SCRATCH.getFloat32(0, true));
+                if (singleNaN(args[slot]))
+                {
+                    seen(widened(args[slot]));
+                }
                 slot++;
             }
             else if (type === 'i64')
@@ -617,15 +702,22 @@ export function guestEntry(source, compiled, host, fallback){
                 slot++;
             }
         }
+        if (host.signs)
+        {
+            nans.forEach(([, high], index)=>{
+                values[index] = (high & 0x80000000) === 0 ? 1 : -1;
+            });
+        }
         // A call handed over is the handler's whole, the x87 arguments and
         // the result among it: they are popped only for one answered here.
         let handed = false;
         /** @type {Guest | null} */
-        const helpers = handsOver && guest && fallback
-            ? { ...guest, host: ()=>{
+        const own = nan && guest ? { ...guest, ...nanBits(args, params) } : guest;
+        const helpers = handsOver && own && fallback
+            ? { ...own, host: ()=>{
                 handed = true;
                 return fallback.handler(args);
-            } } : guest;
+            } } : own;
         const result = helpers === null ? source(...values) : source(helpers, ...values);
         if (handed)
         {
@@ -638,10 +730,16 @@ export function guestEntry(source, compiled, host, fallback){
         switch (returns)
         {
             case 'f64':
-                /** @type {import('./float.js').FloatHost} */ (host.fpu).setResult(result);
-                return 0;
             case 'f32':
-                setSingle(/** @type {import('./float.js').FloatHost} */ (host.fpu), result);
+                if (host.signs && nans.has(0))
+                {
+                    leaveSigned(/** @type {import('./float.js').FloatHost} */ (host.fpu),
+                        /** @type {import('./float.js').Words} */ (nans.get(0)), result < 0,
+                        returns === 'f32');
+                    return 0;
+                }
+                leaveResult(/** @type {import('./float.js').FloatHost} */ (host.fpu), result, nan,
+                    returns === 'f32');
                 return 0;
             case 'i64':
             {
@@ -679,7 +777,7 @@ export function guestEntry(source, compiled, host, fallback){
  *
  * A call the form hands to the host reaches the form's handler with a frame
  * of its own, whose return is to the `add` above. `own` is the function's
- * handler as it was, the reference the code is held to.
+ * spec as it was: its signature and its handler, the reference the code is held to.
  *
  * Where the form has x86-64 code (`long`), so has the function: the four
  * argument registers put in the home space the caller left above the return
@@ -746,7 +844,8 @@ export function variadicEntry(fixed, form, own){
         0x48, 0x83, 0xc4, 0x28,                             // add rsp, 40
         0xc3,                                               // ret
     ];
-    return { convention: 'cdecl', argBytes: argBytesOf(own), handler: own.handler,
+    return { ...own.sig === undefined ? {} : { sig: own.sig }, convention: 'cdecl',
+        argBytes: argBytesOf(own), handler: own.handler, [VARIADIC]: /** @type {any} */ (own)[VARIADIC],
         code: (/** @type {CodeBuilder | undefined} */ builder)=>joined(head, form.code, builder),
         ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             joined(longHead, long, builder) } : {} };
@@ -871,11 +970,27 @@ function toInt64(value){
 }
 
 /**
- * A few instructions and the labels between them, assembled with every jump's
- * displacement filled in: each piece is bytes, a label, or a jump to one.
+ * A stretch of a routine whose access violation is not the program's: it goes on at `at`, with
+ * the registers it was called with, those of its `args` first arguments too. `heard`: `handled`
+ * once the vectored handlers have heard of it, `unheard` before anyone does.
  *
- * @param {(number[] | string | { jump: number[], to: string, short?: boolean })[]} pieces
- * @returns {Uint8Array}
+ * @typedef {{ from: number, to: number, at: number, args: number,
+ *     heard: 'handled' | 'unheard' }} FaultStretch
+ */
+/**
+ * Bytes, a label, a jump to one, or where such a stretch begins, going on at a label, or ends.
+ *
+ * @typedef {number[] | string | { jump: number[], to: string, short?: boolean }
+ *     | { faults: FaultStretch['heard'], to: string, args: number }
+ *     | { faults: null }} Piece
+ */
+
+/**
+ * A few instructions and the labels between them, assembled with every jump's
+ * displacement filled in. The stretches, if any, are the code's `faults`.
+ *
+ * @param {Piece[]} pieces
+ * @returns {Uint8Array & { faults?: FaultStretch[] }}
  */
 export function assemble(pieces){
     /** @type {Map<string, number>} */
@@ -891,13 +1006,23 @@ export function assemble(pieces){
         {
             at += piece.length;
         }
-        else
+        else if ('jump' in piece)
         {
             at += piece.jump.length + (piece.short ? 1 : 4);
         }
     }
+    const labelled = (/** @type {string} */ to)=>{
+        const target = labels.get(to);
+        if (target === undefined)
+        {
+            throw new Error(`assemble: no label ${to}`);
+        }
+        return target;
+    };
     /** @type {number[]} */
     const out = [];
+    /** @type {FaultStretch[]} */
+    const faults = [];
     for (const piece of pieces)
     {
         if (typeof piece === 'string')
@@ -909,11 +1034,21 @@ export function assemble(pieces){
             out.push(...piece);
             continue;
         }
-        const target = labels.get(piece.to);
-        if (target === undefined)
+        if ('faults' in piece)
         {
-            throw new Error(`assemble: no label ${piece.to}`);
+            const open = faults.at(-1);
+            if (open)
+            {
+                open.to = Math.min(open.to, out.length);
+            }
+            if (piece.faults !== null)
+            {
+                faults.push({ from: out.length, to: at, at: labelled(piece.to),
+                    args: piece.args, heard: piece.faults });
+            }
+            continue;
         }
+        const target = labelled(piece.to);
         out.push(...piece.jump);
         const rel = target - (out.length + (piece.short ? 1 : 4));
         if (piece.short)
@@ -929,5 +1064,6 @@ export function assemble(pieces){
             out.push(rel & 0xff, rel >>> 8 & 0xff, rel >>> 16 & 0xff, rel >>> 24 & 0xff);
         }
     }
-    return Uint8Array.from(out);
+    const code = Uint8Array.from(out);
+    return faults.length === 0 ? code : Object.assign(code, { faults });
 }

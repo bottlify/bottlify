@@ -25,6 +25,13 @@ import {
 import { VkPhysicalDeviceLimits } from './structs.js';
 
 /**
+ * @typedef {Object} Surface
+ * @property {'surface'} kind
+ * @property {number} instance
+ * @property {number} hwnd
+ */
+
+/**
  * The part of the rendering backend the device level uses.
  *
  * @typedef {Object} Backend
@@ -70,9 +77,13 @@ import { VkPhysicalDeviceLimits } from './structs.js';
  *           distinct message.
  * @property {() => Backend} backend
  *           The GPU, built when first asked for; throws when there is none.
+ * @property {() => Promise<void> | null} openDevice
+ *           Has the GPU device it draws on made; null where that is there.
  * @property {() => { width: number, height: number }} screen
  * @property {(width: number, height: number) => void} [resolution]
  *           Told the extent a swapchain is created at, which becomes the screen.
+ * @property {import('../seam/present-window.js').ShownIn} [shownIn]
+ *           Hears each picture presented, with its window.
  * @property {boolean} compressedTextures
  * @property {() => { vendor?: string, description?: string } | null} adapter
  */

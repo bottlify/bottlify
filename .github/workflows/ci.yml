@@ -198,6 +198,11 @@ jobs:
       - run: npm run cdp:arb
         env:
           CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+      # The player page on the built engine: the canvas in the graphics worker, by screenshot.
+      - run: npm run build -w @bottlify/core
+      - run: npm run cdp:player
+        env:
+          CDP_TEST_CHROME: ${{ steps.chrome.outputs.chrome-path }}
       # cork's stand in the browser: the same work as Node's record.
       - run: npm run cdp:bench
         env:

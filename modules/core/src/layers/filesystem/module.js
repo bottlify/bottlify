@@ -4,9 +4,13 @@
  * See LICENSE for details
  */
 
+import { FilesUnread } from '../../system/files-unread.js';
+import { createRecent } from '../../system/recent.js';
 import { ErrorCode, fsError } from './internal/errors.js';
+import { fetchToSave } from './internal/fetch-to-save.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
-import { bytesOf, piecesOf } from './internal/memory-store.js';
+import { BLOCK_MISS } from './internal/bundle/source.js';
+import { PIECE_SIZE, bytesOf, piecesOf } from './internal/memory-store.js';
 import { createPageFileStore } from './internal/page-file.js';
 import { watchReads } from './internal/read-watch.js';
 import { createOverlay } from './internal/tree.js';
@@ -20,6 +24,10 @@ import {
 /** How much of a file to move at a time when renaming across the overlay. */
 const MOVE_CHUNK = 1 << 20;
 
+/** What this layer publishes as numbers (`log.metrics`): the files opened, each as it is, so
+ * that whoever tells a load from the play after it asks nothing of this thread. */
+const FILE_COUNTERS = ['opened'];
+
 /**
  * A store path back into the components the rest of this layer works in.
  *
@@ -29,17 +37,102 @@ const MOVE_CHUNK = 1 << 20;
 const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
 
 /**
+ * A store path on its drive, as a program writes it.
+ *
+ * @param {string} drive @param {string} path
+ */
+const onDrive = (drive, path)=>(path.includes('/') || path.startsWith('\\')
+    || path.endsWith('\\') || path.includes('\\\\')
+    ? formatPath(drive, splitComponents(path)) : `${drive}:\\${path}`);
+
+/**
+ * Whether a path is written as `formatPath` writes the place it leads to: most are, and asking
+ * after a file then makes no path anew.
+ *
+ * @param {string} path @param {string} drive @param {readonly string[]} components
+ */
+function leadsBy(path, drive, components){
+    if (!path.startsWith(drive) || !path.startsWith(':\\', drive.length))
+    {
+        return false;
+    }
+    let at = drive.length + 2;
+    for (let i = 0; i < components.length; i++)
+    {
+        if (i > 0 && !path.startsWith('\\', at++))
+        {
+            return false;
+        }
+        if (!path.startsWith(components[i], at))
+        {
+            return false;
+        }
+        at += components[i].length;
+    }
+    return at === path.length;
+}
+
+/**
+ * What a tree said of a name, this caller's own, with its places on the drive.
+ *
+ * @param {any} entry @param {string} drive @param {readonly string[]} components
+ * @param {string} [name]  of an entry in the folder they lead to
+ * @param {string} [asked]  the path as it was asked for
+ */
+function onVolume(entry, drive, components, name, asked = ''){
+    const path = leadsBy(asked, drive, components) ? asked : formatPath(drive, components);
+    entry.path = name === undefined ? path : components.length === 0 ? path + name
+        : `${path}\\${name}`;
+    // A file of one name is known by it.
+    entry.identity = entry.links > 1 ? onDrive(drive, entry.identity) : entry.path;
+    return entry;
+}
+
+/** How often a read asks again for blocks it had fetched, before it fails. */
+const MISS_FETCHES = 5;
+
+/**
+ * `read`'s answer, the blocks of each miss it throws fetched and it asked again.
+ *
+ * @template T @param {() => T} read @param {(blocks: any[]) => Promise<void>} fetch
+ * @returns {Promise<T>}
+ */
+async function fetched(read, fetch){
+    for (let fetches = 0; ; fetches++)
+    {
+        try
+        {
+            return read();
+        }
+        catch (e){
+            const miss = /** @type {any} */ (e);
+            if (miss?.code !== BLOCK_MISS || fetches === MISS_FETCHES)
+            {
+                throw e;
+            }
+            await fetch(miss.blocks);
+        }
+    }
+}
+
+/**
  * A file of the writable layer as `export` and `changesSince` hand it on: its
  * contents as the store keeps them, which a volume of the same kind takes in
  * `apply` without copying -- a child process's volume is its parent's -- and
  * its bytes whole, made only when something reads them: a session written
  * out, a bottle packed.
  *
+ * One part of which is its source's still has `size` and `read` as well, which
+ * fetches what is missing as a session's own unread file does (`LazySessionFile`):
+ * `bytes` throws the source's miss where it is not all here.
+ *
  * @param {any} tree @param {string[]} components @param {string} path
- * @returns {{ path: string, bytes: Uint8Array,
+ * @param {(blocks: any[]) => Promise<void>} fetch  a source's miss
+ * @returns {{ path: string, bytes: Uint8Array, size?: number,
+ *     read?: (offset?: number, length?: number) => Promise<Uint8Array>,
  *     contents?: import('./internal/memory-store.js').FileContents }}
  */
-const handedOut = (tree, components, path)=>{
+const handedOut = (tree, components, path, fetch)=>{
     const contents = tree.contentsOf(components);
     if (!contents)
     {
@@ -59,7 +152,26 @@ const handedOut = (tree, components, path)=>{
     // The bytes as the store keeps them, for a writer that takes them in parts.
     // Named apart from an installation's `pieces` (`@bottlify/installer`), an
     // array a reader takes this entry's for when it has one.
-    Object.defineProperty(entry, 'parts', { value: ()=>(whole ? [whole] : piecesOf(contents)) });
+    Object.defineProperty(entry, 'parts', { configurable: true,
+        value: ()=>(whole ? [whole] : piecesOf(contents)) });
+    const { size, paged } = contents;
+    if (paged?.sourced)
+    {
+        const read = (offset = 0, length = size - offset)=>
+            fetched(()=>paged.read(offset, length), fetch).catch(e=>{
+                throw new FilesUnread([{ path, error: e }]);
+            });
+        Object.defineProperties(entry, {
+            size: { value: size, enumerable: true },
+            read: { value: read, enumerable: true },
+            parts: { value: async function* (){
+                for (let at = 0; at < size; at += PIECE_SIZE)
+                {
+                    yield await read(at, Math.min(PIECE_SIZE, size - at));
+                }
+            } },
+        });
+    }
     return entry;
 };
 
@@ -147,6 +259,8 @@ export function createFilesystemModule(){
          */
         async create(config, host){
             const log = host.requireApi('log');
+            const counters = log.metrics.counters('filesystem', FILE_COUNTERS, FILE_COUNTERS);
+            const toSave = fetchToSave(config?.fetchBlocks ?? (()=>Promise.resolve()));
             /** Names `export` could not read, each said once. @type {Set<string>} */
             const unreadable = new Set();
             /**
@@ -158,7 +272,7 @@ export function createFilesystemModule(){
             const exported = (tree, components, path)=>{
                 try
                 {
-                    return handedOut(tree, components, path);
+                    return handedOut(tree, components, path, toSave.fetch);
                 }
                 catch (e){
                     if (/** @type {any} */ (e)?.code !== ErrorCode.NOT_FOUND)
@@ -212,7 +326,8 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, volumes: Map<string, any>,
              *     writables: Map<string, any>,
-             *     watchers: Set<(key: string, change: any) => void>,
+             *     watchers: import('../../system/walked.js').Walked<
+             *         (key: string, path: string, kind: string) => void>,
              *     sharing?: import('./internal/handles.js').Sharing,
              *     revisions?: Int32Array,
              *     pageFile?: import('./internal/page-file.js').PageFile | null } | null}
@@ -252,6 +367,7 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, writables: Map<string, any>,
              *     volumes: Map<string, any>, directories: any, files: any, disposed: boolean,
+             *     toSave: ReturnType<typeof fetchToSave>,
              *     reads: ReturnType<typeof watchReads> | null,
              *     unwatch: () => void,
              *     view: ((drive: string, components: string[]) => string[] | null) | null,
@@ -269,9 +385,11 @@ export function createFilesystemModule(){
                 // was mounted -- rather than giving the drive a blank disk.
                 writables: shared?.writables ?? new Map(),
                 directories: null,
-                files: createFileTable({ sharing: shared?.sharing }),
+                files: createFileTable({ sharing: shared?.sharing,
+                    onOpened: ()=>counters.add(0, 0, 1) }),
                 reads: null,
                 disposed: false,
+                toSave,
                 unwatch: ()=>{},
                 /**
                  * The process's view of the volume where it is not the volume's
@@ -306,18 +424,19 @@ export function createFilesystemModule(){
                 return seen === null ? resolved : { ...resolved, components: seen };
             };
 
-            // What has changed since anyone last asked. Kept as a set of paths
-            // rather than a log: a program writes one save in hundreds of writes,
-            // and the useful answer is "this file is different now", once.
-            /** @type {Map<string, { path: string, kind: string }>} */
-            const changes = new Map();
-            // Every writable path that changed, with the generation of its last
-            // change: a copy of this volume kept elsewhere needs only what moved
-            // since it was last brought up to date, and reading the whole volume
-            // to find that out costs more than the program's own run. A change
-            // put in through a quiet `apply` is that copy's own, and not counted.
-            /** @type {Map<string, { key: string, path: string, generation: number }>} */
+            // Every writable path that changed, by drive, with the generation of its
+            // last change: a copy of this volume kept elsewhere needs only what moved
+            // since it was last brought up to date. 0 for one changed only through a
+            // quiet `apply`, which is that copy's own. `kind` is what is still to be
+            // announced of it, null for nothing.
+            /** @typedef {{ key: string, path: string, generation: number,
+             *     kind: string | null }} Touched */
+            /** @type {Map<string, Map<string, Touched>>} */
             const touched = new Map();
+            // Those to be announced. Paths and not a log: a program writes one save in
+            // hundreds of writes, and the useful answer is "this file is different now", once.
+            /** @type {Touched[]} */
+            const changes = [];
             let generation = 0;
             let quiet = false;
             // A batch `apply` puts in as what the session already holds:
@@ -338,8 +457,11 @@ export function createFilesystemModule(){
                 notifying = true;
                 queueMicrotask(()=>{
                     notifying = false;
-                    const batch = [...changes.values()];
-                    changes.clear();
+                    const batch = changes.splice(0).map(entry=>{
+                        const kind = /** @type {string} */ (entry.kind);
+                        entry.kind = null;
+                        return { path: formatPath(entry.key, splitComponents(entry.path)), kind };
+                    });
                     if (batch.length > 0 && !state.disposed)
                     {
                         listener?.(batch);
@@ -384,36 +506,52 @@ export function createFilesystemModule(){
                     revision,
                     now: config?.now,
                     onChanged: shared
-                        ? (/** @type {any} */ change)=>{
-                            for (const watcher of shared.watchers)
+                        ? (path, kind)=>{
+                            const { list } = shared.watchers;
+                            for (let index = 0; index < list.length; index++)
                             {
-                                watcher(key, change);
+                                list[index](key, path, kind);
                             }
                         }
-                        : (/** @type {any} */ change)=>changed(key, change),
+                        : (path, kind)=>changed(key, path, kind),
                 }));
             };
             /**
              * A write to a drive this process stands on, whichever process
              * made it.
              *
-             * @param {string} key @param {any} change
+             * @param {string} key @param {string} path @param {string} kind
              */
-            const changed = (key, change)=>{
+            const changed = (key, path, kind)=>{
                 // A record of the file changed, not its bytes: nothing to hand out.
-                if (!quiet && change.kind !== 'named')
+                const counted = !quiet && kind !== 'named';
+                if (!counted && saved)
                 {
-                    touched.set(`${key}:${change.path}`,
-                        { key, path: change.path, generation: ++generation });
+                    return;
+                }
+                let drive = touched.get(key);
+                if (!drive)
+                {
+                    touched.set(key, drive = new Map());
+                }
+                let entry = drive.get(path);
+                if (!entry)
+                {
+                    drive.set(path, entry = { key, path, generation: 0, kind: null });
+                }
+                if (counted)
+                {
+                    entry.generation = ++generation;
                 }
                 if (saved)
                 {
                     return;
                 }
-                changes.set(`${key}:${change.path}`, {
-                    path: formatPath(key, splitComponents(change.path)),
-                    kind: change.kind,
-                });
+                if (entry.kind === null)
+                {
+                    changes.push(entry);
+                }
+                entry.kind = kind;
                 notify();
             };
             shared?.watchers.add(changed);
@@ -432,12 +570,20 @@ export function createFilesystemModule(){
             // relative path resolves to something even before anyone sets it.
             state.directories = createDirectoryState({ drive: [...state.drives.keys()][0] });
 
+            /** Where the last paths resolved lie, for the next question of each.
+             * @type {ReturnType<typeof createRecent<object, any>>} */
+            const located = createRecent(4);
             /**
              * @param {string} path
              * @param {boolean} [allowWildcard]
              */
             const locate = (path, allowWildcard = false)=>{
                 const resolved = resolveInView(path);
+                const known = located.get(resolved);
+                if (known !== undefined && known.tree === state.drives.get(resolved.drive))
+                {
+                    return known;
+                }
                 if (resolved.device)
                 {
                     throw Object.assign(
@@ -458,12 +604,19 @@ export function createFilesystemModule(){
                     throw fsError(ErrorCode.NO_SUCH_DRIVE,
                         `No drive ${resolved.drive}: is mounted`);
                 }
-                return {
+                const at = {
                     tree,
                     drive: resolved.drive,
                     components: resolved.components,
                     key: `${foldName(resolved.drive)}:${foldName(resolved.components.join('\\'))}`,
                 };
+                // Not a pattern's: only an enumeration may ask of one.
+                if (!resolved.wildcard)
+                {
+                    located.keep(resolved, at);
+                    tree.remember?.(at.components);
+                }
+                return at;
             };
 
             /**
@@ -645,7 +798,7 @@ export function createFilesystemModule(){
                     {
                         return out;
                     }
-                    for (const entry of touched.values())
+                    for (const entry of [...touched.values()].flatMap(drive=>[...drive.values()]))
                     {
                         if (entry.generation <= mark)
                         {
@@ -657,7 +810,7 @@ export function createFilesystemModule(){
                         const found = tree?.stat(components);
                         out.push(!tree || !found || found.directory
                             ? { path, delete: true }
-                            : handedOut(tree, components, path));
+                            : handedOut(tree, components, path, toSave.fetch));
                     }
                     return out;
                 },
@@ -763,7 +916,7 @@ export function createFilesystemModule(){
                         }
                         for (const path of tree.writableDirectories())
                         {
-                            out.push(formatPath(key, splitComponents(path)));
+                            out.push(onDrive(key, path));
                         }
                     }
                     return out;
@@ -882,8 +1035,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive, components } = locate(path);
                     const entry = tree.stat(components);
-                    return entry ? { ...entry, path: formatPath(drive, components),
-                        identity: formatPath(drive, splitComponents(entry.identity)) } : null;
+                    return entry && onVolume(entry, drive, components, undefined, path);
                 },
 
                 /**
@@ -963,7 +1115,7 @@ export function createFilesystemModule(){
                     }
                     const { tree, drive } = locate(path);
                     return tree.namesOf(locate(path).components).map(
-                        (/** @type {string} */ name)=>formatPath(drive, splitComponents(name)));
+                        (/** @type {string} */ name)=>onDrive(drive, name));
                 },
 
                 /**
@@ -997,11 +1149,7 @@ export function createFilesystemModule(){
                         : { directory: path, pattern };
                     const { tree, drive, components } = locate(split.directory);
                     return tree.list(components, split.pattern ?? undefined).map(
-                        (/** @type {any} */ entry)=>({
-                            ...entry,
-                            path: formatPath(drive, [...components, entry.name]),
-                            identity: formatPath(drive, splitComponents(entry.identity)),
-                        }));
+                        (/** @type {any} */ entry)=>onVolume(entry, drive, components, entry.name));
                 },
 
                 /** @param {string} path @returns {boolean} true when it was created. */
@@ -1228,16 +1376,16 @@ export function createFilesystemModule(){
                         }
                         for (const record of tree.links())
                         {
-                            out.push({ owner: formatPath(key, splitComponents(record.owner)),
+                            out.push({ owner: onDrive(key, record.owner),
                                 names: record.names.map((/** @type {string} */ path)=>
-                                    formatPath(key, splitComponents(path))),
+                                    onDrive(key, path)),
                                 ...record.junction ? { junction: true } : {},
                                 ...record.reparse ? { reparse: record.reparse } : {},
                                 ...record.id !== undefined ? { id: record.id } : {},
                                 ...record.attributes !== undefined
                                     ? { attributes: record.attributes } : {},
                                 ...record.target
-                                    ? { target: formatPath(key, splitComponents(record.target)) }
+                                    ? { target: onDrive(key, record.target) }
                                     : {} });
                         }
                     }
@@ -1431,17 +1579,29 @@ export function createFilesystemModule(){
                         mustNotBeCurrent(locate(from), from);
                         // Into its own subtree it would never finish: each
                         // name moved makes another under the one being moved.
-                        // Windows refuses it.
-                        if (locate(to).key.startsWith(`${locate(from).key}\\`))
+                        // Windows refuses it. A reparse point is moved by itself.
+                        const { tree } = leavingName;
+                        const here = tree === arrivingName.tree;
+                        if (here && !entry.reparseTag
+                            && tree.holds(leavingName.components, arrivingName.components))
                         {
                             throw fsError(ErrorCode.SHARING_VIOLATION,
                                 `${from} cannot be moved into itself, to ${to}`);
                         }
                         this.createDirectory(to);
-                        if (locate(from).tree === locate(to).tree)
+                        if (here)
                         {
-                            locate(from).tree.carryFile(locate(from).components,
-                                locate(to).components);
+                            tree.carryFile(leavingName.components, arrivingName.components);
+                        }
+                        if (entry.reparseTag)
+                        {
+                            // What it stands for stays where it is.
+                            const point = tree.reparseOf(leavingName.components);
+                            arrivingName.tree.setReparse(arrivingName.components,
+                                { ...point, target: here && entry.junction
+                                    ? splitComponents(entry.junction) : null });
+                            this.removeDirectory(from);
+                            return;
                         }
                         for (const child of this.list(from))
                         {
@@ -1545,6 +1705,7 @@ export function createFilesystemModule(){
                 // The drives outlive this process when they are the run's;
                 // what it held open does not.
                 current.files.closeAll();
+                current.toSave.end();
                 current.unwatch();
             }
             current = null;

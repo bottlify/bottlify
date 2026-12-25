@@ -21,6 +21,8 @@ import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
 import { interpret64 } from '../interp64.js';
 import { WasmExit } from '../interp-wasm.js';
 import { features as probeFeatures } from '../wasm/features.js';
+import { SETTINGS } from '../runtime/settings.js';
+import { knownOnly, looseAsked } from './asked.js';
 
 /**
  * With `tier`, the interpreter tier in wasm (`createWasmInterpreter`) runs what no
@@ -35,16 +37,21 @@ import { features as probeFeatures } from '../wasm/features.js';
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     low?: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     config?: Record<string, unknown>, defaultNaNNegative?: boolean,
- *     features?: Record<string, boolean>,
+ *     features?: Record<string, boolean>, rdtsc?: () => number,
  *     tier?: import('../../../core/src/layers/cpu/engine.js').WasmInterpreter | null }} settings
  *     `defaultNaNNegative`: the float code as for that host (false: an arm64 one), the
  *     host's own unless given; `low`: the layout of the block below 4 GiB, its tables apart
  *     (`spaceLayout`); `features`: the engine's as the runtime is told them, over its own
- *     probe's
+ *     probe's; `rdtsc`: what the time-stamp counter reads, 0 unless given
  */
 export function createRuntimeRunner64({ memory, layout, low = undefined, config = {},
-    defaultNaNNegative = undefined, features = undefined, tier = null })
+    defaultNaNNegative = undefined, features = undefined, tier = null, rdtsc = ()=>0,
+    ...unknown })
 {
+    knownOnly('runtime runner', unknown);
+    looseAsked(config);
+    knownOnly('cork', Object.fromEntries(Object.entries(config)
+        .filter(([name])=>!Object.hasOwn(SETTINGS, name))));
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
     const flagsAt = pageFlagsAt(layout);
@@ -79,7 +86,8 @@ export function createRuntimeRunner64({ memory, layout, low = undefined, config 
                 current.trapped.push(value >>> 0);
                 return 0;
             },
-            rdtsc: ()=>0,
+            // The count goes where the block reads it, not back as an answer.
+            rdtsc: ()=>new DataView(memory.buffer).setFloat64(layout.tsc, rdtsc(), true),
         },
     });
     const runtime = runtimeOf(layout);

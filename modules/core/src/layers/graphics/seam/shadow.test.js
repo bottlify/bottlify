@@ -4,12 +4,16 @@
  * See LICENSE for details
  */
 
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { GuestSpan, viewOf, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
+import { commandWord, recordWords, wordBase } from '../d3d8/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { HOST_MIRRORS, commandPlacement, createCommandReader, createShadow } from './shadow.js';
+import {
+    HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods, wordsInPlace,
+} from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
@@ -50,7 +54,7 @@ function fakeBuffer(base, length){
         release: ()=>0,
         /**
          * @param {number} offset @param {number} size
-         * @param {{ pBits?: number }} out @param {number} [flags]
+         * @param {{ pBits?: number } | null} out @param {number} [flags]
          */
         Lock(offset, size, out, flags = 0){
             calls.push(`lock ${offset}+${size} 0x${flags.toString(16)}`);
@@ -59,7 +63,10 @@ function fakeBuffer(base, length){
                 return -1;
             }
             locked = true;
-            out.pBits = base + offset;
+            if (out)
+            {
+                out.pBits = base + offset;
+            }
             return 0;
         },
         Unlock(){
@@ -115,12 +122,16 @@ function fakeDevice(){
 /**
  * @param {{ readU32?: boolean, commands?: boolean,
  *     phases?: import('./shadow.js').ShadowPhases,
- *     pumpMemory?: () => number,
+ *     pumpMemory?: () => number, taking?: () => void,
  *     exchange?: (address: number) => void, base?: number }} [options]  exchange: a
  *     compare-and-swap of the memory's, as with threads on other executors,
  *     told of each swap first; base: where its memory starts
  */
 function machine(options = {}){
+    /** What the shadow took and gave back. @type {number[]} */
+    const spans = [];
+    /** @type {number[]} */
+    const freed = [];
     const memory = new Uint8Array(0x240000);
     const view = new DataView(memory.buffer);
     // Where the machine's memory starts in the guest's space: above 2 GB, an
@@ -159,8 +170,10 @@ function machine(options = {}){
         allocate: bytes=>{
             const made = free;
             free += bytes;
+            spans.push(made + base);
             return made + base;
         },
+        free: at=>freed.push(at),
         guest: portOver(memory, {
             readU32: address=>{
                 reads.words.push(address - shadow.address());
@@ -186,6 +199,7 @@ function machine(options = {}){
                     const words = [...new Uint32Array(captureRecords(records).buffer)];
                     taken.push(words);
                     order.push(`take ${words.length}`);
+                    options.taking?.();
                     let made = 0;
                     for (let at = 0; at < words.length; at += words[at + 1] >>> 2)
                     {
@@ -199,7 +213,7 @@ function machine(options = {}){
         pumpMemory: options.pumpMemory,
     });
     return {
-        reads, taken, order,
+        reads, taken, order, spans, freed,
         memory, device, shadow, divergences,
         /** @param {number} address */
         u32: address=>view.getUint32(offset(address), true),
@@ -682,7 +696,7 @@ test('an entry with nothing to do reads its few words in place and copies none',
     bare.shadow.sync();
     assert.deepEqual(bare.reads.words, [SHADOW.HELD, SHADOW.RING_HEAD, SHADOW.HELD, SHADOW.HELD]);
 
-    // A buffer let go of: the counts and the ring in one read.
+    // The device lock covers both counts and every slot until the ring is empty.
     const vb = fakeBuffer(0x8000, 0x100);
     const block = bare.shadow.attachBuffer(vb);
     const at = bare.shadow.address();
@@ -691,8 +705,11 @@ test('an entry with nothing to do reads its few words in place and copies none',
     bare.put32(at + SHADOW.RING, block);
     bare.put32(at + SHADOW.RING_HEAD, 1);
     bare.reads.regions.length = 0;
+    bare.reads.words.length = 0;
     bare.shadow.sync();
-    assert.deepEqual(bare.reads.regions[0], [SHADOW.LOCK_CALLS, 16]);
+    assert.deepEqual(bare.reads.regions, []);
+    assert.deepEqual(bare.reads.words.slice(0, 5), [SHADOW.HELD, SHADOW.RING_HEAD,
+        SHADOW.LOCK_CALLS, SHADOW.UNLOCK_CALLS, SHADOW.RING]);
     assert.deepEqual(vb.calls, ['lock 0+16 0x0', 'unlock']);
 });
 
@@ -943,7 +960,7 @@ test('the buffers the guest let go of are settled before the ring\'s calls are m
     const { Lock } = vb;
     /**
      * @param {number} offset @param {number} size
-     * @param {{ pBits?: number }} out @param {number} [flags]
+     * @param {{ pBits?: number } | null} out @param {number} [flags]
      */
     vb.Lock = (offset, size, out, flags)=>{
         m.order.push('lock');
@@ -1104,6 +1121,98 @@ test('a Direct3D 9 device\'s render states, stage states and transforms are mirr
         true), 12);
 });
 
+test('a device let go of plays its ring to the end, then gives its memory back, once', ()=>{
+    for (const inside of [false, true])
+    {
+        /** @type {ReturnType<typeof machine>} */
+        const m = machine({ commands: true, taking: ()=>{
+            if (inside)
+            {
+                m.shadow.close();
+                assert.deepEqual(m.freed, [], 'not while the records are read');
+            }
+        } });
+        const at = m.shadow.address();
+        const ring = m.u32(at + SHADOW.COMMANDS);
+        [1, 16, 7, 0].forEach((word, i)=>m.put32(ring + i * 4, word));
+        m.put32(at + SHADOW.COMMAND_HEAD, 16);
+        if (inside)
+        {
+            m.shadow.sync();
+        }
+        else
+        {
+            m.shadow.close();
+        }
+        assert.equal(m.taken.length, 1, 'the waiting record is made, once');
+        assert.deepEqual(m.freed, m.spans);
+        m.shadow.close();
+        m.shadow.sync();
+        assert.deepEqual([m.freed.length, m.shadow.address()], [m.spans.length, 0],
+            'nothing is placed or freed again');
+    }
+});
+
+test('a late answer refreshes the guest before reporting the refused call', async()=>{
+    /** @type {any[]} */
+    const order = [];
+    const shadow = { sync: ()=>order.push('sync'), settled: ()=>order.push('settled') };
+    const methods = syncedMethods({
+        Present: async(device, args)=>{
+            order.push([device, ...args]);
+            return -1;
+        },
+    }, ()=>shadow, (name, value, args)=>order.push([name, value, ...args]));
+    const answer = methods.Present(3, [5, 6]);
+    assert.deepEqual(order, ['sync', [3, 5, 6]]);
+    assert.equal(await answer, -1);
+    assert.deepEqual(order, ['sync', [3, 5, 6], 'settled', ['Present', -1, 5, 6]]);
+});
+
+test('the devices play in creation order and count only rings ready to play', ()=>{
+    /** @type {Map<number, { drain: (least: number) => boolean }>} */
+    const live = new Map();
+    const rings = createDeviceRings(pointer=>live.get(pointer) ?? null);
+    /** @type {number[]} */
+    const order = [];
+    for (const size of [32, 8, 24])
+    {
+        live.set(size, { drain(least){
+            order.push(size);
+            return size >= least;
+        } });
+        rings.add(size);
+    }
+    assert.equal(rings.drain(24), 2);
+    assert.deepEqual(order, [32, 8, 24]);
+    order.length = 0;
+    live.delete(8);
+    live.set(32, { drain: ()=>!!order.push(64) });
+    rings.add(32);
+    assert.equal(rings.drain(24), 2);
+    assert.deepEqual(order, [24, 64]);
+});
+
+test('after a host call the device writes the command checks straight into the guest', async()=>{
+    /** @type {{ device?: any }} */
+    const out = {};
+    assert.equal(createDirect3D9(deviceRooms()).CreateDevice({
+        swapEffect: D3DSWAPEFFECT9.DISCARD, backBufferCount: 1, backBufferWidth: 64,
+        backBufferHeight: 64, backBufferFormat: D3DFMT9.X8R8G8B8,
+    }, out), 0);
+    const device = out.device;
+    const memory = new Uint8Array(0x220000);
+    const guest = portOver(memory);
+    const shadow = createShadow({ allocate: ()=>0x2000, guest, device });
+    const at = shadow.address();
+    assert.equal(device.SetScissorRect({ left: 3, top: 5, right: 12, bottom: 30 }), 0);
+    const made = await bytesPerCall(shadow.settled);
+    assert.equal(guest.u32(at + SHADOW.SCISSOR), 3);
+    assert.equal(guest.u32(at + SHADOW.SCISSOR + 12), 30);
+    assert.equal(guest.u32(at + SHADOW.TARGET_WIDTH), 64);
+    assert.ok(made < 12, `${made} bytes a call`);
+});
+
 test('a ring started over keeps the record a routine on another executor took space for meanwhile',
     ()=>{
         // The host has read every record up to a head past the point where it
@@ -1173,8 +1282,10 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     const block = 0x1000;
     const ring = 0x2000;
     let reads = 0;
-    /** @type {Uint8Array[]} */
+    /** @type {{ span: any, view: any, place: number }[]} */
     const handed = [];
+    /** What the played side and the wire take of the records. */
+    const copy = new Uint8Array(32);
     const reader = createCommandReader({
         block, ring,
         shared: ()=>memory, placedRun: address=>address,
@@ -1193,8 +1304,14 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
             },
         }),
         take: records=>{
-            assert.ok(records instanceof Uint8Array);
-            handed.push(records);
+            assert.ok(records instanceof GuestSpan && records.within !== null);
+            handed.push({ span: records, view: records.within, place: records.place });
+            const turn = handed.length - 1;
+            assert.equal(commandWord(recordWords(records), wordBase(records) + 6), turn);
+            putBytes(copy, 0, records);
+            assert.equal(copy[24], turn);
+            putBytes(copy, 0, records.subarray(8, 16));
+            assert.equal(copy[0], turn);
             return records.length / 8;
         },
         refuse: detail=>assert.fail(detail),
@@ -1213,8 +1330,11 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     }
     assert.equal(reads, 0, 'nothing read through the memory\'s copy, window or word reads');
     assert.equal(handed.length, 50, 'one hand-over a take that found records');
-    assert.ok(handed.every(records=>records.buffer === memory.buffer), 'the RAM\'s own bytes');
-    assert.equal(handed[49].byteOffset, ring + 49 * 32, 'where the records lie');
+    assert.equal(handed[0].view.buffer, memory.buffer, 'the RAM\'s own bytes');
+    assert.ok(handed.every(({ span, view })=>span === handed[0].span && view === handed[0].view),
+        'one record and one view for every take');
+    assert.equal(handed[49].view.byteOffset + handed[49].place, ring + 49 * 32,
+        'where the records lie');
     assert.equal(reader.queued(), 0);
     assert.equal(reader.holds(word=>word === 7), false, 'nothing waits');
     assert.equal(reads, 0, 'queued and holds read in place too');
@@ -1485,20 +1605,23 @@ test('a host mirror writes what it read as it was read, with no second copy', ()
     writes.forEach((bytes, i)=>assert.equal(bytes, reads[i], 'written as read'));
 });
 
-test('a ring started over where the memory fills is zeroed by the fill, no buffer of zeros', ()=>{
-    const memory = new Uint8Array(0x20000);
+test('what the takes read is zeroed in pieces by the fill, no buffer of zeros, and all of it'
+    + ' before the ring starts over', ()=>{
+    const memory = new Uint8Array(0x40000);
     const words = new DataView(memory.buffer);
     const block = 0x1000;
     const ring = 0x2000;
+    const bytes = 0x30000;
+    const piece = 0x10000;
     /** @type {[number, number, number][]} */
     const fills = [];
     let ringWrites = 0;
     const reader = createCommandReader({
-        block, ring,
+        block, ring, bytes,
         guest: portOver(memory, {
-            writeBytes: (address, bytes)=>{
+            writeBytes: (address, given)=>{
                 ringWrites += address >= ring ? 1 : 0;
-                memory.set(bytes, address);
+                memory.set(given, address);
             },
             fillBytes: (address, value, length)=>{
                 fills.push([address, value, length]);
@@ -1508,7 +1631,7 @@ test('a ring started over where the memory fills is zeroed by the fill, no buffe
         take: records=>records.length / 8,
         refuse: detail=>assert.fail(detail),
     });
-    const head = COMMAND_RING_BYTES - 1024;
+    const head = bytes - 1024;
     for (let turn = 0; turn < 3; turn++)
     {
         for (let at = 0; at < head; at += 8)
@@ -1516,11 +1639,19 @@ test('a ring started over where the memory fills is zeroed by the fill, no buffe
             words.setUint32(ring + at + COMMAND.SLOT, 1, true);
             words.setUint32(ring + at + COMMAND.BYTES, 8, true);
         }
-        words.setUint32(block + SHADOW.COMMAND_HEAD, head, true);
-        reader.take();
-        assert.ok(memory.subarray(ring, ring + head).every(byte=>byte === 0), 'zeroed');
+        // A take short of a piece clears nothing, one past it all that was read, the last the rest.
+        for (const [to, cleared] of /** @type {[number, number[][]][]} */ ([[4096, []],
+            [piece + 4096, [[ring, 0, piece + 4096]]],
+            [piece + 8192, []],
+            [head, [[ring + piece + 4096, 0, head - piece - 4096]]]]))
+        {
+            words.setUint32(block + SHADOW.COMMAND_HEAD, to, true);
+            reader.take();
+            assert.deepEqual(fills.splice(0), cleared);
+        }
+        assert.ok(memory.subarray(ring, ring + bytes).every(byte=>byte === 0), 'zeroed');
+        assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 0, 'started over');
     }
-    assert.deepEqual(fills, [[ring, 0, head], [ring, 0, head], [ring, 0, head]]);
     assert.equal(ringWrites, 0, 'no bytes written into the ring');
 });
 
@@ -1610,9 +1741,10 @@ test('one split command batch resolves objects and updates from the original gue
     const slot = D3D10_COMMANDS.commandSlot('UpdateSubresource');
     const device = {
         /** @param {object} target @param {number} level @param {null} box
-         * @param {GuestSpan} source @param {number} pitch */
-        UpdateSubresource(target, level, box, source, pitch){
+         * @param {any} window @param {number} pitch */
+        UpdateSubresource(target, level, box, window, pitch){
             assert.equal(target, device);
+            const source = viewOf(window);
             assert.ok(source instanceof GuestSpan);
             assert.equal(source.length, pitch);
             assert.deepEqual(captureRecords(source),
@@ -1648,7 +1780,7 @@ test('one split command batch resolves objects and updates from the original gue
     assert.deepEqual(calls, [[ring + 24, 0x2008], [ring + 48 + 0x2008, 24]]);
 });
 
-test('a command reader follows remapped frames before and during a take', ()=>{
+test('a command reader whose frames may move follows them before and during a take', ()=>{
     const memory = new Uint8Array(new SharedArrayBuffer(0x60000));
     const words = new DataView(memory.buffer);
     const block = 0x1000;
@@ -1656,8 +1788,6 @@ test('a command reader follows remapped frames before and during a take', ()=>{
     let offset = 0;
     /** @param {number} address */
     const placedRun = address=>address + offset;
-    const space = { framesAt: ()=>0, placedRun };
-    assert.equal(commandPlacement({ ...space, framesAt: ()=>-1 }, ring, 32), ring);
     const guest = portOver(memory, {
         readU32: address=>words.getUint32(placedRun(address), true),
         loadU32: address=>words.getUint32(placedRun(address), true),
@@ -1665,7 +1795,7 @@ test('a command reader follows remapped frames before and during a take', ()=>{
     });
     const reader = createCommandReader({
         block, ring, guest, shared: ()=>memory,
-        placedRun: (address, length)=>commandPlacement(space, address, length),
+        placedRun: ()=>-1,
         take: records=>{
             assert.ok(records instanceof GuestSpan);
             assert.equal(records.guest.u32(records.address), 77);
@@ -1695,12 +1825,12 @@ test('command validation, stride pairs and token bits live in the device block',
     let shader = 1;
     let deleted = 0;
     Object.assign(m.device, {
-        ringState: ()=>({
-            drawable: 1, targetWidth: 64, targetHeight: 16, clipPlanes: 4,
-            taken: [shader], takes: [(/** @type {number} */ value)=>value !== deleted],
-            strides: token ? [[0x112, 16], [0x142, 24]] : [],
-            /** @param {(handle: number, draws: boolean) => void} visit */
-            visitStateBlocks(visit){
+        /** @param {import('./shadow.js').RingWriter} write */
+        ringState(write){
+            write.draw(1, 64, 16, 4, 1, 0);
+            write.validate(0, shader, value=>value !== deleted);
+            write.strides(token ? [[0x112, 16], [0x142, 24]] : []);
+            write.blocks(visit=>{
                 if (token)
                 {
                     visit(1, false);
@@ -1708,8 +1838,8 @@ test('command validation, stride pairs and token bits live in the device block',
                     visit(255, true);
                     visit(256, true);
                 }
-            },
-        }),
+            });
+        },
     });
     const at = m.shadow.address();
     const values = ()=>Array.from({ length: SHADOW.VALIDATED_SLOTS },
@@ -1757,4 +1887,72 @@ test('a fresh mirror resets the high validity bits and keeps raw viewport depth 
     m.shadow.remirror();
     assert.equal(m.u32(block + SHADOW.RENDER_STATE_VALID + 28), 0);
     assert.equal(m.u32(block + SHADOW.RENDER_STATES + 255 * 4), 0);
+});
+
+test('a command reader holds its ring from its start to its end, and one refused looks again as'
+    + ' the ring starts over', ()=>{
+    const memory = new Uint8Array(new SharedArrayBuffer(0x20000));
+    const words = new DataView(memory.buffer);
+    const [block, ring, bytes] = [0x1000, 0x4000, 0x4000];
+    /** What is held now, by its address. @type {Map<number, number>} */
+    const held = new Map();
+    /** @type {Set<number>} */
+    const refused = new Set([ring]);
+    /** @type {boolean[]} */
+    const inPlace = [];
+    const reader = createCommandReader({ block, ring, bytes, guest: portOver(memory),
+        shared: ()=>memory,
+        placedRun: (address, length)=>{
+            if (refused.has(address))
+            {
+                return -1;
+            }
+            held.set(address, (held.get(address) ?? 0) + length);
+            return address;
+        },
+        unpinRun: (address, length)=>{
+            held.set(address, (held.get(address) ?? 0) - length);
+        },
+        take: records=>{
+            inPlace.push(records instanceof GuestSpan && records.within !== null);
+            return 1;
+        },
+        refuse: detail=>assert.fail(detail) });
+    const holds = ()=>[...held].filter(([, length])=>length !== 0);
+    assert.deepEqual(holds(), [], 'the block alone is of no use');
+    /** One record from `at` that fills the ring to its end, so that it starts over. */
+    const fill = ()=>{
+        words.setUint32(ring + COMMAND.BYTES, bytes, true);
+        words.setUint32(block + SHADOW.COMMAND_HEAD, bytes, true);
+        reader.take();
+        assert.equal(words.getUint32(block + SHADOW.COMMAND_HEAD, true), 0, 'started over');
+    };
+    fill();
+    refused.clear();
+    fill();
+    assert.deepEqual(holds(), [[block, SHADOW.SIZE], [ring, bytes]]);
+    fill();
+    assert.deepEqual(inPlace, [false, false, true]);
+    assert.notEqual(reader.blockInPlace(), null);
+    reader.close();
+    assert.deepEqual(holds(), []);
+    assert.equal(reader.blockInPlace(), null);
+    fill();
+    assert.deepEqual([inPlace.at(-1), holds()], [false, []], 'over, it holds nothing again');
+});
+
+test('a span is read by its place only where it lies whole in the shared RAM', ()=>{
+    const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+    new Int32Array(ram.buffer)[0x1010 / 4] = 77;
+    // The frame table puts the page at 0x40001000 at 0x1000.
+    const placedRun = (/** @type {number} */ address)=>address - 0x40000000;
+    const memory = { shared: ()=>ram, placedRun };
+    const found = wordsInPlace(memory, 0x40001000, 0x1000);
+    assert.equal(found?.words[found.at + 0x10 / 4], 77);
+    assert.equal(wordsInPlace({ ...memory, placedRun: ()=>-1 }, 0x40001000, 8), null,
+        'its frames lie apart');
+    assert.equal(wordsInPlace({ shared: ()=>ram }, 0x1000, 8), null, 'nothing tells where');
+    assert.equal(wordsInPlace({ ...memory, shared: ()=>null }, 0x40001000, 8), null, 'no RAM');
+    assert.equal(wordsInPlace(memory, 0x40003ffc, 8), null, 'past its end');
+    assert.equal(wordsInPlace(memory, 0x40001002, 8), null, 'between two words');
 });

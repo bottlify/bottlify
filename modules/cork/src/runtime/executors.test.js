@@ -74,7 +74,15 @@ test('an executor\'s layout moves its state and tables, and only those', ()=>{
     assert.equal(moved.ramBase, own.ramBase, 'guest RAM is the process\'s');
     assert.equal(moved.gsBase, -1, 'an absent field stays absent');
     assert.notEqual(moved.id, own.id, 'its translations are its own');
-    assert.throws(()=>executorLayout(own, own.tables), /not one past the first's/);
+    assert.throws(()=>executorLayout(own, own.tables), /is in the first's/);
+    // In a run's memory its pages may lie before the first's, but none in them, nor so low that
+    // the offset its tables are told by would be below zero.
+    const placed = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, ramBase: 0,
+        stateAt: 64 << 20 });
+    const before = (64 << 20) - executorBytes(placed);
+    assert.equal(executorLayout(placed, before).tables + Tables.OWN, before + PAGE);
+    assert.throws(()=>executorLayout(placed, before + PAGE), /is in the first's/);
+    assert.throws(()=>executorLayout(placed, 0), /or no page/);
 });
 
 test('an executor past the first has room for its own tables and none for the process\'s', ()=>{

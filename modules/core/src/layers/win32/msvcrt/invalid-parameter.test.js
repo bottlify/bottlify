@@ -122,3 +122,12 @@ test('a runtime\'s exports are its calls; a runtime over another wraps the origi
         await registered[0].handler([]);
         assert.deepEqual(log, [['handler', 0x7000, 0, 0, 0, 0, 0]]);
     });
+
+test('an export made of a wrapped one is a function of its own, not what that one wrapped', ()=>{
+    const watch = createInvalidParameterWatch();
+    const [first, second] = [runtime([]).made, runtime([]).made];
+    const over = watchedExports({ exit: { convention: 'cdecl', handler: ()=>1 } }, watch, first);
+    const top = /** @type {any} */ (watchedExports({ ...over,
+        exit: { .../** @type {any} */ (over.exit), handler: ()=>2 } }, watch, second));
+    assert.equal(top.exit.handler([]), 2, 'the handler it was given, not msvcrt\'s');
+});

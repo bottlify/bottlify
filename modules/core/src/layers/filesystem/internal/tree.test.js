@@ -8,7 +8,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PIECE_SIZE } from './memory-store.js';
 import { createMemoryStore } from './memory-store.fixture.js';
+import { createPageFile, createPageFileStore } from './page-file.js';
+import { pieceSpace } from './page-space.fixture.js';
 import { createOverlay } from './tree.js';
+import { ErrorCode } from './errors.js';
+import { cacheSpace } from '../../cache/module.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -138,6 +142,20 @@ test('a read comes from the source until a write moves the file up', ()=>{
         'the source is never written to');
     // The directories above it had to be created in the writable layer first.
     assert.equal(writable.stat('Game\\Data')?.directory, true);
+});
+
+test('a source\'s file is as long as it was listed, the source not asked again', ()=>{
+    const { source, writable } = mounted();
+    const tree = createOverlay({ writable, source: { ...source,
+        stat: ()=>assert.fail('asked again') } });
+    const config = ['Game', 'Data', 'Config.WTF'];
+    assert.equal(tree.stat(config)?.size, 6);
+    assert.equal(tree.stat(['game', 'data'])?.size, 0);
+    tree.truncate(config, 4);
+    assert.equal(text(tree.read(config, 0, 9)), 'sour');
+    assert.equal(tree.stat(config)?.size, 4, 'and one written over, as long as it is now');
+    tree.moveFile(['Readme.TXT'], ['Game', 'Moved.TXT']);
+    assert.equal(tree.stat(['Game', 'Moved.TXT'])?.size, 7);
 });
 
 test('a write past the end extends the file and zero-fills the gap', ()=>{
@@ -551,55 +569,87 @@ test('verify names every place the tree and its stores disagree', ()=>{
     assert.equal(tree.diagnostics().disagreements, 2);
 });
 
-test('a source file is copied up a piece at a time, never read whole', ()=>{
-    const whole = new Uint8Array(2 * PIECE_SIZE + 77).map((_, at)=>at % 253);
-    const source = createMemoryStore({ 'Data': null, 'Data\\Archive.pak': whole });
-    /** @type {number[]} */
-    const asked = [];
-    const readInto = /** @type {NonNullable<typeof source.readInto>} */ (source.readInto);
-    source.read = ()=>assert.fail('a piece taken out to an array of its own');
-    source.readInto = (path, offset, length, put)=>{
-        asked.push(length);
-        return readInto(path, offset, length, put);
+/**
+ * A drive whose writable layer is a page file, over one file of `bytes` that is not here: a
+ * read throws a miss until `here`. `own`: the source keeps it as its own, as a session does.
+ *
+ * @param {Uint8Array} whole @param {boolean} [own]
+ */
+async function overAbsent(whole, own = false){
+    const held = createMemoryStore({ 'Archive.pak': whole });
+    const { space } = await pieceSpace(cacheSpace);
+    const pageFile = createPageFile(space);
+    const state = { here: false, read: 0 };
+    /** @type {any} */
+    const source = {
+        ...held,
+        /** @param {string} path @param {number} at @param {number} length @param {any} put */
+        readInto(path, at, length, put){
+            if (!state.here && at >= PIECE_SIZE)
+            {
+                throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS' });
+            }
+            state.read += length;
+            return held.readInto?.(path, at, length, put);
+        },
+        ...own ? { kept: ()=>({}) } : {},
     };
-    const writable = createMemoryStore();
+    const writable = createPageFileStore(pageFile);
     const tree = createOverlay({ source, writable });
+    return { state, writable, tree, pageFile, at: ['Archive.pak'] };
+}
 
-    tree.write(['Data', 'Archive.pak'], PIECE_SIZE + 5, Uint8Array.of(255));
+test('a write into a source\'s file reads the piece it changes; one a miss stops leaves it the'
+    + ' source\'s', async()=>{
+    const whole = new Uint8Array(3 * PIECE_SIZE + 77).map((_, at)=>at % 253);
+    const { state, writable, tree, at } = await overAbsent(whole);
 
-    assert.ok(asked.every(length=>length <= PIECE_SIZE), `asked for ${asked.join(', ')}`);
+    assert.throws(()=>tree.write(at, PIECE_SIZE + 5, Uint8Array.of(255)), { code: 'BLOCK_MISS' });
+    assert.deepEqual(tree.writableFiles(), [], 'no part of the session');
+    assert.equal(writable.stat('Archive.pak'), null);
+    state.here = true;
+    tree.write(at, PIECE_SIZE + 5, Uint8Array.of(255));
+    assert.equal(state.read, PIECE_SIZE, 'one piece read, of four');
     const expected = whole.slice();
     expected[PIECE_SIZE + 5] = 255;
-    assert.deepEqual(writable.read('Data\\Archive.pak', 0, whole.length), expected);
+    assert.ok(Buffer.from(tree.read(at, 0, whole.length + 1)).equals(expected));
+    assert.deepEqual(tree.verify(), []);
 });
 
-test('a copy up a miss stopped inside a piece leaves nothing of it, and goes on from there', ()=>{
+test('a rename, a second name and a cut of a source\'s file read none of it', async()=>{
+    const whole = new Uint8Array(2 * PIECE_SIZE + 77).fill(7);
+    const { state, tree, at } = await overAbsent(whole);
+
+    assert.equal(tree.moveFile(at, ['Other.pak']), true);
+    tree.link(['Other.pak'], ['Second.pak']);
+    tree.truncate(['Second.pak'], PIECE_SIZE + 9);
+    assert.equal(state.read, 0);
+    assert.equal(tree.stat(at), null, 'the old name is gone');
+    state.here = true;
+    assert.ok(Buffer.from(tree.read(['Other.pak'], 0, whole.length))
+        .equals(whole.subarray(0, PIECE_SIZE + 9)));
+    assert.deepEqual(tree.verify(), []);
+});
+
+test('a session\'s file is brought in whole before a write, going on from the piece a miss'
+    + ' stopped at', async()=>{
     const whole = new Uint8Array(PIECE_SIZE + 77).fill(7);
-    const source = createMemoryStore({ 'Archive.pak': whole });
-    const readInto = /** @type {NonNullable<typeof source.readInto>} */ (source.readInto);
-    /** @type {number[]} */
-    const asked = [];
-    let here = false;
-    source.readInto = (path, offset, length, put)=>{
-        asked.push(offset);
-        if (offset === 0 || here)
-        {
-            return readInto(path, offset, length, put);
-        }
-        put(whole.subarray(0, 9), 0);
-        throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS' });
-    };
-    const writable = createMemoryStore();
-    const tree = createOverlay({ source, writable });
-    const at = ['Archive.pak'];
+    const { state, writable, tree, at } = await overAbsent(whole, true);
 
     assert.throws(()=>tree.write(at, 3, Uint8Array.of(1)), { code: 'BLOCK_MISS' });
-    assert.equal(writable.stat('Archive.pak')?.size, PIECE_SIZE);
-    here = true;
+    assert.equal(state.read, PIECE_SIZE);
+    state.here = true;
     tree.write(at, 3, Uint8Array.of(1));
-    assert.deepEqual(asked, [0, PIECE_SIZE, PIECE_SIZE], 'the first piece asked for once');
+    assert.equal(state.read, whole.length, 'the first piece read once');
+    assert.equal(writable.contents?.('Archive.pak').paged?.sourced, false);
     whole[3] = 1;
-    assert.deepEqual(tree.read(at, 0, whole.length + 1), whole);
+    assert.ok(Buffer.from(tree.read(at, 0, whole.length + 1)).equals(whole));
+    // One left half brought in and deleted leaves nothing behind.
+    const left = await overAbsent(whole, true);
+    assert.throws(()=>left.tree.write(at, 3, Uint8Array.of(1)), { code: 'BLOCK_MISS' });
+    left.tree.removeFile(at);
+    assert.deepEqual(left.tree.verify(), []);
+    assert.equal(left.pageFile.diagnostics().keptPieces, 0);
 });
 
 test('a file\'s number is its own: kept across renames, shared by its names, never reused', ()=>{
@@ -714,7 +764,7 @@ test('a number given out and attributes set are changes the session hears', ()=>
     const heard = [];
     const { source } = mounted();
     const tree = createOverlay({ source, writable: createMemoryStore(),
-        onChanged: change=>heard.push(change) });
+        onChanged: (path, kind)=>heard.push({ path, kind }) });
     tree.fileId(['Readme.TXT']);
     tree.fileId(['Readme.TXT']);
     assert.deepEqual(heard, [{ path: 'Readme.TXT', kind: 'named' }], 'once, when it is given');
@@ -722,4 +772,103 @@ test('a number given out and attributes set are changes the session hears', ()=>
     tree.setAttributes(['Readme.TXT'], 0x01);
     tree.setAttributes(['Readme.TXT'], 0x01);
     assert.deepEqual(heard, [{ path: 'Readme.TXT', kind: 'named' }], 'once, when they change');
+});
+
+test('a junction that leads into itself stands for nothing, by itself or by another', ()=>{
+    const tree = createOverlay({ writable: createMemoryStore() });
+    const point = (/** @type {string[]} */ target)=>({ tag: MOUNT_POINT, data: null, target });
+    for (const name of ['a', 'b', 'c'])
+    {
+        tree.createDirectory([name]);
+    }
+    tree.setReparse(['a'], point(['a', 'inside']));
+    tree.setReparse(['b'], point(['c', 'x']));
+    tree.setReparse(['c'], point(['b', 'y']));
+    for (const name of ['a', 'b', 'c'])
+    {
+        assert.equal(tree.stat([name, 'file']), null, name);
+        assert.throws(()=>tree.createFile([name, 'file']), { code: ErrorCode.PATH_NOT_FOUND });
+        assert.ok(tree.stat([name]), 'the junction itself is there');
+    }
+});
+
+test('junctions that lead through each other at every step are counted for the whole path', ()=>{
+    const tree = createOverlay({ writable: createMemoryStore() });
+    tree.createDirectory(['d']);
+    tree.createDirectory(['d', 'j0']);
+    tree.setReparse(['d', 'j0'], { tag: MOUNT_POINT, data: null, target: ['d'] });
+    // j(n) is d, by way of j(n - 1) twice: 2 ^ n of them on the way.
+    for (let n = 1; n < 30; n++)
+    {
+        tree.createDirectory(['d', `j${n}`]);
+        tree.setReparse(['d', `j${n}`], { tag: MOUNT_POINT, data: null,
+            target: ['d', `j${n - 1}`, `j${n - 1}`] });
+    }
+    assert.ok(tree.stat(['d', 'j3', 'j0']), 'few enough');
+    assert.equal(tree.stat(['d', 'j29', 'j0']), null, 'past what a path may pass through');
+});
+
+test('a path an open file goes by leads where the path itself does, whatever is made, moved,'
+    + ' removed or pointed elsewhere', ()=>{
+    const names = ['A', 'b', 'C', 'd'];
+    let changed = 0;
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        let state = Math.imul(seed, 0x9e3779b1) >>> 0;
+        const next = (/** @type {number} */ below)=>{
+            state ^= state << 13;
+            state ^= state >>> 17;
+            state ^= state << 5;
+            return (state >>> 0) % below;
+        };
+        const path = ()=>Array.from({ length: 1 + next(3) }, ()=>{
+            const name = names[next(names.length)];
+            return next(2) ? name.toLowerCase() : name.toUpperCase();
+        });
+        const tree = createOverlay({ writable: createMemoryStore(), source: createMemoryStore({
+            'A': null, 'A\\b': null, 'A\\b\\c': 'one', 'C': null, 'C\\a': 'three', 'd': 'two' }) });
+        /** @type {string[][]} */
+        const remembered = Array.from({ length: 24 }, path);
+        remembered.forEach(one=>tree.remember(one));
+        /** @param {string[]} components */
+        const led = components=>{
+            const entry = tree.stat(components);
+            return entry && { ...entry, bytes: entry.directory ? null
+                : text(tree.read(components, 0, 99)) };
+        };
+        /** @type {(() => unknown)[]} */
+        const steps = [
+            ()=>tree.createFile(path()),
+            ()=>tree.createDirectory(path()),
+            ()=>tree.moveFile(path(), path()),
+            ()=>tree.link(path(), path()),
+            ()=>tree.removeFile(path()),
+            ()=>tree.removeDirectory(path()),
+            ()=>tree.setReparse(path(), next(3) === 0 ? null
+                : { tag: MOUNT_POINT, data: null, target: path() }),
+            ()=>tree.write(remembered[next(remembered.length)], next(4), bytes(`${seed}`)),
+            ()=>tree.truncate(path(), next(5)),
+            ()=>{
+                const [owner, target] = [path().join('\\'), path().join('\\')];
+                tree.restoreLinks([next(2) ? { owner, names: [target], junction: true }
+                    : { owner, names: [], target,
+                        reparse: { tag: MOUNT_POINT } }]);
+            },
+        ];
+        for (let step = 0; step < 80; step++)
+        {
+            const before = JSON.stringify(remembered.map(one=>led([...one])));
+            try
+            {
+                steps[next(steps.length)]();
+            }
+            catch (e){
+                assert.ok(/** @type {any} */ (e).code, `${/** @type {any} */ (e).stack}`);
+            }
+            const now = remembered.map(one=>led([...one]));
+            changed += JSON.stringify(now) === before ? 0 : 1;
+            assert.deepEqual(remembered.map(led), now, `seed ${seed}, step ${step}`);
+        }
+    }
+    assert.ok(changed > 300, `only ${changed} steps changed anything`);
 });

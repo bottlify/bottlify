@@ -18,7 +18,7 @@ import { D3D_FEATURE_LEVEL, DXGI_FORMAT, S_OK } from './constants.js';
 import { D3D11CreateDevice, D3D11CreateDeviceAndSwapChain } from './device.js';
 import { defaultSwapChainDesc } from './dxgi.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 
 const TARGET = Object.freeze({ Width: 8, Height: 8, MipLevels: 1, ArraySize: 1,

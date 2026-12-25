@@ -7,7 +7,8 @@
 /**
  * A program that never loads comctl32 finds its window classes all the same, as every
  * process here does: a window of one, made by the class's own name or by a class of the
- * program's over its procedure, hears and answers what it would with the library loaded.
+ * program's over its procedure, hears and answers what it would with the library loaded,
+ * though the controls' code comes with that window's first message.
  */
 
 import { test } from 'node:test';

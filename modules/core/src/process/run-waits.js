@@ -52,20 +52,80 @@ export function lookingForAnswer(bridge){
 }
 
 /**
- * The other executors answered while the run loop yields to the event loop,
- * each time their bell rings meanwhile. A trap of theirs is otherwise
- * answered when the next turn begins, and a yield the browser stretched - to
- * compose a frame, run its timers, deliver a worker's message - holds every
- * one asked in it that long: a .NET game's loader on another executor waited
- * over a millisecond for 37% of its answers, while the thread here spent half
- * its time yielding between the frames of a loading screen.
+ * A slice that ended on a host call waits here for its answer, as long as `lookingForAnswer`
+ * says: how many microtasks it took. One promise is awaited, its ticks microtasks of one function:
+ * an await is 199 bytes of garbage, such a tick 31 (node 24), and each round looks so. A run that
+ * ends gives its threads' records back: the look is over with it, and asks the thread nothing.
  *
- * Made once a run, not once a yield: the loop yields thousands of times a
- * second, and a promise, a race and closures a yield were 2.5 KB of garbage
- * each (node). The look at the bell is parked across yields - it outlives the
- * yield it was armed in and serves the next one, armed again only once it has
- * ended - and answers in its own callback, made once here, while the loop
- * awaits the yield itself between `begin` and `end`.
+ * @param {Parameters<typeof lookingForAnswer>[0]} bridge
+ * @param {() => boolean} ended  whether the run is over
+ * @returns {(thread: { awaitingHost?: boolean }) => Promise<number>}
+ */
+export function answerSoon(bridge, ended){
+    const looking = lookingForAnswer(bridge);
+    /** @type {{ awaitingHost?: boolean }} */
+    let thread;
+    /** @type {(ticks: number) => void} */
+    let settle;
+    let ticks = 0;
+    const look = ()=>{
+        if (!ended() && looking(thread, ticks))
+        {
+            ticks++;
+            queueMicrotask(look);
+            return;
+        }
+        settle(ticks);
+    };
+    const begin = (/** @type {typeof settle} */ resolve)=>{
+        settle = resolve;
+        look();
+    };
+    return ran=>{
+        thread = ran;
+        ticks = 0;
+        return new Promise(begin);
+    };
+}
+
+/**
+ * The callers parked on an empty message queue, let look once a turn of the run loop, and what
+ * a turn knew of them. Those of one turn wait on one promise, made with the first: a promise
+ * and a function each, and a list a turn, were made anew at every look.
+ */
+export function parkedCallers(){
+    /** @type {Promise<void> | null} */
+    let turn = null;
+    /** @type {() => void} */
+    let release = ()=>{};
+    const keep = (/** @type {() => void} */ resolve)=>{
+        release = resolve;
+    };
+    return {
+        /** How many are parked now. */
+        parked: 0,
+        /** How many there were as this turn let them look, and when, in guest time. */
+        asking: 0,
+        looked: Float64Array.of(-Infinity),
+        /** Settles at the next turn's look. @returns {Promise<void>} */
+        park(){
+            this.parked++;
+            return turn ??= new Promise(keep);
+        },
+        /** Lets all of them look: one that parks again waits for the next turn's. */
+        look(){
+            this.parked = 0;
+            turn = null;
+            release();
+        },
+    };
+}
+
+/**
+ * The other executors answered while the run loop yields to the event loop, each time their bell
+ * rings: else a trap of theirs waits for the next turn, however long the browser stretched the
+ * yield. Made once a run, as the loop yields thousands of times a second; the look at the bell is
+ * parked across yields and armed again only once it has ended.
  *
  * @param {{ rung: () => number, waitAsync: (seen: number, ms: number) => Promise<unknown> }} bell
  * @param {() => void} answer
@@ -121,25 +181,6 @@ export function answeringWhile(bell, answer){
 const ANSWERING_LOOK_MS = 2;
 
 /**
- * Consecutive turns retiring no guest instruction at all before the run loop
- * stops spinning on the event loop and waits on a timer instead.
- *
- * Both waits are needed and neither will do alone. A machine whose threads are
- * running while one of its calls is parked has to come back at once, because
- * the turn after this one is real work -- and a zero timeout is clamped to four
- * milliseconds, and to more once they nest, which is that much wall clock per
- * turn for nothing. A machine where nothing ran at all has nothing to come back
- * to: only the host can change its mind, and spinning until it does burns a
- * processor to arrive no sooner while starving the very I/O it is waiting on.
- *
- * So the loop spins while the guest is still getting work done and backs off
- * once it stops. The count is small because of which way it is worse to be
- * wrong: a few spare turns cost microseconds and one turn too many on a timer
- * costs milliseconds.
- */
-const IDLE_SPINS_BEFORE_TIMER = 4;
-
-/**
  * How long the run loop sleeps between looks when nothing can run, unless
  * something wakes it sooner.
  *
@@ -180,12 +221,16 @@ export const SOUND_PUMP_MS = 1;
  * @param {number} state.suspended  Host calls suspended on the host, the
  *     callers parked on the guest's own queue left out.
  * @param {number} state.spun       Turns in a row that retired no instruction.
+ * @param {boolean} [state.runnable]  A thread can run now.
  * @param {boolean} [state.others]  The process's other executors still run its
  *     threads, the last turn having left without waiting for them.
+ * @param {boolean} [state.ready]  One can, and the last turn did not have it.
  * @returns {{ phase: string, timer: boolean } | null} null to go straight on.
  */
-export function idleWait({ fetching, idlers, suspended, spun, others = false }){
-    if (idlers === 0 && suspended === 0)
+export function idleWait({ fetching, idlers, suspended, spun, others = false, ready = false,
+    runnable = false })
+{
+    if (ready || idlers === 0 && suspended === 0)
     {
         return null;
     }
@@ -196,10 +241,12 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false }){
     {
         return null;
     }
-    // A turn the others ran retired nothing here and still resets the count:
-    // with a call waiting on the host, the loop would come straight back for
-    // as long as they run. Their bell ends the wait as the answer does.
-    const timer = spun >= IDLE_SPINS_BEFORE_TIMER || others && suspended > 0;
+    // With a thread to run the next turn is work, and the host is only given the event loop on
+    // the way. With none, or one that retired nothing, the loop sleeps at once: whatever it
+    // waits for ends the sleep itself - the answer, the bytes, the others' bell, the run's.
+    // A turn the others ran retired nothing here and does not count as spun: with a call
+    // waiting on the host, it is their bell that is waited for, or the answer.
+    const timer = !runnable || spun > 0 || others && suspended > 0;
     const on = fetching > 0 ? 0 : idlers > 0 ? 2 : 4;
     return IDLE_WAITS[on + (timer ? 1 : 0)];
 }
@@ -210,3 +257,50 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false }){
  */
 const IDLE_WAITS = Object.freeze(['fetch', 'message', 'host'].flatMap(on=>[false, true]
     .map(timer=>Object.freeze({ phase: `idle-${on}${timer ? '-wait' : ''}`, timer }))));
+
+/**
+ * How long a machine with a device to feed may wait between looks.
+ *
+ * A film's next frame and a wave buffer's completion are deadlines the guest
+ * owns without writing them down anywhere the loop can read, so while a
+ * device is open the loop looks this often at most. Long enough to be tens of
+ * looks a second rather than thousands, short against a ring that holds two
+ * hundred milliseconds.
+ */
+const DEVICE_LOOK_MS = 10;
+
+/**
+ * @typedef {Object} DeadlineSources
+ * @property {{ asking: number, looked: Readonly<Float64Array> }} idlers  The callers parked on
+ *     an empty queue: how many the turn let look, and when, in guest time.
+ * @property {() => number | null} threadDue  The soonest of the kernel's deadlines.
+ * @property {() => { nextTimerDue?: (looked: Readonly<Float64Array>) => number | null } | null}
+ *     queue  The window half's messages, where there are any.
+ * @property {() => number} now  Guest time.
+ * @property {() => boolean} feeding  Whether a film or a track is open.
+ */
+
+/** What the machine's waits are bounded by. @param {DeadlineSources} sources */
+export function runDeadlines({ idlers, threadDue, queue, now, feeding }){
+    /** When a window timer comes due that a caller parked on its queue waits for, or null. */
+    const nextTimerDue = ()=>(idlers.asking === 0 ? null
+        : queue()?.nextTimerDue?.(idlers.looked) ?? null);
+    return {
+        nextTimerDue,
+
+        /**
+         * Wall milliseconds until the guest's own next deadline: the soonest of a
+         * thread's timed wait, a window timer somebody waits for, and -- while a film
+         * or a track is open -- the next look a device needs. Null when it has none.
+         */
+        nextDeadlineMs(){
+            // Asked at every idle turn: compared in place.
+            const thread = threadDue();
+            const timer = nextTimerDue();
+            const soonest = thread === null ? timer
+                : timer === null || thread <= timer ? thread : timer;
+            const wall = soonest === null ? null : Math.max(0, soonest - now());
+            return feeding() && (wall === null || wall > DEVICE_LOOK_MS) ? DEVICE_LOOK_MS : wall;
+        },
+    };
+}

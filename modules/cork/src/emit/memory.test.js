@@ -10,7 +10,8 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
 import { random } from '../testing/sequences.js';
-import { closeTables, openTables, placeWorkerWorkspace, releaseWorkspace } from './workspace.js';
+import { closeTables, listOf, openTables, placeWorkerWorkspace, releaseWorkspace }
+    from './workspace.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 import {
     describeAccesses, planLoop, planRegion, readUndoLog, resetUndoLog, seamStop, spansOf,
@@ -25,6 +26,7 @@ import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { blockState, interpret } from '../interp.js';
 import { Fault } from '../ir.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 const CODE = 0x1000;
 const STACK = 0x80000;
@@ -398,7 +400,7 @@ test('pushes and pops are one group off esp, checked once', ()=>{
 });
 
 test('looseStacks checks ordinary memory when esp has no proven stack run', ()=>{
-    const loose = { precise: false, looseStacks: true };
+    const loose = { precise: false, looseStacks: true, stackRun: false };
     const stack = [0x50, 0x53, 0x5a, 0x5e];
     /** @type {{ inaccessible?: number[], code?: [number, number][] }[]} */
     const marked = [{ inaccessible: [0x4000, 0x5000] }, { code: [[0x4f00, 0x200]] }];
@@ -433,6 +435,45 @@ test('looseStacks checks ordinary memory when esp has no proven stack run', ()=>
         const r = once(bytes, { regs, inaccessible: [0x5000], machine: loose });
         assert.equal(r.exit.kind, Exit.UNTRANSLATED);
         assert.equal(r.retired, 0);
+    }
+});
+
+test('a window off esp on the way in from inside is tested on a way in from outside', ()=>{
+    // lea ecx, [esp+16]; mov [esp+16], eax; test ebx, ebx; jz end; T: mov [ecx+4], edx;
+    // mov esi, [ecx+8]; hlt; end: hlt. The window opens off esp and holds T's, whose ecx is a
+    // place on the stack on the way from there; entered at T it is anything.
+    const bytes = [0x8d, 0x4c, 0x24, 0x10, 0x89, 0x44, 0x24, 0x10, 0x85, 0xdb, 0x74, 0x07];
+    const T = CODE + bytes.length;
+    const HEAP = 0x9000;
+    for (const runAt of [undefined, 0x400000])
+    {
+        const range = runAt === undefined ? {} : { rangeAt: 0x200000, runAt };
+        for (const looseStacks of [false, true])
+        {
+            /** @param {(m: ReturnType<typeof createTestMachine>) => void} mark */
+            const from = mark=>{
+                const m = createTestMachine({ precise: false, looseStacks, ...range });
+                m.write(CODE, [...bytes, 0x89, 0x51, 0x04, 0x8b, 0x71, 0x08, 0xf4, 0xf4]);
+                m.setReg('esp', STACK);
+                m.setReg('ebx', 1);
+                m.setReg('ecx', HEAP);
+                m.setReg('edx', 7);
+                mark(m);
+                const unit = m.translate(CODE);
+                const { kind } = unit.run(T);
+                return { m, unit, kind, written: m.readU32(HEAP + 4), eip: m.eip() };
+            };
+            const name = `${runAt === undefined ? 'table' : 'flat'}, ${looseStacks}`;
+            const open = from(()=>{});
+            assert.deepEqual([open.kind, open.written], [Exit.HALT, 7], name);
+            const shut = from(m=>m.pages.markRange(HEAP, 0x1000, PageFlag.INACCESSIBLE));
+            assert.deepEqual([shut.kind, shut.eip], [Exit.UNTRANSLATED, T], `${name}: closed`);
+            const code = from(m=>m.pages.markCode(HEAP, 0x40));
+            assert.deepEqual([code.kind, code.eip], [Exit.UNTRANSLATED, T], `${name}: code`);
+            assert.equal(code.written, 0);
+            // From its start the same block goes on, and needs no look at the stack.
+            assert.equal(open.unit.run(CODE).kind, Exit.HALT, name);
+        }
     }
 });
 
@@ -673,8 +714,8 @@ test('an SSE store checks its page and code in one test, exact at both edges', (
     assert.equal(over.exit.eip, CODE);
 });
 
-test('a read past RAM faults, its frame the null frame with CHECK (roadmap/mmu.md); a store'
-    + ' leaves before it for the host outside precise, and faults precise', ()=>{
+test('an access past RAM, its frame the null frame with CHECK (roadmap/mmu.md), leaves before it'
+    + ' for the host outside precise, and faults precise', ()=>{
     const read = [0xa1, 0x10, 0x00, 0x10, 0x00];   // mov eax, [0x100010]: 1 MiB of RAM, 16 past it
     const store = [0xa3, 0x10, 0x00, 0x10, 0x00];  // mov [0x100010], eax
     /** @param {number[]} bytes @param {boolean} precise */
@@ -685,24 +726,20 @@ test('a read past RAM faults, its frame the null frame with CHECK (roadmap/mmu.m
         m.setReg('esp', STACK);
         return { m, exit: m.runProgram(CODE) };
     };
-    // The store a window of its own: its exit is the block's, before the store, for the
-    // host's interpreter to run it and raise the fault -- this machine has none, and
-    // stops where it left with nothing run (kind -2).
-    const held = runAt(store, false);
-    assert.deepEqual([held.exit.kind, held.exit.eip], [-2, CODE]);
-    assert.equal(held.m.readU32(0x10), 0x12345678, 'nothing stored, wrapped or not');
-    const faulting = /** @type {[number[], boolean][]} */ ([[read, false], [read, true],
-        [store, true]]);
-    for (const [bytes, precise] of faulting)
+    for (const bytes of [read, store])
     {
-        const { exit } = runAt(bytes, precise);
-        assert.equal(exit.kind, Exit.FAULT, `${bytes[0].toString(16)} precise ${precise}`);
-        assert.equal(exit.eip, CODE);
+        // Before the access, for the host's interpreter to run it and raise the fault: this
+        // machine has none, and stops where it left with nothing run (kind -2).
+        const held = runAt(bytes, false);
+        assert.deepEqual([held.exit.kind, held.exit.eip], [-2, CODE]);
+        assert.equal(held.m.readU32(0x10), 0x12345678, 'nothing stored, wrapped or not');
+        const { exit } = runAt(bytes, true);
+        assert.deepEqual([exit.kind, exit.eip], [Exit.FAULT, CODE], bytes[0].toString(16));
     }
 });
 
-test('a RAM that is not a power of two reads inside it as it is, and a read past it faults,'
-    + ' precise or not', ()=>{
+test('a RAM that is not a power of two reads inside it as it is, and a read past it leaves for'
+    + ' the host, or faults precise', ()=>{
     const ramSize = 0x180000;   // 1.5 MiB
     /** @param {number} address @param {boolean} precise */
     const runAt = (address, precise)=>{
@@ -725,14 +762,14 @@ test('a RAM that is not a power of two reads inside it as it is, and a read past
         for (const address of [0x180010, 0xfffffff0])
         {
             const { exit } = runAt(address, precise);
-            assert.deepEqual([exit.kind, exit.eip], [Exit.FAULT, CODE],
+            assert.deepEqual([exit.kind, exit.eip], [precise ? Exit.FAULT : -2, CODE],
                 `0x${address.toString(16)} precise ${precise}`);
         }
     }
 });
 
-test('the operand of a jmp, call or push through memory is a read: past RAM it faults, precise'
-    + ' or not', ()=>{
+test('the operand of a jmp, call or push through memory is a read: past RAM it leaves for the'
+    + ' host, or faults precise', ()=>{
     // jmp [0x100010]; call [0x100010]; push [0x100010]; pop eax -- 16 past 1 MiB of RAM
     const target = CODE + 0x40;
     const forms = /** @type {[string, number[]][]} */ ([
@@ -750,7 +787,7 @@ test('the operand of a jmp, call or push through memory is a read: past RAM it f
             m.write(0x10, [target & 0xff, target >>> 8 & 0xff, target >>> 16 & 0xff, 0]);
             m.setReg('esp', STACK);
             const exit = m.runProgram(CODE);
-            assert.equal(exit.kind, Exit.FAULT, `${name} precise ${precise}`);
+            assert.equal(exit.kind, precise ? Exit.FAULT : -2, `${name} precise ${precise}`);
             assert.equal(exit.eip, CODE, `${name} precise ${precise}`);
             assert.equal(m.reg('esp'), STACK, `${name}: nothing pushed`);
         }
@@ -786,7 +823,7 @@ function translateWith(m, entry){
         translation,
         /** @param {number} eip */
         run(eip){
-            const label = /** @type {number} */ (new Map(translation.labels).get(eip));
+            const label = /** @type {number} */ (mapOf(translation.labels).get(eip));
             const code = enterRegion(fn, label, 1_000_000, new DataView(m.memory.buffer),
                 m.layout) >>> 0;
             return { kind: code & 0xff, vector: code >>> 8 };
@@ -838,7 +875,7 @@ function againstInterpreter(setup, entry, what){
     const machine = createTestMachine();
     setup(machine);
     const unit = translateWith(machine, CODE);
-    const exit = (new Map(unit.translation.labels).has(entry) ? unit
+    const exit = (mapOf(unit.translation.labels).has(entry) ? unit
         : translateWith(machine, entry)).run(entry);
     const ended = exit.kind === Exit.FAULT
         ? `fault ${exit.vector} at ${machine.eip().toString(16)}`
@@ -1375,6 +1412,10 @@ test('a loop and its checked body can reuse the region descriptors at either wid
                 long ? { mode: MODE_64 } : {});
             const loop = blocks[1];
             assert.equal(loop.exit.targets[0], loop.start);
+            /** With the slots it has: their table's view may run on past them.
+             * @param {ReturnType<typeof planLoop>} made */
+            const told = made=>made && { ...made, plan: { ...made.plan,
+                slots: listOf(made.plan.slots, loop.instructions.length) } };
             openTables();
             try
             {
@@ -1385,7 +1426,7 @@ test('a loop and its checked body can reuse the region descriptors at either wid
                 const sources = describeAccesses([loop], long, slice);
                 assert.deepEqual(planRegion([loop], { long, reach: false, sources }),
                     planRegion([loop], { long, reach: false }));
-                assert.deepEqual(planLoop(loop.instructions, long, 0, slice), fresh);
+                assert.deepEqual(told(planLoop(loop.instructions, long, 0, slice)), told(fresh));
             }
             finally
             {

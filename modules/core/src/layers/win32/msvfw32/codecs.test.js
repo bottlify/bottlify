@@ -15,6 +15,7 @@ import { fourcc, SYSTEM_CODECS, ICM_DECOMPRESS, ICM_DECOMPRESS_GET_FORMAT,
 import { createRle8Encoder, decodeRle, encodeRle8 } from './rle.js';
 import { decodeVideo1 } from './video1.js';
 import { decodeCinepak, newCinepakState } from './cinepak.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 test('a run-length picture: runs, an absolute group padded to a word, a move and the end', ()=>{
     // 4x3, bottom row first: row 0 = 7 7 7 1; row 1 = 2 3 4 (absolute) then a move
@@ -160,7 +161,7 @@ testAtWidths('an output over its own palette preserves only the table in run mem
     guest.snapshot = (at, length, into)=>{
         assert.equal(at, from + 40);
         assert.equal(length, 8);
-        assert.equal(into?.buffer, guest.run?.memory.buffer);
+        assert.ok(into && liesIn(into, guest.run?.memory));
         saves++;
         return snapshot(at, length, into);
     };

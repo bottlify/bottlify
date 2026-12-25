@@ -4,11 +4,12 @@
  * See LICENSE for details
  */
 
+import { LABELS, PRIVATE, pairsOf } from './record-words.js';
 import { NO_FACTS } from './region-facts.js';
 import { hashOfWords } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
-import { ANY_TOP, TransferPath, slotOf } from './entries.js';
-import { Tables, hashSlotsOf } from './layout.js';
+import { ANY_TOP, TransferPath, nextSlot, slotOf } from './entries.js';
+import { HASH_NEAR, Tables, hashSlotsOf } from './layout.js';
 import { PageFlag } from './pages.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -23,9 +24,8 @@ function probe(v, base, count, first, eip, top){
     {
         return -1;
     }
-    for (let i = 0; i < count; i++)
+    for (let i = 1, slot = first; i <= count + HASH_NEAR; slot = nextSlot(slot, i++, count - 1))
     {
-        const slot = (first + i) & (count - 1);
         const at = base + slot * Tables.HASH_SLOT;
         const key = v.getUint32(at, true);
         if (key === 0)
@@ -53,7 +53,7 @@ function readSlot(view, at, index){
 }
 
 /** Pairs that lie one after another, as a map. @param {ArrayLike<number>} pairs */
-function mapOf(pairs){
+export function mapOf(pairs){
     /** @type {Map<number, number>} */
     const map = new Map();
     for (let i = 0; i < pairs.length; i += 2)
@@ -62,6 +62,11 @@ function mapOf(pairs){
     }
     return map;
 }
+
+/** A translation's private labels, none where it has no such list. @param {Uint32Array} built
+ * @param {number} at */
+const privateOf = (built, at)=>(built[at + PRIVATE] === 0 ? undefined
+    : mapOf(pairsOf(built, at, PRIVATE)));
 
 /** @param {object} state */
 export function createTransferChecks(state){
@@ -77,7 +82,7 @@ export function createTransferChecks(state){
     /** @type {Record<string, any>[]} */
     const first = [];
     const counts = { checked, mismatches: 0, first };
-    /** @type {WeakMap<RegionRecord, { stamp: string, summary: import('./summary.js').RegionSummary,
+    /** @type {WeakMap<RegionRecord, { stamp: number, summary: import('./summary.js').RegionSummary,
      *     labels: Map<number, number>, privateLabels?: Map<number, number> }>} */
     const published = new WeakMap();
 
@@ -129,11 +134,14 @@ export function createTransferChecks(state){
         const path = paths[kind];
         checked[path]++;
         const v = view();
+        const asked = top;
         if (top < 0)
         {
             top = v.getUint8(layout.x87Top);
         }
-        const predicted = kind === TransferPath.predicted;
+        // Neither looks at the hash: the label is one of the caller's own.
+        const back = kind === TransferPath.back;
+        const predicted = kind === TransferPath.predicted || back;
         const home = slotOf(eip, layout.hashShift);
         const found = probe(v, base, count, home, eip, top);
         const full = found < 0 ? null : readSlot(v, base + found * Tables.HASH_SLOT, found);
@@ -145,7 +153,7 @@ export function createTransferChecks(state){
         const owner = rt.recordOf.get(index);
         const chosen = predicted ? full?.table : Number(word & 0xffffffffn);
         const fn = chosen !== undefined && chosen < table.length ? table.get(chosen) : undefined;
-        const label = predicted ? Number(word) : Number(word >> 32n & 0xffffn);
+        const label = predicted ? Number(word & 0xffffffffn) : Number(word >> 32n & 0xffffn);
         const reasons = [];
         if (full && (!entry || !owner || entry.slot !== found || entry.table !== full.table
             || entry.label !== full.label || entry.top !== full.top || entry.empty !== full.empty))
@@ -183,7 +191,8 @@ export function createTransferChecks(state){
             target = undefined;
             for (const record of rt.heldModules.get(instance)?.records ?? [])
             {
-                if (record.entry !== caller)
+                if (record.entry !== caller || back && asked >= 0
+                    && record.entryTop !== Number(word >> 32n))
                 {
                     continue;
                 }
@@ -198,6 +207,10 @@ export function createTransferChecks(state){
             if (address !== eip || !target)
             {
                 reasons.push('wrong prediction');
+            }
+            if (back && asked >= 0 && Number(word >> 32n) !== asked)
+            {
+                reasons.push('another x87 top');
             }
         }
         const pages = target && pagesOf(target);
@@ -225,19 +238,19 @@ export function createTransferChecks(state){
             starts.set(fn, start);
         },
         /** @param {RegionRecord} record @param {import('./summary.js').RegionSummary} summary
-         * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
-        publish(record, summary, built){
+         * @param {Uint32Array} built  the words of its translation @param {number} at */
+        publish(record, summary, built, at){
             published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
-                summary, labels: mapOf(built.labels),
-                privateLabels: built.privateLabels && mapOf(built.privateLabels) });
+                summary, labels: mapOf(pairsOf(built, at, LABELS)),
+                privateLabels: privateOf(built, at) });
         },
         /** A relink must keep public labels but can renumber private copies.
-         * @param {RegionRecord} record @param {ArrayLike<number> | undefined} pairs */
-        relink(record, pairs){
+         * @param {RegionRecord} record @param {Uint32Array} built @param {number} at */
+        relink(record, built, at){
             const known = published.get(record);
             if (known)
             {
-                known.privateLabels = pairs && mapOf(pairs);
+                known.privateLabels = privateOf(built, at);
             }
         },
         /** @param {() => WebAssembly.Instance} instance */

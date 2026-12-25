@@ -16,9 +16,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flushWrites, kernelModule } from './module.js';
 import { createMetrics } from '../log/internal/metrics.js';
-import { RoomRefused, createDoorbell, openDoorbell, openTable } from '@bottlify/cellar';
+import { RoomRefused, createDoorbell, createMemory, openDoorbell, openTable }
+    from '@bottlify/cellar';
+import { RunNames } from '../../system/object-names.js';
+import { ListedProcesses, ProcessDirectory } from '../../system/process-directory.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
+import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
 
 /**
  * The apis a kernel is built over, with a real log of its own.
@@ -44,6 +48,7 @@ function fakeCpu(esp = 0){
         /** @param {any} state */
         newContext: state=>({ ...state, reg32: new Int32Array(8) }),
         setContextStack: ()=>{},
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? esp : 0),
     };
@@ -399,7 +404,7 @@ test('the kernel publishes its figures as tables and keeps the object tables col
             /** @param {string} name */
             requireApi: name=>(name === 'cpu' ? { ...fakeCpu(), layout: { memorySize: 0x100000 },
                 captureContext: ()=>({}), restoreContext: ()=>{}, runSlice: ()=>100,
-                eip: ()=>0x1000, readReg32: ()=>STACK_BASE + 0x8000 }
+                eip: ()=>0x1000, ...stackByEsp, readReg32: ()=>STACK_BASE + 0x8000 }
                 : name === 'log' ? log : memory),
             provide: ()=>{},
         }));
@@ -606,6 +611,7 @@ test('a parked thread resumes on the stack it was told, however far the stub got
     const resumed = [];
     const cpu = {
         ...fakeCpu(),
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? TRAP_ESP : 0),
         captureContext: ()=>({ esp: TRAP_ESP }),
@@ -662,7 +668,7 @@ test('alert ends an alertable wait with the answer given, and leaves any other a
     assert.equal(kernel.alert(thread, 0xc0), true);
     assert.equal(thread.state, 'ready');
     assert.equal(thread.waitResult, 0xc0, 'what the wait answers');
-    assert.deepEqual(event.waiters, [], 'and it is no longer queued on the event');
+    assert.deepEqual(event.waiters.list(), [], 'and it is no longer queued on the event');
     assert.equal(kernel.alert(thread, 0xc0), false, 'a thread not waiting is left alone');
 });
 
@@ -711,7 +717,7 @@ test('a wait satisfied while its thread was suspended ends when the thread is re
     assert.equal(kernel.resumeThread(thread), 1);
     assert.equal(thread.state, 'ready');
     assert.equal(thread.waitResult, 1, 'with the index of the object that came');
-    assert.deepEqual(quiet.waiters, [], 'and out of the queue of the one that did not');
+    assert.deepEqual(quiet.waiters.list(), [], 'and out of the queue of the one that did not');
 });
 
 test('a resumed thread whose last wait was answered is not handed its old objects', async()=>{
@@ -847,7 +853,7 @@ test('a thread ended while it waits leaves the queue, and a live waiter gets the
     assert.equal(kernel.wait(event, dying), null);
     assert.equal(kernel.wait(event, living), null);
     kernel.exitThread(dying, 0);
-    assert.deepEqual(event.waiters, [living], 'the ended thread is no longer queued');
+    assert.deepEqual(event.waiters.list(), [living], 'the ended thread is no longer queued');
     kernel.setEvent(event);
     assert.equal(living.state, 'ready', 'an auto-reset signal reaches the live one');
 });
@@ -981,7 +987,7 @@ test('a gone process on this thread gives its names back, and a name another pro
     const { createKernelModule } = await import('./module.js');
     const { createNamedObjects } = await import('../win32/kernel32/named-objects.js');
     // The run's one namespace, and the process that stays.
-    const table = new Map();
+    const table = new RunNames();
     const ids = { thread: 1, process: 0x3000 };
     /** @param {any} memory */
     const machine = async memory=>{
@@ -1039,19 +1045,24 @@ test('a gone process on this thread gives its names back, and a name another pro
     assert.deepEqual(names(), [], 'the last process gone, every name is free');
 });
 
-test('a process in a worker of its own finds a process of the run by id across the link: its'
-    + ' exit is a stand-in for the run\'s event, and its code is asked there', async()=>{
+test('a process in a worker of its own finds a process in the run\'s list by its id: its exit is'
+    + ' a stand-in for the run\'s event, its code read of the list', async t=>{
     const { objectHandlers } = await import('../../system-objects.js');
     const { createSyncObjects } = await import('./internal/sync.js');
     const run = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
     const record = { kind: 'process', id: 0x1fb8, threadId: 0x1fb9, imagePath: 'C:\\ngen.exe',
         completed: false, exitCode: 259,
         exited: run.createEvent({ manualReset: true, signalled: false, name: 'process 8120' }) };
-    const { objects } = objectHandlers({ table: new Map(),
-        processes: new Map([[record.id, record]]), wake: ()=>Promise.resolve() });
+    const memory = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>memory.close());
+    const directory = new ProcessDirectory(memory);
+    directory.set(record.id, record);
+    const { objects } = objectHandlers({ table: new RunNames(memory), run: memory,
+        processes: directory, wake(){} });
+    const listed = new ListedProcesses(directory.join(), memory);
     const kernel = /** @type {any} */ (await kernelModule.create(
         { stacks: { base: STACK_BASE, size: STACK_SIZE },
-            remoteObjects: { ...objects, onWake(){} } },
+            run: memory, remoteObjects: { ...objects, listed, onWake(){} } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
@@ -1184,9 +1195,9 @@ test('a 64-bit thread starts with a parameter and a routine past 4 GiB whole', a
     );
     const high = kernel.createThread({ entry: 0x402000, start: 0x140001740,
         parameter: 0x140003010 });
-    assert.deepEqual([high.context.reg32[1], high.context.reg32[2]], [0x40003010, 0x40001740]);
+    assert.deepEqual([high.context.reg32[1], high.context.reg32[2]], [0x40001740, 0x40003010]);
     assert.equal(set.length, 1);
-    assert.deepEqual([set[0].gpr[1], set[0].gpr[2]], [0x140003010n, 0x140001740n]);
+    assert.deepEqual([set[0].gpr[1], set[0].gpr[2]], [0x140001740n, 0x140003010n]);
     assert.equal(0 in set[0].gpr, false, 'no other register is touched');
     kernel.createThread({ entry: 0x402000, start: 0x401000, parameter: 0x90000000 });
     assert.equal(set.length, 1, 'a thread below 4 GiB starts as it always did');
@@ -1215,13 +1226,14 @@ test('a remote process record lives with its handles, never with the observing m
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc');
     let opens = 0;
-    const remoteObjects = {
+    let ended = false;
+    const remoteObjects = { listed: {
         process(/** @type {number} */ id){
             opens++;
-            return { id: -1 - id, exitCode: null, threadId: id + 1, imagePath: 'image.exe' };
+            return { id, completed: ended, exitCode: ended ? 3 : 259, threadId: id + 1,
+                imagePath: 'image.exe' };
         },
-        exitCode: ()=>3,
-    };
+    } };
     const kernel = /** @type {any} */ (await kernelModule.create(
         { stacks: { base: STACK_BASE, size: STACK_SIZE }, remoteObjects },
         /** @type {any} */ ({
@@ -1244,11 +1256,58 @@ test('a remote process record lives with its handles, never with the observing m
     assert.ok(await letGo(record, gc), 'both handles closed');
     assert.ok(await letGo(peek, gc), 'a lookup without a handle');
     const again = kernel.processes.find(8);
-    assert.equal(again.exitCode, 3);
     assert.equal(opens, 3, 'a new descriptor on reopen');
+    ended = true;
+    assert.equal(again.exitCode, 3);
     assert.equal(kernel.processes.find(8), again, 'an earlier collection cannot evict this record');
     await kernelModule.dispose();
 });
+
+test('a thread that has ended begins no wait: it takes nothing, queues nowhere, stays ended',
+    async()=>{
+        const kernel = /** @type {any} */ (await kernelModule.create(
+            { stacks: { base: STACK_BASE, size: 0x40000 }, run: testRun },
+            /** @type {any} */ ({
+                /** @param {string} name */
+                requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
+                provide: ()=>{},
+            })));
+        const event = kernel.createEvent({ signalled: false });
+        const other = kernel.createEvent({ signalled: false });
+        const mutex = kernel.createMutex();
+        const timed = { deadline: 1000, result: 258 };
+        /** Each way a call of its may begin to wait, met as the end has come between. */
+        const waits = {
+            sleep: (/** @type {any} */ thread)=>kernel.sleep(thread, 10),
+            'one, for ever': (/** @type {any} */ thread)=>kernel.wait(event, thread),
+            'one, timed': (/** @type {any} */ thread)=>kernel.wait(event, thread, timed),
+            all: (/** @type {any} */ thread)=>kernel.waitAll([event, other], thread, timed),
+            any: (/** @type {any} */ thread)=>kernel.waitAny([event, other], thread),
+            'a free mutex': (/** @type {any} */ thread)=>kernel.wait(mutex, thread),
+            'a poll of one': (/** @type {any} */ thread)=>kernel.poll(mutex, thread),
+            'a poll of some': (/** @type {any} */ thread)=>kernel.pollAny([mutex], thread),
+            'a wait of the host\'s': (/** @type {any} */ thread)=>
+                kernel.block(thread, 'the host', timed),
+        };
+        for (const [what, wait] of Object.entries(waits))
+        {
+            const thread = kernel.createThread({ entry: 0x00402000 });
+            kernel.exitThread(thread, 7);
+            wait(thread);
+            assert.equal(thread.state, 'terminated', `${what}: not brought back`);
+            assert.equal(mutex.owner, null, `${what}: nothing taken`);
+            assert.deepEqual([event, other, mutex].flatMap(one=>one.waiters.list()), [],
+                `${what}: queued nowhere`);
+        }
+        const ready = kernel.createEvent({ signalled: true });
+        assert.equal(kernel.waitAny([event, ready], null).index, 1,
+            'the host polls for a window\'s thread and names none (MsgWaitForMultipleObjects)');
+        const alive = kernel.createThread({ entry: 0x00402000 });
+        assert.equal(kernel.wait(event, alive), null, 'one that lives waits');
+        kernel.setEvent(event);
+        assert.equal(alive.state, 'ready', 'and the signal is its');
+        await kernelModule.dispose();
+    });
 
 test('a refused thread slot leaves the stack pool and the first thread id untouched', async t=>{
     const memory = fakeMemory();

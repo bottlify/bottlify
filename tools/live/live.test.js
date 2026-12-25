@@ -60,7 +60,7 @@ test('the callers view names who calls a function, by the time under it', ()=>{
 /**
  * An executor's profile as Chrome records one: translated code (`wasm://`)
  * calling out to the host (`wasm-to-js`), which waits for the process's
- * answer (`waitWords`); the collector and idle beside.
+ * answer (`waitFor`); the collector and idle beside.
  */
 const EXECUTOR = {
     nodes: [
@@ -72,7 +72,7 @@ const EXECUTOR = {
             lineNumber: 0 }, children: [4] },
         { id: 4, callFrame: { functionName: 'wasm-to-js', url: '', lineNumber: -1 },
             children: [5] },
-        { id: 5, callFrame: { functionName: 'waitWords', url: 'x/executor.worker.js',
+        { id: 5, callFrame: { functionName: 'waitFor', url: 'x/cellar/src/bell.js',
             lineNumber: 9 } },
         { id: 6, callFrame: { functionName: '(idle)', url: '', lineNumber: -1 } },
         { id: 7, callFrame: { functionName: '(garbage collector)', url: '', lineNumber: -1 } },
@@ -96,7 +96,7 @@ test('the summary shares a worker\'s time by what each sample\'s stack holds', (
 test('a stretch outside guest code ends at a wasm:// region, and at the window\'s end', ()=>{
     const lines = timeView(EXECUTOR, { minMs: 1 });
     assert.deepEqual(lines.slice(-3), ['stretches of 1 ms or more outside guest code: 2',
-        '  0.1 s 30 ms: waitWords executor.worker.js:10=20, wasm-to-js :0=10',
+        '  0.1 s 30 ms: waitFor bell.js:10=20, wasm-to-js :0=10',
         '  0.1 s 10 ms: (garbage collector) :0=10']);
 });
 

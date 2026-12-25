@@ -31,6 +31,7 @@
  * report; what crosses to a reader is their places.
  */
 
+import { bufferNow } from '../../../system/buffer-now.js';
 import { createDictionaryMemory, createJournalMemory as createRecords,
     dictionaryBytes, journalBytes, openDictionary, openJournal } from '@bottlify/cellar';
 
@@ -73,8 +74,7 @@ const RECORD_HEADER = 16;
  *
  * @param {JournalBuffers['dictionary']} place
  */
-const dictionaryMemory = ({ memory, at })=>({ at, buffer: /** @type {SharedArrayBuffer} */ (
-    memory instanceof WebAssembly.Memory ? memory.buffer : memory) });
+const dictionaryMemory = ({ memory, at })=>({ at, buffer: bufferNow(memory) });
 
 /**
  * @typedef {Object} DecodedRecord
@@ -109,7 +109,7 @@ export function openJournalMemory(buffer){
  * so its places go with the thread's hold on the run.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @param {Object} [options]
  * @param {number} [options.records]      Records the index remembers.
  * @param {number} [options.bytes]        Bytes of records, a power of two.
@@ -127,11 +127,11 @@ export function placeJournalMemory(run, options = {}){
         first: (options.sequenceBase ?? 0) >>> 0,
     };
     const records = createRecords({ ...shape, memory: run.memory,
-        at: run.place(journalBytes(shape)) });
+        at: run.place(journalBytes(shape), { name: 'log' }) });
     const bytes = Math.max(256, Math.floor(options.dictionary ?? 512 * 1024));
     const names = { entries: Math.ceil(bytes / BYTES_AN_ENTRY), bytes };
     const at = createDictionaryMemory({ ...names, memory: run.memory,
-        at: run.place(dictionaryBytes(names)) }).at;
+        at: run.place(dictionaryBytes(names), { name: 'log' }) }).at;
     return openJournalMemory({ records, dictionary: { memory: run.memory, at } });
 }
 
@@ -143,12 +143,12 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * names go into the dictionary under its thread's identity, which any thread may
  * share.
  *
- * @param {JournalViews} memory
+ * @param {JournalViews} views
  * @param {import('@bottlify/cellar').Identity} identity  the writing thread's
  */
-export function createJournalWriter(memory, identity){
-    const { journal } = memory;
-    const names = openDictionary(dictionaryMemory(memory.buffer.dictionary), { identity });
+export function createJournalWriter(views, identity){
+    const { journal } = views;
+    const names = openDictionary(dictionaryMemory(views.buffer.dictionary), { identity });
     /** Records too big for the journal, which cannot be written at all. */
     let oversized = 0;
 

@@ -29,7 +29,6 @@ import { bufferPort, verifyGuestRange } from '../../../system/port.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 import { utf16z } from '../common/utf16.js';
 import { utf8 } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_INVALID_DATA = 13;
@@ -357,9 +356,9 @@ export function createEncodingFunctions(host){
         return 1;
     };
 
-    /** @param {boolean} wide */
-    const stringToBinaryCall = wide=>({
-        argBytes: 28,
+    /** @param {string} sig @param {boolean} wide */
+    const stringToBinaryCall = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([pointer, count, flags, out, size, skip, used])=>{
             if (!pointer || !size)
@@ -388,9 +387,9 @@ export function createEncodingFunctions(host){
         },
     });
 
-    /** @param {boolean} wide */
-    const binaryToStringCall = wide=>({
-        argBytes: 20,
+    /** @param {string} sig @param {boolean} wide */
+    const binaryToStringCall = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([pointer, length, flags, out, size])=>{
             if (!size || (!pointer && (length >>> 0) !== 0))
@@ -428,9 +427,10 @@ export function createEncodingFunctions(host){
      * XORs a buffer with a keystream from the key: protecting and unprotecting
      * are the same operation, and the length never changes, as the API needs.
      *
+     * @param {string} sig
      */
-    const sealMemory = ()=>({
-        argBytes: 12,
+    const sealMemory = sig=>({
+        sig,
         /** @param {number[]} args */
         handler: ([pointer, length, scope])=>{
             if ((length >>> 0) % CRYPTPROTECTMEMORY_BLOCK_SIZE !== 0 || !pointer)
@@ -649,10 +649,10 @@ export function createEncodingFunctions(host){
      * CertNameToStrA/W at one width: a string always, the empty one for a name that does
      * not decode.
      *
-     * @param {boolean} wide
+     * @param {string} sig @param {boolean} wide
      */
-    const nameToStr = wide=>({
-        argBytes: 20,
+    const nameToStr = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([, name, type, out, room])=>{
             let text = '';
@@ -672,9 +672,9 @@ export function createEncodingFunctions(host){
         },
     });
 
-    /** CertStrToNameA/W at one width. @param {boolean} wide */
-    const strToName = wide=>({
-        argBytes: 28,
+    /** CertStrToNameA/W at one width. @param {string} sig @param {boolean} wide */
+    const strToName = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([, text, type, , out, size, error])=>{
             if (!text || !size)
@@ -706,23 +706,17 @@ export function createEncodingFunctions(host){
     });
 
     const functions = {
-        CryptStringToBinaryA: signed(
-            'BOOL CryptStringToBinaryA(LPCSTR pszString, DWORD cchString, DWORD dwFlags, '
-                + 'BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, DWORD *pdwFlags)',
-            stringToBinaryCall(false)),
-        CryptStringToBinaryW: signed(
-            'BOOL CryptStringToBinaryW(LPCSTR pszString, DWORD cchString, DWORD dwFlags, '
-                + 'BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, DWORD *pdwFlags)',
-            stringToBinaryCall(true)),
+        CryptStringToBinaryA: stringToBinaryCall('BOOL CryptStringToBinaryA(LPCSTR pszString, '
+            + 'DWORD cchString, DWORD dwFlags, BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, '
+            + 'DWORD *pdwFlags)', false),
+        CryptStringToBinaryW: stringToBinaryCall('BOOL CryptStringToBinaryW(LPCWSTR pszString, '
+            + 'DWORD cchString, DWORD dwFlags, BYTE *pbBinary, DWORD *pcbBinary, DWORD *pdwSkip, '
+            + 'DWORD *pdwFlags)', true),
 
-        CryptBinaryToStringA: signed(
-            'BOOL CryptBinaryToStringA(const BYTE *pbBinary, '
-                + 'DWORD cbBinary, DWORD dwFlags, LPSTR pszString, DWORD *pcchString)',
-            binaryToStringCall(false)),
-        CryptBinaryToStringW: signed(
-            'BOOL CryptBinaryToStringW(const BYTE *pbBinary, '
-                + 'DWORD cbBinary, DWORD dwFlags, LPSTR pszString, DWORD *pcchString)',
-            binaryToStringCall(true)),
+        CryptBinaryToStringA: binaryToStringCall('BOOL CryptBinaryToStringA(const BYTE *pbBinary, '
+            + 'DWORD cbBinary, DWORD dwFlags, LPSTR pszString, DWORD *pcchString)', false),
+        CryptBinaryToStringW: binaryToStringCall('BOOL CryptBinaryToStringW(const BYTE *pbBinary, '
+            + 'DWORD cbBinary, DWORD dwFlags, LPWSTR pszString, DWORD *pcchString)', true),
 
         CryptHashCertificate2: {
             sig: 'BOOL CryptHashCertificate2(LPCWSTR pwszCNGHashAlgid, DWORD dwFlags, '
@@ -749,14 +743,10 @@ export function createEncodingFunctions(host){
             },
         },
 
-        CryptProtectMemory: signed(
-            'BOOL CryptProtectMemory(LPVOID pDataIn, DWORD cbDataIn, '
-                + 'DWORD dwFlags)',
-            sealMemory()),
-        CryptUnprotectMemory: signed(
-            'BOOL CryptUnprotectMemory(LPVOID pDataIn, '
-                + 'DWORD cbDataIn, DWORD dwFlags)',
-            sealMemory()),
+        CryptProtectMemory: sealMemory('BOOL CryptProtectMemory(LPVOID pDataIn, DWORD cbDataIn, '
+            + 'DWORD dwFlags)'),
+        CryptUnprotectMemory: sealMemory('BOOL CryptUnprotectMemory(LPVOID pDataIn, '
+            + 'DWORD cbDataIn, DWORD dwFlags)'),
 
         /**
          * With CRYPT_DECODE_ALLOC_FLAG the structure is a LocalAlloc block
@@ -860,25 +850,17 @@ export function createEncodingFunctions(host){
             },
         },
 
-        CertNameToStrA: signed(
-            'DWORD CertNameToStrA(DWORD dwCertEncodingType, PCERT_NAME_BLOB pName, '
-                + 'DWORD dwStrType, LPSTR psz, DWORD csz)',
-            nameToStr(false)),
-        CertNameToStrW: signed(
-            'DWORD CertNameToStrW(DWORD dwCertEncodingType, PCERT_NAME_BLOB pName, '
-                + 'DWORD dwStrType, LPWSTR psz, DWORD csz)',
-            nameToStr(true)),
+        CertNameToStrA: nameToStr('DWORD CertNameToStrA(DWORD dwCertEncodingType, '
+            + 'PCERT_NAME_BLOB pName, DWORD dwStrType, LPSTR psz, DWORD csz)', false),
+        CertNameToStrW: nameToStr('DWORD CertNameToStrW(DWORD dwCertEncodingType, '
+            + 'PCERT_NAME_BLOB pName, DWORD dwStrType, LPWSTR psz, DWORD csz)', true),
 
-        CertStrToNameA: signed(
-            'BOOL CertStrToNameA(DWORD dwCertEncodingType, '
-                + 'LPCSTR pszX500, DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, '
-                + 'DWORD *pcbEncoded, LPCSTR *ppszError)',
-            strToName(false)),
-        CertStrToNameW: signed(
-            'BOOL CertStrToNameW(DWORD dwCertEncodingType, '
-                + 'LPCSTR pszX500, DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, '
-                + 'DWORD *pcbEncoded, LPCSTR *ppszError)',
-            strToName(true)),
+        CertStrToNameA: strToName('BOOL CertStrToNameA(DWORD dwCertEncodingType, LPCSTR pszX500, '
+            + 'DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, DWORD *pcbEncoded, '
+            + 'LPCSTR *ppszError)', false),
+        CertStrToNameW: strToName('BOOL CertStrToNameW(DWORD dwCertEncodingType, LPCWSTR pszX500, '
+            + 'DWORD dwStrType, void *pvReserved, BYTE *pbEncoded, DWORD *pcbEncoded, '
+            + 'LPCWSTR *ppszError)', true),
     };
 
     return {

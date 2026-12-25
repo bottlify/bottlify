@@ -268,11 +268,11 @@ function world64(){
  * A test on both machines: the i386 routines, then their x86-64.
  *
  * @param {string} name
- * @param {(w: ReturnType<typeof world>) => void} body
+ * @param {(w: ReturnType<typeof world>, width: 4 | 8) => void} body
  */
 function both(name, body){
-    test(name, ()=>body(world()));
-    test(`${name} (x86-64)`, ()=>body(/** @type {any} */ (world64())));
+    test(name, ()=>body(world(), 4));
+    test(`${name} (x86-64)`, ()=>body(/** @type {any} */ (world64()), 8));
 }
 
 both('a block allocated in the guest is sized, resized in place and freed in the guest,'
@@ -383,6 +383,34 @@ both('the host takes and gives back a heap\'s lock in one step each, and leaves 
     assert.deepEqual(found, [0, 1, 1]);
     assert.equal(w.memory.readU32(w.heap + CONTROL.LOCK), 1, 'still the other thread\'s');
     assert.deepEqual(w.guest.diagnostics().cached, cache.cached, 'the cache untouched');
+});
+
+both('what is zeroed is zero to the end of its last pointer, new or grown', (w, width)=>{
+    w.allocator.free(w.allocator.allocate(100, { owner: w.heap }));
+    const cell = w.call('HeapAlloc', [w.heap, 0, 100]).eax;
+    // The sizes of its cell, 112 bytes.
+    for (let size = 97; size <= 112; size++)
+    {
+        const whole = Math.ceil(size / width) * width;
+        for (const [name, args] of /** @type {[string, number[]][]} */ ([
+            ['HeapAlloc', [w.heap, HEAP_ZERO_MEMORY, size]], ['calloc', [1, size]]]))
+        {
+            w.ram().fill(0xcc, cell, cell + 112);
+            w.call('free', [cell]);
+            assert.deepEqual(w.call(name, args), { eax: cell, handed: false });
+            assert.ok(w.ram().subarray(cell, cell + whole).every(byte=>byte === 0),
+                `${name}, ${size}`);
+        }
+        w.call('HeapReAlloc', [w.heap, 0, cell, 41]);
+        w.ram().fill(0xcc, cell, cell + 112);
+        assert.deepEqual(w.call('HeapReAlloc', [w.heap, HEAP_ZERO_MEMORY, cell, size]),
+            { eax: cell, handed: false });
+        assert.ok(w.ram().subarray(cell, cell + 41).every(byte=>byte === 0xcc), 'kept');
+        assert.ok(w.ram().subarray(cell + 41, cell + whole).every(byte=>byte === 0),
+            `HeapReAlloc, ${size}`);
+        assert.ok(w.ram().subarray(cell + whole, cell + 112).every(byte=>byte === 0xcc),
+            'and nothing past it');
+    }
 });
 
 both('HEAP_ZERO_MEMORY and calloc zero a recycled block, and a grown one past its old end', w=>{

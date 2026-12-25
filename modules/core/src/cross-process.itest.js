@@ -17,7 +17,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { parsePe, readImports, rvaToFileOffset } from './layers/loader/internal/pe.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { at as addressOf, held, widthProgram } from '../../../tools/fixtures/width-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
@@ -318,6 +320,141 @@ for (const seed of [1, 2, 3, 4, 5, 6])
                 assert.deepEqual(calls(other.text.match(/[0-9a-f]+/)?.[0] ?? ''), calls(text),
                     name);
                 assert.equal(other.text.match(/[0-9a-f]+/)?.[0], text, name);
+            }
+        });
+}
+
+/** What the loader leaves in the process block as the process starts: Ldr, ProcessHeap, LoaderLock. */
+const LOADER_FIELDS = [0x0c, 0x18, 0xa0];
+/** Which of them the block at ESI has, as bits in EDI. */
+const fieldsSet = [0x31, 0xff, ...LOADER_FIELDS.flatMap((offset, bit)=>
+    // cmp dword [esi + offset], 0; je past; or edi, 1 << bit
+    [0x83, 0xbe, ...u32(offset), 0, 0x74, 0x03, 0x83, 0xcf, 1 << bit])];
+
+test('a child made suspended has nothing of the loader\'s in its process block until it runs',
+    { timeout: 180000 }, async t=>{
+        const CONTEXT_INTEGER = 0x10002;
+        const EBX = 0xa4;
+        const looking = buildExe({
+            imports: { 'KERNEL32.dll': ['ExitProcess'] },
+            // mov esi, fs:[0x30]
+            code: ({ iat })=>[0x64, 0x8b, 0x35, ...u32(0x30), ...fieldsSet, 0x57,
+                0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        const parent = buildExe({
+            imports: { 'KERNEL32.dll': ['CreateProcessA', 'GetThreadContext', 'ReadProcessMemory',
+                'ResumeThread', 'WaitForSingleObject', 'GetExitCodeProcess', 'ExitProcess'] },
+            data: {
+                command: ascii('C:\\App\\child.exe'),
+                startup: [...u32(68), ...new Array(64).fill(0)],
+                info: new Array(16).fill(0),
+                context: [...u32(CONTEXT_INTEGER), ...new Array(CONTEXT_BYTES - 4).fill(0)],
+                block: new Array(0x100).fill(0xff),
+                code: u32(0),
+            },
+            codeSize: 0x100,
+            code: ({ iat, at })=>{
+                /** @param {string} name */
+                const call = name=>[0xff, 0x15, ...u32(iat(name))];
+                return [
+                    0x68, ...u32(at('info')), 0x68, ...u32(at('startup')),
+                    0x6a, 0, 0x6a, 0, 0x6a, CREATE_SUSPENDED, 0x6a, 0, 0x6a, 0, 0x6a, 0,
+                    0x68, ...u32(at('command')), 0x6a, 0, ...call('CreateProcessA'),
+                    0x68, ...u32(at('context')), 0xff, 0x35, ...u32(at('info') + 4),
+                    ...call('GetThreadContext'),
+                    0x6a, 0, 0x68, ...u32(0x100), 0x68, ...u32(at('block')),
+                    0xff, 0x35, ...u32(at('context') + EBX), 0xff, 0x35, ...u32(at('info')),
+                    ...call('ReadProcessMemory'),
+                    0xbe, ...u32(at('block')), ...fieldsSet,
+                    0xff, 0x35, ...u32(at('info') + 4), ...call('ResumeThread'),
+                    0x6a, 0xff, 0xff, 0x35, ...u32(at('info')), ...call('WaitForSingleObject'),
+                    0x68, ...u32(at('code')), 0xff, 0x35, ...u32(at('info')),
+                    ...call('GetExitCodeProcess'),
+                    // The parent's look above the child's own: shl edi, 8; or edi, [code]
+                    0xc1, 0xe7, 8, 0x0b, 0x3d, ...u32(at('code')), 0x57, ...call('ExitProcess'),
+                ];
+            },
+        });
+        for (const [concurrency, through] of /** @type {const} */ ([[1, false], [2, false],
+            [2, true]]))
+        {
+            const { code } = await observed(parent, concurrency, through, t, looking);
+            assert.equal(code >>> 8, 0, `seen suspended (${concurrency}, ${through})`);
+            assert.equal(code & 0xff, 0b111, 'and all of it there once it runs');
+        }
+    });
+
+/** Where winnt.h and winternl.h lay out what a parent reads of a child not yet run. */
+const LAYOUTS = /** @type {const} */ ({
+    32: { startup: 68, flags: 0, integer: 0x10002, start: 0xb0, given: 0xa4,
+        imageBase: 0x08, loader: [0x0c, 0x18, 0xa0, 0x1f0, 0x1f4] },
+    64: { startup: 104, flags: 0x30, integer: 0x100002, start: 0x80, given: 0x88,
+        imageBase: 0x10, loader: [0x18, 0x1c, 0x30, 0x34, 0x110, 0x114, 0x2e8, 0x2ec, 0x2f0,
+            0x2f4] },
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a thread not yet run shows its start and parameter, a child its file (${bits} bits)`,
+        { timeout: 180000 }, async t=>{
+            // Wine's process.c test_SuspendProcessState and test_SuspendProcessNewThread.
+            const layout = LAYOUTS[bits];
+            const width = bits / 8;
+            const image = widthProgram(bits, { imports: { 'KERNEL32.dll': ['ExitProcess'] } },
+                w=>{
+                    w.put(0xbf, ...u32(7)); // mov edi, 7
+                    w.exit();
+                });
+            const file = parsePe(image, { wide: bits === 64 });
+            const slot = readImports(image, file)[0].entries[0].iatRva;
+            const unbound = new DataView(image.buffer, image.byteOffset)
+                .getUint32(rvaToFileOffset(file, slot), true);
+            const parent = widthProgram(bits, {
+                imports: { 'KERNEL32.dll': ['CreateProcessA', 'CreateThread', 'GetThreadContext',
+                    'ReadProcessMemory', 'ResumeThread', 'WaitForSingleObject',
+                    'GetExitCodeProcess', 'ExitProcess'] },
+                data: { startup: [...u32(layout.startup), ...new Array(100).fill(0)], info: 24,
+                    context: 0x4d0, thread: 8, peb: 8, block: 0x300, slot: 8, code: 8, made: 8,
+                    begun: 8, routine: 8 },
+                text: { command: 'C:\\App\\child.exe' },
+                routines: { idle: { args: 1, body: ()=>{} } },
+            }, w=>{
+                w.call('CreateProcessA', [0, addressOf('command'), 0, 0, 0, CREATE_SUSPENDED, 0, 0,
+                    addressOf('startup'), addressOf('info')]);
+                w.copy('info', width, 'thread');
+                w.store('context', layout.flags, layout.integer);
+                w.call('GetThreadContext', [held('thread'), addressOf('context')]);
+                w.foldWord('context', layout.start);
+                w.copy('context', layout.given, 'peb');
+                w.call('ReadProcessMemory', [held('info'), held('peb'),
+                    addressOf('block'), 0x300, 0]);
+                w.foldWord('block', layout.imageBase);
+                layout.loader.forEach(offset=>w.foldWord('block', offset));
+                w.call('ReadProcessMemory', [held('info'), file.imageBase + slot, addressOf('slot'),
+                    width, 0]);
+                w.foldWord('slot', 0);
+                w.foldWord('slot', 4);
+                w.call('ResumeThread', [held('thread')]);
+                w.call('WaitForSingleObject', [held('info'), 0xffffffff]);
+                w.call('GetExitCodeProcess', [held('info'), addressOf('code')]);
+                w.foldWord('code', 0);
+                w.call('CreateThread', [0, 0, addressOf('idle'), 0x1234, CREATE_SUSPENDED, 0]);
+                w.keep('made');
+                w.call('GetThreadContext', [held('made'), addressOf('context')]);
+                w.foldWord('context', layout.given);
+                w.copy('context', layout.start, 'begun');
+                w.address('idle');
+                w.keep('routine');
+                w.foldSame('begun', 'routine');
+                w.exit();
+            });
+            const seen = [file.imageBase + file.entryPointRva, file.imageBase,
+                ...layout.loader.map(()=>0), unbound, 0, 7, 0x1234, 1];
+            const folded = seen.reduce((fold, value)=>(Math.imul(fold, 31) + value) >>> 0, 0);
+            for (const concurrency of /** @type {const} */ ([1, 2]))
+            {
+                const { code } = await observed(parent, concurrency, false, t, image);
+                assert.equal(code >>> 0, folded, `${concurrency} at a time`);
             }
         });
 }

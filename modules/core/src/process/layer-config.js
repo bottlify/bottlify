@@ -9,10 +9,10 @@ import { SETTINGS, processorName } from '../settings.js';
 import { knownRoutines } from '../layers/win32/msvcrt/known-routines.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
-    moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
+    moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
-import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
-import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
+import { GRAPHICS_CHOICES, shownCard } from '../layers/graphics/choice.js';
+import { CORK_TSC_MHZ, defaultMemorySize } from '../layers/cpu/machine.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
 import { guestFields } from '../system/port.js';
@@ -48,7 +48,8 @@ export async function layerConfig(deps){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -119,6 +120,7 @@ export async function layerConfig(deps){
         }
         framed.value = true;
     };
+    const card = shownCard(options, options.memorySize ?? defaultMemorySize());
     return {
         kernel: {
             run: options.run,
@@ -129,6 +131,10 @@ export async function layerConfig(deps){
             // Spread over the executors, or for a debugging run kept on the
             // process's own (the kernel's `placement`).
             placement: options.cpu?.placement,
+            // When one executor more is opened and one let go, in place of the kernel's rule.
+            needRule: options.cpu?.executorNeed,
+            // False leaves a thread that fills an executor on the process's own.
+            fillerBeside: options.cpu?.fillerBeside,
             // Every thread gets the stack the image was linked to expect, the
             // way Windows does -- not a fixed small one. A program that recurses
             // in a worker thread, or builds a large structure on its stack,
@@ -156,8 +162,8 @@ export async function layerConfig(deps){
             // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
             // beside the run's cache; another executor is attached by it.
             run: options.run,
-            // What the program may be given of it: its RAM (`AppOptions.memorySize`).
-            ramLimit,
+            // What the program may be given: the RAM and the page file, as it is told.
+            commitLimit: options.run?.limit,
             ...(options.memoryBudget ? { memoryBudget: options.memoryBudget,
                 startup: options.buildingProcess, memoryHolder: options.memoryHolder }
                 : {}),
@@ -187,8 +193,9 @@ export async function layerConfig(deps){
             ...(options.cpu?.executorWorker ? { executorWorker: options.cpu.executorWorker } : {}),
             // An executor whose worker went is a loss of the run's (`executorsLost`).
             divergence: reportDivergence,
-            learnExecutors: options.startedBeside !== true,
-            executorIdleMs: options.cpu?.executorIdleMs,
+            ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
+            ...options.cpu?.whileOutside ? { whileOutside: options.cpu.whileOutside } : {},
+            executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
@@ -210,7 +217,7 @@ export async function layerConfig(deps){
             // Where the reader above finds it for a thread with a block,
             // read there directly.
             lastErrorOffset: (long ? TEB64 : TEB).LAST_ERROR,
-            // An address past 4 GiB a handler took as its low dword (`watchCut`).
+            // A 64-bit call to a function with no signature.
             divergence: reportDivergence,
             // Costly and off unless asked for; see the dispatcher.
             traceStrings: options.traceStrings ?? false,
@@ -241,17 +248,18 @@ export async function layerConfig(deps){
             // the first stands on the first one's, its writes and all, rather
             // than on a copy of it.
             volume: options.system?.volume,
+            // What a file read as it is saved misses of the bundle under it.
+            fetchBlocks: fetchBundleBlocks,
             watchReads: options.watchFileReads === true,
         },
         media: {
             // The starter chooses a decoder. A URL travels to every worker
             // while only a process that plays a clip needs to fetch it.
-            run: options.run,
             wasmUrl: options.media?.wasmUrl,
             wasmBytes: options.media?.wasmBytes,
             // The decoder a machine that replaced this one already made, so
             // this process opens its cinematics over the same compiled module
-            // and linear memory instead of compiling the binary again. Absent
+            // instead of compiling the binary again. Absent
             // on the first process, which makes its own.
             instance: options.media?.instance,
             // The hosted JPEG library reads a program's buffers and writes its
@@ -314,6 +322,8 @@ export async function layerConfig(deps){
             // it took from somewhere else; two clocks make it disagree with
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
+            // But whether the device itself stands still is the host's to say.
+            deviceNow: ()=>core().api('kernel').hostClock.now(),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor
@@ -332,6 +342,13 @@ export async function layerConfig(deps){
             // The run's memory as this thread holds it: the output is placed
             // there, and its arena's spans opened through it.
             run: options.run,
+            // The time-stamp counter, and the rate it runs at, for the cursors the guest answers
+            // itself: by the clock last credited, behind it, a cursor went back. `soundRows:
+            // false` keeps every such call the host's.
+            readTimeStamp: (/** @type {Float64Array} */ into, /** @type {number} */ at)=>
+                core().api('cpu').readTimeStamp(into, at),
+            timeStampMhz: CORK_TSC_MHZ,
+            soundRows: options.audio?.soundRows,
             // A 64-bit process's DirectSound structures and out pointers.
             ...long ? { pointerSize: 8 } : {},
             // Whose call a sound provider is answering, read before it awaits
@@ -444,6 +461,9 @@ export async function layerConfig(deps){
                 },
             } : {},
             choice: options.graphicsApi,
+            // The GPU that draws, and the card the machine is shown with.
+            gpu: options.gpu,
+            card,
             // The run's memory: a root's rings lie there, and where the RAM lies in it (as
             // the cpu's above) a root lends from it, its lending placed there.
             run: options.run,
@@ -498,10 +518,6 @@ export async function layerConfig(deps){
             device: options.device
                 ? {
                     ...options.device,
-                    // The profile the adapter is shown with (`seam/adapter.js`).
-                    adapter: options.gpuProfile && options.gpuProfile !== 'host'
-                        ? { ...options.device.adapter, profile: options.gpuProfile }
-                        : options.device.adapter,
                     /** @param {any} frame */
                     presentTo: frame=>{
                         closeFrame();
@@ -627,13 +643,15 @@ export async function layerConfig(deps){
         // made one (`app.js`); none, and every space answers a miss.
         cache: { reader: options.cache?.reader ?? null, join: options.cache?.join ?? null,
             serve: options.cache?.serve ?? null, own: options.cache?.own ?? null,
-            room: options.cache?.room ?? null,
+            room: options.cache?.room ?? null, pageFile: options.cache?.pageFile ?? null,
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
                 return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
+            need: (/** @type {string} */ space, /** @type {string[]} */ names)=>
+                blocks()?.need?.(space, names) ?? null,
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
                 if (typeof bundle?.bringNow !== 'function')
@@ -665,6 +683,7 @@ export async function layerConfig(deps){
             directx: options.graphicsApi
                 ? GRAPHICS_CHOICES[options.graphicsApi].directx ?? undefined : undefined,
             compatibility: compatibilityOf(options.executable),
+            videoCard: card,
             // The speed the registry reports: the rate the engine's rdtsc
             // advances at.
             processorMhz: CORK_TSC_MHZ,
@@ -709,6 +728,8 @@ export async function layerConfig(deps){
             trustedRoots: options.win32?.trustedRoots,
             // Off only for a gate's second path (`handleWords`).
             handleWords: options.win32?.handleWords,
+            // Off until asked for (`roadmap/trade-offs.md`).
+            userWords: options.win32?.userWords,
             // The Steam account the embedder signed in with and the games it
             // owns: the run's Steam client answers a game for it.
             steam: options.win32?.steam,
@@ -723,6 +744,7 @@ export async function layerConfig(deps){
                 systemCursor.value = cursor;
                 showCursor();
             },
+            releaseCursor,
             // Sound leaves through the audio layer's mixer, and win32 sits
             // below it. Handed down as a thunk and asked for only when a
             // program opens a device: audio is created after win32, and a build
@@ -745,6 +767,7 @@ export async function layerConfig(deps){
             // graphics layer above. Every call goes through a thunk for the
             // reason the mixer does: graphics is created after win32.
             graphics: {
+                bringOpengl: ()=>core().api('graphics').bring('OPENGL32.dll'),
                 pixelFormat: {
                     size: ()=>core().api('graphics').opengl().pixelFormat.size(),
                     count: ()=>core().api('graphics').opengl().pixelFormat.count(),
@@ -817,9 +840,10 @@ export async function layerConfig(deps){
                     }
                     try
                     {
-                        return await media.openFrom(
-                            /** @param {Parameters<typeof walkFile>[4]} put */
-                            put=>walkFile(filesystem(), blocks(), path, WHOLE_READ_BYTES, put));
+                        const file = openFilm(filesystem(), blocks(), path, error=>
+                            reportDivergence('DirectShow', `the film ${path} ends early: ${
+                                error instanceof Error ? error.message : String(error)}`, 'loss'));
+                        return file && await media.open(file);
                     }
                     catch (e){
                         // A film that cannot be read or cannot be decoded is an
@@ -832,6 +856,8 @@ export async function layerConfig(deps){
                 },
             },
             cursor: ()=>core().api('input')?.cursor?.() ?? { x: 0, y: 0 },
+            /** @param {(x: number, y: number) => void} listener */
+            whenCursorMoves: listener=>core().api('input')?.whenCursorMoves?.(listener),
             // The cursor space a program declares with ClipCursor: the input
             // layer scales pointer motion into it, so a menu built for a smaller
             // logical screen than the backbuffer tracks the pointer exactly.
@@ -848,12 +874,9 @@ export async function layerConfig(deps){
             keyState: key=>core().api('input')?.keyState?.(key) ?? 0,
             /** @param {number} key */
             asyncKeyState: key=>core().api('input')?.asyncKeyState?.(key) ?? 0,
-            // The whole keyboard, as GetKeyboardState fills its caller's array
-            // and SetKeyboardState writes back: the same state GetKeyState
-            // reads one key at a time, so the two can never disagree.
+            // The whole keyboard, as GetKeyboardState fills its caller's array:
+            // the same state GetKeyState reads one key at a time.
             keyboardState: ()=>core().api('input')?.keyboardState?.() ?? null,
-            /** @param {Uint8Array} bytes */
-            setKeyboardState: bytes=>core().api('input')?.setKeyboardState?.(bytes),
             // The same reporter the graphics layer gets: a Win32 function that
             // accepts a flag it does not act on owes the reader the same
             // warning as a Direct3D state that is stored and unused.
@@ -904,6 +927,15 @@ export async function layerConfig(deps){
                 read: name=>core().api('cpu').readReg32(name),
                 /** @param {string} name @param {number} value */
                 write: (name, value)=>core().api('cpu').writeReg32(name, value),
+                /** An instruction of the process's, read a byte at a time. */
+                instructionAt: (/** @type {(at: number) => number} */ read,
+                    /** @type {number} */ address)=>core().api('cpu').instructionAt(read, address),
+                /** One of a 64-bit thread's, whole. @param {string} name */
+                read64: name=>core().api('cpu').readReg64(name),
+                /** @param {string} name @param {bigint} value */
+                write64: (name, value)=>core().api('cpu').writeReg64(name, value),
+                /** Where the running thread's stack is, whole at either width. */
+                stack: ()=>core().api('cpu').stackPointer(),
                 /** A long-mode thread's registers whole (`longState`). */
                 long: ()=>core().api('cpu').longState(),
                 /**
@@ -927,6 +959,11 @@ export async function layerConfig(deps){
             fpu: {
                 /** @param {number} value */
                 setResult: value=>core().api('cpu').fpu.setResult(value),
+                // By a double's two words: a NaN's bits, which Safari loses in a number.
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>core().api('cpu').fpu.setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>core().api('cpu').fpu.getWords(index),
                 /** @param {number} index */
                 get: index=>core().api('cpu').fpu.get(index),
                 pop: ()=>core().api('cpu').fpu.pop(),
@@ -984,7 +1021,8 @@ export async function layerConfig(deps){
                  * The image an address lies in, its base and size and its
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
-                 * directory, read off the image a module carries.
+                 * directory, read off the image a module carries. One of ours
+                 * carries none: `routineOf` has its code.
                  *
                  * @param {number} address
                  */
@@ -1009,6 +1047,24 @@ export async function layerConfig(deps){
                     }
                     return null;
                 },
+                /**
+                 * The routine of ours an address in one of our modules lies in, of those a
+                 * module keeps (`routinesOf`); null elsewhere.
+                 *
+                 * @param {number} address
+                 */
+                routineOf: address=>{
+                    const at = wholeAddress(address);
+                    for (const { base, size = 0, routines } of modules.all())
+                    {
+                        if (routines && at >= base && at < base + size)
+                        {
+                            return routines.find((/** @type {{ from: number, to: number }} */ one)=>
+                                at >= one.from && at < one.to) ?? null;
+                        }
+                    }
+                    return null;
+                },
                 imagePath: ()=>options.imagePath ?? 'C:\\app.exe',
                 dllNotifications,
                 /**
@@ -1027,7 +1083,7 @@ export async function layerConfig(deps){
                  */
                 exportOf: (module, name, ordinal)=>exportOf()(module, name, ordinal,
                     (/** @type {string} */ library, /** @type {any} */ from)=>deps
-                        .loadLibraryAtRuntime()(library, 0, kernel().currentThread(),
+                        .loadLibraryAtRuntime()(library, 0, undefined,
                             from.base ?? 0)),
                 /** @param {string} name @param {any} thread */
                 loadError: (name, thread)=>loadErrors()(thread)
@@ -1065,7 +1121,7 @@ export async function layerConfig(deps){
                 /** @param {any} asked */
                 resolved: asked=>events.emit('resolved', asked),
                 ...resourceLookup(()=>mainModule(),
-                    { get: modules.atWholeBase, values: modules.all }, dataFiles,
+                    { get: modules.atBase, values: modules.all }, dataFiles,
                     (address, length)=>guestFields(core().api('memory').port(), address, length)),
                 /**
                  * The version resource of a file on the volume, by path: what
@@ -1108,6 +1164,13 @@ export async function layerConfig(deps){
                     module.place?.();
                     return borrowImage(/** @type {any} */ (memory()), module);
                 },
+                /**
+                 * Has the code a library's image is made of brought, where the image is not
+                 * made yet; null where nothing is to wait for.
+                 *
+                 * @param {string} name
+                 */
+                bringSystemImage: name=>modules.bring(modules.named(moduleKeyOf(name))),
                 /**
                  * A synthesised library's image, which its file holds where it
                  * stands in its folder (`withSystemLibraries`): read out of
@@ -1188,7 +1251,7 @@ export async function layerConfig(deps){
                     locals: threadLocals(),
                 }));
             },
-            idle: ()=>new Promise(resolve=>idlers().push(()=>resolve(undefined))),
+            idle: ()=>idlers.park(),
             fetchBlocks: fetchBundleBlocks,
             /** @param {number} hwnd */
             created: hwnd=>{

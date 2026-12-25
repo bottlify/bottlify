@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import {
     UniformSlot, createBindingCache, createUniformPool, dynamicOffsetsOf, resourceId,
 } from './bindings.js';
-import { createFakeDevice } from './checked-device.js';
+import { UniformBlock } from './kept-block.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { freshSpace, testScratch } from '../../../cache/testing.fixture.js';
 import { createScratches } from '../../../cache/scratch.js';
 
@@ -63,7 +64,7 @@ const FINDS_PROGRAM = `
 import { Session } from 'node:inspector/promises';
 const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
 const { createBindingCache } = await at('./bindings.js');
-const { createFakeDevice } = await at('./fake-device.js');
+const { createFakeDevice } = await at('./fake-device.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
 const cache = createBindingCache({ device: gpu.device });
 const layout = gpu.device.createBindGroupLayout({});
@@ -147,7 +148,8 @@ test('a uniform pool let go of gives its copy\'s room back, and a later block ma
     ()=>{
         const gpu = createFakeDevice();
         const rooms = createScratches(freshSpace('scratch').hold);
-        const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+        const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+            capacity: 512,
             staging: rooms.scratch('webgpu/uniforms') });
         const first = pool.allocate(new Uint8Array(64).fill(1));
         assert.equal(rooms.figures().held, 1, 'the copy held in the cache');
@@ -164,7 +166,8 @@ test('a uniform pool lays each block at its own offset of one ring, as bytes', (
     // last write; one buffer with a block per offset shows each draw its own,
     // and a group that names the buffer names nothing that changes per draw.
     const gpu = createFakeDevice();
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging() });
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging() });
 
     const first = pool.allocate(new Uint8Array(64).fill(1));
     const second = pool.allocate(new Uint8Array(64).fill(2));
@@ -205,7 +208,8 @@ test('dynamic offsets come in binding order whatever order the entries were give
 
 test('the ring wraps rather than growing, and a block larger than it gets a larger ring', ()=>{
     const gpu = createFakeDevice();
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging(),
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging(),
         capacity: 512 });
 
     pool.allocate(new Uint8Array(64));
@@ -230,21 +234,25 @@ test('the ring wraps rather than growing, and a block larger than it gets a larg
 });
 
 test('a block handed twice in a frame keeps its slot; in the next frame, it is laid again', ()=>{
-    // A shader draw's integer and boolean blocks are the last draw's while the
-    // registers hold still: laid once a frame, not once a draw.
+    // A draw whose constants are the last draw's reads its block: laid once a frame, however
+    // many others are laid meanwhile.
     const gpu = createFakeDevice();
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging(),
-        capacity: 1024 });
-    const kept = new Uint8Array(64).fill(7);
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging(),
+        capacity: 8192 });
+    const kept = new UniformBlock(new Float32Array(16).fill(7));
     const first = { ...pool.allocate(kept) };
-    pool.allocate(new Uint8Array(64).fill(1));
+    for (let other = 0; other < 12; other++)
+    {
+        pool.allocate(new Uint8Array(64).fill(1));
+    }
     const again = { ...pool.allocate(kept) };
     assert.equal(again.dynamicOffset, first.dynamicOffset, 'the same slot');
     assert.equal(again.buffer, first.buffer);
-    assert.deepEqual(pool.stats(), { created: 1, reused: 2, writes: 0, shared: 1, written: 0,
-        laid: 128 });
+    assert.deepEqual(pool.stats(), { created: 1, reused: 13, writes: 0, shared: 1, written: 0,
+        laid: 13 * 64 });
     pool.flush();
-    assert.equal(first.buffer.bytes[first.dynamicOffset], 7);
+    assert.equal(new DataView(first.buffer.bytes.buffer).getFloat32(first.dynamicOffset, true), 7);
 
     pool.endFrame();
     const next = pool.allocate(kept);
@@ -254,15 +262,16 @@ test('a block handed twice in a frame keeps its slot; in the next frame, it is l
 
     // A ring made larger mid-frame: what was laid in the old one is not bound
     // from the new.
-    const grown = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging(),
+    const grown = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging(),
         capacity: 256 });
-    const small = new Uint8Array(64).fill(5);
+    const small = new UniformBlock(new Float32Array(16).fill(5));
     grown.allocate(small);
     grown.allocate(new Uint8Array(512));
     const after = grown.allocate(small);
     assert.equal(grown.stats().shared, 0);
     grown.flush();
-    assert.equal(after.buffer.bytes[after.dynamicOffset], 5);
+    assert.equal(new DataView(after.buffer.bytes.buffer).getFloat32(after.dynamicOffset, true), 5);
 });
 
 test('a frame whose blocks outgrow the ring gets a larger one, not a wrap onto itself', ()=>{
@@ -271,7 +280,8 @@ test('a frame whose blocks outgrow the ring gets a larger one, not a wrap onto i
     // a frame of more draws than the ring holds drew its first draws with the
     // uniforms of its last.
     const gpu = createFakeDevice();
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging(),
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging(),
         capacity: 1024 });
     /** @type {{ buffer: any, dynamicOffset: number }[]} */
     const blocks = [];
@@ -316,7 +326,7 @@ test('a slot written into an object and offsets into an array of the caller\'s, 
         // it says rather than made; the bytes are the block's own, a
         // not-a-number's payload included.
         const gpu = createFakeDevice();
-        const pool = createUniformPool({ device: gpu.device, queue: gpu.queue,
+        const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
             staging: staging() });
         const bits = new Uint32Array([0x7fa00001, 0xffc01234, 0x3f800000, 0x80000000]);
         /** @type {{ buffer: any, offset: number, size: number, dynamicOffset: number }} */
@@ -364,7 +374,8 @@ test('a reservation fills the record its holder keeps, and a copy of it is its p
     const gpu = createFakeDevice();
     const rooms = createScratches(freshSpace('recorded').hold);
     const nextPage = ()=>rooms.scratch('webgpu/uniforms');
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        capacity: 512,
         staging: nextPage(), nextPage });
     const recording = pool.recording();
     const first = recording.reserve(4);
@@ -387,7 +398,8 @@ test('queued uniform slots survive other submits and expire when their page is r
     const gpu = createFakeDevice();
     const rooms = createScratches(freshSpace('recorded').hold);
     const nextPage = ()=>rooms.scratch('webgpu/uniforms');
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        capacity: 512,
         staging: nextPage(), nextPage });
     const first = pool.recording();
     const second = pool.recording();
@@ -431,7 +443,8 @@ test('uniforms given back are the next recording\'s, and one recording\'s alone'
     const gpu = createFakeDevice();
     const rooms = createScratches(freshSpace('recorded').hold);
     const nextPage = ()=>rooms.scratch('webgpu/uniforms');
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        capacity: 512,
         staging: nextPage(), nextPage });
     const first = pool.recording();
     first.reserve(4);
@@ -500,10 +513,10 @@ const LAYS_PROGRAM = `
 import { Session } from 'node:inspector/promises';
 const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
 const { createUniformPool } = await at('./bindings.js');
-const { createFakeDevice } = await at('./fake-device.js');
+const { createFakeDevice } = await at('./fake-device.fixture.js');
 const { testScratch } = await at('../../../cache/testing.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
-const pool = createUniformPool({ device: gpu.device, queue: gpu.queue,
+const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
     staging: testScratch('webgpu/uniforms') });
 // A long run's bytes, laid two megabytes a frame.
 const big = new Float32Array(1 << 19);
@@ -561,4 +574,59 @@ test('a uniform pool that has laid past 2^30 bytes lays a block making nothing',
     // iterator at every frame's end: 35 KB here.
     assert.ok(bytes < 2048, `${bytes} bytes for 2000 blocks`);
     assert.equal(far, 1);
+});
+
+test('the ring\'s pages share a buffer: each block is on the GPU where its draw reads it, and what'
+    + ' it is bound by stays the same', ()=>{
+    const gpu = createFakeDevice();
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging(), nextPage: staging });
+    let seed = 7;
+    const random = (/** @type {number} */ below)=>{
+        seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+        return Math.floor(seed / 2 ** 32 * below);
+    };
+    /** Recordings not replayed yet, and what each draw of them is to read. @type {any[]} */
+    const waiting = [];
+    /** @type {Set<any>} */
+    const bound = new Set();
+    let most = 0;
+    for (let frame = 0; frame < 120; frame++)
+    {
+        const recording = pool.recording();
+        /** @type {[any, Float32Array][]} */
+        const draws = [];
+        for (let left = random(700_000); left > 0;)
+        {
+            const count = 64 + random(12_000);
+            const given = Float32Array.from({ length: count }, ()=>random(1 << 20));
+            const slot = recording.reserve(count);
+            slot.floats().set(given);
+            draws.push([slot, given]);
+            left -= count;
+        }
+        waiting.push({ recording, draws });
+        while (waiting.length > random(4))
+        {
+            const { recording: done, draws: read } = waiting.shift();
+            pool.flush();
+            for (const [slot, given] of read)
+            {
+                bound.add(slot.buffer);
+                assert.ok(slot.dynamicOffset % 256 === 0);
+                assert.deepEqual(new Float32Array(slot.buffer.bytes.slice(slot.dynamicOffset,
+                    slot.dynamicOffset + slot.size).buffer), given, `frame ${frame}`);
+            }
+            done.release();
+            pool.endFrame();
+            pool.shown();
+        }
+        most = Math.max(most, waiting.length);
+    }
+    assert.ok(most >= 3, 'frames waited together');
+    assert.ok(bound.size <= 4, `${bound.size} buffers for ${most} frames under way`);
+    assert.deepEqual(gpu.errors, []);
+    waiting.forEach(({ recording })=>recording.release());
+    pool.release();
+    assert.ok([...bound].every(buffer=>buffer.destroyed), 'every buffer goes with the pool');
 });

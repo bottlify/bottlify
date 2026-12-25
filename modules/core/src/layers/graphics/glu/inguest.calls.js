@@ -34,6 +34,9 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     gluProject: {
         convention: 'stdcall',
+        sig: 'GLint gluProject(GLdouble objX, GLdouble objY, GLdouble objZ, '
+            + 'const GLdouble *model, const GLdouble *proj, const GLint *viewport, '
+            + 'GLdouble *winX, GLdouble *winY, GLdouble *winZ)',
         params: ['f64', 'f64', 'f64', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
         returns: 'i32',
         uses: ['f64', 'i32', 'setF64'],
@@ -62,6 +65,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     gluCheckExtension: {
         convention: 'stdcall',
+        sig: 'GLint gluCheckExtension(const GLubyte *extName, const GLubyte *extString)',
         params: ['ptr', 'ptr'],
         returns: 'u32',
         uses: ['u8'],

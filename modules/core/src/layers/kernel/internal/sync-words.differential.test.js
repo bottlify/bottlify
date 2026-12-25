@@ -88,18 +88,18 @@ const decide = ({ kind, op, at, n, tid })=>{
         }
         return owner === tid && count < M.RECURSION ? cas(was + 1, 'object0') : { answer: 'cross' };
     }
-    const count = was & S.COUNT;
+    const count = was >>> S.COUNT_SHIFT;
     if (op === 'release')
     {
         const maximum = Atomics.load(words, (at + 4) >>> 2);
         return (was & S.HOST) || count + n > maximum ? { answer: 'cross' }
-            : cas(was + n, 'previous ' + count);
+            : cas((was + n * (1 << S.COUNT_SHIFT)) >>> 0, 'previous ' + count);
     }
     if (count === 0)
     {
         return { answer: op === 'poll' ? 'timeout' : 'cross' };
     }
-    return (was & S.HOST) ? { answer: 'cross' } : cas(was - 1, 'object0');
+    return (was & S.HOST) ? { answer: 'cross' } : cas(was - (1 << S.COUNT_SHIFT), 'object0');
 };
 const commit = ()=>{
     const { at, was, value, answer } = plan;
@@ -196,7 +196,7 @@ async function run(seed, which, guests, buffer){
         },
         onTimeout: (/** @type {(thread: any) => void} */ stop)=>void (stopWaiting = stop),
     };
-    const sync = createSyncObjects({ scheduler, eventChanged(){}, words: table });
+    const sync = createSyncObjects({ scheduler, words: table });
     /** @type {any[]} */
     const objects = [];
     const make = ()=>{
@@ -347,7 +347,7 @@ async function run(seed, which, guests, buffer){
     {
         trace.push(`${object.name}: ${JSON.stringify({ signalled: object.signalled,
             owner: object.owner?.name, recursion: object.recursion, abandoned: object.abandoned,
-            count: object.count, waiters: object.waiters?.map((/** @type {any} */ one)=>one.name),
+            count: object.count, waiters: object.waiters?.list().map((/** @type {any} */ one)=>one.name),
             word: object.word, hostKeeps: object.hostKeeps })}`);
     }
     return trace;

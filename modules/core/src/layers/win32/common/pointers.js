@@ -283,9 +283,29 @@ export function recordAnswer(wide, result){
 export const carried = (value, saved)=>value >= 2 ** 32 ? BigInt(value)
     : saved !== undefined && Number(saved & 0xffffffffn) === (value >>> 0) ? saved : undefined;
 
+/**
+ * What a message carries past its dwords where the engine itself sends an address by its
+ * number, one past 4 GiB: with what the caller's own words already say.
+ *
+ * @param {number} wParam @param {number} lParam @param {WideParams} [said]
+ * @returns {WideParams | undefined}
+ */
+export const addressed = (wParam, lParam, said)=>(wParam < 2 ** 32 && lParam < 2 ** 32 ? said
+    : { ...said, ...said ? { reply: said.reply ?? said } : {}, w: carried(wParam, said?.w),
+        l: carried(lParam, said?.l) });
+
 /** @param {{ lParam: number, wide?: WideParams }} message */
 export const messageAddress = message=>Number(carried(message.lParam, message.wide?.l)
     ?? (message.lParam >>> 0));
+
+/**
+ * An argument to a routine of the guest's, as the bridge takes one: an
+ * address past 4 GiB a bigint, which goes into its slot whole.
+ *
+ * @param {number | bigint} value
+ */
+export const callArgument = value=>(typeof value === 'number' && value >= 2 ** 32
+    ? BigInt(value) : value);
 
 /** The same of a WPARAM that is an address. @param {{ wParam: number, wide?: WideParams }} message */
 export const messageWord = message=>Number(carried(message.wParam, message.wide?.w)

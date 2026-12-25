@@ -31,15 +31,26 @@ static void say(const char *text)
     WriteFile(GetStdHandle((unsigned)-11), text, length, &written, 0);
 }
 
-/* One line per property, so a reader of a failed run sees which one. */
+/* One line per property, so a reader of a failed run sees which one: written by one call, or
+ * a line of another process of the run comes in its middle. */
 static int failures = 0;
-static void check(const char *what, int ok)
+static void checkIn(const char *who, const char *what, int ok)
 {
-    say(ok ? "ok   " : "FAIL ");
-    say(what);
-    say("\r\n");
+    const char *const parts[] = { who, ok ? "ok   " : "FAIL ", what, "\r\n" };
+    char line[256];
+    unsigned length = 0;
+    for (int part = 0; part < 4; part++)
+    {
+        for (const char *at = parts[part]; *at && length < sizeof line - 1; at++)
+        {
+            line[length++] = *at;
+        }
+    }
+    line[length] = 0;
+    say(line);
     failures += !ok;
 }
+static void check(const char *what, int ok) { checkIn("", what, ok); }
 
 #ifdef __cplusplus
 }

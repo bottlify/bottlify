@@ -20,14 +20,15 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** Every process is a space (2 GiB, 4 GiB for a large-address-aware program, 16 GiB at
 64 bits) over the run's one shared `WebAssembly.Memory`, with no memory of its own;
-`memorySize` (1 GiB by default, 16 GiB at most) is a limit on what the program is given of it,
-refused past it at the commit limit. A process runs on
+`memorySize` (1 GiB by default, 512 MiB in JavaScriptCore, 16 GiB at most) is its RAM, how much of what the program is given is held in memory: the rest lies
+in the page file, and a gift past both is refused at the commit limit. A process runs on
 the run's memory (Cellar's `createMemory`) - a memory64 past 4 GiB, whose frame entries are 8
 bytes, a delta of the whole address, and every access of whose code takes an i64 address (the
 code's own i32 widened as the access is made, from the process's range where its layout is
 placed: `Body.memory64` in [`wasm/encoder.js`](../../modules/cork/src/wasm/encoder.js)): its space is Cellar's frames
 (`openFrames`) over the memory's pages, their head, its threads' quiet words, its state page,
-cork's tables and the other executors' pages in the process's own range (`slotAt`). Each 64 KiB
+cork's tables and the record its executors share in the process's own range (`slotAt`), every other
+executor's state page and tables in a run of pages of its own while it is open (`makeRoomFor`). Each 64 KiB
 frame the program is given is mapped to a page through the frame table; a frame it holds no longer
 goes back once no executor is inside the slice it was in (an executor enters Cellar's quiet for a
 slice); a frame cold when room is wanted goes to the run's page file and an access brings it back
@@ -109,7 +110,7 @@ for the access keeps testing one window for several (`closedReached`).
   fixed one of 512 KiB when attached (`WORKER_WORKSPACE_BYTES`), which the largest region
   forming makes fits ([`workspace-caps.itest.js`](../../modules/cork/src/emit/workspace-caps.itest.js)),
   and a translation past it fails loudly as a refused region.
-- **Which regions share a module.** After enough batches and a quiet stretch
+- **Which regions share a module.** After enough new regions and a quiet stretch
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
@@ -117,7 +118,10 @@ for the access keeps testing one window for several (`closedReached`).
   the functions a program entered lately before it hands such a module over
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
-  The others stay so: half of what a game holds is not entered again. A stored
+  The others stay so: half of what a game holds is not entered again. A new region with a
+  function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
+  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
   batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
   (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
@@ -174,7 +178,8 @@ for the access keeps testing one window for several (`closedReached`).
 - **A new region is formed where it is emitted.** One no store holds is formed by the translator
   ([`first-batch.js`](../../modules/cork/src/runtime/first-batch.js)), its callees with it, and the
   engine's thread takes it by its summary as it takes a stored one, only where the bytes there
-  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). What decides
+  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). One formed
+  again for its calls' callees goes the same way, and is not made where none of them fits. What decides
   its extent the translator reads in the run's memory with nothing locked, while the program runs:
   the page flags, the marks of code that ran, the pages of the stacks, and the engine's tables of
   entries and of what each region holds
@@ -184,6 +189,22 @@ for the access keeps testing one window for several (`closedReached`).
   waits till those sent before have formed theirs, and gives way where they have its address. The
   engine's thread forms where there is no translator, no memory shared with one, a block profile
   is taken, or `formsApart` is `false`.
+- **An image is scanned once a process, behind the program's code**, where regions are to be
+  formed by its functions (`functionStarts`, `functionStops`, both off by default). Sixteen regions formed in an
+  image mapped from its file, on any executor, raise a word of the image's in the process's memory
+  (`MAP_WORD`, `cork-host.js`); the process's own executor then has it scanned
+  (`runtime/image-scans.js`) by a translator, begun while no batch is out. The scan
+  (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
+  it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
+  tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
+  the run's cache, named by the file's place there, and the next start finds it. It tells of the
+  file's code: a bit for each 64 KiB of an image says that the program made it its own or may write
+  it with no word of it, so code unpacked or patched there is not taken for the file's. By it
+  ([`by-function.js`](../../modules/cork/src/runtime/by-function.js)) a function is formed from its
+  start once code inside it runs hot, one known by data alone only once its start has run, and a
+  region stops at a block of its own function that another holds, on no loop of it. Where the map
+  knows nothing, regions are formed as without one; a wrong one costs time, never an answer
+  (`by-function.test.js`).
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
@@ -220,7 +241,15 @@ for the access keeps testing one window for several (`closedReached`).
   regions a step wants are cut out into a module of their own, nothing emitted
   ([`cut-module.js`](../../modules/cork/src/runtime/cut-module.js)), until the cuts have cost
   what the batch would, each with the 16 KiB a module costs beside its wasm (`moduleBytes`);
-  then the batch is taken whole (`takeModule`). A batch module is read where the store keeps it (`withRecord`) and
+  then the batch is taken whole (`takeModule`). One that another executor of the process runs
+  whole is taken whole at once, a relinked module of thousands of functions as a small batch: V8
+  has one compiled code for the same bytes in every worker, and a cut is other bytes, a copy.
+  Which are run so stands in the executors' shared record (`holdModule` in
+  [`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)); one of them pays the tab's
+  account for the code, the others a third of it (`sharedModulePart`), and another takes the whole
+  charge up as the payer goes. Past 10 MiB (`sharedWholeBytes`) a module is cut as before, its
+  bytes being walked again on the thread that takes it. No engine but V8 is known to keep code
+  by bytes, so in any other every module is cut and paid for as if nobody else ran it (`codeByBytes`). A batch module is read where the store keeps it (`withRecord`) and
   compiled inside that read, its bytes never copied out - where the work is bounded (an executor
   in a worker), off the thread a share at a call, read again as its compile starts; one moved
   to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they
@@ -241,7 +270,8 @@ for the access keeps testing one window for several (`closedReached`).
 ## Execution in Bottlify
 
 - **Counting instructions.** Each block subtracts its instruction count from a budget on the way
-  out, and the budget is checked on backward jumps. Translated code is given the turn's whole
+  out, and the budget is checked on backward jumps. A repeated string instruction counts as one and
+  is charged by the bytes it moves, and a turn may end inside it (A315). Translated code is given the turn's whole
   budget; another executor's call ends it early at a back edge. How long a turn is (the 100,000-instruction quantum,
   a quarter of a millisecond among ready threads, about 750,000 for fast translated code, and a
   solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
@@ -276,8 +306,11 @@ for the access keeps testing one window for several (`closedReached`).
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
   closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
-  own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
-  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
+  own RAM, so one of less than 512 MiB has too few for a program's addresses and its processes
+  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run); in
+  JavaScriptCore, which pays for a memory's length, one of less than 640. Places for a part of a
+  program are worth nothing: a region whose accesses go both ways reads the table for all of
+  them. While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
   executor's state page holds (`runTop`), and tests no page; reads at addresses of the code's own,
   three or more in a region, share one such look at its entry (`reaches`). It tests them once one may
@@ -295,10 +328,11 @@ for the access keeps testing one window for several (`closedReached`).
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
   code lies on a thread's stack (`looseStacks`), and in one run while no frame may lie elsewhere,
-  since a program's stack may lie in any memory of its own. In one run esp is compared with how far the
-  run's memory reaches wherever it is moved anywhere (`looseInRun`). A stack past that ends the untested
-  accesses, and a region that works on it misses the run as any other does and goes to the frame table;
-  an esp that is no address there is run by the interpreter for a while. Once code is
+  since a program's stack may lie in any memory of its own. In one run esp is compared with its
+  thread's stack wherever it is moved anywhere (`looseInRun`), and before translated code goes on after
+  the interpreter or the host. In other memory of the program's it ends the untested accesses for the
+  process, said once in the journal with the address; an esp that is no address there is run by the
+  interpreter for a while. Once code is
   translated on a stack, every region checks
   those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
   code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a

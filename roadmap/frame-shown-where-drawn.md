@@ -1,6 +1,6 @@
 # The frame is shown where it is drawn
 
-Status: plan, no code. 2026-12-24. **Tried** marks what was tried in Chromium 159 (headless, Linux,
+Status: steps 1 and 2 done; step 3 written, not landed; 4 and 5 a plan. 2026-12-24. **Tried** marks what was tried in Chromium 159 (headless, Linux,
 SwiftShader, with a control that shows a canvas at all); **read** what was read in the code and not
 run. Nothing here was measured on a real GPU, or in Safari or Firefox.
 
@@ -9,7 +9,7 @@ run. Nothing here was measured on a real GPU, or in Safari or Firefox.
 The graphics worker draws a frame, makes a picture of it and hands it to the engine's thread, which
 copies it onto its own device and then onto the canvas. On a machine with a real GPU that one copy
 (`copyExternalImageToTexture`, `remote/connect.js` `framePresenter`) took 8.35 ms of a Doom 3 frame
-in play and 6.5 ms in its film (the owner's measuring stand; its conditions are with its card), on
+in play and 6.5 ms in its film (a machine with an NVIDIA L4; its conditions are with its card), on
 the thread that runs the program.
 
 ## The shape
@@ -81,7 +81,8 @@ composes its windows in the program's own memory, so what a program may read bac
 - **A hidden tab: not known.** The browser used here cannot hide one. With the canvas not displayed
   at all the worker went on, 2,549 presents in 1.5 s against 2,900 displayed (tried). To be tried in
   a real window before step 3 lands.
-- Whether the browser makes the worker wait at `getCurrentTexture` on a real GPU: not known.
+- The browser does not make the worker wait at `getCurrentTexture`: 0.069 ms a frame on an NVIDIA L4
+  (Doom 3).
 
 ## Who reads the shown picture (read, but where marked)
 
@@ -99,19 +100,19 @@ composes its windows in the program's own memory, so what a program may read bac
 - **Needed by:** Vulkan, which draws on the engine's thread; a run with no worker.
 - **Asked, not drawn with:** the adapter's name and features, which the program is told; the worker's
   device answers those as it opens.
-- **Made at every start today:** one adapter request, one device, one canvas context. No textures,
-  buffers or pipelines until the first picture; then a texture for each process, and more for windows
-  over a picture, a composition or a gamma ramp.
-- So where no Vulkan asks, one device the less a run, made only when asked for. What that saves in
-  time and memory is not measured.
+- **Made only when asked for** (2026-12-24): by `vkCreateDevice`, or once the graphics worker has
+  answered that it does not show. The start waited for an adapter and a device that nobody used.
+  What that saves in time and memory is not measured.
 
 ## Processes
 
 - A child's devices draw in the same worker already, each frame with its process; its own surfaces go
   the way of the first process's. Whether a present is shown at all is still decided beside the
   process (`seam/present-window.js`), and exclusive mode stays in `module.js`.
-- A GPU frame and a desktop picture of one process come by two ways. Each picture carries a number
-  that rises in its process, and the screen drops one older than what it shows.
+- A GPU frame and a desktop picture of one process come by two ways. Each picture carries the time
+  its program presented it, taken on that program's own thread (the ring's batch has it already),
+  and the screen drops one older than what it was given. Limit: of two presents of one device that
+  wait for pipelines at once, a later one done first takes the earlier's time.
 - **Vulkan** has a device of its own, and two devices share no texture: its frame crosses the other
   way, a bitmap made on the engine's thread and copied in on the graphics thread, one more kind of
   picture for the same screen. It ends when Vulkan is played in the worker as the others are.
@@ -119,8 +120,10 @@ composes its windows in the program's own memory, so what a program may read bac
 ## The conditions
 
 1. A worker that outlives a run holds nothing of it: no view or module of the run's memory, no object
-   of the device, no ring. **Gate:** two programs one after the other in one canvas, and the first
-   one's memory is collected.
+   of the device, no ring. **Gate:** `npm run cdp:player` plays two programs one after the other in
+   one canvas and asks the browser's heap for the memories the worker still reaches: none after
+   each end, one in a program. So a second program compiles its shaders again, its device being
+   another; keeping what is keyed by content for it is not done.
 2. What a program is told does not move with what is copied; a frame unseen is counted as dropped,
    and a paced game loses none.
 3. A dead worker ends the run, said plainly.
@@ -156,7 +159,15 @@ needed: a message box over a stopped game is laid on its last frame.
 
 ## For the gates
 
-`mapAsync` failed once a canvas had a context with `--use-webgpu-adapter=swiftshader
---enable-features=Vulkan` alone, which is why frames are sent as bytes there. With
-`--use-vulkan=swiftshader --use-angle=swiftshader --disable-vulkan-surface` beside them it worked and
-the canvas was seen (tried once): the gates may be able to test the real way.
+SwiftShader beside a canvas in a worker (tried 2026-12-24, headless Chrome 159 on Linux, five runs
+of each set, all five alike):
+
+| Flags | `mapAsync` once the canvas has a context | The canvas is seen |
+| --- | --- | --- |
+| `--use-webgpu-adapter=swiftshader --enable-features=Vulkan` | fails, the device is lost with it | no |
+| and `--use-vulkan=swiftshader --use-angle=swiftshader` | works | yes |
+| and `--disable-vulkan-surface` | works | no; the headless shell needs it |
+
+With no canvas it works under the first set too. `cdp:player` tests the real way so. Without
+`--enable-unsafe-webgpu` that Chrome gave no adapter at all, SwiftShader's neither (two starts): a
+player there has no WebGPU rather than SwiftShader. Windows, macOS and other browsers: not tried.

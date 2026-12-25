@@ -23,6 +23,7 @@ import { DIALOG_LAYOUT } from './dialogs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const TEMPLATE = 0x12000;
 const TEXT = 0x10400;
@@ -100,7 +101,7 @@ function setup({ resources = {}, dispatch = ()=>0, allocate, call, unattended, a
 {
     const memory = fakeMemory(memorySize, width);
     const queue = createMessageQueue();
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles: fakeHandles(),
         queue,
@@ -259,6 +260,26 @@ test('a template is walked into a dialog and the controls it names', ()=>{
     assert.notEqual(first, second);
     assert.equal(fns.GetDlgCtrlID.handler([first]), 100);
     assert.equal(fns.GetDlgItem.handler([dialog, 999]), 0);
+});
+
+test('a template past 4 GiB is read where it lies', ()=>{
+    const { memory, fns } = setup();
+    putTemplate(memory, [{ id: 100, x: 4, y: 8, cx: 20, cy: 6, title: 'OK' }]);
+    // The same bytes seen four GiB up, where alone the template is given.
+    const FAR = 2 ** 32;
+    const guest = /** @type {any} */ (memory.guest);
+    for (const read of ['u16', 'i16', 'u32', 'wstr'])
+    {
+        const near = guest[read].bind(guest);
+        guest[read] = (/** @type {number} */ at, /** @type {any[]} */ ...rest)=>(at >= FAR
+            ? near(at - FAR, ...rest)
+            : at >= TEMPLATE && at < TEMPLATE + 0x40 ? 0 : near(at, ...rest));
+    }
+    for (const name of ['CreateDialogIndirectParamA', 'CreateDialogIndirectParamW'])
+    {
+        const dialog = fns[name].handler([HINSTANCE, FAR + TEMPLATE, 0, DIALOGPROC, 0]);
+        assert.notEqual(fns.GetDlgItem.handler([dialog, 100]), 0, name);
+    }
 });
 
 test('a control is a child of its dialog whatever its template says, its border a sunken edge',
@@ -2130,7 +2151,7 @@ test('GetDlgItemInt reads a number after spaces, up to the first non-digit, and 
     // A failure is zero with FALSE in lpTranslated, so a caller tells "0"
     // from nothing.
     const TRANSLATED = 0x11400;
-    const { memory, fns } = setup();
+    const { memory, fns } = setup({ allocate: ()=>0x13000 });
     putTemplate(memory, [{ id: 300, x: 0, y: 0, cx: 10, cy: 4, title: '' }]);
     const dialog = fns.CreateDialogIndirectParamA.handler(
         [HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0]);

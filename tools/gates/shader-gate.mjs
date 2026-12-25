@@ -221,9 +221,17 @@ function pageRunner(){
         device.queue.writeBuffer(made, 0, new Int32Array(values));
         return made;
     };
-    /** @param {any} device @param {number} visibility */
-    const constantsLayout = (device, visibility)=>device.createBindGroupLayout({ entries: [0, 1, 2]
-        .map(binding=>({ binding, visibility, buffer: { type: 'uniform' } })) });
+    /**
+     * The constant files a module declares and where: integers and booleans only where it
+     * reads one.
+     * @param {any} plan @returns {{ file: string, binding: number }[]}
+     */
+    const filesOf = plan=>[...plan.wgsl.matchAll(/@binding\((\d+)\) var<uniform> (c|ci|cb): /g)]
+        .map(match=>({ file: match[2], binding: Number(match[1]) }));
+    /** @param {any} device @param {number} visibility @param {any} plan */
+    const constantsLayout = (device, visibility, plan)=>device.createBindGroupLayout({
+        entries: filesOf(plan).map(({ binding })=>({ binding, visibility,
+            buffer: { type: 'uniform' } })) });
     /** @param {any} device @param {any} layout @param {any} plan */
     const constantsGroup = (device, layout, plan)=>{
         const count = Number(/var<uniform> c: array<vec4f, (\d+)>/.exec(plan.wgsl)?.[1] ?? 1);
@@ -250,16 +258,18 @@ function pageRunner(){
                     plan.texels[index % plan.texels.length].variant?.lodBias ?? 0;
             }
         }
+        /** @type {number[]} */
         const bools = [];
         for (const b of plan.bools)
         {
             bools.push(b);
         }
-        return device.createBindGroup({ layout, entries: [
-            { binding: 0, resource: { buffer: buffer(device, floats, UNIFORM) } },
-            { binding: 1, resource: { buffer: intBuffer(device, plan.ints, UNIFORM) } },
-            { binding: 2, resource: { buffer: intBuffer(device, bools, UNIFORM) } },
-        ] });
+        /** @type {Record<string, () => any>} */
+        const made = { c: ()=>buffer(device, floats, UNIFORM),
+            ci: ()=>intBuffer(device, plan.ints, UNIFORM),
+            cb: ()=>intBuffer(device, bools, UNIFORM) };
+        return device.createBindGroup({ layout, entries: filesOf(plan)
+            .map(({ file, binding })=>({ binding, resource: { buffer: made[file]() } })) });
     };
     /** @param {any} device @param {any} source @param {number} size */
     const readBack = async(device, source, size)=>{
@@ -336,7 +346,7 @@ function pageRunner(){
                 texture: { sampleType: 'float', viewDimension: DIMENSIONS[s.type] ?? '2d' } },
             { binding: 33 + at * 2, visibility: COMPUTE, sampler: { type: 'filtering' } },
         ]);
-        const layouts = [constantsLayout(device, COMPUTE),
+        const layouts = [constantsLayout(device, COMPUTE, plan),
             device.createBindGroupLayout({ entries: [] }),
             device.createBindGroupLayout({ entries: vertexSamplers }),
             device.createBindGroupLayout({ entries: [
@@ -388,7 +398,7 @@ function pageRunner(){
         const layouts = [
             device.createBindGroupLayout({ entries: [
                 { binding: 0, visibility: VERTEX, buffer: { type: 'read-only-storage' } }] }),
-            constantsLayout(device, FRAGMENT),
+            constantsLayout(device, FRAGMENT, plan),
             device.createBindGroupLayout({ entries: samplerEntries }),
         ];
         const pipeline = device.createRenderPipeline({

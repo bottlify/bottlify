@@ -8,10 +8,12 @@ import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import {
-    createLinkMemory, createReader, deadlineOf, grainsOf, linkCarrier, openAccount,
+    createLinkMemory, createMemory, createReader, frameAt, framesBytes, mapFrame, openFrames,
+    openQuiet, quietBytes, deadlineOf, grainsOf, linkCarrier, openAccount,
     openKeeper, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
 import { PLACE_WORDS, waitFor } from '@bottlify/cellar/advanced';
+import { fullOfFrames } from './full-of-frames.fixture.js';
 import { CACHE_CALLS, openRunCache, placedPeak } from './run-cache.js';
 import { createCacheModule } from '../layers/cache/module.js';
 import { testAccount } from '../layers/cpu/testing.fixture.js';
@@ -82,6 +84,9 @@ test('the figures weigh each space on its own: its bodies, those in memory, the 
             const figures = run.figures();
             assert.deepEqual(figures.spaces, standing);
             assert.deepEqual(figures.spacesPeak, standing, 'the most placed is now');
+            const { reads } = run.heldFor();
+            assert.deepEqual([reads.bodies, reads.kept, reads.byAge[0]],
+                [2, 0, standing.reads.placedBytes], 'read just now, all of it');
             assert.equal(figures.roundingBytesPeak,
                 grainsOf(256) + grainsOf(4096) + grainsOf(5000) - 4352 - 5000);
             // Let go of: the spaces are empty now, the peak keeps them as they stood.
@@ -127,6 +132,14 @@ async()=>{
     assert.equal(run.reader.look('texels/1'), 'cold');
     assert.equal(run.reader.with('texels/1', (/** @type {Uint8Array} */ body)=>
         body.every((byte, i)=>byte === texels[i]), { wait: true }), true, 'back as it was');
+    const { spacesBack, spacesWritten, ...held } = run.figures();
+    assert.deepEqual([spacesWritten.texels?.times, spacesWritten.texels?.bytes,
+        spacesWritten.texels?.unread, spacesWritten.reads?.times], [1, 4 * MIB, 0, 0]);
+    assert.equal(held.freeInsideBytes + held.freeEndBytes + held.holeBytes,
+        held.segmentBytes - held.placedBytes, 'the free room is all told');
+    assert.ok(held.memoryBytes >= held.segmentBytes);
+    assert.deepEqual([spacesBack.texels?.times, spacesBack.texels?.first,
+        spacesBack.texels?.bytes, spacesBack.reads?.times], [1, 1, 4 * MIB, 0]);
     const [name] = opfs.names('bottlify-runs');
     assert.ok(opfs.names(`bottlify-runs/${name}/cache`).some(file=>file.startsWith('pack')));
     run.close();
@@ -209,6 +222,15 @@ test('the run\'s figures carry its budget and the most it held at once, after bo
 const PROCESS = `
     const { workerData, parentPort } = require('node:worker_threads');
     const next = ()=>new Promise(resolve=>parentPort.once('message', resolve));
+    const seenThrough = (view, buffer)=>{
+        const other = new Uint8Array(buffer, view.byteOffset, view.byteLength);
+        const last = view.length - 1;
+        const was = view[last];
+        view[last] = was ^ 0xff;
+        const seen = other[last] === (was ^ 0xff);
+        view[last] = was;
+        return seen;
+    };
     Promise.all([import(workerData.link), import(workerData.runCache), import(workerData.cache)])
         .then(async([{ openLink }, { remoteCache }, { createCacheModule, channelSpace }])=>{
             const link = openLink(workerData.end, {});
@@ -227,7 +249,8 @@ const PROCESS = `
             const granted = await root.ask('b', 4096);
             root.put('b', new Uint8Array(4096).fill(8));
             parentPort.postMessage({ type: 'held', room, resource: resource.bytes, put, granted,
-                inCache: served.channel.buffer === workerData.joined.shared.memory.buffer,
+                // A memory has several buffers: the same bytes are what tells it.
+                inCache: seenThrough(served.channel, workerData.joined.shared.memory.buffer),
                 texels: texels.prefix, root: served.prefix });
             const { word } = await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
@@ -484,7 +507,7 @@ test('a process joined to the run\'s cache is handed real scratches: '
         const { joinedScratches } = await import('./run-cache.js');
         const { createPresenter } = await import('../layers/graphics/webgpu/internal/presenter.js');
         const { createFakeDevice } = await import(
-            '../layers/graphics/webgpu/internal/fake-device.js');
+            '../layers/graphics/webgpu/internal/fake-device.fixture.js');
         const { createGlContext } = await import('../layers/graphics/opengl/context.js');
         const joined = joinedScratches({ reader: run.reader, own: run.own });
         const gpu = createFakeDevice();
@@ -553,6 +576,26 @@ test('a body kept in the origin\'s store is the next run\'s; one the only copy f
         {
             second.close();
         }
+    });
+
+test('what a process keeps of the files it read across holds to its bound, and none is written',
+    async()=>{
+        const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+        const { cacheSpace } = await import('../layers/cache/module.js');
+        const opfs = fakeOpfs();
+        let at = 0;
+        const run = await openRunCache({ budget: 64 << 20, store: opfs.root, now: ()=>at++ });
+        const chunks = cacheSpace(run.reader, 'volume');
+        const chunk = new Uint8Array(64 << 10);
+        for (let n = 0; n < 400; n++)
+        {
+            assert.equal(chunks.put(`2.0\0${n}`, chunk.fill(n)), true);
+            assert.equal(chunks.with(`2.0\0${n}`, bytes=>bytes[0]), n & 0xff, 'the last is there');
+        }
+        const { bytes, hotBytes } = run.under('volume/');
+        assert.ok(hotBytes <= 8 << 20, `${hotBytes} bytes in memory`);
+        assert.equal(bytes, hotBytes, 'what went is nowhere');
+        run.close();
     });
 
 test('a store another run holds: the cache\'s disk is the run\'s own folder, and it is said',
@@ -720,6 +763,48 @@ test('a sweep keeps the most placed by two numbers of the keeper\'s: it makes no
     keeper.close();
 });
 
+test('the run\'s figures look at no record: as many loads with a thousand bodies as with ten',
+    async()=>{
+        const run = await openRunCache({ budget: 64 << 20 });
+        const put = (/** @type {number} */ from, /** @type {number} */ to)=>{
+            for (let n = from; n < to; n++)
+            {
+                assert.ok(run.reader.put(`${n % 2 === 0 ? 'reads' : 'texels'}/${n}`,
+                    new Uint8Array(100)));
+            }
+        };
+        const loads = ()=>{
+            const { load } = Atomics;
+            let count = 0;
+            Atomics.load = /** @type {any} */ ((/** @type {any} */ of, /** @type {any} */ at)=>{
+                count++;
+                return load(of, at);
+            });
+            try
+            {
+                run.figures();
+            }
+            finally
+            {
+                Atomics.load = load;
+            }
+            return count;
+        };
+        try
+        {
+            put(0, 10);
+            const few = loads();
+            put(10, 1000);
+            // A segment more is a few loads, a record more is none.
+            assert.ok(loads() < few + 100, `${loads()} loads, ${few} with ten bodies`);
+            assert.equal(run.figures().spaces.texels.bodies, 500);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
 test('the run\'s cache makes no report at a tick of its timer', async t=>{
     /** @type {() => void} */
     let tick = ()=>{};
@@ -741,3 +826,201 @@ test('the run\'s cache makes no report at a tick of its timer', async t=>{
     assert.ok(bytes < 1000, `${bytes.toFixed(1)} bytes a tick`);
     run.close();
 });
+
+test('frames put out and brought back for as long as a run lasts take the disk only for those out'
+    + ' at once, and the cache keeps to what they leave', async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const MIB = 1 << 20;
+    const FRAME = 65536;
+    const memory = await createMemory({ memory: { hot: 32 * MIB, limit: 64 * MIB }, threads: 8 });
+    const disk = fakeOpfs({ quota: 24 * MIB });
+    const run = await openRunCache({ memory: memory.arena, pages: memory.pages,
+        store: disk.root, sweepMs: Infinity });
+    try
+    {
+        const file = run.pageFile;
+        assert.ok(file);
+        const view = new Uint8Array(memory.memory.buffer, memory.place(FRAME), FRAME);
+        const out = new Int32Array(128).fill(-1);
+        let seed = 7;
+        for (let round = 0; round < 1500; round++)
+        {
+            seed = (seed * 1103515245 + 12345) >>> 0;
+            const frame = (seed >>> 8) % out.length;
+            if (out[frame] >= 0)
+            {
+                assert.equal(file.restore(`frames/1/${frame}.${out[frame]}`, view), true);
+                assert.equal(view[9], out[frame] & 0xff, 'as it was put out');
+                file.drop(`frames/1/${frame}.${out[frame]}`);
+            }
+            view.fill(round);
+            assert.equal(file.evict(`frames/1/${frame}.${round}`, view), true, `round ${round}`);
+            out[frame] = round;
+        }
+        assert.ok(disk.used() <= 9 * MIB, `${disk.used()} bytes of the disk for 8 MiB of frames`);
+    }
+    finally
+    {
+        run.close();
+        memory.close();
+    }
+});
+
+test('a frame put out on the run\'s thread is read back by a process in a worker, and the other'
+    + ' way: two processes short of memory put out each other\'s and both read what they wrote',
+async()=>{
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const MIB = 1 << 20;
+    const FRAME = 65536;
+    const memory = await createMemory({ memory: { hot: 32 * MIB, limit: 96 * MIB }, threads: 8 });
+    const disk = fakeOpfs();
+    const run = await openRunCache({ memory: memory.arena, pages: memory.pages,
+        store: disk.root, sweepMs: Infinity });
+    const across = run.across();
+    try
+    {
+        const far = acrossOf(run, across).pageFile;
+        const here = run.pageFile;
+        assert.ok(here);
+        const at = memory.place(FRAME);
+        const view = new Uint8Array(memory.memory.buffer, at, FRAME);
+        view.fill(1);
+        assert.equal(here.evict('frames/1/0.1', view), true);
+        view.fill(0);
+        assert.equal(far.restore('frames/1/0.1', view), true);
+        assert.equal(view[9], 1);
+        assert.equal(far.byFrame.evict('frames/2/', 0, 1, at, FRAME), true);
+        assert.equal(here.restore('frames/2/0.1', view), true);
+        far.drop('frames/1/0.1');
+        here.drop('frames/2/0.1');
+
+        memory.place(FRAME);
+        const count = 600;
+        const spaces = [here, far].map((pageFile, n)=>{
+            const table = new Uint32Array(memory.memory.buffer, memory.place(count * 4), count);
+            for (let frame = 0; frame < count; frame++)
+            {
+                mapFrame(table, at, frame, -1);
+            }
+            const quiet = openQuiet({ memory: memory.memory, slots: 8, identity: memory.identity,
+                at: memory.place(quietBytes({ slots: 8 })) });
+            const frames = openFrames({ memory: memory.memory, table, nullFrame: at, quiet,
+                pages: memory.pages, pageFile, prefix: `frames/${n + 1}/`,
+                at: memory.place(framesBytes({ count, pageCount: memory.pages.count })) });
+            return { table, frames };
+        });
+        /** @param {typeof spaces[number]} space @param {number} frame */
+        const wordOf = ({ table, frames }, frame)=>{
+            let answer = frames.fault(frame);
+            for (let tries = 0; tries < 50 && answer === 'later'; tries++)
+            {
+                spaces.forEach(one=>one.frames.settle());
+                answer = frames.fault(frame);
+            }
+            assert.equal(answer, 'ok', `frame ${frame}`);
+            return new Uint32Array(memory.memory.buffer, frameAt(table, frame), 1);
+        };
+        // One fills the RAM; the other, with nothing of its own to put out, puts out the first's.
+        spaces.forEach((space, n)=>{
+            assert.equal(space.frames.map(0, count * FRAME, { deferred: true }), 'ok');
+            for (let frame = 0; frame < count; frame++)
+            {
+                wordOf(space, frame)[0] = n * 1000 + frame;
+            }
+        });
+        const wrong = spaces.flatMap((space, n)=>Array.from({ length: count },
+            (_, frame)=>wordOf(space, frame)[0] - n * 1000 - frame)).filter(Boolean);
+        assert.deepEqual(wrong, []);
+        assert.ok(spaces.some(({ frames })=>frames.figures().othersPutOut > 0), 'each other\'s');
+        assert.ok(disk.used() <= 2 * count * FRAME, `${disk.used()} bytes, a slot a frame at most`);
+    }
+    finally
+    {
+        across.end();
+        run.close();
+        memory.close();
+    }
+});
+
+test('a cold body waited for with the run\'s memory full of cold frames has one go for it: the'
+    + ' cache\'s reader hears why it was refused', async()=>{
+    const { home, space, close } = await fullOfFrames(async({ reader })=>{
+        assert.equal(reader.put('blocks/7', new Uint8Array(65536).fill(7), 0), true);
+        assert.equal(reader.coolNow('blocks/7'), true);
+    });
+    const was = space.figures().evictions;
+    assert.equal(home.reader.look('blocks/7'), 'cold');
+    assert.equal(home.reader.with('blocks/7', body=>body[65535], { wait: true }), 7);
+    assert.ok(space.figures().evictions > was);
+    close();
+});
+
+/** How a thread beside the keeper's opens its reader, given the run it joined. */
+const FAR_READERS = {
+    'a graphics worker': `channelSpace(extra.joined, extra.served,
+        { pages: run.pages, identity: run.identity }).space`,
+    'a process in a worker of its own': `cacheSpace(remoteCache(extra.joined,
+        openLink(extra.end, {}), run.pages).reader, 'texels')`,
+};
+for (const [who, open] of Object.entries(FAR_READERS))
+{
+    test(`room ${who} must have is asked of the program's frames, as the keeper's thread asks`,
+        async()=>{
+            const worker = new Worker(`
+                const { parentPort, workerData } = require('node:worker_threads');
+                Promise.all([workerData.cellar, workerData.cache, workerData.runCache]
+                    .map(url=>import(url))).then(async([{ joined, openLink },
+                    { cacheSpace, channelSpace }, { remoteCache }])=>{
+                    const run = await joined();
+                    const { extra } = run;
+                    const space = ${open};
+                    parentPort.once('message', ()=>{
+                        let said;
+                        try
+                        {
+                            said = space.hold('1', 8 * 65536, { urgent: true })?.bytes.byteLength;
+                        }
+                        catch (e){
+                            said = e.message;
+                        }
+                        parentPort.postMessage(said);
+                    });
+                    parentPort.postMessage('ready');
+                }).catch(e=>parentPort.postMessage(e.stack));`, { eval: true,
+                workerData: { cellar: import.meta.resolve('@bottlify/cellar'),
+                    cache: new URL('../layers/cache/module.js', import.meta.url).href,
+                    runCache: new URL('./run-cache.js', import.meta.url).href } });
+            const heard = ()=>new Promise((resolve, reject)=>{
+                worker.once('message', resolve);
+                worker.once('error', reject);
+            });
+            const { a, b } = createLinkMemory(CACHE_CALLS);
+            /** @type {(() => void)[]} */
+            const ends = [];
+            const { space, close } = await fullOfFrames(async(home, run)=>{
+                const across = home.across();
+                const system = openLink(a, across.handlers, { words: across.words });
+                system.serve();
+                ends.push(()=>across.end(), ()=>system.close(), ()=>home.close());
+                const ready = heard();
+                await run.attach(worker, { extra: { joined: { shared: home.join().shared }, end: b,
+                    served: home.serve('texels') } });
+                assert.equal(await ready, 'ready');
+            }, 24 << 20);
+            const gives = setInterval(()=>space.settle(), 1);
+            try
+            {
+                const said = heard();
+                worker.postMessage('go');
+                assert.equal(await said, 8 * 65536);
+                assert.ok(space.figures().evictions > 0, 'the frames made it');
+            }
+            finally
+            {
+                clearInterval(gives);
+                await worker.terminate();
+                ends.forEach(end=>end());
+                close();
+            }
+        });
+}

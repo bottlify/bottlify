@@ -31,6 +31,7 @@ import {
     ByMod, CONDITIONS, DF, Group, I, ONE_BYTE, Prefixed, SYS, THREE_BYTE_38, THREE_BYTE_3A,
     TWO_BYTE, X87,
 } from './table.js';
+import { flagWordOf } from './flag-word.js';
 
 /** The longest an instruction may be; the processor faults past it. */
 const MAX_LENGTH = 15;
@@ -74,9 +75,7 @@ const SEGMENTS = Object.freeze(['es', 'cs', 'ss', 'ds', 'fs', 'gs']);
  * @property {string} op
  * @property {Operand[]} operands
  * @property {number} size          the main operand size after prefixes: 1, 2, 4 (8/16 for SIMD)
- * @property {number} flagsRead
- * @property {number} flagsWritten
- * @property {number} flagsUndefined
+ * @property {number} flags         what it does to the flags (`flag-word.js`)
  * @property {'none' | 'divide' | 'invalid' | 'trap' | 'halt'} faults
  * @property {boolean} memory       whether any operand is a memory operand
  * @property {{ lock: boolean, rep: boolean, repne: boolean, segment: number, operand: boolean,
@@ -135,7 +134,7 @@ const INVALID_REASONS = new Set(['no such segment register', 'register form only
  * The instructions a lock prefix may take, and only with a memory destination
  * (the SDM's LOCK): any other is #UD.
  */
-const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', 'cmpxchg8b',
+export const LOCKABLE = new Set(['add', 'adc', 'and', 'btc', 'btr', 'bts', 'cmpxchg', 'cmpxchg8b',
     'cmpxchg16b', 'dec', 'inc', 'neg', 'not', 'or', 'sbb', 'sub', 'xor', 'xadd', 'xchg']);
 
 /**
@@ -171,33 +170,36 @@ const CMPXCHG16B = I('cmpxchg16b', 'Mdq', 'cmpxchg8b');
 
 /**
  * What a table entry's forms need, worked out once an entry: whether they take
- * a modrm byte, and each form's size letters, x87 memory size and whether it
- * names a fixed register (AL, DX, ES...) -- the string work the operand loop
- * would otherwise do for every instruction.
+ * a modrm byte, what it does to the flags (`flag-word.js`), and each form's size
+ * letters, x87 memory size and whether it names a fixed register (AL, DX, ES...),
+ * the string work the operand loop would otherwise do for every instruction.
  *
- * @typedef {{ needsModrm: boolean, string: boolean,
+ * @typedef {{ needsModrm: boolean, string: boolean, flags: number,
  *     forms: { form: string, first: string, letter: string, x87: number, fixed: boolean }[] }} Plan
  * @type {WeakMap<object, Plan>}
  */
 const plans = new WeakMap();
 
 /** @param {import('./table.js').Entry} entry @returns {Plan} */
-function planOf(entry){
-    let plan = plans.get(entry);
-    if (plan === undefined)
-    {
-        // The forms that live in a modrm byte, and only those: a fixed segment
-        // register (ES, GS) shares its first letter with the r/m and reg forms.
-        const needsModrm = entry.forms.some(form=>
-            /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
-                .test(form) || /^m\d/.test(form));
-        plan = {
-            needsModrm, string: isString(entry.op),
-            forms: entry.forms.map(form=>({ form, first: form[0], letter: form.slice(1),
-                x87: x87Size(form), fixed: /^[A-Z][A-Z]$|^eAX$|^1$|^Xlat$|^E[ACD]X$|^XMM0$/.test(form) })),
-        };
-        plans.set(entry, plan);
-    }
+const planOf = entry=>plans.get(entry) ?? newPlan(entry);
+
+/** Apart from `planOf`, which every instruction asks: what an engine makes for the closures here as
+ * a function is entered is made once an entry. @param {import('./table.js').Entry} entry
+ * @returns {Plan} */
+function newPlan(entry){
+    // The forms that live in a modrm byte, and only those: a fixed segment
+    // register (ES, GS) shares its first letter with the r/m and reg forms.
+    const needsModrm = entry.forms.some(form=>
+        /^(E[a-z]?$|G[a-z]$|M[a-z]*$|Q[a-z]$|W[a-z]+$|U[a-z]+$|N[a-z]$|V[a-z]+$|P[a-z]$|Sw$|STi$)/
+            .test(form) || /^m\d/.test(form));
+    const string = isString(entry.op);
+    const { r, w, u } = entry.flags;
+    const plan = {
+        needsModrm, string, flags: flagWordOf({ r: string ? r | DF : r, w, u }),
+        forms: entry.forms.map(form=>({ form, first: form[0], letter: form.slice(1),
+            x87: x87Size(form), fixed: /^[A-Z][A-Z]$|^eAX$|^1$|^Xlat$|^E[ACD]X$|^XMM0$/.test(form) })),
+    };
+    plans.set(entry, plan);
     return plan;
 }
 
@@ -303,7 +305,7 @@ function decodeInto(read, eip, mode, slot){
 class DecodeSlot {
     /** @type {Instruction} */
     instruction = { eip: 0, length: 0, op: '', operands: [], size: 0,
-        flagsRead: 0, flagsWritten: 0, flagsUndefined: 0, faults: 'none',
+        flags: 0, faults: 'none',
         memory: false, prefixes: { lock: false, rep: false, repne: false, segment: -1,
             operand: false, address: false }, opcode: '', cc: undefined };
     /** @type {Operand | undefined} */
@@ -772,7 +774,8 @@ function decodeAt(eip){
         operands[index] = operand;
     }
 
-    const length = cursor - eip;
+    // A small integer whatever the addresses are (`whole`).
+    const length = (cursor - eip) | 0;
     for (let index = 0; index < operands.length; index++)
     {
         const operand = operands[index];
@@ -800,7 +803,7 @@ function decodeAt(eip){
         return refusal(eip, opcodeText, 'a load of CS');
     }
 
-    const flags = entry.flags;
+    const { flags } = plan;
     if (scratch !== undefined)
     {
         const one = scratch.instruction;
@@ -808,9 +811,7 @@ function decodeAt(eip){
         one.length = length;
         one.op = entry.op;
         one.size = mainSize || operandSize;
-        one.flagsRead = flags.r | (plan.string ? DF : 0);
-        one.flagsWritten = flags.w;
-        one.flagsUndefined = flags.u;
+        one.flags = flags;
         one.faults = entry.faults;
         one.memory = memory;
         one.prefixes = prefixesOf(lockPrefix, repPrefix, repnePrefix, segment, operandPrefix,
@@ -825,9 +826,7 @@ function decodeAt(eip){
         op: entry.op,
         operands,
         size: mainSize || operandSize,
-        flagsRead: flags.r | (plan.string ? DF : 0),
-        flagsWritten: flags.w,
-        flagsUndefined: flags.u,
+        flags,
         faults: entry.faults,
         memory,
         prefixes: prefixesOf(lockPrefix, repPrefix, repnePrefix, segment, operandPrefix,
@@ -1002,7 +1001,7 @@ function imm(size, value){
     }
     if (scratch)
     {
-        const operand = scratch.immediate ??= { kind: 'imm', size, value };
+        const operand = scratch.immediate ??= { size, kind: 'imm', value };
         operand.size = size;
         operand.value = value;
         return operand;
@@ -1029,7 +1028,7 @@ const isSmall = value=>value >= -0x40000000 && value < 0x40000000;
 function imm64(value, upper){
     if (scratch)
     {
-        const operand = scratch.immediate64 ??= { kind: 'imm', size: 8, value, upper };
+        const operand = scratch.immediate64 ??= { size: 8, kind: 'imm', value, upper };
         operand.value = value;
         operand.upper = upper;
         return operand;

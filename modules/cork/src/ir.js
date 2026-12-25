@@ -20,9 +20,11 @@
  * Integer instructions in this step; x87 and SIMD follow with their own.
  */
 
-import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
+import { flagsDefined } from './decode/flag-word.js';
 import { SYSTEM_TABLES, cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
+import { LOCKABLE } from './decode/decoder.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 
 const ARITH = CF | PF | AF | ZF | SF | OF;
@@ -78,6 +80,11 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
+ * @property {number} [until]  the count of retired at which the run's budget is spent
+ * @property {number} [work]  charged to the budget past what retired (`chargeWork`), all told
+ * @property {boolean} [stepping]  TF is set: a repeated string instruction does one round
+ * @property {boolean} [shadow]    the last segment register loaded was SS, after which no
+ *     debug exception comes until one instruction more
  * @property {() => number} [rdtsc]  the host's time-stamp counter, a whole count below 2^53;
  *     absent, it reads zero
  * @property {{ trapPort: number, read: (port: number, size: number) => number,
@@ -151,6 +158,26 @@ export class Fault {
     toString(){
         return this.message;
     }
+}
+
+/** The instructions that read their memory operand to write it again. */
+const CHANGES = new Set([...LOCKABLE, 'rcl', 'rcr', 'rol', 'ror', 'sal', 'sar', 'shl', 'shld',
+    'shr', 'shrd']);
+
+/**
+ * `e`, thrown as `instruction` ran, made a store's fault where it is of the read half of a
+ * read, a change and a write: a processor asks for the page to write from the start, and a
+ * program's handler reads which it was.
+ *
+ * @param {unknown} e @param {import('./decode/decoder.js').Instruction} instruction
+ */
+export function asChange(e, instruction){
+    if (e instanceof Fault && /** @type {any} */ (e).write === false
+        && CHANGES.has(instruction.op) && instruction.operands[0]?.kind === 'mem')
+    {
+        /** @type {any} */ (e).write = true;
+    }
+    return e;
 }
 
 /** An instruction the model has no case for yet. */
@@ -309,7 +336,7 @@ function read(state, op, operand){
         case 'seg':
             // Flat segments: the selector values the ROM loaded, so a
             // program that reads and compares them sees consistent ones.
-            return [0x10, 0x08, 0x10, 0x10, 0x18, 0x10][/** @type {number} */ (operand.reg)];
+            return SELECTORS[/** @type {number} */ (operand.reg)];
         default:
             throw new Unsupported(`${op} ${operand.kind}`);
     }
@@ -345,6 +372,7 @@ function write(state, op, operand, value){
                 value & MASK[operand.size]);
             return;
         case 'seg':
+            state.shadow = operand.reg === SS;
             return;
         default:
             throw new Unsupported(`${op} ${operand.kind}`);
@@ -355,7 +383,7 @@ function write(state, op, operand, value){
  * @param {EvalState} state @param {import('./decode/decoder.js').Instruction} instruction
  * @param {number} flags @param {number} [written] */
 function setFlags(state, instruction, flags,
-    written = instruction.flagsWritten & ~instruction.flagsUndefined)
+    written = flagsDefined(instruction))
 {
     state.eflags = (state.eflags & ~written | flags & written) >>> 0;
 }
@@ -720,9 +748,25 @@ export function evaluate(instruction, state){
             // the CPUID probe flips ID, and a program that sees none of them
             // takes itself for a 286 without CPUID and runs its generic code.
             // The word form writes the low sixteen bits alone.
-            const writable = (0xcd5 | DF | (1 << 11) | (1 << 14) | (1 << 18) | (1 << 21))
-                & (size === 2 ? 0xffff : -1);
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
             state.eflags = ((state.eflags & ~writable) | (value & writable) | 2) >>> 0;
+            return;
+        }
+        case 'iret':
+        {
+            // To the same privilege: the flat code selector, and no other.
+            const top = state.reg[4];
+            const to = state.memory.read(top, size);
+            const selector = state.memory.read((top + size) >>> 0, size);
+            const flags = state.memory.read((top + 2 * size) >>> 0, size);
+            if ((selector & 0xffff) !== SELECTORS[CS])
+            {
+                throw new Fault(13, instruction.eip);
+            }
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
+            state.reg[4] = (top + 3 * size) >>> 0;
+            state.eflags = ((state.eflags & ~writable) | (flags & writable) | 2) >>> 0;
+            state.eip = to;
             return;
         }
         case 'lahf':
@@ -1058,12 +1102,16 @@ export function evaluate(instruction, state){
             state.reg[0] = (state.reg[0] & 0xffffff00 | state.memory.read(at, 1)) >>> 0;
             return;
         }
-        case 'fxsave':
-            fxsave(state, operandAddress(state, instruction.operands[0]));
+        case 'fxsave': case 'fxrstor':
+        {
+            const where = operandAddress(state, instruction.operands[0]);
+            if ((where & 15) !== 0)
+            {
+                throw new Fault(13, instruction.eip);
+            }
+            (op === 'fxsave' ? fxsave : fxrstor)(state, where);
             return;
-        case 'fxrstor':
-            fxrstor(state, operandAddress(state, instruction.operands[0]));
-            return;
+        }
         case 'cpuid':
         {
             const answer = cpuidLeaf(state.reg[0], state.reg[1],
@@ -1397,6 +1445,28 @@ function bitTest(instruction, state){
     setFlags(state, instruction, bit ? CF : 0);
 }
 
+/** A repeated string instruction's work, as `emit/integer.js` charges it: a unit of the budget
+ * for these bytes copied or filled, and for each element taken one by one, so many at a time. */
+export const WORK_SHIFT = 4;
+export const WORK_ELEMENTS = 1024;
+
+/**
+ * Charges the run `units` for what an instruction with more to do did, and answers whether its
+ * budget is spent: the instruction is left where it stands then, begun again by the next run.
+ *
+ * @param {{ retired: number, until?: number, work?: number }} state @param {number} units
+ */
+export function chargeWork(state, units){
+    if (state.until === undefined)
+    {
+        return false;
+    }
+    state.work = (state.work ?? 0) + units;
+    state.until -= units;
+    // The instruction is counted already, and is not to be if it is left.
+    return state.retired - 1 >= state.until;
+}
+
 /** @param {import('./decode/decoder.js').Instruction} instruction @param {EvalState} state */
 function stringInstruction(instruction, state){
     const { op, operands, size, prefixes } = instruction;
@@ -1412,10 +1482,20 @@ function stringInstruction(instruction, state){
     // A `rep movs` or `rep stos` offers its elements to the memory's bulk path
     // (`Memory.repeat`) first, a `repe`/`repne` `cmps` or `scas` those that do
     // not stop it (`Memory.pass`); whatever they leave takes the one below.
-    const plain = repeat && !prefixes.address
+    const plain = repeat && !state.stepping && !prefixes.address
         && !operands.some(operand=>operand.kind === 'mem' && operand.segment === 4);
     const bulk = plain && (op === 'movs' || op === 'stos') && state.memory.repeat !== undefined;
     const passing = plain && (op === 'cmps' || op === 'scas') && state.memory.pass !== undefined;
+    /** Whether the instruction, going on, is left here for the next run. @param {number} units */
+    const left = units=>{
+        if (state.reg[1] === 0 || !chargeWork(state, units))
+        {
+            return false;
+        }
+        state.eip = instruction.eip;
+        state.retired--;
+        return true;
+    };
     for (;;)
     {
         if (repeat && (state.reg[1] & countMask) === 0)
@@ -1434,6 +1514,10 @@ function stringInstruction(instruction, state){
                     advance(6, moved * step);
                 }
                 advance(1, -moved);
+                if (left(moved * size >> WORK_SHIFT))
+                {
+                    return;
+                }
                 continue;
             }
         }
@@ -1448,6 +1532,10 @@ function stringInstruction(instruction, state){
                 advance(6, passed * step);
             }
             advance(1, -passed);
+            if (passed > 0 && left(passed))
+            {
+                return;
+            }
         }
         let done = false;
         switch (op)
@@ -1490,6 +1578,15 @@ function stringInstruction(instruction, state){
         }
         advance(1, -1);
         if (done)
+        {
+            return;
+        }
+        if (state.stepping && (state.reg[1] & countMask) !== 0)
+        {
+            state.eip = instruction.eip;
+            return;
+        }
+        if ((state.reg[1] & (WORK_ELEMENTS - 1)) === 0 && left(WORK_ELEMENTS))
         {
             return;
         }

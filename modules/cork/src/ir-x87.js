@@ -14,6 +14,9 @@
  * two are the same machine.
  */
 
+import { atan2 } from './host-math.js';
+import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
+
 /** Status word bits. */
 const Status = Object.freeze({
     IE: 0x1, ZE: 0x4, UE: 0x10, SF: 0x40, C0: 0x100, C1: 0x200, C2: 0x400, C3: 0x4000,
@@ -201,8 +204,7 @@ const pushOf = (state, value)=>{
 // among them, as its own canonical one.
 
 /** @param {ArrayLike<number>} words a double's low and high words @returns {boolean} */
-const isNaNWords = words=>(words[1] & 0x7ff00000) === 0x7ff00000
-    && ((words[1] & 0xfffff) !== 0 || words[0] !== 0);
+const isNaNWords = words=>isDoubleNaN(words[0], words[1]);
 
 /** @param {ArrayLike<number>} words */
 const signalling = words=>isNaNWords(words) && (words[1] & 0x80000) === 0;
@@ -267,11 +269,33 @@ const pushOr = (state, value, t1)=>{
 };
 
 /**
- * ST(i) an operation's result, whose operands' words are in `left` and `right`
- * (the same twice for one operand): the indefinite where the guard fired; a
- * NaN by words, the NaN operand's quieted (of two the x87's choice, `nanOf`)
- * or the indefinite where no operand was one, as the processor answers an
- * invalid operation; the number otherwise.
+ * ST(i) where an operation whose operands' words are in `left` and `right` makes a NaN: the
+ * NaN operand's, quieted (of two the x87's choice, `nanOf`), a signalling one raising IE; or
+ * the indefinite and IE where neither is one, as the processor answers an invalid operation.
+ *
+ * @param {import('./ir.js').EvalState} state @param {number} i
+ */
+const answerNaN = (state, i)=>{
+    const operand = isNaNWords(left) || isNaNWords(right);
+    if (!operand || signalling(left) || signalling(right))
+    {
+        state.status |= Status.IE;
+    }
+    if (operand)
+    {
+        nanOf(left, right);
+        putWords(state, (state.top + i) & 7, scratchU32);
+    }
+    else
+    {
+        setIndefinite(state, i);
+    }
+};
+
+/**
+ * ST(i) an operation's result, whose operands' words are in `left` and `right` (the same
+ * twice for one operand): the indefinite where the guard fired, a NaN by `answerNaN`, the
+ * number otherwise.
  *
  * @param {import('./ir.js').EvalState} state @param {number} i
  * @param {number} value @param {number} t1
@@ -281,14 +305,9 @@ const putResult = (state, i, value, t1)=>{
     {
         setOr(state, i, value, t1);
     }
-    else if (isNaNWords(left) || isNaNWords(right))
-    {
-        nanOf(left, right);
-        putWords(state, (state.top + i) & 7, scratchU32);
-    }
     else
     {
-        setIndefinite(state, i);
+        answerNaN(state, i);
     }
 };
 
@@ -363,27 +382,11 @@ const ARITHMETIC_FORMS = new Map([...ARITHMETIC].map(op=>{
         integer: op.startsWith('fi'), pops: op.endsWith('p') })];
 }));
 
-/**
- * The operands of `fyl2x` and `fyl2xp1`'s product into `left` and `right`:
- * ST(1), and the logarithm, which is ST(0) itself where that is a NaN and
- * the indefinite where the argument was out of the domain.
- *
- * @param {import('./ir.js').EvalState} state @param {number} log
- */
-function logOperands(state, log){
-    regWords(state, (state.top + 1) & 7, left);
-    if (regWords(state, state.top, right))
-    {
-        return;
-    }
-    if (Number.isNaN(log))
-    {
-        right.set(INDEFINITE_WORDS);
-    }
-    else
-    {
-        numberWords(log, right);
-    }
+/** An operation's operands' words: ST(i)'s into `left`, ST(j)'s into `right`.
+ * @param {import('./ir.js').EvalState} state @param {number} i @param {number} [j] */
+function operandWords(state, i, j = i){
+    regWords(state, (state.top + i) & 7, left);
+    regWords(state, (state.top + j) & 7, right);
 }
 
 /**
@@ -564,37 +567,6 @@ export function fpremStatus(a, c, nearest){
 }
 
 /**
- * A double's two words, into `scratchU32`. A NaN's bits are taken from its value
- * this way before anything asks whether it is one: once the optimizer knows a
- * value is a NaN it may use the canonical NaN in its place, and the payload is
- * lost -- the same instruction then gave another result once its code was
- * optimized. Not for a register's value: `regWords`.
- *
- * @param {number} value
- * @returns {boolean} whether it is a NaN
- */
-function nanWords(value){
-    scratchF[0] = value;
-    return isNaNWords(scratchU32);
-}
-
-/**
- * A NaN the host's `Math` made, quieted: its log2 and log1p of a negative NaN
- * are signalling ones, which come back quieted when wasm calls the same
- * function, and the processor makes none.
- *
- * @param {number} value
- */
-function quiet(value){
-    if (!nanWords(value))
-    {
-        return value;
-    }
-    scratchU32[1] |= 0x80000;
-    return scratchF[0];
-}
-
-/**
  * The NaN an operation of a NaN operand gives, into `scratchU32`: that one,
  * quieted, and of two the one the x87 chooses (a quiet one over a signalling
  * one, then the larger significand, then the positive). The host's own
@@ -658,11 +630,13 @@ function readWords(state, address){
 
 /**
  * Writes the scratch's two words: a store of a double, or of a quadword the
- * scratch holds.
+ * scratch holds. The whole of it is tested first, here as in every store of
+ * more than one part: one that faults writes nothing.
  *
  * @param {import('./ir.js').EvalState} state @param {number} address
  */
 function writeWords(state, address){
+    state.memory.probeStore?.(address, 8);
     state.memory.write(address, 4, scratchU32[0]);
     state.memory.write(address + 4, 4, scratchU32[1]);
 }
@@ -672,6 +646,7 @@ function writeMem(state, address, size, value){
     const word = BigInt.asUintN(64, BigInt(value));
     if (size === 8)
     {
+        state.memory.probeStore?.(address, 8);
         state.memory.write(address, 4, Number(word & 0xffffffffn));
         state.memory.write(address + 4, 4, Number(word >> 32n));
         return;
@@ -688,6 +663,7 @@ function writeMem(state, address, size, value){
  */
 function writeQuad(state, address, value){
     const high = Math.floor(value / 4294967296);
+    state.memory.probeStore?.(address, 8);
     state.memory.write(address, 4, (value - high * 4294967296) >>> 0);
     state.memory.write(address + 4, 4, high >>> 0);
 }
@@ -793,6 +769,7 @@ function writeF80(state, at, words){
         }
         signExponent |= 15372 - count;
     }
+    state.memory.probeStore?.(at, 10);
     state.memory.write(at, 4, mantissaLow);
     state.memory.write(at + 4, 4, mantissaHigh);
     state.memory.write(at + 8, 2, signExponent & 0xffff);
@@ -805,7 +782,7 @@ function tagWord(state){
     {
         const value = state.f80[k];
         const tag = (state.empty >>> k & 1) !== 0 ? 3
-            : Number.isNaN(value) ? 2 : value === 0 ? 1 : 0;
+            : !Number.isFinite(value) ? 2 : value === 0 ? 1 : 0;
         word |= tag << (2 * k);
     }
     return word & 0xffff;
@@ -823,9 +800,10 @@ function loadFloat(state, address, size){
     {
         // No IE for a signalling NaN in this format: the SDM's FLD raises it
         // for the narrower ones alone, and the NaN goes on as it is.
-        const high = state.memory.read(address + 8, 2);
+        // From the first byte on: a fault names the lowest that is not there.
         const lo = state.memory.read(address, 4) >>> 0;
         const hi = state.memory.read(address + 4, 4) >>> 0;
+        const high = state.memory.read(address + 8, 2);
         const value = f80ToF64(lo, hi, high);
         if (!Number.isNaN(value))
         {
@@ -836,20 +814,22 @@ function loadFloat(state, address, size){
     // A signalling NaN raises IE and loads quieted.
     if (size === 4)
     {
-        let word = state.memory.read(address, 4);
-        if ((word & 0x7fffffff) > 0x7f800000 && (word & 0x400000) === 0)
+        const word = state.memory.read(address, 4);
+        if (isSingleNaN(word) && (word & 0x400000) === 0)
         {
             state.status |= Status.IE;
-            word |= 0x400000;
+        }
+        if (isSingleNaN(word))
+        {
+            widenNaN(word, scratchU32);
+            return;
         }
         scratchU32[0] = word;
         scratchF[0] = scratchF32[0];
         return;
     }
     readWords(state, address);
-    const high = scratchU32[1] & 0x7fffffff;
-    if ((high > 0x7ff00000 || (high === 0x7ff00000 && scratchU32[0] !== 0))
-        && (high & 0x80000) === 0)
+    if (signalling(scratchU32))
     {
         state.status |= Status.IE;
         scratchU32[1] |= 0x80000;
@@ -876,6 +856,11 @@ function storeFloat(state, address, size){
     }
     if (size === 4)
     {
+        if (isNaNWords(scratchU32))
+        {
+            state.memory.write(address, 4, narrowNaN(scratchU32[0], scratchU32[1]));
+            return;
+        }
         const value = scratchF[0];
         if (Math.abs(value) < 2 ** -126 && value !== 0)
         {
@@ -956,17 +941,19 @@ function conditionBits(state, a, c, ordered, t1){
 /**
  * `fxsave`: the 512-byte x87/SSE image -- control and status words, the
  * abridged tag byte (a bit per physical register, set when it holds a value),
- * MXCSR and its mask, ST(0)..ST(7) in 16-byte slots and XMM0..XMM7. The
+ * MXCSR and its mask, ST(0)..ST(7) in 16-byte slots and the XMM registers,
+ * eight of them or, in long mode, sixteen (`xmms`). The
  * instruction and operand pointers are zero, as the rest of the model keeps
  * none, and the reserved tail is left as it was. The mask leaves out DAZ
  * (0xffbf), which the SSE model does not implement, so a program that tests it
  * before setting it does not.
  *
- * @param {import('./ir.js').EvalState} state @param {number} where
+ * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
-export function fxsave(state, where){
+export function fxsave(state, where, xmms = 8){
     /** @param {number} offset @param {number} size @param {number} value */
     const put = (offset, size, value)=>state.memory.write(where + offset, size, value >>> 0);
+    state.memory.probeStore?.(where, 512);
     put(0, 2, state.control);
     put(2, 2, statusWord(state));
     put(4, 2, ~state.empty & 0xff);
@@ -983,19 +970,19 @@ export function fxsave(state, where){
         writeF80(state, where + 32 + 16 * i, scratchU32);
         put(32 + 16 * i + 10, 2, 0);
         put(32 + 16 * i + 12, 4, 0);
-        for (let j = 0; j < 4; j++)
-        {
-            put(160 + 16 * i + 4 * j, 4, state.xmm[i * 4 + j]);
-        }
+    }
+    for (let j = 0; j < xmms * 4; j++)
+    {
+        put(160 + 4 * j, 4, state.xmm[j]);
     }
 }
 
 /**
  * `fxrstor`: the image `fxsave` writes, read back.
  *
- * @param {import('./ir.js').EvalState} state @param {number} where
+ * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
-export function fxrstor(state, where){
+export function fxrstor(state, where, xmms = 8){
     state.control = state.memory.read(where, 2);
     const word = state.memory.read(where + 2, 2);
     state.status = word & ~0x3800;
@@ -1006,10 +993,10 @@ export function fxrstor(state, where){
     for (let i = 0; i < 8; i++)
     {
         restoreF80(state, (state.top + i) & 7, where + 32 + 16 * i);
-        for (let j = 0; j < 4; j++)
-        {
-            state.xmm[i * 4 + j] = state.memory.read(where + 160 + 16 * i + 4 * j, 4) >>> 0;
-        }
+    }
+    for (let j = 0; j < xmms * 4; j++)
+    {
+        state.xmm[j] = state.memory.read(where + 160 + 4 * j, 4) >>> 0;
     }
 }
 
@@ -1080,19 +1067,15 @@ function stepX87(instruction, state, address){
             else
             {
                 loadFloat(state, address(src), src.size);
-                const value = scratchF[0];
-                const t1 = guard(state, NO_SOURCE, true);
-                if (t1 === 0 && src.size === 10 && Number.isNaN(value))
+                if (guard(state, NO_SOURCE, true) !== 0)
                 {
-                    // The words `f80ToF64` left, which may be a signalling
-                    // NaN's: the narrower loads quiet one.
-                    const top = (state.top - 1) & 7;
-                    putWords(state, top, scratchU32);
-                    state.top = top;
+                    pushIndefinite(state);
                 }
                 else
                 {
-                    pushOr(state, value, t1);
+                    const top = (state.top - 1) & 7;
+                    putWords(state, top, scratchU32);
+                    state.top = top;
                 }
             }
             return true;
@@ -1249,14 +1232,8 @@ function stepX87(instruction, state, address){
         case 'fsqrt':
         {
             const t1 = guard(state, ONE_SOURCE[0], false);
-            if (stOf(state, 0) < 0 && t1 === 0)
-            {
-                state.status |= Status.IE;
-            }
-            const value = stOf(state, 0);
-            regWords(state, state.top, left);
-            regWords(state, state.top, right);
-            putResult(state, 0, byPrecision(Math.sqrt(value), state), t1);
+            operandWords(state, 0);
+            putResult(state, 0, byPrecision(Math.sqrt(stOf(state, 0)), state), t1);
             return true;
         }
         case 'fldcw':
@@ -1264,31 +1241,33 @@ function stepX87(instruction, state, address){
             return true;
         case 'frndint':
         {
-            if (guard(state, ONE_SOURCE[0], false) !== 0)
-            {
-                setIndefinite(state, 0);
-            }
-            else if (!regWords(state, state.top, scratchU32))
-            {
-                // A NaN stays as it is, by its bits.
-                setStOf(state, 0, roundBy(stOf(state, 0), state.control));
-            }
+            const t1 = guard(state, ONE_SOURCE[0], false);
+            operandWords(state, 0);
+            putResult(state, 0, roundBy(stOf(state, 0), state.control), t1);
             return true;
         }
         case 'fscale':
         {
             const t1 = guard(state, TWO_SOURCES[0][1], false);
-            let count = Math.trunc(stOf(state, 1));
-            count = Math.max(-2100, Math.min(2100, Number.isNaN(count) ? 0 : count));
+            const power = stOf(state, 1);
             let value = stOf(state, 0);
-            for (let pass = 0; pass < 2; pass++)
+            if (Math.abs(power) < Infinity)
             {
-                const k = Math.max(-1022, Math.min(1023, count));
-                value *= 2 ** k;
-                count -= k;
+                let count = Math.max(-2100, Math.min(2100, Math.trunc(power)));
+                for (let pass = 0; pass < 2; pass++)
+                {
+                    const k = Math.max(-1022, Math.min(1023, count));
+                    value *= 2 ** k;
+                    count -= k;
+                }
             }
-            regWords(state, state.top, left);
-            regWords(state, state.top, right);
+            else
+            {
+                // By an infinity or by zero, as 2 to the power is: 0 and an infinity the other
+                // way are invalid.
+                value *= Math.max(power, 0);
+            }
+            operandWords(state, 0, 1);
             putResult(state, 0, value, t1);
             return true;
         }
@@ -1297,7 +1276,7 @@ function stepX87(instruction, state, address){
             const t1 = guard(state, ONE_SOURCE[0], true);
             const original = stOf(state, 0);
             // An infinity is its own significand with an exponent of +inf, a
-            // NaN both (its bits as it came, copied).
+            // NaN both.
             const k = state.top;
             const nan = regWords(state, k, scratchU32);
             if (nan || Math.abs(original) === Infinity)
@@ -1309,6 +1288,8 @@ function stepX87(instruction, state, address){
                 }
                 else if (nan)
                 {
+                    operandWords(state, 0);
+                    answerNaN(state, 0);
                     pushReg(state, k);
                 }
                 else
@@ -1368,12 +1349,14 @@ function stepX87(instruction, state, address){
                     setStOf(state, 0, op === 'fsin' ? Math.sin(value) : Math.cos(value));
                 }
             }
-            else if (Number.isNaN(value) || t1 !== 0)
+            else if (!(Math.abs(value) < Infinity) || t1 !== 0)
             {
-                setIndefinite(state, 0);
+                // A NaN itself; of an infinity there is none, and that is invalid.
+                operandWords(state, 0);
+                putResult(state, 0, NaN, t1);
                 if (op === 'fsincos' || op === 'fptan')
                 {
-                    pushIndefinite(state);
+                    pushReg(state, state.top);
                 }
             }
             else
@@ -1385,52 +1368,30 @@ function stepX87(instruction, state, address){
         case 'fpatan':
         {
             const t1 = guard(state, TWO_SOURCES[0][1], false);
-            setOr(state, 1, Math.atan2(stOf(state, 1), stOf(state, 0)), t1);
+            operandWords(state, 1, 0);
+            putResult(state, 1, atan2(stOf(state, 1), stOf(state, 0)), t1);
             popOf(state, 1);
             return true;
         }
         case 'f2xm1':
         {
             const t1 = guard(state, ONE_SOURCE[0], false);
-            setOr(state, 0, Math.expm1(stOf(state, 0) * Math.LN2), t1);
+            operandWords(state, 0);
+            putResult(state, 0, Math.expm1(stOf(state, 0) * Math.LN2), t1);
             return true;
         }
         case 'fyl2x': case 'fyl2xp1':
         {
             const t1 = guard(state, TWO_SOURCES[0][1], false);
-            let result;
-            if (op === 'fyl2x')
+            const x = stOf(state, 0);
+            const y = stOf(state, 1);
+            if (op === 'fyl2x' && x === 0 && Math.abs(y) < Infinity && y !== 0 && t1 === 0)
             {
-                const y = stOf(state, 1);
-                if (stOf(state, 0) === 0 && Math.abs(y) < Infinity && y !== 0 && t1 === 0)
-                {
-                    state.status |= Status.ZE;
-                }
-                if (stOf(state, 0) < 0)
-                {
-                    state.status |= Status.IE;
-                }
-                // A negative argument's logarithm is the invalid operation's
-                // indefinite, not the host's NaN, and a NaN's is itself: the
-                // host's logarithm keeps no NaN's bits.
-                const x = stOf(state, 0);
-                const log = Number.isNaN(x) ? x : x < 0 ? INDEFINITE : quiet(Math.log2(x));
-                logOperands(state, log);
-                result = stOf(state, 1) * log;
+                state.status |= Status.ZE;
             }
-            else
-            {
-                if (stOf(state, 0) < -1)
-                {
-                    state.status |= Status.IE;
-                }
-                const x = stOf(state, 0);
-                const log = Number.isNaN(x) ? x
-                    : x < -1 ? INDEFINITE : quiet(Math.log1p(x)) / Math.LN2;
-                logOperands(state, log);
-                result = stOf(state, 1) * log;
-            }
-            putResult(state, 1, result, t1);
+            // Out of the logarithm's domain the host's is a NaN of no operand's: invalid.
+            operandWords(state, 1, 0);
+            putResult(state, 1, y * (op === 'fyl2x' ? Math.log2(x) : Math.log1p(x) / Math.LN2), t1);
             popOf(state, 1);
             return true;
         }
@@ -1442,24 +1403,10 @@ function stepX87(instruction, state, address){
             if (Number.isNaN(a) || Number.isNaN(c) || Math.abs(a) === Infinity
                 || c === 0 || t1 !== 0)
             {
-                // No reduction: C1 and C2 cleared, C0 and C3 as they were. A NaN
-                // operand goes on quiet (of two, the x87's choice), raising IE
-                // only if it signals; anything else is the indefinite and IE.
+                // No reduction, and no number: C1 and C2 cleared, C0 and C3 as they were.
                 state.status &= ~(Status.C1 | Status.C2);
-                if (t1 === 0 && (Number.isNaN(a) || Number.isNaN(c)))
-                {
-                    regWords(state, state.top, left);
-                    regWords(state, (state.top + 1) & 7, right);
-                    if (signalling(left) || signalling(right))
-                    {
-                        state.status |= Status.IE;
-                    }
-                    nanOf(left, right);
-                    putWords(state, state.top, scratchU32);
-                    return true;
-                }
-                state.status |= Status.IE;
-                setIndefinite(state, 0);
+                operandWords(state, 0, 1);
+                putResult(state, 0, NaN, t1);
                 return true;
             }
             state.status &= ~(Status.C2 | Status.C0 | Status.C3 | Status.C1);
@@ -1489,7 +1436,7 @@ function stepX87(instruction, state, address){
             else
             {
                 loadFloat(state, address(src), src.size);
-                rightFloat[0] = scratchF[0];
+                right.set(scratchU32);
             }
             const a0 = leftFloat[0];
             const c0 = rightFloat[0];
@@ -1519,13 +1466,6 @@ function stepX87(instruction, state, address){
                 if (kind === 'fdiv' && c === 0 && a !== 0 && Math.abs(a) < Infinity)
                 {
                     state.status |= Status.ZE;
-                }
-                // A NaN made of operands that were not, or a register that held
-                // a signalling one (a memory operand's raised IE as it loaded).
-                if (Number.isNaN(result) && (!Number.isNaN(a0) && !Number.isNaN(c0)
-                    || signalling(left) || signalling(right)))
-                {
-                    state.status |= Status.IE;
                 }
             }
             if (pops)
@@ -1675,6 +1615,7 @@ function stepX87(instruction, state, address){
             // where the processor masks every exception (`emit/x87.js`).
             const save = op === 'fnsave';
             const where = address(dst);
+            state.memory.probeStore?.(where, save ? 108 : 28);
             state.memory.write(where, 4, (state.control | 0xffff0000) >>> 0);
             state.memory.write(where + 4, 4, (statusWord(state) | 0xffff0000) >>> 0);
             state.memory.write(where + 8, 4, (tagWord(state) | 0xffff0000) >>> 0);
@@ -1730,6 +1671,7 @@ function stepX87(instruction, state, address){
             // integer indefinite, as the processor does.
             const value = orIndefinite(stOf(state, 0), guard(state, ONE_SOURCE[0], false));
             const where = address(dst);
+            state.memory.probeStore?.(where, 10);
             const rounded = roundBy(value, state.control);
             const magnitude = Math.abs(rounded);
             if (!(magnitude < 1e18))

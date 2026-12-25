@@ -21,15 +21,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { CORPUS } from './testing/x64-corpus.js';
 import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
+import { flagsDefined, flagsRead, flagsUndefined } from './decode/flag-word.js';
 import { MODE_64, decode } from './decode/decoder.js';
 import { Fault } from './ir.js';
 import { createState64, evaluate64 } from './ir64.js';
 
-const CORPUS = JSON.parse(gunzipSync(readFileSync(new URL('./x64-corpus.json.gz', import.meta.url)))
-    .toString('utf8'));
 const COMPARED = CF | PF | AF | ZF | SF | OF | DF;
 /** The signal each fault vector raises on Linux. */
 const SIGNAL = /** @type {Record<number, number>} */ ({ 0: 8, 6: 4, 13: 11, 14: 11, 3: 5 });
@@ -201,7 +199,7 @@ function runCase(one){
             }
             throw new Error(`refused at +${offset}: ${refusal.reason}`);
         }
-        if ((instruction.flagsRead & undefinedFlags) !== 0)
+        if ((flagsRead(instruction) & undefinedFlags) !== 0)
         {
             return { skipped: instruction.op };
         }
@@ -222,8 +220,8 @@ function runCase(one){
         }
         if (writesFlags)
         {
-            const defined = instruction.flagsWritten & ~instruction.flagsUndefined;
-            undefinedFlags = (undefinedFlags & ~defined | instruction.flagsUndefined) & COMPARED;
+            const defined = flagsDefined(instruction);
+            undefinedFlags = (undefinedFlags & ~defined | flagsUndefined(instruction)) & COMPARED;
         }
     }
     /** @type {number[][]} */

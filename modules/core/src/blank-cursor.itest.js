@@ -85,7 +85,9 @@ for (const [where, options] of /** @type {[string, any][]} */ ([
             const shown = [];
             app.on('cursor', (/** @type {any} */ cursor)=>shown.push(cursor));
             assert.equal(await app.run({ timeoutMs: 50000 }), 0);
-            const last = shown.at(-1);
+            // Its picture went with the program: the page has its own cursor back.
+            assert.deepEqual(shown.at(-1), { shown: true });
+            const last = shown.at(-2);
             assert.ok(last?.bgra, 'a picture of its own, not the standard arrow');
             assert.deepEqual([last.width, last.height], [32, 32]);
             assert.ok(last.bgra.every((/** @type {number} */ byte, /** @type {number} */ at)=>

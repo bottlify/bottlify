@@ -88,6 +88,21 @@ test('a library that reads itself back while patched finds itself, not a second 
     assert.equal(a.self, a);
 });
 
+test('a server of COM classes alone is made by a caller that waits for it, once', async()=>{
+    // MCI plays a film through quartz.dll, which may be the first to ask for it.
+    for (const code of [undefined, { 'Classes.dll': { code: async()=>({ n: 1 }) } }])
+    {
+        const lazy = createLazyLibraries({ code });
+        let served = 0;
+        lazy.serve('Classes.dll', ()=>{
+            served++;
+        });
+        assert.equal(await lazy.arrived('Classes.dll', ()=>served), 1);
+        assert.equal(await lazy.arrived('Classes.dll', ()=>served), 1);
+        assert.equal(lazy.table['Classes.dll'], undefined, 'and is no library to load');
+    }
+});
+
 test('a table merged by its descriptors makes nothing, and forgets a library taken out', ()=>{
     const lazy = createLazyLibraries();
     let makes = 0;
@@ -157,3 +172,23 @@ test('code that does not come can be asked for again', async()=>{
     await lazy.bring('A.dll');
     assert.equal(lazy.table['A.dll'].here, true);
 });
+
+test('a library\'s other version is made with it, and is its error while its code is not here',
+    async()=>{
+        /** @type {string[]} */
+        const order = [];
+        const libraries = createLazyLibraries({
+            code: { 'A.dll': { code: async()=>({ six: 6 }) } } });
+        let six = {};
+        libraries.define('A.dll', (/** @type {any} */ code)=>{
+            order.push('made');
+            six = { version: code.six };
+            return { version: 5 };
+        });
+        const face = libraries.face('A.dll', ()=>six);
+        assert.throws(face, /A\.dll/);
+        await libraries.bring('A.dll');
+        assert.deepEqual(face(), { version: 6 });
+        assert.deepEqual([face(), libraries.table['A.dll'], order],
+            [{ version: 6 }, { version: 5 }, ['made']]);
+    });

@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    HIGH, LOW, cutHandlers, mangledPointers, mixedNumbers, raxOf, sameAnswer, writeDifferences,
+    HIGH, LOW, cutHandlers, mixedNumbers, raxOf, sameAnswer, writeDifferences,
 } from './check-wide-addresses.mjs';
 
 test('RAX is a dword sign-extended, a bigint whole, nothing for no number', ()=>{
@@ -107,21 +107,6 @@ test('an address may point anywhere in its own window, a value is judged by its 
     assert.equal(sameAnswer(0x110000n, 0xffffffff90110000n, LOW, HIGH, 'value'), true);
     assert.equal(sameAnswer(5n, 5n, LOW, HIGH, 'value'), true);
     assert.equal(sameAnswer(5n, 6n, LOW, HIGH, 'value'), false);
-});
-
-test('an MSVC name says which of its arguments are addresses', ()=>{
-    assert.deepEqual(mangledPointers('??2@YAPAXI@Z'), [], 'operator new(unsigned int)');
-    assert.deepEqual(mangledPointers('??2@YAPEAX_K@Z'), [], 'operator new(unsigned __int64)');
-    assert.deepEqual(mangledPointers('??3@YAXPAX@Z'), [0], 'operator delete(void *)');
-    assert.deepEqual(mangledPointers('??3@YAXPEAX@Z'), [0]);
-    assert.equal(mangledPointers('?f@@YAXVclass@@@Z'), null, 'a class is not read');
-    assert.equal(mangledPointers('??0exception@@QAE@XZ'), null, 'a constructor is not read');
-    // A member's `this` is its first argument; a count after it is none.
-    assert.deepEqual(mangledPointers('?allocate@?$allocator@D@std@@QEAAPEAD_K@Z'), [0],
-        'std::allocator<char>::allocate(unsigned __int64)');
-    assert.deepEqual(mangledPointers('?deallocate@?$allocator@D@std@@QEAAXPEAD_K@Z'), [0, 1]);
-    assert.deepEqual(mangledPointers('?max_size@?$allocator@D@std@@QBEIXZ'), [0], 'const, 32-bit');
-    assert.equal(mangledPointers('GetProcessHeap'), null);
 });
 
 test('a handler that cuts an address it is handed whole is found by its own source', ()=>{

@@ -21,6 +21,8 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { traced } from './ring-trace.js';
+import { keptNumber } from '../../../system/kept-numbers.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -29,8 +31,21 @@ import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './
 import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
+import { loseToRoom } from '../internal/lost-rooms.js';
 import { sizedList } from '../internal/sized-list.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
+
+/**
+ * What counts the calls of the run being made on this thread, while a seam asked for it
+ * (`seam/ring-tally.js`): the graphics worker's runs, and every other ring's, find none.
+ * @typedef {{ begin: () => void, made: (name: string) => void, end: () => void }} CallCounter
+ */
+/** @type {CallCounter | null} */
+let counting = null;
+/** @param {CallCounter | null} counter */
+export const countCalls = counter=>{
+    counting = counter;
+};
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -67,6 +82,18 @@ const first = (kind, length)=>{
     }
     return /** @type {any} */ (firsts[kind][length] ??= all.subarray(0, length));
 };
+
+/**
+ * The guest was told D3D_OK as it made the record. A refusal here means
+ * the checks on the two sides disagree.
+ * @param {(key: string, detail: string) => void} report
+ */
+export function commandRefusals(report){
+    /** @param {string} name @param {number} hr */
+    return (name, hr)=>report(`commands:${name}`, name === 'commands'
+        ? 'a command ring held a record its routines could not have written'
+        : `${name} made in the guest was answered D3D_OK; the device answers ${hr.toString(16)}`);
+}
 
 /**
  * What a method's call is made of: `arg(i)` its arguments as dwords, `object()`
@@ -106,7 +133,7 @@ const first = (kind, length)=>{
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]
  * @property {number} [bytes]
- * @property {{ arg: number, shift: number, most: number }} [count]
+ * @property {{ arg: number, shift: number, most: number, times?: number }} [count]
  * @property {{ arg: number, cases: readonly [number, number][], otherwise: number }} [choose]
  *     or a size chosen by an argument's value: the bytes of the case it equals, or `otherwise`
  * @property {{ arg: number, ranges: readonly [number, number][] }[]} [within]
@@ -141,39 +168,22 @@ const first = (kind, length)=>{
  *     and by indices, copied when no element buffer is bound (`commandCode`)
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
+ * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
+ * @property {import('../seam/routines/repeat.js').Repeat} [repeats]  the parameter it writes, for a
+ *     routine that leaves out what it holds already
+ * @property {'twin' | 'block' | 'next'} [knownFrom]  where the side that records knows the
+ *     call's effect from when it does not make it (`leftOut`); none: it makes the call
+ * @property {string} [binds]  the kind of object it binds @property {string} [writes]  or the
+ *     kind bound that it writes into: a run with one makes the binds of that kind
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
+ * @property {number} [second]  another pointer, as many bytes from it copied after the first's
  * @property {(device: any, call: CommandArgs) => number | void} [make]
  * @property {(device: any, words: Int32Array, at: number) => number | void} [play]  in its
  *     place, a call made of the record's words as they lie, its arguments from `at` and what
  *     was copied after them: read before the call is made, which may drain another ring
  */
-
-/**
- * The calls command rings carried, kept while asked for: a debugging switch
- * on a running program, since the guest makes these calls without crossing
- * to the host one by one, and no call log shows them otherwise.
- */
-/** @type {{ limit: number, lines: string[] }} */
-const traced = { limit: 0, lines: [] };
-
-/**
- * Starts keeping the last `count` ring calls (a fresh list), or with 0 stops;
- * answers what was kept either way, oldest first.
- *
- * @param {number} [count]  absent, only answers
- * @returns {string[]}
- */
-export function ringTrace(count){
-    const kept = traced.lines;
-    if (count !== undefined)
-    {
-        traced.limit = Math.max(0, count | 0);
-        traced.lines = [];
-    }
-    return kept;
-}
 
 /**
  * Keeps a call made in `traced`: its arguments, then the first words of what its record
@@ -205,14 +215,14 @@ function trace(name, own, at, args, copied, hr){
 /** @param {ByteSource} records @returns {CommandWords} */
 export function commandWords(records){
     return records instanceof GuestSpan ? records
-        : new Uint32Array(records.buffer, records.byteOffset, records.length >>> 2);
+        : new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
 }
 
 /** @param {CommandWords} all @param {number} index */
 export function commandWord(all, index){
     if (all instanceof Uint32Array)
     {
-        return all[index];
+        return keptNumber(all, index);
     }
     if (all instanceof SpanWords)
     {
@@ -225,6 +235,11 @@ export function commandWord(all, index){
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
+/** The view a span of records lies in on whole words, null for others.
+ * @param {ByteSource} records */
+const withinOf = records=>(records instanceof GuestSpan && records.within !== null
+    && (records.within.byteOffset + records.place) % 4 === 0 ? records.within : null);
+
 /**
  * The words a run's records are read from: their buffer's one view where they lie
  * aligned in it, from `wordBase`; otherwise their own, from 0. A view made per run was
@@ -233,6 +248,11 @@ export function commandWord(all, index){
  * @param {ByteSource} records @returns {CommandWords}
  */
 export function recordWords(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return wordsOf(within.buffer);
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? wordsOf(records.buffer) : commandWords(records);
 }
@@ -243,8 +263,8 @@ export function recordWords(records){
  *
  * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
  */
-export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
-    : recordWords(records));
+export const walkWords = (records, near)=>(records instanceof GuestSpan
+    && withinOf(records) === null ? near.of(records) : recordWords(records));
 
 /**
  * Whether the records' first `length` bytes lie together, `into` then told where: as signed
@@ -254,6 +274,13 @@ export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.o
  * @param {{ words: Int32Array, at: number }} into
  */
 export const placedRecords = (records, length, into)=>{
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        into.words = intsOf(within.buffer);
+        into.at = wordBase(records);
+        return true;
+    }
     if (records instanceof GuestSpan)
     {
         return records.guest.placedWords(records.address, Math.floor(length / 4), into);
@@ -269,6 +296,11 @@ export const placedRecords = (records, length, into)=>{
 
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? records.byteOffset >>> 2 : 0;
 }
@@ -288,7 +320,7 @@ const EMPTY_BYTES = new Uint8Array(0);
 const FOUND = /** @type {any[]} */ ([]);
 
 /** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
-const WALKED = new SpanWords();
+const WALKED = lastingSpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -304,8 +336,14 @@ const argOf = index=>commandWord(READ.all, READ.at + index);
  * @param {Readonly<Record<string, CommandEntry>>} table
  */
 export function commandSet(slots, table){
+    /** Each method's slot, the first of a name. @type {Map<string, number>} */
+    const slotOf = new Map();
+    for (let i = slots.length - 1; i >= 0; i--)
+    {
+        slotOf.set(slots[i][0], 3 + i);
+    }
     /** @param {string} name */
-    const commandSlot = name=>3 + slots.findIndex(([entry])=>entry === name);
+    const commandSlot = name=>slotOf.get(name) ?? 2;
     /** @type {(CommandEntry | undefined)[]} */
     const bySlot = [];
     for (const [name, entry] of Object.entries(table))
@@ -330,7 +368,7 @@ export function commandSet(slots, table){
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
         const all = walkWords(records, WALKED);
         const base = wordBase(records);
-        const last = base + (records.length >>> 2);
+        const last = base + (records.byteLength >>> 2);
         let count = 0;
         let at = base;
         // `each` and `copiedObjects` read the arguments of the record they were called for,
@@ -379,7 +417,7 @@ export function commandSet(slots, table){
      */
     const tokensApplied = records=>{
         const all = walkWords(records, WALKED);
-        const last = wordBase(records) + (records.length >>> 2);
+        const last = wordBase(records) + (records.byteLength >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
         let at = wordBase(records);
@@ -399,6 +437,24 @@ export function commandSet(slots, table){
         }
         return tokens ?? NO_TOKENS;
     };
+    /**
+     * What a run leaves out where a twin makes every call (`runCommands`), by slot: the calls
+     * whose effect is known from one of `from`. `twin`: only getters read it here, and the twin
+     * answers them. `block`: the guest's routines keep it, up to where the ring's thread stands.
+     * `next`: the next of its kind undoes it, so only the last before a call made is made.
+     *
+     * @param {readonly NonNullable<CommandEntry['knownFrom']>[]} from
+     * @param {(kind: string) => boolean} [written]  whether the run writes into what is bound
+     * @returns {Uint8Array}
+     */
+    const leftOut = (from, written = ()=>false)=>Uint8Array.from(bySlot, entry=>{
+        if (!entry?.knownFrom || !from.includes(entry.knownFrom)
+            || (entry.binds !== undefined && written(entry.binds)))
+        {
+            return 0;
+        }
+        return entry.knownFrom === 'next' ? 2 : 1;
+    });
     /**
      * Whether a run applies a state block by its token: what it binds the run
      * does not name, so a recording sends every texture's waiting bytes ahead
@@ -420,26 +476,35 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @param {number} [from]  where in `records` the run begins, in bytes
      * @param {number} [to]  and where it ends
+     * @param {Uint8Array | null} [passed]  the calls not made here (`leftOut`), 2 for one the
+     *     next with a 2 undoes, made only before a call that is made; null makes all
      * @returns {number} how many calls were made
      */
-    const runCommands = (device, records, objects, refused, from = 0, to = records.length)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
+        passed = null)=>
+    {
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
         const run = running ? makeRun() : idleRun;
+        // A run made inside another is in that one's time already.
+        const counts = running === 0 ? counting : null;
+        counts?.begin();
         running++;
         try
         {
-            return playRun(run, device, records, objects, refused, from, to);
+            return playRun(run, device, records, objects, refused, from, to, passed);
         }
         finally
         {
             running--;
+            counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
             run.lie.words = NO_INTS;
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.near.leave();
         }
     };
     let running = 0;
@@ -471,7 +536,7 @@ export function commandSet(slots, table){
         };
         run.call = {
             bytes: 0,
-            arg: index=>run.argWords[index],
+            arg: index=>keptNumber(run.argWords, index),
             argFloats: new Float32Array(args),
             argInts: run.argInts,
             argDoubles,
@@ -501,13 +566,14 @@ export function commandSet(slots, table){
      * @param {ReturnType<typeof makeRun>} run
      * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
+     * @param {Uint8Array | null} passed
      */
-    const playRun = (run, device, records, objects, refused, from, to)=>{
-        const end = Math.min(to, records.length);
+    const playRun = (run, device, records, objects, refused, from, to, passed)=>{
+        const end = Math.min(to, records.byteLength);
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
         const placed = run.lie.words;
-        const base = whole ? run.lie.at : 0;
+        const base = whole ? run.lie.at >>> 0 : 0;
         const near = whole ? null : run.near.lay(/** @type {GuestSpan} */ (records).guest,
             /** @type {GuestSpan} */ (records).address, end);
         run.records = records;
@@ -515,19 +581,45 @@ export function commandSet(slots, table){
         run.next = 0;
         const call = run.call;
         // A batch can end at or beyond byte 2^32 in the run's memory.
-        const last = Math.floor(end / 4);
+        // Places in words are held whole (`| 0`): V8 else took them for fractions in some runs,
+        // by what it had compiled first, and boxed a number or more for every record. In the
+        // run's memory, which may be 16 GiB, a place has 32 bits (`>>> 0`).
+        const last = Math.floor(end / 4) | 0;
         let made = 0;
-        for (let at = Math.floor(from / 4); at < last;)
+        /** The last call marked 2 and not made, and where the walk goes on once it is. */
+        let waiting = -1;
+        let resume = -1;
+        for (let at = Math.floor(from / 4) | 0; at < last;)
         {
-            const entry = bySlot[near === null ? placed[base + at] : near.at(at)];
+            const slot = near === null ? placed[base + at] : near.at(at);
+            const entry = bySlot[slot];
             const length = (near === null ? placed[base + at + 1] : near.at(at + 1)) >>> 2;
             if (entry === undefined || length < ARGS + entry.args || at + length > last)
             {
                 refused('commands', 0);
                 break;
             }
+            if (passed !== null && resume < 0)
+            {
+                if (passed[slot] !== 0)
+                {
+                    waiting = passed[slot] === 2 ? at : waiting;
+                    made++;
+                    at += length;
+                    continue;
+                }
+                if (waiting >= 0)
+                {
+                    // Counted as it was passed.
+                    made--;
+                    resume = at;
+                    at = waiting;
+                    waiting = -1;
+                    continue;
+                }
+            }
             let own = placed;
-            let args = base + at + ARGS;
+            let args = base + at + ARGS >>> 0;
             if (near !== null)
             {
                 own = run.record;
@@ -536,31 +628,43 @@ export function commandSet(slots, table){
                     : Math.min(length - ARGS, own.length), own);
             }
             /** @type {number | void} */
-            let hr;
-            if (entry.play !== undefined)
+            let hr = undefined;
+            try
             {
-                hr = entry.play(device, own, args);
+                if (entry.play !== undefined)
+                {
+                    hr = entry.play(device, own, args);
+                }
+                else
+                {
+                    // An inline vector and a copied one go to the same words, read once.
+                    const head = entry.args - (entry.inline ?? 0);
+                    const copied = length - ARGS - head;
+                    const count = entry.kept ? 0 : Math.min(copied, ints.length);
+                    // Word by word: a view of the run made per record costs more than the copy.
+                    for (let i = 0; i < head; i++)
+                    {
+                        run.argInts[i] = own[args + i];
+                    }
+                    for (let i = 0; i < count; i++)
+                    {
+                        ints[i] = own[args + head + i];
+                    }
+                    run.data = at + ARGS + head;
+                    call.bytes = copied * 4;
+                    hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device,
+                        call);
+                }
             }
-            else
-            {
-                // An inline vector and a copied one go to the same words, read once.
-                const head = entry.args - (entry.inline ?? 0);
-                const copied = length - ARGS - head;
-                const count = entry.kept ? 0 : Math.min(copied, ints.length);
-                // Word by word: a view of the run made per record costs more than the copy.
-                for (let i = 0; i < head; i++)
-                {
-                    run.argInts[i] = own[args + i];
-                }
-                for (let i = 0; i < count; i++)
-                {
-                    ints[i] = own[args + head + i];
-                }
-                run.data = at + ARGS + head;
-                call.bytes = copied * 4;
-                hr = /** @type {NonNullable<CommandEntry['make']>} */ (entry.make)(device, call);
+            catch (e){
+                // The objects it names are read by now, as every call's arguments are.
+                loseToRoom(e);
             }
             made++;
+            if (counting !== null)
+            {
+                counting.made(/** @type {string} */ (names.get(entry)));
+            }
             if (traced.limit > 0)
             {
                 trace(names.get(entry), own, args, entry.args, length - ARGS - entry.args, hr);
@@ -569,12 +673,13 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            at += length;
+            at = (resume < 0 ? at + length : resume) | 0;
+            resume = -1;
         }
         return made;
     };
 
-    return { COMMANDS: table, commandSlot, commandObjects, runCommands, appliesBlocks,
+    return { COMMANDS: table, commandSlot, commandObjects, runCommands, leftOut, appliesBlocks,
         tokensApplied };
 }
 

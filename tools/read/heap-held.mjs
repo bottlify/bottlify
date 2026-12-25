@@ -14,15 +14,17 @@
  * this says what is held at the moment of the snapshot.
  *
  *   node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N]
- *       [--tree MB] [--diff <earlier.heapsnapshot>]
+ *       [--tree MB] [--diff <earlier.heapsnapshot>] [--path PATTERN]
  *
  * `--held` is a regular expression over the kinds (default: decoded instructions
  * and formed regions' shapes, `{op,|{blocks,|{instructions,`). `--tree` prints the
  * dominator tree down to owners retaining at least MB (default 1). `--diff` prints
- * the kinds by what they grew since an earlier snapshot of the same worker.
+ * the kinds by what they grew since an earlier snapshot of the same worker. `--path` prints
+ * instead the shortest way from the roots to each object of a name (`^Memory$`: a run's).
  */
 
 import { readFileSync } from 'node:fs';
+import { heapPaths } from '../lib/heap-paths.mjs';
 import { isMain } from '../lib/common.mjs';
 
 /**
@@ -302,11 +304,19 @@ if (isMain(import.meta.url))
     if (!file)
     {
         console.log('usage: heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N]'
-            + ' [--tree MB] [--diff <earlier.heapsnapshot>]');
+            + ' [--tree MB] [--diff <earlier.heapsnapshot>] [--path PATTERN]');
         process.exit(1);
     }
     const option = (/** @type {string} */ name, /** @type {string} */ fallback)=>(argv.includes(name)
         ? argv[argv.indexOf(name) + 1] : fallback);
+    if (argv.includes('--path'))
+    {
+        const paths = heapPaths(JSON.parse(readFileSync(file, 'utf8')),
+            new RegExp(option('--path', '')));
+        paths.forEach(steps=>console.log(steps.join('\n  ')));
+        console.log(`${paths.length} held`);
+        process.exit(0);
+    }
     const held = new RegExp(option('--held', '^\\{(op|blocks|instructions),'));
     const top = Number(option('--top', '20'));
     const mb = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(2);

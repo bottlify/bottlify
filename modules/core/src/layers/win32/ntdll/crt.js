@@ -29,7 +29,6 @@ import { WIDE_READINGS } from '../msvcrt/convert.js';
 import { KERNEL_SCAN } from '../msvcrt/scan.js';
 import { WINDOWS_SORT } from '../msvcrt/sort.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed as signedSpec } from '../../../system/signature.js';
 
 /**
  * The CT_CTYPE1 classes ntdll's wide classifiers answer for the first 256
@@ -144,12 +143,12 @@ export function createNtdllCrt(host){
      * whether base ten writes a minus, `wide` whether the text is WCHARs.
      * A base below 2 writes nothing and answers NULL.
      *
+     * @param {string} sig
      * @param {number} slots @param {boolean} signed @param {boolean} wide
      */
-    const toText = (slots, signed, wide)=>({
+    const toText = (sig, slots, signed, wide)=>({
         convention: 'cdecl',
-        argBytes: (slots + 2) * 4,
-        ...slots === 2 ? { quadwords: [0] } : {},
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const buffer = args[slots] >>> 0;
@@ -176,12 +175,13 @@ export function createNtdllCrt(host){
      * _wcslwr or _wcsupr: the ASCII letters of a NUL-terminated wide string
      * changed in place, everything else left as it is.
      *
+     * @param {string} sig
      * @param {number} from @param {number} to  the range of letters changed
      * @param {number} by  added to each
      */
-    const asciiCase = (from, to, by)=>({
+    const asciiCase = (sig, from, to, by)=>({
         convention: 'cdecl',
-        argBytes: 4,
+        sig,
         /** @param {number[]} args */
         handler: ([string])=>{
             const at = wholeAddress(string);
@@ -205,10 +205,10 @@ export function createNtdllCrt(host){
         },
     });
 
-    /** @param {(value: number) => number} type @param {number} mask */
-    const classifier = (type, mask)=>({
+    /** @param {string} sig @param {(value: number) => number} type @param {number} mask */
+    const classifier = (sig, type, mask)=>({
         convention: 'cdecl',
-        argBytes: 4,
+        sig,
         /** @param {number[]} args */
         handler: ([value])=>type(value | 0) & mask,
     });
@@ -217,11 +217,11 @@ export function createNtdllCrt(host){
      * _wcsicmp or, with a count, _wcsnicmp: ASCII letters folded to lower
      * case, answering the difference of the first pair that differs.
      *
-     * @param {boolean} counted
+     * @param {string} sig @param {boolean} counted
      */
-    const asciiCompare = counted=>({
+    const asciiCompare = (sig, counted)=>({
         convention: 'cdecl',
-        argBytes: counted ? 12 : 8,
+        sig,
         /** @param {number[]} args */
         handler: ([first, second, count])=>{
             const limit = counted ? count >>> 0 : Infinity;
@@ -250,35 +250,21 @@ export function createNtdllCrt(host){
                 + 'int (*cmp)(const void*, const void*))' },
         } : {},
 
-        _itoa: signedSpec('char * _itoa(int value, char *buffer, int radix)', toText(1, true,
-            false)),
-        _ltoa: signedSpec('char * _ltoa(long value, char *buffer, int radix)', toText(1, true,
-            false)),
-        _ultoa: signedSpec(
-            'char * _ultoa(unsigned long value, char *buffer, int radix)',
-            toText(1, false, false)),
-        _i64toa: signedSpec(
-            'char * _i64toa(__int64 value, char *buffer, int radix)',
-            toText(2, true, false)),
-        _ui64toa: signedSpec(
-            'char * _ui64toa(unsigned __int64 value, char *buffer, int radix)',
-            toText(2, false, false)),
-        _itow: signedSpec(
-            'wchar_t * _itow(int value, wchar_t *buffer, int radix)',
-            toText(1, true, true)),
-        _ltow: signedSpec(
-            'wchar_t * _ltow(long value, wchar_t *buffer, int radix)',
-            toText(1, true, true)),
-        _ultow: signedSpec(
-            'wchar_t * _ultow(unsigned long value, wchar_t *buffer, int radix)',
-            toText(1, false, true)),
-        _i64tow: signedSpec(
-            'wchar_t * _i64tow(__int64 value, wchar_t *buffer, int radix)',
-            toText(2, true, true)),
-        _ui64tow: signedSpec(
-            'wchar_t * _ui64tow(unsigned __int64 value, wchar_t *buffer, '
-                + 'int radix)',
-            toText(2, false, true)),
+        _itoa: toText('char *_itoa(int value, char *buffer, int radix)', 1, true, false),
+        _ltoa: toText('char *_ltoa(long value, char *buffer, int radix)', 1, true, false),
+        _ultoa: toText('char *_ultoa(unsigned long value, char *buffer, '
+            + 'int radix)', 1, false, false),
+        _i64toa: toText('char *_i64toa(__int64 value, char *buffer, int radix)', 2, true, false),
+        _ui64toa: toText('char *_ui64toa(unsigned __int64 value, char *buffer, '
+            + 'int radix)', 2, false, false),
+        _itow: toText('wchar_t *_itow(int value, wchar_t *buffer, int radix)', 1, true, true),
+        _ltow: toText('wchar_t *_ltow(long value, wchar_t *buffer, int radix)', 1, true, true),
+        _ultow: toText('wchar_t *_ultow(unsigned long value, wchar_t *buffer, '
+            + 'int radix)', 1, false, true),
+        _i64tow: toText('wchar_t *_i64tow(__int64 value, wchar_t *buffer, '
+            + 'int radix)', 2, true, true),
+        _ui64tow: toText('wchar_t *_ui64tow(unsigned __int64 value, wchar_t *buffer, '
+            + 'int radix)', 2, false, true),
 
         /** The ASCII and Latin-1 capitals, nothing past them. */
         towlower: {
@@ -300,15 +286,11 @@ export function createNtdllCrt(host){
             handler: ([value])=>upcaseUnit(value & 0xffff),
         },
 
-        _wcslwr: signedSpec('wchar_t * _wcslwr(wchar_t *text)', asciiCase(0x41, 0x5a, 32)),
-        _wcsupr: signedSpec('wchar_t * _wcsupr(wchar_t *text)', asciiCase(0x61, 0x7a, -32)),
-        _wcsicmp: signedSpec(
-            'int _wcsicmp(const wchar_t *left, const wchar_t *right)',
-            asciiCompare(false)),
-        _wcsnicmp: signedSpec(
-            'int _wcsnicmp(const wchar_t *left, const wchar_t *right, '
-                + 'size_t count)',
-            asciiCompare(true)),
+        _wcslwr: asciiCase('wchar_t *_wcslwr(wchar_t *text)', 0x41, 0x5a, 32),
+        _wcsupr: asciiCase('wchar_t *_wcsupr(wchar_t *text)', 0x61, 0x7a, -32),
+        _wcsicmp: asciiCompare('int _wcsicmp(const wchar_t *left, const wchar_t *right)', false),
+        _wcsnicmp: asciiCompare('int _wcsnicmp(const wchar_t *left, const wchar_t *right, '
+            + 'size_t count)', true),
 
         /** An ASCII capital in the low byte lowered, the rest as it came. */
         tolower: {
@@ -336,27 +318,31 @@ export function createNtdllCrt(host){
         },
 
         iswctype: {
+            sig: 'int iswctype(wint_t c, wctype_t type)',
             convention: 'cdecl',
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([value, mask])=>wideType(value & 0xffff) & mask,
         },
-        iswalpha: classifier(value=>wideType(value & 0xffff), C1_ALPHA | C1_LOWER | C1_UPPER),
-        iswdigit: classifier(value=>wideType(value & 0xffff), C1_DIGIT),
-        iswlower: classifier(value=>wideType(value & 0xffff), C1_LOWER),
-        iswspace: classifier(value=>wideType(value & 0xffff), C1_SPACE),
-        iswxdigit: classifier(value=>wideType(value & 0xffff), C1_XDIGIT),
+        iswalpha: classifier('int iswalpha(wint_t c)',
+            value=>wideType(value & 0xffff), C1_ALPHA | C1_LOWER | C1_UPPER),
+        iswdigit: classifier('int iswdigit(wint_t c)', value=>wideType(value & 0xffff), C1_DIGIT),
+        iswlower: classifier('int iswlower(wint_t c)', value=>wideType(value & 0xffff), C1_LOWER),
+        iswspace: classifier('int iswspace(wint_t c)', value=>wideType(value & 0xffff), C1_SPACE),
+        iswxdigit: classifier('int iswxdigit(wint_t c)',
+            value=>wideType(value & 0xffff), C1_XDIGIT),
 
-        isalnum: classifier(narrowType, C1_DIGIT | C1_LOWER | C1_UPPER),
-        isalpha: classifier(narrowType, C1_LOWER | C1_UPPER),
-        iscntrl: classifier(narrowType, C1_CNTRL),
-        isdigit: classifier(narrowType, C1_DIGIT),
-        isgraph: classifier(narrowType, C1_DIGIT | C1_PUNCT | C1_LOWER | C1_UPPER),
-        islower: classifier(narrowType, C1_LOWER),
-        isprint: classifier(narrowType, C1_DIGIT | C1_BLANK | C1_PUNCT | C1_LOWER | C1_UPPER),
-        ispunct: classifier(narrowType, C1_PUNCT),
-        isspace: classifier(narrowType, C1_SPACE),
-        isupper: classifier(narrowType, C1_UPPER),
-        isxdigit: classifier(narrowType, C1_XDIGIT),
+        isalnum: classifier('int isalnum(int c)', narrowType, C1_DIGIT | C1_LOWER | C1_UPPER),
+        isalpha: classifier('int isalpha(int c)', narrowType, C1_LOWER | C1_UPPER),
+        iscntrl: classifier('int iscntrl(int c)', narrowType, C1_CNTRL),
+        isdigit: classifier('int isdigit(int c)', narrowType, C1_DIGIT),
+        isgraph: classifier('int isgraph(int c)',
+            narrowType, C1_DIGIT | C1_PUNCT | C1_LOWER | C1_UPPER),
+        islower: classifier('int islower(int c)', narrowType, C1_LOWER),
+        isprint: classifier('int isprint(int c)',
+            narrowType, C1_DIGIT | C1_BLANK | C1_PUNCT | C1_LOWER | C1_UPPER),
+        ispunct: classifier('int ispunct(int c)', narrowType, C1_PUNCT),
+        isspace: classifier('int isspace(int c)', narrowType, C1_SPACE),
+        isupper: classifier('int isupper(int c)', narrowType, C1_UPPER),
+        isxdigit: classifier('int isxdigit(int c)', narrowType, C1_XDIGIT),
     };
 }

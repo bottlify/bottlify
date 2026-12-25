@@ -32,6 +32,10 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
+import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
@@ -146,6 +150,7 @@ function seamed(){
         /** @param {string} name */
         create: (/** @type {string} */ name)=>(name === 'd3d8' ? createDirect3D8(deviceRooms()) : null),
         available: ()=>false,
+        card: ()=>videoCard(),
     };
     const libraries = createGraphicsLibraries({
         scratches: testScratch,
@@ -181,6 +186,7 @@ test('a bottle with one graphics API has that API\'s libraries and builds no oth
             return null;
         },
         available: ()=>false,
+        card: ()=>videoCard(),
     };
     /** @param {readonly string[]} only */
     const build = only=>createGraphicsLibraries({
@@ -217,6 +223,7 @@ test('Direct3DCreate9Ex hands its object back through a pointer, and says when t
                         ? createDirect3D9(deviceRooms())
                         : null),
                     available: ()=>false,
+                    card: ()=>videoCard(),
                 },
                 memory: box.services,
                 publishInterface: box.publishInterface,

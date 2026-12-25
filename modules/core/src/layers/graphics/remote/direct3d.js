@@ -13,6 +13,8 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { WAIT } from './wire.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
+import { spentOnceSent } from '../internal/recorded.js';
+import { createRoom } from '../internal/room.js';
 import { createPort, observed } from '../../../system/port.js';
 import { createLender } from './lending.js';
 
@@ -70,7 +72,7 @@ export function answeredByRenderer(target, name, args){
     }
     if (name === 'LockRect' || name === 'GetDC')
     {
-        return isRenderTarget(target);
+        return isRenderTarget(target) && target.pixelsAsked !== false;
     }
     return name === 'CopyRects' && args[COPIED]?.readBack === true;
 }
@@ -80,22 +82,20 @@ export function answeredByRenderer(target, name, args){
  *
  * @param {(services: any) => any} factory  `createDirect3D9` or `createDirect3D8`
  * @param {any} services  the factory's, backend unused; `holdPages` holds the pages a
- *     call lends where they lie (`lending.js`), never copied
+ *     call lends where they lie (`lending.js`), never copied; `watchWrites` the engine's
+ *     write watch, or null by name where a test records without one
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
 export function recordedDirect3D(factory, services, transport){
-    // Real guest memory when the caller has some; addresses handed out here
-    // otherwise, where and as the device itself would hand them out, so the
-    // locked bytes' blocks are known either way.
-    let fabricated = 0x40000000;
-    /** @param {number} bytes */
-    const guest = services.allocate
-        ?? ((/** @type {number} */ bytes)=>{
-            const address = fabricated;
-            fabricated += Math.max(bytes, 1) + 0x1000;
-            return address;
-        });
+    if (services.watchWrites === undefined)
+    {
+        // What every process has: a gate that left it out never ran the lending games run.
+        throw new Error('remote: a recording is given the engine\'s write watch, or null');
+    }
+    // The program's heap when the caller has one, which may refuse; addresses of nothing
+    // otherwise, as the device itself would hand out, so the locked bytes' blocks are known.
+    const guest = services.allocate ?? createRoom({}).allocate;
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     /** The program's memory. @type {import('../../../system/port.js').Port} */
@@ -113,24 +113,14 @@ export function recordedDirect3D(factory, services, transport){
         checkDraws: undefined,
         holdPages: undefined,
         renderedElsewhere: true,
-        allocate: (/** @type {number} */ bytes)=>{
-            const address = guest(Math.max(bytes, 1));
+        allocate: (/** @type {number} */ bytes, /** @type {boolean | undefined} */ cleared)=>{
+            const address = guest(Math.max(bytes, 1), cleared);
             recording?.allocated(address, bytes);
             return address;
         },
-        free: (/** @type {number} */ address)=>{
-            recording?.freed(address);
-            // A read-back the played side has not answered yet is written
-            // where the program's surface was: given back now, the heap could
-            // hand the span to someone else before those pixels land on it.
-            const settled = recording?.settled();
-            if (settled)
-            {
-                settled.then(()=>services.free?.(address));
-                return;
-            }
-            services.free?.(address);
-        },
+        free: (/** @type {number} */ address)=>
+            /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
+                ()=>services.free?.(address)),
         // A draw from a dynamic buffer sends what the program wrote there
         // after the unlock: the played side's copy of guest memory has only
         // what was sent.
@@ -218,10 +208,12 @@ export function playedDirect3D(factory, services){
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
     }), { write: services.writeBack, borrower: services.borrower,
-        pointerSize: services.pointerSize, takesIn: true });
+        pointerSize: services.pointerSize, takesIn: true,
+        lose: services.divergence && (detail=>services.divergence('Direct3D', detail, 'loss')) });
     const { root } = played;
     return {
         ...played,
+        spent: spentOnceSent(played, ()=>root.filled?.()),
         /** The device made last's figures (`figures.js`), sent with every present. */
         figures: ()=>root.figures?.() ?? null,
     };
@@ -277,6 +269,7 @@ export function playedAtOnce(played, { lent, calls }){
         answer = undefined;
         out.publish(KIND.BATCH, 0);
         into.drain();
+        lender.giveRead();
         return answer;
     };
     return {

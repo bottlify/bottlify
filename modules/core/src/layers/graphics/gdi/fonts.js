@@ -35,9 +35,12 @@
  * call that drew it and drawn again at the next, as one it let go of is.
  */
 
-import { FACES, FF_MODERN, FF_ROMAN, windowsMetrics } from '../../win32/gdi32/faces.js';
+import {
+    FACES, FF_MODERN, FF_ROMAN, NONANTIALIASED_QUALITY, windowsMetrics,
+} from '../../win32/gdi32/faces.js';
 import { fnv1a } from '../../../system/hash.js';
 import { bufferPort } from '../../../system/port.js';
+import { laidWhole, packedToInk } from './whole-pixels.js';
 
 /**
  * The LOGFONT fields the engine reads. The rest -- escapement, the
@@ -52,13 +55,11 @@ import { bufferPort } from '../../../system/port.js';
  * @property {number} strikeOut
  * @property {string} faceName
  * @property {number} [quality]  NONANTIALIASED_QUALITY asks for glyphs with
- *                               no partly covered pixel; any other value is
+ *                               no partly covered pixel, laid on whole ones
+ *                               (`whole-pixels.js`); any other value is
  *                               drawn smoothed, as the user setting that
  *                               DEFAULT_QUALITY defers to would have it.
  */
-
-/** lfQuality: "Font is never antialiased." */
-export const NONANTIALIASED_QUALITY = 3;
 
 /**
  * @typedef {Object} FontMetrics
@@ -101,11 +102,20 @@ export const NONANTIALIASED_QUALITY = 3;
  */
 
 /**
+ * The glyphs of a string, each read in place as `GlyphReader` reads one: `read` is handed them
+ * in order. A page is looked up once for as many characters in a row as it has.
+ *
+ * @typedef {<A>(text: string, font: FontRequest | null,
+ *     read: (glyph: Glyph, arg: A) => void, arg: A) => void} StringReader
+ */
+
+/**
  * @typedef {Object} FontEngine
  * @property {boolean} available   False when there is no canvas to rasterise on.
  * @property {(font: FontRequest | null) => FontMetrics | null} metrics
  * @property {GlyphReader} glyph
  *           `code` is a byte of the program's text.
+ * @property {StringReader} string
  * @property {() => { drawn: number, pagesPut: number, pagesRefused: number }} [figures]
  *           Glyphs drawn, pages put into the cache, and pages it had no room for.
  * @property {(family: string, bytes: Uint8Array) => Promise<boolean>} addFace
@@ -204,8 +214,11 @@ const uint32At = (bytes, at)=>(bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] <<
 /** A glyph bitmap never needs a canvas bigger than this; one is kept and reused. */
 const SCRATCH_SIZE = 256;
 
+/** How much larger a glyph laid on whole pixels is drawn: the most the canvas has room for. */
+const FINE = [8, 4, 2, 1];
+
 /** What a LOGFONT nobody filled in asks for. */
-const DEFAULT_FONT = Object.freeze({
+export const DEFAULT_FONT = Object.freeze({
     height: 0, weight: 0, italic: 0, underline: 0, strikeOut: 0, faceName: '',
 });
 
@@ -271,7 +284,8 @@ export function createFontEngine(options){
         : null;
     if (!context)
     {
-        return { available: false, metrics: ()=>null, glyph: ()=>null, addFace: async()=>false };
+        return { available: false, metrics: ()=>null, glyph: ()=>null, string: ()=>{},
+            addFace: async()=>false };
     }
     const ctx = context;
     ctx.textBaseline = 'alphabetic';
@@ -393,13 +407,18 @@ export function createFontEngine(options){
         // italic or a narrow glyph's own box need not; the box grows to it.
         const ruled = font.underline || font.strikeOut;
         const stroke = Math.max(1, Math.round(face.em / 14));
+        // A glyph that is not smoothed is laid on whole pixels, and has a pixel each way to move.
+        const sharp = font.quality === NONANTIALIASED_QUALITY;
+        const fits = sharp && ctx.setTransform ? FINE : [1];
+        const room = fits.length > 1 && text.trim() !== '' ? 1 : 0;
         const left = Math.min(ruled ? 0 : Infinity,
-            -Math.ceil(box.actualBoundingBoxLeft * scale));
+            -Math.ceil(box.actualBoundingBoxLeft * scale) - room);
         const right = Math.max(ruled ? advance : -Infinity,
-            Math.ceil(box.actualBoundingBoxRight * scale));
+            Math.ceil(box.actualBoundingBoxRight * scale) + room);
         const up = Math.max(ruled ? Math.ceil(face.em / 2) : 0,
-            Math.ceil(box.actualBoundingBoxAscent));
-        const down = Math.max(ruled ? 1 + stroke : 0, Math.ceil(box.actualBoundingBoxDescent));
+            Math.ceil(box.actualBoundingBoxAscent) + room);
+        const down = Math.max(ruled ? 1 + stroke : 0,
+            Math.ceil(box.actualBoundingBoxDescent) + room);
         const width = Math.min(SCRATCH_SIZE, Math.max(0, right - left));
         const height = Math.min(SCRATCH_SIZE, Math.max(0, up + down));
         const offset = from ? from.length : PAGE_HEAD;
@@ -414,11 +433,13 @@ export function createFontEngine(options){
         }
         if (width > 0 && height > 0)
         {
-            ctx.clearRect(0, 0, width, height);
+            const fine = fits.find(size=>width * size <= SCRATCH_SIZE
+                && height * size <= SCRATCH_SIZE) ?? 1;
+            ctx.clearRect(0, 0, width * fine, height * fine);
             ctx.fillStyle = '#ffffff';
-            if (scale !== 1 && ctx.setTransform)
+            if ((scale !== 1 || fine !== 1) && ctx.setTransform)
             {
-                ctx.setTransform(scale, 0, 0, 1, -left, up);
+                ctx.setTransform(scale * fine, 0, 0, fine, -left * fine, up * fine);
                 ctx.fillText(text, 0, 0);
                 ctx.setTransform(1, 0, 0, 1, 0, 0);
             }
@@ -426,35 +447,52 @@ export function createFontEngine(options){
             {
                 ctx.fillText(text, -left, up);
             }
+            const pixels = ctx.getImageData(0, 0, width * fine, height * fine).data;
+            if (sharp)
+            {
+                laidWhole(pixels, fine, width, height, page, offset);
+                for (let index = offset; index < page.length; index++)
+                {
+                    page[index] = page[index] >= 128 ? 255 : 0;
+                }
+            }
+            else
+            {
+                for (let index = 0; index < width * height; index++)
+                {
+                    page[offset + index] = pixels[index * 4 + 3];
+                }
+            }
+            // The lines lie on whole pixels of their own, wherever the glyph was moved.
+            const line = (/** @type {number} */ top)=>{
+                for (let row = Math.max(0, top); row < Math.min(height, top + stroke); row++)
+                {
+                    page.fill(255, offset + row * width - left,
+                        offset + row * width + Math.min(width, advance - left));
+                }
+            };
             if (font.underline)
             {
-                ctx.fillRect(-left, up + 1, advance, stroke);
+                line(up + 1);
             }
             if (font.strikeOut)
             {
-                ctx.fillRect(-left, up - Math.ceil(face.em / 3), advance, stroke);
-            }
-            const pixels = ctx.getImageData(0, 0, width, height).data;
-            // The canvas always smooths; a font that must not be smoothed
-            // keeps a pixel that is at least half covered and drops the rest.
-            const aliased = font.quality === NONANTIALIASED_QUALITY;
-            for (let index = 0; index < width * height; index++)
-            {
-                const alpha = pixels[index * 4 + 3];
-                page[offset + index] = aliased ? (alpha >= 128 ? 255 : 0) : alpha;
+                line(up - Math.ceil(face.em / 3));
             }
         }
+        const ink = sharp ? packedToInk(page, offset, width, height)
+            : { left: 0, top: 0, width, height };
         const at = (code % PAGE_CODES) * RECORD;
         const record = bufferPort(page);
         record.set16(at, advance);
-        record.set16(at + 2, left | 0);
-        record.set16(at + 4, face.metrics.ascent - up);
-        record.set16(at + 6, width);
-        record.set16(at + 8, height);
+        record.set16(at + 2, left + ink.left);
+        record.set16(at + 4, face.metrics.ascent - up + ink.top);
+        record.set16(at + 6, ink.width);
+        record.set16(at + 8, ink.height);
         record.set16(at + 10, 1);
         record.set32(at + 12, offset);
         counts.drawn++;
-        return page;
+        return page.subarray(0, offset + ink.width * ink.height);
     };
 
     // What the read in flight asks for, and whether its page had it: a page
@@ -474,14 +512,13 @@ export function createFontEngine(options){
     let depth = 0;
     const EMPTY = new Uint8Array(0);
 
-    /** @param {Uint8Array} page */
-    const readPage = page=>{
-        const at = (wantCode % PAGE_CODES) * RECORD;
-        if (page[at + 10] === 0)
-        {
-            return undefined;
-        }
-        found = true;
+    /**
+     * Hands a page's glyph to the reader.
+     *
+     * @param {Uint8Array} page @param {number} at  Its record.
+     * @param {(glyph: Glyph, arg: any) => any} read @param {any} arg
+     */
+    const handOver = (page, at, read, arg)=>{
         const view = views[depth] ??= { advance: 0, left: 0, top: 0, width: 0, height: 0,
             bytes: EMPTY, offset: 0 };
         view.advance = int16At(page, at);
@@ -493,12 +530,53 @@ export function createFontEngine(options){
         view.offset = uint32At(page, at + 12);
         try
         {
-            return wantRead(view, wantArg);
+            return read(view, arg);
         }
         finally
         {
             view.bytes = EMPTY;
         }
+    };
+    /** @param {Uint8Array} page */
+    const readPage = page=>{
+        const at = (wantCode % PAGE_CODES) * RECORD;
+        if (page[at + 10] === 0)
+        {
+            return undefined;
+        }
+        found = true;
+        return handOver(page, at, wantRead, wantArg);
+    };
+    // What the string in flight asks of a page: taken by `readRun` before it reads any, so that
+    // a string read inside it may ask in turn.
+    let runText = '';
+    let runFrom = 0;
+    /** @type {(glyph: Glyph, arg: any) => void} */
+    let runRead = ()=>undefined;
+    /** @type {any} */
+    let runArg;
+    /**
+     * Reads the string's glyphs the page has, up to the first it has not; answers which that is.
+     *
+     * @param {Uint8Array} page
+     */
+    const readRun = page=>{
+        const text = runText;
+        const read = runRead;
+        const arg = runArg;
+        let index = runFrom;
+        const own = Math.floor(text.charCodeAt(index) / PAGE_CODES);
+        for (; index < text.length; index++)
+        {
+            const code = text.charCodeAt(index);
+            const at = (code % PAGE_CODES) * RECORD;
+            if (Math.floor(code / PAGE_CODES) !== own || page[at + 10] === 0)
+            {
+                break;
+            }
+            handOver(page, at, read, arg);
+        }
+        return index;
     };
     /**
      * A page the cache holds, lacking the code asked: built anew from where
@@ -507,6 +585,12 @@ export function createFontEngine(options){
      * @param {Uint8Array} page
      */
     const growPage = page=>drawInto(wantCode, drawFont, /** @type {Face} */ (drawFace), page);
+
+    /** A page's name in the run's cache. @param {Face} face @param {number} code */
+    const nameOf = (face, code)=>{
+        const index = Math.floor(code / PAGE_CODES);
+        return face.pages[index] ??= `${face.name}|${index}`;
+    };
 
     const scope = /** @type {any} */ (globalThis);
     return {
@@ -534,8 +618,7 @@ export function createFontEngine(options){
         glyph(code, font, read, arg){
             const request = font ?? DEFAULT_FONT;
             const face = faceOf(request);
-            const index = Math.floor(code / PAGE_CODES);
-            const name = face.pages[index] ??= `${face.name}|${index}`;
+            const name = nameOf(face, code);
             // A read inside a read is a read of its own: what the outer one
             // asked for is put back once this one is done.
             const outerCode = wantCode;
@@ -566,8 +649,10 @@ export function createFontEngine(options){
                     return readPage(page);
                 }
                 counts.pagesPut++;
-                // Read where it is kept now, as every later read reads it.
-                return space.with(name, readPage);
+                // Read where it is kept now, as every later read reads it; let go of already,
+                // it is read from where it was built.
+                const kept = space.with(name, readPage);
+                return found ? kept : readPage(page);
             }
             finally
             {
@@ -576,6 +661,33 @@ export function createFontEngine(options){
                 wantRead = outerRead;
                 wantArg = outerArg;
                 found = outerFound;
+            }
+        },
+        string(text, font, read, arg){
+            const face = faceOf(font ?? DEFAULT_FONT);
+            for (let index = 0; index < text.length;)
+            {
+                runText = text;
+                runFrom = index;
+                runRead = read;
+                runArg = arg;
+                let next;
+                depth++;
+                try
+                {
+                    next = space.with(nameOf(face, text.charCodeAt(index)), readRun) ?? index;
+                }
+                finally
+                {
+                    depth--;
+                }
+                if (next === index)
+                {
+                    // Not drawn yet: drawn into its page, and read there.
+                    this.glyph(text.charCodeAt(index), font, read, arg);
+                    next++;
+                }
+                index = next;
             }
         },
         figures: ()=>({ ...counts }),

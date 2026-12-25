@@ -160,6 +160,7 @@ function fixture(network){
         registry: createSocketRegistry({ adapter: network, run: guest.run }),
         post: ()=>{},
         signalEvent: ()=>{},
+        resetEvent: ()=>{},
     };
 
     const winsock = createWinsockFunctions(host);

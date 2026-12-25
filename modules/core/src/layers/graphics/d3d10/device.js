@@ -38,7 +38,7 @@ import { byteOf, putBytes } from '../../../system/byte-source.js';
  *   for as long as the device works.
  */
 
-import { attachCom } from './com.js';
+import { ComObject, attachCom } from './com.js';
 import {
     D3D10_APPEND_ALIGNED_ELEMENT, D3D10_BIND, D3D10_CREATE_DEVICE, D3D10_CREATE_DEVICE_MASK,
     D3D10_DRIVER_TYPE,
@@ -52,7 +52,8 @@ import {
 import {
     SHADER_KIND, SYSTEM_VALUE, declaresBufferViews, readDxbc, parseShaderOfKind,
 } from './dxbc.js';
-import { createSharing } from './sharing.js';
+import { createShares } from '../internal/sharing.js';
+import { d3dFormatOf } from './sharing.js';
 import { isSixteenBit } from './blocks.js';
 import { createFactory } from './dxgi.js';
 import {
@@ -82,6 +83,26 @@ import {
  * @typedef {import('./render.js').StageBindings} StageBindings
  * @typedef {import('./render.js').PipelineSnapshot} PipelineSnapshot
  */
+
+/**
+ * Whether two resources are of one extent. A compressed one and an uncompressed one are when the
+ * one has as many blocks as the other has texels.
+ *
+ * @param {any} one @param {any} other
+ */
+const sameExtent = (one, other)=>{
+    const edge = FORMAT_INFO[one.Format]?.blockEdge ?? 1;
+    const otherEdge = FORMAT_INFO[other.Format]?.blockEdge ?? 1;
+    return one.ByteWidth === other.ByteWidth && one.Depth === other.Depth
+        && one.MipLevels === other.MipLevels && one.ArraySize === other.ArraySize
+        && (one.Width === undefined ? other.Width === undefined
+            : Math.ceil(one.Width / edge) === Math.ceil(other.Width / otherEdge))
+        && (one.Height === undefined ? other.Height === undefined
+            : Math.ceil(one.Height / edge) === Math.ceil(other.Height / otherEdge));
+};
+
+/** What `subresourceExtent` answers in. */
+const EXTENT = { width: 0, height: 1, depth: 1 };
 
 /** D3D10_FORMAT_SUPPORT bits, the ones this device can claim. */
 const FORMAT_SUPPORT = Object.freeze({
@@ -144,21 +165,25 @@ const PREDICATE_QUERIES = new Set([
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
  *     16-bit normalised formats, and the snorm ones as targets. Absent, taken as so.
  * @property {boolean} [rg11b10Renderable]  Whether it draws into R11G11B10_FLOAT.
+ * @property {'recorded' | 'played'} [side]  Which half this is of a device drawn elsewhere
+ *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *     Told of every frame a swap chain's present queues; what it answers is
  *     what the present waits on before it answers the program.
+ * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
- * @property {ReturnType<typeof createSharing>} [sharing]  The shared resources of every
- *     device made with the same options (`sharing.js`).
+ * @property {import('../internal/sharing.js').Sharing} [sharing]  The shared resources of
+ *     the process, as the root these devices are of makes and opens them.
  */
 
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number) => import('../../cache/scratch.js').Held} Holds
+ * @typedef {(name: string, length: number, whole?: boolean, least?: number)
+ *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
  *     `backend`: the GPU's; without one the device keeps state and never draws. `holds`: where
@@ -167,9 +192,9 @@ const PREDICATE_QUERIES = new Set([
 
 /**
  * The devices made with one options object, as a root makes all of its own,
- * share their shared resources.
+ * share their shared resources, where the root was not given a process's.
  *
- * @type {WeakMap<object, ReturnType<typeof createSharing>>}
+ * @type {WeakMap<object, import('../internal/sharing.js').Sharing>}
  */
 const SHARINGS = new WeakMap();
 
@@ -182,7 +207,7 @@ function sharingOf(options){
     let sharing = SHARINGS.get(options);
     if (!sharing)
     {
-        sharing = createSharing();
+        sharing = createShares().of(0, options.backend);
         SHARINGS.set(options, sharing);
     }
     return sharing;
@@ -645,8 +670,10 @@ function featureSupport(feature, input, level, device){
             return bytesOf([format, 0]);
         case 4: // D3D10_X_HARDWARE_OPTIONS: compute at shader model 4
             return bytesOf([0]);
-        case 5: { // D3D11_OPTIONS: of 11.1's fourteen, the extended doubles, exact as the rest
+        case 5: { // D3D11_OPTIONS: of 11.1's fourteen, a constant buffer bound in part and
+            // mapped without overwriting, and the extended doubles, exact as the rest
             const options = new Uint8Array(14 * 4);
+            options[7 * 4] = options[8 * 4] = 1;
             options[12 * 4] = level >= 0xb000 ? 1 : 0;
             return options;
         }
@@ -686,6 +713,42 @@ function elementAlignment(format){
     const bits = channelsOf(format)?.channels.map(channel=>channel.bits) ?? [];
     return bits.length > 0 && bits.every(one=>one === bits[0] && one % 8 === 0)
         ? Math.min(4, bits[0] / 8) : 4;
+}
+
+/** A shader of Direct3D 10 or 11: what it reads as when it is asked for (`container`). */
+class Shader extends ComObject {
+    #container;
+    #read;
+    #deviceInto;
+
+    /**
+     * @param {any} container  read already, or null @param {() => any} read
+     * @param {boolean} passThrough @param {(target: { device?: any }) => number} deviceInto
+     */
+    constructor(container, read, passThrough, deviceInto){
+        super();
+        this.#container = container;
+        this.#read = read;
+        this.#deviceInto = deviceInto;
+        this.passThrough = passThrough;
+    }
+
+    get container(){
+        return this.#container ??= this.#read();
+    }
+
+    /** Its last reference gone: the room of its bytecode may be another shader's from here on. */
+    forget(){
+        this.#container = null;
+        this.#read = ()=>{
+            throw new Error('a shader is read after the program released it');
+        };
+    }
+
+    /** @param {{ device?: any }} target */
+    GetDevice(target){
+        return this.#deviceInto(target);
+    }
 }
 
 /**
@@ -744,10 +807,13 @@ function createDevice(options = {}){
     // a headless build as under a GPU.
     const textureOptions = { compressed: options.compressedTextures ?? false,
         formatsTier1: options.formatsTier1, rg11b10Renderable: options.rg11b10Renderable };
+    const sharing = sharingOf(options);
     const renderer = createRenderer({
         backend: options.backend ?? null,
+        sharing,
         createSampler: options.createSampler ?? (()=>null),
         divergence: options.divergence,
+        occlusionCounted: options.occlusionCounted,
         compressedTextures: textureOptions.compressed,
         depthClipControl: options.depthClipControl ?? false,
         formatsTier1: options.formatsTier1,
@@ -756,14 +822,17 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        side: options.side,
     });
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
+        answered: options.side === 'played',
         map: (resource, subresource)=>renderer.map(resource, subresource),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
-        pending: resource=>renderer.pendingReadback(resource),
+        pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
+        stillRead: (resource, subresource)=>renderer.stillRead(resource, subresource),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
@@ -797,7 +866,6 @@ function createDevice(options = {}){
     // program's last reference, and nothing else (test_state_refcounting).
     const state = createPipelineState({ diverge, keepsBound: d3d11, keepsRasterizer: true });
     const featureLevel = options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
-    const sharing = options.sharing ?? createSharing();
     /** The newest shader model the device takes, as 0xMm (`dxbc.js`). */
     const shaderModel = !d3d11 ? 0x40
         : featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0 ? 0x50
@@ -891,6 +959,13 @@ function createDevice(options = {}){
             {
                 throw e;
             }
+            // The program has the recorded device's answer already: what there is no room for
+            // is made all the same.
+            if (options.side === 'played')
+            {
+                options.divergence?.('Direct3D 10', `lost a resource's first bytes: ${e}`, 'loss');
+                return S_OK;
+            }
             // The swap chain owns its buffers at zero public references.
             if (out.resource.backBufferIndex === undefined)
             {
@@ -964,9 +1039,15 @@ function createDevice(options = {}){
         }
         if (keyed || (resolved.MiscFlags & D3D10_RESOURCE_MISC.SHARED) !== 0)
         {
-            made.share = sharing.share(made, renderer.shareBacking(made), { keyed,
+            const backing = renderer.shareBacking(made);
+            // One texture of two dimensions, which alone Direct3D 9 opens too.
+            const plain = dimension === D3D10_RESOURCE_DIMENSION.TEXTURE2D
+                && resolved.ArraySize === 1 && resolved.SampleDesc.Count === 1;
+            made.share = sharing.share(made, { keyed, backing, desc: plain ? resolved : null,
+                format: plain ? d3dFormatOf(resolved.Format) : 0,
                 nt: ((resolved.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.SHARED_NTHANDLE) !== 0,
                 interfaces: keyed ? [...interfaces, IID.IDXGIKeyedMutex] : interfaces });
+            sharing.use(made.share, backing.texture);
         }
         return S_OK;
     };
@@ -1000,11 +1081,21 @@ function createDevice(options = {}){
         {
             return E_INVALIDARG;
         }
-        const source = share.resource;
+        const { backing } = share;
+        if (!backing && !share.desc)
+        {
+            diverge('a texture Direct3D 9 made shared is of a format or a kind that is not opened'
+                + ' here');
+            return E_INVALIDARG;
+        }
+        const dimension = backing ? share.resource.dimension
+            : D3D10_RESOURCE_DIMENSION.TEXTURE2D;
+        const desc = backing ? share.resource.desc : share.desc;
         const opened = createResource({
-            dimension: source.dimension,
-            desc: source.desc,
-            interfaces: share.interfaces,
+            dimension,
+            desc,
+            interfaces: share.interfaces ?? elevenOnly(desc, textureInterfaces(desc,
+                IID.ID3D10Texture2D, dimension)),
             retainDevice,
             releaseDevice,
             device: deviceHandle,
@@ -1013,7 +1104,14 @@ function createDevice(options = {}){
         });
         sharing.hold(share);
         opened.share = share;
-        renderer.adoptBacking(opened, share.backing);
+        if (backing)
+        {
+            renderer.adoptBacking(opened, backing);
+        }
+        else
+        {
+            renderer.resourceCreated(opened, null);
+        }
         out.resource = opened;
         return S_OK;
     };
@@ -1063,13 +1161,26 @@ function createDevice(options = {}){
     /**
      * A program's shader kept in the run's cache for the shader's life: what it
      * parses to points into these bytes (a pipeline built later reads its
-     * chunks), and the program's buffer is its own to free.
+     * chunks), and the program's buffer is its own to free. None where there is no room.
      *
-     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held}
+     * @param {Source} bytecode @returns {import('../../cache/scratch.js').Held | null}
      */
     const keepBytecode = bytecode=>{
-        const held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
-            'd3d10/shader', bytecode.length);
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
+                'd3d10/shader', bytecode.length);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            options.divergence?.('Direct3D 10', `lost a shader: ${e}`, 'loss');
+            return null;
+        }
         try
         {
             putBytes(held.bytes, 0, bytecode);
@@ -1079,6 +1190,13 @@ function createDevice(options = {}){
             throw e;
         }
         return held;
+    };
+
+    /** ID3D10DeviceChild::GetDevice of a shader. @param {{ device?: any }} target */
+    const deviceInto = target=>{
+        retainDevice();
+        target.device = self;
+        return S_OK;
     };
 
     /**
@@ -1114,6 +1232,10 @@ function createDevice(options = {}){
             shaderCount.distinct.add(sum);
         }
         const kept = held ?? (bytecode && !made ? keepBytecode(bytecode) : null);
+        if (bytecode && !made && !kept)
+        {
+            return E_OUTOFMEMORY;
+        }
         const container = made ?? (kept ? parseShaderOfKind(kept.bytes, kind, shaderModel)
             : null);
         if (!container || (kind >= SHADER_KIND.HULL
@@ -1124,23 +1246,22 @@ function createDevice(options = {}){
             kept?.release();
             return E_INVALIDARG;
         }
-        out.shader = attachCom({
-            container,
+        // Read again when a renderer asks, from the bytes kept: held, it was the most of what
+        // a shader costs a thread that hands its draws to another.
+        const lasting = made || !kept ? container : null;
+        const read = ()=>parseShaderOfKind(/** @type {any} */ (kept).bytes, kind, shaderModel);
+        const programKind = /** @type {any} */ (container.shader).kind;
+        const shader = new Shader(lasting, read,
             // A geometry shader made of a vertex or domain shader's bytecode
             // to stream its vertices out: no stage of its own.
-            passThrough: /** @type {any} */ (container.shader).kind === SHADER_KIND.VERTEX
-                || /** @type {any} */ (container.shader).kind === SHADER_KIND.DOMAIN,
-            /** @param {{ device?: any }} target */
-            GetDevice(target){
-                retainDevice();
-                target.device = self;
-                return S_OK;
-            },
-        }, {
+            programKind === SHADER_KIND.VERTEX || programKind === SHADER_KIND.DOMAIN,
+            deviceInto);
+        out.shader = attachCom(shader, {
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,
             onLastRef: ()=>{
+                shader.forget();
                 kept?.release();
                 releaseDevice();
             },
@@ -1219,9 +1340,35 @@ function createDevice(options = {}){
         renderer.draw(bound, request);
     };
 
+    /** What a direct draw asks, filled again by each. */
+    const directDraw = { vertexCount: 0, startVertex: 0,
+        indexCount: /** @type {number | undefined} */ (undefined), startIndex: 0, baseVertex: 0,
+        instanceCount: /** @type {number | undefined} */ (undefined), startInstance: 0 };
+    /**
+     * A direct draw. The passes before one through a tessellator or a geometry shader may read
+     * what it asked after it returns, and are given their own.
+     *
+     * @param {number} vertexCount @param {number} startVertex
+     * @param {number | undefined} indexCount @param {number} startIndex @param {number} baseVertex
+     * @param {number} [instanceCount] @param {number} [startInstance]
+     */
+    const drawDirect = (vertexCount, startVertex, indexCount, startIndex, baseVertex, instanceCount,
+        startInstance = 0)=>
+    {
+        directDraw.vertexCount = vertexCount;
+        directDraw.startVertex = startVertex;
+        directDraw.indexCount = indexCount;
+        directDraw.startIndex = startIndex;
+        directDraw.baseVertex = baseVertex;
+        directDraw.instanceCount = instanceCount;
+        directDraw.startInstance = startInstance;
+        const { gs, hs, ds } = state.pipeline.stages;
+        draw(gs.shader || hs.shader || ds.shader ? { ...directDraw } : directDraw);
+    };
+
     /**
      * A subresource's size in texels (a buffer's in bytes), or null for one
-     * the resource does not have.
+     * the resource does not have; read before the next is asked for.
      *
      * @param {any} resource @param {number} subresource
      * @returns {{ width: number, height: number, depth: number } | null}
@@ -1230,7 +1377,9 @@ function createDevice(options = {}){
         const desc = resource.desc;
         if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
         {
-            return subresource === 0 ? { width: desc.ByteWidth, height: 1, depth: 1 } : null;
+            EXTENT.width = desc.ByteWidth;
+            EXTENT.height = EXTENT.depth = 1;
+            return subresource === 0 ? EXTENT : null;
         }
         const levels = desc.MipLevels;
         if (subresource >= levels * (desc.ArraySize ?? 1))
@@ -1238,13 +1387,12 @@ function createDevice(options = {}){
             return null;
         }
         const level = subresource % levels;
-        /** @param {number} size */
-        const at = size=>Math.max(1, size >>> level);
-        return {
-            width: at(desc.Width),
-            height: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D ? 1 : at(desc.Height),
-            depth: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D ? at(desc.Depth) : 1,
-        };
+        EXTENT.width = Math.max(1, desc.Width >>> level);
+        EXTENT.height = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D ? 1
+            : Math.max(1, desc.Height >>> level);
+        EXTENT.depth = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
+            ? Math.max(1, desc.Depth >>> level) : 1;
+        return EXTENT;
     };
 
     /**
@@ -1677,6 +1825,10 @@ function createDevice(options = {}){
             // the tessellator made is streamed out.
             const eleven = featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0;
             const kept = bytecode ? keepBytecode(bytecode) : null;
+            if (bytecode && !kept)
+            {
+                return E_OUTOFMEMORY;
+            }
             const code = kept?.bytes;
             const container = code ? (parseShaderOfKind(code, SHADER_KIND.GEOMETRY,
                 shaderModel) ?? parseShaderOfKind(code, SHADER_KIND.VERTEX, shaderModel)
@@ -1941,12 +2093,12 @@ function createDevice(options = {}){
 
         /** @param {number} vertexCount @param {number} startVertex */
         Draw(vertexCount, startVertex){
-            draw({ vertexCount, startVertex });
+            drawDirect(vertexCount, startVertex, undefined, 0, 0);
         },
 
         /** @param {number} indexCount @param {number} startIndex @param {number} baseVertex */
         DrawIndexed(indexCount, startIndex, baseVertex){
-            draw({ vertexCount: 0, startVertex: 0, indexCount, startIndex, baseVertex });
+            drawDirect(0, 0, indexCount, startIndex, baseVertex);
         },
 
         /**
@@ -1954,7 +2106,7 @@ function createDevice(options = {}){
          * @param {number} startVertex @param {number} startInstance
          */
         DrawInstanced(vertexCount, instanceCount, startVertex, startInstance){
-            draw({ vertexCount, startVertex, instanceCount, startInstance });
+            drawDirect(vertexCount, startVertex, undefined, 0, 0, instanceCount, startInstance);
         },
 
         /**
@@ -1962,8 +2114,7 @@ function createDevice(options = {}){
          * @param {number} baseVertex @param {number} startInstance
          */
         DrawIndexedInstanced(indexCount, instanceCount, startIndex, baseVertex, startInstance){
-            draw({ vertexCount: 0, startVertex: 0, indexCount, startIndex, baseVertex,
-                instanceCount, startInstance });
+            drawDirect(0, 0, indexCount, startIndex, baseVertex, instanceCount, startInstance);
         },
 
         /** A draw of what stream output last left in the buffer at the first vertex slot. */
@@ -2245,15 +2396,7 @@ function createDevice(options = {}){
             {
                 return;
             }
-            // A compressed resource and an uncompressed one are of one extent
-            // when they have as many blocks as the other has texels.
-            const edge = (/** @type {any} */ desc)=>FORMAT_INFO[desc.Format]?.blockEdge ?? 1;
-            const extent = ['ByteWidth', 'Width', 'Height', 'Depth', 'MipLevels', 'ArraySize'];
-            /** @param {any} desc @param {string} field */
-            const measure = (desc, field)=>((field === 'Width' || field === 'Height')
-                && desc[field] !== undefined ? Math.ceil(desc[field] / edge(desc)) : desc[field]);
-            if (extent.some(field=>measure(destination.desc, field)
-                !== measure(source.desc, field)))
+            if (!sameExtent(destination.desc, source.desc))
             {
                 diverge('CopyResource between resources of different extents is ignored');
                 return;
@@ -2578,9 +2721,10 @@ function createDevice(options = {}){
          * @param {import('../internal/guest-span.js').ByteSource} records  whole records (`d3d8/commands.js`)
          * @param {readonly any[]} objects  what their object arguments name, in order
          * @returns {number} how many calls were made
+         * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
-        commands(records, objects){
-            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{});
+        commands(records, objects, from, to){
+            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{}, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */
@@ -2668,6 +2812,8 @@ function createDevice(options = {}){
             }
             renderer.dispose();
             adapter.release();
+            // What the seam keeps for it (`device-memory.itest.js`).
+            /** @type {any} */ (self).whenGone?.();
         },
     });
 

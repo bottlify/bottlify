@@ -27,7 +27,7 @@ import { createDirect3D8 } from './device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { colorToFloats } from './render.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import {
     clear as referenceClear, createReferenceSurface, fillRect, toBase64,
@@ -63,7 +63,7 @@ function harness(version, options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const ram = new Uint8Array(RAM_SIZE);

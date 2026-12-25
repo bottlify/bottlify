@@ -34,13 +34,16 @@
  * hear nothing from would not be handled at all.
  */
 
-import { keepWave } from './wave.js';
+import { keepWave, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
+import { paired } from '../common/text.js';
+import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
+import { createMciWave } from './mci-wave.js';
 import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
-import { signed } from '../../../system/signature.js';
+import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { createPlayer } from './player.js';
 
@@ -108,227 +111,6 @@ const MIDI_ERROR_TEXT = new Map([
     [70, 'The operation is not possible in the mode the device was opened in.'],
     [71, 'The MIDI message is not to be passed on.'],
 ]);
-
-/** MCI's error space begins above the shared one. */
-const MCIERR_INVALID_DEVICE_ID = 257;
-const MCIERR_UNRECOGNIZED_COMMAND = 261;
-const MCIERR_INVALID_DEVICE_NAME = 263;
-const MCIERR_CANNOT_LOAD_DRIVER = 266;
-const MCIERR_MISSING_COMMAND_STRING = 267;
-const MCIERR_CANNOT_USE_ALL = 279;
-const MCIERR_EXTENSION_NOT_FOUND = 281;
-const MCIERR_OUTOFRANGE = 282;
-const MCIERR_MISSING_DEVICE_NAME = 292;
-const MCIERR_NULL_PARAMETER_BLOCK = 297;
-
-/** The id `all` names: every open device at once. */
-const MCI_ALL_DEVICE_ID = 0xffffffff;
-
-/**
- * mciGetDeviceID's answer for a name no device of the video driver
- * (`mci-video.js`) has: only `all` names one.
- *
- * @param {string} name
- */
-const deviceIdOf = name=>(name.trim().toLowerCase() === 'all' ? MCI_ALL_DEVICE_ID : 0);
-
-/**
- * The MCI device types Windows registers a driver for. Naming one opens that
- * driver, and there being no hardware behind it here is what makes it fail
- * to load -- the answer a machine with no CD drive gives for `cdaudio`.
- */
-const MCI_DEVICE_TYPES = new Set([
-    'animation', 'avivideo', 'cdaudio', 'dat', 'digitalvideo', 'mpegvideo', 'other',
-    'overlay', 'scanner', 'sequencer', 'vcr', 'videodisc', 'waveaudio',
-]);
-
-/** The file extensions a registered MCI driver would open by itself. */
-const MCI_EXTENSIONS = new Set([
-    'aif', 'aifc', 'aiff', 'asf', 'au', 'avi', 'cda', 'm1v', 'mid', 'midi', 'mp2', 'mp3',
-    'mpa', 'mpe', 'mpeg', 'mpg', 'rmi', 'snd', 'wav', 'wma', 'wmv',
-]);
-
-/** The command verbs MCI's parser knows, for any device. */
-const MCI_COMMANDS = new Set([
-    'break', 'capability', 'capture', 'close', 'configure', 'copy', 'cue', 'cut', 'delete',
-    'escape', 'freeze', 'info', 'list', 'load', 'monitor', 'open', 'paste', 'pause', 'play',
-    'put', 'quality', 'realize', 'record', 'reserve', 'restore', 'resume', 'save', 'seek',
-    'set', 'setaudio', 'setvideo', 'signal', 'sound', 'spin', 'status', 'step', 'stop',
-    'sysinfo', 'undo', 'unfreeze', 'update', 'where', 'window',
-]);
-
-/** MCI_OPEN, its flags, and the device-type ids MCI_OPEN_TYPE_ID names. */
-const MCI_OPEN = 0x0803;
-const MCI_OPEN_ELEMENT = 0x0200;
-const MCI_OPEN_TYPE_ID = 0x1000;
-const MCI_OPEN_TYPE = 0x2000;
-const MCI_DEVTYPE_FIRST = 0x0201;
-const MCI_DEVTYPE_LAST = 0x020b;
-
-/**
- * What mciGetErrorString says for each MCI error, MCIERR_BASE (256) up, in
- * this build's own wording; a code with no text here is one MCI does not
- * know, and a driver's own codes, from MCIERR_CUSTOM_DRIVER_BASE, are the
- * driver's to explain.
- */
-const MCI_ERROR_TEXT = new Map([
-    [257, 'The device identifier is not one an open device has.'],
-    [259, 'The command parameter is not one this command takes.'],
-    [261, 'The command is not one MCI knows.'],
-    [262, 'The device reported a hardware problem.'],
-    [263, 'The device name is not a known device or alias.'],
-    [264, 'There is not enough memory for this command.'],
-    [265, 'The device name is already the alias of an open device.'],
-    [266, 'The device driver could not be loaded.'],
-    [267, 'No command was given.'],
-    [268, 'The answer is longer than the buffer given for it.'],
-    [269, 'The command needs a string that was not given.'],
-    [270, 'An integer in the command is not valid.'],
-    [271, 'The parser met an internal error.'],
-    [272, 'The device driver met an internal error.'],
-    [273, 'The command needs a parameter that was not given.'],
-    [274, 'The device does not support this command.'],
-    [275, 'The file was not found.'],
-    [276, 'The device is not ready.'],
-    [277, 'MCI met an internal error.'],
-    [278, 'The device driver reported an error.'],
-    [279, 'This command cannot be given to all devices at once.'],
-    [280, 'Errors occurred in more than one device.'],
-    [281, 'No device type is registered for the file\'s extension.'],
-    [282, 'The parameter is out of range for this command.'],
-    [284, 'The flags given cannot be used together.'],
-    [286, 'The file was not saved.'],
-    [287, 'The device type must be given.'],
-    [288, 'The device is in use; wait and try again.'],
-    [289, 'The alias is already in use by this application.'],
-    [290, 'A constant in the command is not valid for it.'],
-    [291, 'The device is already in use and must be opened shareable.'],
-    [292, 'The command needs a device name or alias.'],
-    [293, 'The time format is not valid.'],
-    [294, 'A quotation mark in the command is not closed.'],
-    [295, 'A flag is given more than once.'],
-    [296, 'The file is not in a format the device can use.'],
-    [297, 'The command was given a null parameter block.'],
-    [298, 'The resource was not named.'],
-    [299, 'A new file must be given an alias.'],
-    [300, 'A device opened automatically cannot notify.'],
-    [301, 'The device does not take a file name.'],
-    [302, 'The command is not applicable to this device.'],
-    [303, 'A device opened automatically cannot take this command.'],
-    [304, 'The command needs a file name.'],
-    [305, 'There are characters after the end of the command.'],
-    [306, 'The device is not installed.'],
-    [307, 'The current directory could not be read.'],
-    [308, 'The current directory could not be set.'],
-    [309, 'The current drive could not be set.'],
-    [310, 'The device or driver name is too long.'],
-    [311, 'The device or driver name is too long.'],
-    [312, 'The command needs an integer.'],
-    [320, 'Every wave output device is in use.'],
-    [321, 'The wave output device set is in use.'],
-    [322, 'Every wave input device is in use.'],
-    [323, 'The wave input device set is in use.'],
-    [324, 'No wave output device can play the file.'],
-    [325, 'No wave input device can record.'],
-    [326, 'No wave output device can play the file\'s format.'],
-    [327, 'The wave output device set cannot play the file\'s format.'],
-    [328, 'No wave input device can record the format.'],
-    [329, 'The wave input device set cannot record the format.'],
-    [336, 'The file\'s time division does not suit the sequencer.'],
-    [337, 'The MIDI port is in use.'],
-    [338, 'The MIDI port does not exist.'],
-    [339, 'The MIDI map names a device that is not there.'],
-    [340, 'The MIDI port reported an error.'],
-    [341, 'The sequencer could not get a timer.'],
-    [342, 'No MIDI port is set.'],
-    [343, 'There is no MIDI device to play on.'],
-    [346, 'There is no window to show the display in.'],
-    [347, 'The window could not be made.'],
-    [348, 'The file could not be read.'],
-    [349, 'The file could not be written.'],
-    [350, 'The device identity could not be established.'],
-]);
-
-/**
- * What opening an MCI device or file answers on a machine that has none: a
- * type a driver is registered for, or a file of an extension one opens, fails
- * to load its driver; anything else names no device at all. A `type!element`
- * name is its type.
- *
- * @param {string} name
- */
-const openFailure = name=>{
-    const lower = name.toLowerCase();
-    const type = lower.includes('!') ? lower.slice(0, lower.indexOf('!')) : lower;
-    if (MCI_DEVICE_TYPES.has(type))
-    {
-        return MCIERR_CANNOT_LOAD_DRIVER;
-    }
-    const dot = lower.lastIndexOf('.');
-    if (dot > Math.max(lower.lastIndexOf('\\'), lower.lastIndexOf('/')))
-    {
-        return MCI_EXTENSIONS.has(lower.slice(dot + 1))
-            ? MCIERR_CANNOT_LOAD_DRIVER : MCIERR_EXTENSION_NOT_FOUND;
-    }
-    return MCIERR_INVALID_DEVICE_NAME;
-};
-
-/**
- * A command string's words, quotes taken off.
- *
- * @param {string} command
- */
-const mciWords = command=>(command.trim().match(/"[^"]*"|\S+/g) ?? [])
-    .map(word=>word.replace(/^"(.*)"$/, '$1'));
-
-/**
- * mciSendString's answer and the text it returns, for a command no device of
- * the video driver (`mci-video.js`) takes: there is no other driver here, so
- * every command that needs a device opens one first, as the string interface
- * does for a device named by type or file -- and that open is where it fails.
- * Closing everything and counting devices are the two things that succeed.
- *
- * @param {string} command
- * @returns {{ error: number, text: string }}
- */
-const mciString = command=>{
-    const words = mciWords(command);
-    if (words.length === 0)
-    {
-        return { error: MCIERR_MISSING_COMMAND_STRING, text: '' };
-    }
-    const verb = words[0].toLowerCase();
-    const device = words[1];
-    const rest = words.slice(2).map(word=>word.toLowerCase());
-    if (!MCI_COMMANDS.has(verb))
-    {
-        return { error: MCIERR_UNRECOGNIZED_COMMAND, text: '' };
-    }
-    if (device === undefined)
-    {
-        return { error: MCIERR_MISSING_DEVICE_NAME, text: '' };
-    }
-    const all = device.toLowerCase() === 'all';
-    if (verb === 'sysinfo')
-    {
-        return rest.includes('quantity')
-            ? { error: 0, text: '0' }
-            : { error: MCIERR_OUTOFRANGE, text: '' };
-    }
-    if (verb === 'close')
-    {
-        return { error: all ? 0 : MCIERR_INVALID_DEVICE_NAME, text: '' };
-    }
-    if (all)
-    {
-        return { error: MCIERR_CANNOT_USE_ALL, text: '' };
-    }
-    const type = verb === 'open' ? rest.indexOf('type') : -1;
-    return {
-        error: openFailure(type >= 0 && words[type + 3] !== undefined ? words[type + 3] : device),
-        text: '',
-    };
-};
 
 /** joyGetDevCaps/joyGetPosEx on an id no device answers to. */
 const JOYERR_PARMS = 165;
@@ -439,8 +221,6 @@ const MM_WOM_DONE = 0x03bd;
 const WAVERR_BADFORMAT = 32;
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
-const WAVE_FORMAT_ALAW = 6;
-const WAVE_FORMAT_MULAW = 7;
 /** waveOutOpen's flags: only asked whether it would open; no conversion through the mapper. */
 const WAVE_FORMAT_QUERY = 0x0001;
 const WAVE_FORMAT_DIRECT = 0x0008;
@@ -541,10 +321,18 @@ export function judgeWaveFormat(header, direct){
 
 /** PlaySound's flags: where the sound is, and whether the call waits for it. */
 const SND_ASYNC = 0x0001;
+const SND_NODEFAULT = 0x0002;
 const SND_MEMORY = 0x0004;
 const SND_LOOP = 0x0008;
+const SND_NOSTOP = 0x0010;
 const SND_FILENAME = 0x00020000;
 const SND_RESOURCE = 0x00040004;
+/** SND_ALIAS with the bit that says the name is a predefined id. */
+const SND_ALIAS_ID = 0x00110000;
+/** The characters of a name read: a path's. */
+const SOUND_NAME = 260;
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /** MMTIME's wType values. Milliseconds is 1, not 0 -- zero is no unit at all. */
 const TIME_MS = 0x0001;
@@ -587,7 +375,7 @@ const MMTIME_SIZE = 12;
  * @property {() => any} [openOutput]
  *           The sound output made where it does not stand yet, at the program's
  *           first device: null where there is none (MMSYSERR_NODRIVER).
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  *           Where a call that answers differently from Windows says so.
  * @property {ReturnType<typeof import('./timers.js').createTimerService>} [timers]
  *           The multimedia timer service (`timers.js`). Absent in a build
@@ -596,11 +384,19 @@ const MMTIME_SIZE = 12;
  *           A film the filter graph's machinery plays, for MCI's video
  *           devices (`mci-video.js`). Absent, every film MCI is asked to open
  *           fails to load its driver, as on a machine without one.
+ * @property {(hwnd: number, message: number, wParam: number, lParam: number) => void}
+ *           [postMessage]  Posts a message to a window: MCI's MM_MCINOTIFY.
  * @property {(key: number) => boolean} [keyDown]
  *           Whether a virtual key is held now: a film's break key.
  * @property {(bytes: number) => number} [allocate]  the process heap, where a sound
  *           PlaySound plays is kept while it plays
  * @property {(address: number) => void} [free]
+ * @property {(name: string) => Promise<{ at: number, size: number } | symbol | null>} [readFile]
+ *           A file found as mmioOpen finds one, read whole into a block of that heap the
+ *           caller then owns: null for none, a symbol where the heap has no room.
+ * @property {(module: number, name: number | string, type: string) =>
+ *     { at: number, size: number } | null} [resource]
+ *           Where a resource of a loaded module lies, the program's own for 0.
  */
 
 
@@ -633,7 +429,7 @@ export function createWinmmFunctions(host){
      * @property {number} position     Bytes played to the end since the open or the last reset.
      * @property {number} blockAlign   Bytes a sample frame takes, for TIME_SAMPLES.
      * @property {number} openedAs     The device id it was opened by, WAVE_MAPPER's included.
-     * @property {number} sinceMs      When the cursor was last settled.
+     * @property {number} sinceMs      When a cursor the clock moves was last settled.
      * @property {boolean} paused
      * @property {any} track           The mixer's source, or null.
      * @property {number} trackBytes   Guest bytes the device had played last time.
@@ -674,8 +470,9 @@ export function createWinmmFunctions(host){
         {
             return;
         }
-        for (const block of queue)
+        for (let index = 0; index < queue.length; index++)
         {
+            const block = queue[index];
             if (block.fed < block.length && !player.feed(track, block, blockAlign, companded))
             {
                 return;
@@ -700,33 +497,19 @@ export function createWinmmFunctions(host){
     };
 
     /**
-     * A string into a caller's buffer of `room` characters, cut to fit with
-     * its terminator; nothing at all when there is no room or no buffer.
-     *
-     * @param {number} address @param {number} room @param {string} text
-     * @param {boolean} wide
-     */
-    const writeText = (address, room, text, wide)=>{
-        if (address)
-        {
-            guest.setText(address, text, wide, room >>> 0);
-        }
-    };
-
-    /**
-     * WAVEOUTCAPS of the one device, its name ANSI or, `wide`, UTF-16, cut
+     * WAVEOUTCAPS of the one device, its name at the text's width, cut
      * to what the caller offered: an older header is shorter, and writing the
      * whole of ours past it would land in whatever follows.
      *
-     * @param {number} caps @param {number} size @param {boolean} wide
+     * @param {number} caps @param {number} size @param {Text} text
      */
-    const putCaps = (caps, size, wide)=>{
-        const layout = wide ? WAVEOUTCAPSW : WAVEOUTCAPS;
+    const putCaps = (caps, size, text)=>{
+        const layout = text.wide ? WAVEOUTCAPSW : WAVEOUTCAPS;
         const bytes = new Uint8Array(layout.size);
         const fields = bufferPort(bytes);
         for (let at = 0; at < WAVE_OUT_NAME.length; at++)
         {
-            (wide ? fields.set16 : fields.set8)(layout.szPname + at * (wide ? 2 : 1),
+            (text.wide ? fields.set16 : fields.set8)(layout.szPname + at * text.unit,
                 WAVE_OUT_NAME.charCodeAt(at));
         }
         fields.set32(layout.dwFormats, WAVE_FORMATS);
@@ -737,17 +520,18 @@ export function createWinmmFunctions(host){
     };
 
     /**
-     * A family's GetErrorText, for either width: the codes it knows are the
-     * shared ones and its own.
+     * A family's GetErrorText: the codes it knows are the shared ones and its own.
      *
-     * @param {boolean} wide @param {Map<number, string>} texts
+     * @template {string} N
+     * @param {N} name @param {Map<number, string>} texts
      */
-    const errorText = (wide, texts)=>({
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([error, buffer, room])=>{
-            const text = texts.get(error >>> 0);
-            if (text === undefined)
+    const errorText = (name, texts)=>/** @type {const} */ ({
+        text: true,
+        sig: `MMRESULT ${name}(MMRESULT mmrError, LPTSTR pszText, UINT cchText)`,
+        /** @type {import('../common/text.js').PairedHandler} */
+        handler: ([error, buffer, room], text)=>{
+            const said = texts.get(error >>> 0);
+            if (said === undefined)
             {
                 return MMSYSERR_BADERRNUM;
             }
@@ -755,106 +539,11 @@ export function createWinmmFunctions(host){
             {
                 return MMSYSERR_INVALPARAM;
             }
-            writeText(buffer, room, text, wide);
+            if (buffer)
+            {
+                text.write(buffer, said, room >>> 0);
+            }
             return MMSYSERR_NOERROR;
-        },
-    });
-
-    /**
-     * The video driver: films opened by MCI, played by the filter graph's
-     * machinery. Absent where nothing can play one, and then every open of a
-     * film fails to load its driver as before.
-     */
-    const video = host.film
-        ? createMciVideo({ film: host.film, keyDown: host.keyDown ?? (()=>false),
-            divergence: host.divergence })
-        : null;
-
-    /**
-     * mciSendString, for either width. A command the video driver takes may
-     * answer later -- an open reads the file, a `play ... wait` lasts the film
-     * -- and the calling thread waits for it, as it does on Windows.
-     *
-     * @param {boolean} wide
-     */
-    const sendString = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: ([command, buffer, room])=>{
-            if (!command)
-            {
-                return MCIERR_MISSING_COMMAND_STRING;
-            }
-            const text = guest.text(command, wide, wide ? 2048 : 1024);
-            /** @param {{ error: number, text?: string }} answer */
-            const answered = answer=>{
-                writeText(buffer, room, answer.text ?? '', wide);
-                return answer.error;
-            };
-            /** @param {{ error: number, text?: string } | null} ours  Null: not the video's. */
-            const settled = ours=>answered(ours ?? mciString(text));
-            const ours = video?.command(mciWords(text)) ?? null;
-            return ours instanceof Promise ? ours.then(settled) : settled(ours);
-        },
-    });
-
-    /**
-     * mciSendCommand, for either width: MCI_OPEN_PARMS is one layout, its
-     * strings of the call's width.
-     *
-     * @param {boolean} wide
-     */
-    const sendCommand = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: ([, message, flags, parameters])=>{
-            if ((message >>> 0) !== MCI_OPEN)
-            {
-                return MCIERR_INVALID_DEVICE_ID;
-            }
-            if (!parameters)
-            {
-                return MCIERR_NULL_PARAMETER_BLOCK;
-            }
-            /** @param {number} offset */
-            const field = offset=>guest.ptr(parameters + offset);
-            /** @param {number} address @param {number} limit */
-            const text = (address, limit)=>guest.text(address, wide, wide ? limit * 2 : limit);
-            if ((flags & MCI_OPEN_TYPE) !== 0)
-            {
-                const type = field(8);
-                if ((flags & MCI_OPEN_TYPE_ID) !== 0)
-                {
-                    const id = type & 0xffff;
-                    return id >= MCI_DEVTYPE_FIRST && id <= MCI_DEVTYPE_LAST
-                        ? MCIERR_CANNOT_LOAD_DRIVER : MCIERR_INVALID_DEVICE_NAME;
-                }
-                return openFailure(text(type, 128));
-            }
-            if ((flags & MCI_OPEN_ELEMENT) !== 0)
-            {
-                return openFailure(text(field(12), 260));
-            }
-            return MCIERR_MISSING_DEVICE_NAME;
-        },
-    });
-
-    /**
-     * mciGetErrorString, for either width.
-     *
-     * @param {boolean} wide
-     */
-    const errorString = wide=>({
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([error, buffer, room])=>{
-            const text = MCI_ERROR_TEXT.get(error >>> 0);
-            if (text === undefined || !buffer)
-            {
-                return 0;
-            }
-            writeText(buffer, room, text, wide);
-            return 1;
         },
     });
 
@@ -922,12 +611,41 @@ export function createWinmmFunctions(host){
      * @param {boolean} [canRunGuest]  False from `tick`, which has no thread.
      * @returns {number | Promise<number>}
      */
-    const flush = (device, result, canRunGuest = true)=>{
-        const notify = host.notify;
-        if (!notify || device.delivering)
+    const flush = (device, result, canRunGuest = true)=>(host.notify && !device.delivering
+        && device.pending.length > 0
+        ? tell(host.notify, device, result, canRunGuest) : result);
+
+    /**
+     * The rest of a device's notices, once the one that waits is answered: apart, as what a
+     * wait keeps would be made at each notice of `tell`, and most are told at once.
+     *
+     * @param {Promise<unknown>} answer @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {any} asked
+     */
+    const tellOn = async(answer, notify, device, result, asked)=>{
+        try
         {
-            return result;
+            await answer;
+            for (let more = device.pending.shift(); more; more = device.pending.shift())
+            {
+                await notify(more, asked);
+            }
         }
+        finally
+        {
+            device.delivering = false;
+        }
+        return result;
+    };
+
+    /**
+     * `flush` where a notice is owed: apart, as a turn of a device that plays mostly owes none.
+     *
+     * @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {boolean} canRunGuest
+     * @returns {number | Promise<number>}
+     */
+    const tell = (notify, device, result, canRunGuest)=>{
         device.delivering = true;
         // Read now, before the first notice suspends anything: every notice in
         // this burst belongs to the call being answered, and after an await the
@@ -948,22 +666,7 @@ export function createWinmmFunctions(host){
             const answer = notify(next, asked);
             if (typeof (/** @type {any} */ (answer))?.then === 'function')
             {
-                return (async()=>{
-                    try
-                    {
-                        await answer;
-                        for (let more = device.pending.shift(); more;
-                            more = device.pending.shift())
-                        {
-                            await notify(more, asked);
-                        }
-                    }
-                    finally
-                    {
-                        device.delivering = false;
-                    }
-                    return result;
-                })();
+                return tellOn(/** @type {any} */ (answer), notify, device, result, asked);
             }
         }
     };
@@ -979,16 +682,13 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device
      */
     const settle = device=>{
-        const now = host.now();
         feedQueue(device);
         if (device.paused)
         {
-            device.sinceMs = now;
+            device.sinceMs = host.now();
             return;
         }
 
-        const elapsed = Math.max(0, now - device.sinceMs);
-        device.sinceMs = now;
         if (device.track)
         {
             // What the device actually played, in the guest's own bytes. Asked
@@ -1009,7 +709,9 @@ export function createWinmmFunctions(host){
         }
         else
         {
-            device.playedBytes += elapsed * device.bytesPerSecond / 1000;
+            const now = host.now();
+            device.playedBytes += Math.max(0, now - device.sinceMs) * device.bytesPerSecond / 1000;
+            device.sinceMs = now;
         }
 
         while (device.queue.length > 0 && device.playedBytes >= device.queue[0].length)
@@ -1037,6 +739,20 @@ export function createWinmmFunctions(host){
     };
 
     /**
+     * A device moved on from outside a call. One with nothing queued and no notice owed
+     * has nothing to move: the call that next hands it a buffer settles it first.
+     *
+     * @param {WaveOut} device
+     */
+    const moveOn = device=>{
+        if (device.queue.length > 0 || device.pending.length > 0)
+        {
+            settle(device);
+            flush(device, MMSYSERR_NOERROR, false);
+        }
+    };
+
+    /**
      * An entry point whose first argument is a device handle, and which settles
      * that device before doing anything else.
      *
@@ -1044,11 +760,10 @@ export function createWinmmFunctions(host){
      * notification -- so every one of these answers through `flush`, and every
      * one of them may therefore answer with a promise rather than a number.
      *
-     * @param {number} argBytes
-     * @param {(device: WaveOut, args: number[]) => number} body
+     * @param {string} sig @param {(device: WaveOut, args: number[]) => number} body
      */
-    const onDevice = (argBytes, body)=>({
-        argBytes,
+    const onDevice = (sig, body)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
             const device = deviceOf(args[0]);
@@ -1059,43 +774,6 @@ export function createWinmmFunctions(host){
             settle(device);
             return flush(device, body(device, args));
         },
-    });
-
-    /** The header-preparing pair, which differs between wave in and out only in name. */
-    const prepare = {
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([handle, header, size])=>{
-            if (!deviceOf(handle))
-            {
-                return MMSYSERR_INVALHANDLE;
-            }
-            if ((size >>> 0) < WAVEHDR.SIZE)
-            {
-                return MMSYSERR_INVALPARAM;
-            }
-            // A header already prepared is left as it is; one that is not
-            // starts afresh, neither done nor queued whatever its flags said,
-            // as winmm's wave tests read them back.
-            const flags = flagsOf(header);
-            if ((flags & WHDR_PREPARED) === 0)
-            {
-                setFlags(header, flags & ~(WHDR_DONE | WHDR_INQUEUE) | WHDR_PREPARED);
-            }
-            return MMSYSERR_NOERROR;
-        },
-    };
-
-    const unprepare = onDevice(12, (device, [, header])=>{
-        const flags = flagsOf(header);
-        if ((flags & WHDR_INQUEUE) !== 0)
-        {
-            // Unpreparing a buffer the device still owns would let the caller
-            // reuse memory that is about to be read.
-            return WAVERR_STILLPLAYING;
-        }
-        setFlags(header, flags & ~WHDR_PREPARED);
-        return MMSYSERR_NOERROR;
     });
 
     /**
@@ -1141,67 +819,51 @@ export function createWinmmFunctions(host){
         }
     };
 
-    /** Devices this build does not have. @param {number} argBytes @param {number} error */
-    const noDevice = (argBytes, error)=>({ argBytes, handler: ()=>error });
+    /**
+     * The calls on devices this build does not have, each with the one answer it gives.
+     *
+     * @param {number} answer
+     * @param {string[]} signatures  each by its name, or the names of all that share it
+     */
+    const noDevice = (answer, signatures)=>Object.fromEntries(signatures.flatMap(
+        sig=>{
+            const written = partsOf(sig).name;
+            return namesOf(written).map(name=>[name,
+                { sig: sig.replace(written, name), handler: ()=>answer }]);
+        }));
 
-    /** @param {number} argBytes */
-    const noDevices = argBytes=>({ argBytes, handler: ()=>0 });
+    /** The same of a call in both widths. @param {string} sig @param {number} error */
+    const noDevicePair = (sig, error)=>/** @type {const} */ ({ text: true, sig,
+        handler: ()=>error });
 
     /**
      * The one sound PlaySound plays at a time: starting another stops it.
      *
-     * @type {{ clip: import('./player.js').Clip, at: number } | null}
+     * @type {import('./player.js').Clip | null}
      */
     let playing = null;
 
     const stopSound = ()=>{
-        const sound = playing;
-        playing = null;
-        try
+        if (playing)
         {
-            sound?.clip.track?.close();
-        }
-        finally
-        {
-            if (sound?.at)
-            {
-                host.free?.(sound.at);
-            }
+            player.stop(playing);
         }
     };
 
     /**
-     * PlaySound's body, shared with sndPlaySound: null stops what is playing,
-     * a WAVE image in memory replaces it. Waiting for the sound to finish --
-     * what a call without SND_ASYNC does -- is not done, and is reported.
+     * Plays a WAVE image in PlaySound's place for one: with SND_ASYNC the call
+     * returns, without it the call lasts the sound.
      *
-     * @param {number} sound @param {number} flags
+     * @param {number} at @param {number} size @param {number} flags @param {boolean} [owned]
+     * @returns {number | Promise<number>}
      */
-    const playSound = (sound, flags)=>{
-        if (!sound)
-        {
-            stopSound();
-            return 1;
-        }
-        // SND_RESOURCE includes the SND_MEMORY bit, so it is told apart first.
-        if ((flags & SND_RESOURCE) === SND_RESOURCE || (flags & SND_MEMORY) === 0)
-        {
-            host.divergence?.('PlaySound', (flags & SND_RESOURCE) === SND_RESOURCE
-                ? 'a resource is not played'
-                : (flags & SND_FILENAME) !== 0 ? 'a file is not played'
-                    : 'a registry alias is not played');
-            return 0;
-        }
-        // The RIFF header carries the image's own length, so the whole of it
-        // can be read without the caller saying how much there is.
-        if (!host.allocate || !host.free)
-        {
-            return 0;
-        }
-        const wave = keepWave(guest, { allocate: host.allocate, free: host.free },
-            sound, 8 + guest.u32(sound + 4));
+    const startSound = (at, size, flags, owned = false)=>{
+        const { allocate, free } = host;
+        const wave = allocate && free ? keepWave(guest, { allocate, free }, at, size, owned) : null;
         if (!wave)
         {
+            host.divergence?.('PlaySound', 'a sound that is no WAVE image, is in an encoding no'
+                + ' built-in codec reads or finds no room in the heap is not played');
             return 0;
         }
         let kept = false;
@@ -1212,22 +874,107 @@ export function createWinmmFunctions(host){
                 return 0;
             }
             stopSound();
-            if ((flags & SND_ASYNC) === 0)
-            {
-                host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
-            }
-            playing = { at: wave.at,
-                clip: player.start(wave, 0, wave.length, (flags & SND_LOOP) !== 0) };
+            const waits = (flags & SND_ASYNC) === 0;
+            /** @type {(answer: number) => void} */
+            let done = ()=>{};
+            const answer = waits ? new Promise(resolve=>{
+                done = resolve;
+            }) : 1;
+            playing = player.start(wave, 0, wave.length, { loop: !waits && (flags & SND_LOOP) !== 0,
+                over: ()=>{
+                    playing = null;
+                    free?.(wave.block);
+                    done(1);
+                } });
             kept = true;
-            return 1;
+            return answer;
         }
         finally
         {
             if (!kept)
             {
-                host.free(wave.at);
+                free?.(wave.block);
             }
         }
+    };
+
+    /**
+     * A sound that is not there: Windows plays the default one in its place unless told
+     * not to, and none is defined here.
+     *
+     * @param {number} flags
+     */
+    const notFound = flags=>{
+        if ((flags & SND_NODEFAULT) === 0)
+        {
+            host.divergence?.('PlaySound', 'the default sound is not played for one not found');
+        }
+        return 0;
+    };
+
+    /**
+     * A sound file by its name, a name with no extension also as a `.wav`; one
+     * ending in a dot has an empty extension and is given none.
+     *
+     * @param {string} name @param {number} flags
+     */
+    const playFile = async(name, flags)=>{
+        const read = host.readFile ?? (async()=>null);
+        const bare = !name.slice(Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/')) + 1)
+            .includes('.');
+        const file = await read(name) ?? (bare ? await read(`${name}.wav`) : null);
+        if (typeof file === 'symbol')
+        {
+            host.divergence?.('PlaySound', `no room for ${name}`, 'loss');
+            return 0;
+        }
+        return file ? startSound(file.at, file.size, flags, true) : notFound(flags);
+    };
+
+    /**
+     * PlaySound's body, shared with sndPlaySound: null stops what is playing;
+     * SND_RESOURCE plays a WAVE resource of `module`, SND_MEMORY an image in
+     * memory, SND_FILENAME a file. A name with none of them is a system sound's
+     * first and a file's after; no system sound is defined here, the default one
+     * that stands in for a sound not found included.
+     *
+     * @param {number} sound @param {number} module @param {number} flags @param {Text} text
+     * @returns {number | Promise<number>}
+     */
+    const playSound = (sound, module, flags, text)=>{
+        if (!sound)
+        {
+            stopSound();
+            return 1;
+        }
+        if ((flags & SND_NOSTOP) !== 0 && playing)
+        {
+            return 0;
+        }
+        // SND_RESOURCE includes the SND_MEMORY bit, so it is told apart first.
+        if ((flags & SND_RESOURCE) === SND_RESOURCE)
+        {
+            const found = host.resource?.(module, sound < 0x10000 ? sound
+                : text.read(sound, SOUND_NAME), 'WAVE');
+            return found ? startSound(found.at, found.size, flags) : notFound(flags);
+        }
+        if ((flags & SND_MEMORY) !== 0)
+        {
+            // The RIFF header carries the image's own length, so the whole of it
+            // can be read without the caller saying how much there is.
+            return startSound(sound, 8 + guest.u32(sound + 4), flags);
+        }
+        if ((flags & SND_ALIAS_ID) === SND_ALIAS_ID)
+        {
+            host.divergence?.('PlaySound', 'a system sound named by its id is not played');
+            return 0;
+        }
+        if ((flags & SND_FILENAME) === 0)
+        {
+            host.divergence?.('PlaySound', 'a name is not looked up among the system sounds, '
+                + 'and is played as a file');
+        }
+        return playFile(text.read(sound, SOUND_NAME), flags);
     };
 
     /**
@@ -1369,10 +1116,7 @@ export function createWinmmFunctions(host){
                         device.track.gain = gain();
                     }
                 }
-                if (playing?.clip.track)
-                {
-                    playing.clip.track.gain = gain();
-                }
+                player.regain();
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1381,55 +1125,60 @@ export function createWinmmFunctions(host){
          * waveIn's pair is this pair under another name, and midiIn's is
          * midiOut's: winmm exports each as the other.
          */
-        waveOutGetErrorTextA: signed(
-            'MMRESULT waveOutGetErrorTextA(MMRESULT mmrError, '
-                + 'LPSTR pszText, UINT cchText)',
-            errorText(false, WAVE_ERROR_TEXT)),
-        waveOutGetErrorTextW: signed(
-            'MMRESULT waveOutGetErrorTextW(MMRESULT, LPWSTR, UINT)',
-            errorText(true, WAVE_ERROR_TEXT)),
-        waveInGetErrorTextA: errorText(false, WAVE_ERROR_TEXT),
-        waveInGetErrorTextW: errorText(true, WAVE_ERROR_TEXT),
-        midiOutGetErrorTextA: errorText(false, MIDI_ERROR_TEXT),
-        midiOutGetErrorTextW: errorText(true, MIDI_ERROR_TEXT),
-        midiInGetErrorTextA: errorText(false, MIDI_ERROR_TEXT),
-        midiInGetErrorTextW: errorText(true, MIDI_ERROR_TEXT),
-
-        waveOutGetDevCapsA: {
-            sig: 'MMRESULT waveOutGetDevCapsA(UINT_PTR uDeviceID, LPWAVEOUTCAPSA pwoc, UINT cbwoc)',
-            /** @param {number[]} args */
-            handler: ([device, caps, size])=>{
-                // WAVE_MAPPER is -1 and names whichever device the system would
-                // pick, which here is the only one; an open handle names its
-                // own device, as winmm's wave tests ask it.
-                if (volumeTarget(device) !== MMSYSERR_NOERROR)
-                {
-                    return MMSYSERR_BADDEVICEID;
-                }
-                if (wholeAddress(caps) < NEVER_MAPPED)
-                {
-                    return MMSYSERR_INVALPARAM;
-                }
-                return putCaps(caps, size, false);
+        ...paired(guest, {
+            waveOutGetErrorText: errorText('waveOutGetErrorText', WAVE_ERROR_TEXT),
+            waveInGetErrorText: errorText('waveInGetErrorText', WAVE_ERROR_TEXT),
+            midiOutGetErrorText: errorText('midiOutGetErrorText', MIDI_ERROR_TEXT),
+            midiInGetErrorText: errorText('midiInGetErrorText', MIDI_ERROR_TEXT),
+            waveOutGetDevCaps: {
+                text: true,
+                sig: 'MMRESULT waveOutGetDevCaps(UINT_PTR uDeviceID, LPWAVEOUTCAPSA/W pwoc, '
+                    + 'UINT cbwoc)',
+                handler: ([device, caps, size], text)=>{
+                    // WAVE_MAPPER is -1 and names whichever device the system would
+                    // pick, which here is the only one; an open handle names its
+                    // own device, as winmm's wave tests ask it.
+                    if (volumeTarget(device) !== MMSYSERR_NOERROR)
+                    {
+                        return MMSYSERR_BADDEVICEID;
+                    }
+                    if (wholeAddress(caps) < NEVER_MAPPED)
+                    {
+                        return MMSYSERR_INVALPARAM;
+                    }
+                    return putCaps(caps, size, text);
+                },
             },
-        },
-
-        /** The name in UTF-16. */
-        waveOutGetDevCapsW: {
-            sig: 'MMRESULT waveOutGetDevCapsW(UINT_PTR, LPWAVEOUTCAPSW, UINT)',
-            /** @param {number[]} args */
-            handler: ([device, caps, size])=>{
-                if (volumeTarget(device) !== MMSYSERR_NOERROR)
-                {
-                    return MMSYSERR_BADDEVICEID;
-                }
-                if (wholeAddress(caps) < NEVER_MAPPED)
-                {
-                    return MMSYSERR_INVALPARAM;
-                }
-                return putCaps(caps, size, true);
+            /** Devices this build does not have: see each family below. */
+            waveInGetDevCaps: noDevicePair('MMRESULT waveInGetDevCaps(UINT_PTR uDeviceID, '
+                + 'LPWAVEINCAPSA/W pwic, UINT cbwic)', MMSYSERR_BADDEVICEID),
+            midiInGetDevCaps: noDevicePair('MMRESULT midiInGetDevCaps(UINT_PTR uDeviceID, '
+                + 'LPMIDIINCAPSA/W pmic, UINT cbmic)', MMSYSERR_BADDEVICEID),
+            midiOutGetDevCaps: noDevicePair('MMRESULT midiOutGetDevCaps(UINT_PTR uDeviceID, '
+                + 'LPMIDIOUTCAPSA/W pmoc, UINT cbmoc)', MMSYSERR_BADDEVICEID),
+            mixerGetDevCaps: noDevicePair('MMRESULT mixerGetDevCaps(UINT_PTR uMxId, '
+                + 'LPMIXERCAPSA/W pmxcaps, UINT cbmxcaps)', MMSYSERR_BADDEVICEID),
+            mixerGetLineInfo: noDevicePair('MMRESULT mixerGetLineInfo(HMIXEROBJ hmxobj, '
+                + 'LPMIXERLINEA/W pmxl, DWORD fdwInfo)', MMSYSERR_INVALHANDLE),
+            mixerGetLineControls: noDevicePair('MMRESULT mixerGetLineControls(HMIXEROBJ hmxobj, '
+                + 'LPMIXERLINECONTROLSA/W pmxlc, DWORD fdwControls)', MMSYSERR_INVALHANDLE),
+            mixerGetControlDetails: noDevicePair('MMRESULT mixerGetControlDetails('
+                + 'HMIXEROBJ hmxobj, LPMIXERCONTROLDETAILS pmxcd, DWORD fdwDetails)',
+            MMSYSERR_INVALHANDLE),
+            /** The bare name is the one it had first. */
+            PlaySound: {
+                text: true,
+                bare: 'A',
+                sig: 'BOOL PlaySound(LPCTSTR pszSound, HMODULE hmod, DWORD fdwSound)',
+                handler: ([sound, module, flags], text)=>playSound(sound, module, flags >>> 0,
+                    text),
             },
-        },
+            sndPlaySound: {
+                text: true,
+                sig: 'BOOL sndPlaySound(LPCTSTR pszSound, UINT fuSound)',
+                handler: ([sound, flags], text)=>playSound(sound, 0, flags >>> 0, text),
+            },
+        }),
 
         /**
          * The driver messages a program sends past the API, to the device by
@@ -1449,14 +1198,13 @@ export function createWinmmFunctions(host){
             },
         },
 
-        waveOutGetID: signed(
-            'MMRESULT waveOutGetID(HWAVEOUT hwo, LPUINT puDeviceID)',
-            onDevice(8, (device, [, out])=>{
+        waveOutGetID: onDevice('MMRESULT waveOutGetID(HWAVEOUT hwo, LPUINT puDeviceID)',
+            (device, [, out])=>{
             // The id the device was opened by: WAVE_MAPPER's -1 for one the
             // mapper chose, as winmm's wave tests read it back.
                 guest.set32(out, device.openedAs);
                 return MMSYSERR_NOERROR;
-            })),
+            }),
 
         /**
          * Where the cursor has reached. This is what a program polls when it
@@ -1471,29 +1219,27 @@ export function createWinmmFunctions(host){
          * `wType` saying so, and an MMTIME shorter than its twelve bytes is
          * MMSYSERR_ERROR.
          */
-        waveOutGetPosition: signed(
-            'MMRESULT waveOutGetPosition(HWAVEOUT hwo, '
-                + 'LPMMTIME pmmt, UINT cbmmt)',
-            onDevice(12, (device, [, time, size])=>{
-                if ((size >>> 0) < MMTIME_SIZE)
-                {
-                    return MMSYSERR_ERROR;
-                }
-                const wanted = guest.u32(time);
-                const head = device.queue[0]?.length ?? 0;
-                const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
-                const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
-                guest.set32s(time, [unit, unit === TIME_SAMPLES
-                    ? Math.floor(bytes / device.blockAlign) : bytes]);
-                return MMSYSERR_NOERROR;
-            })),
+        waveOutGetPosition: onDevice('MMRESULT waveOutGetPosition(HWAVEOUT hwo, LPMMTIME pmmt, '
+            + 'UINT cbmmt)', (device, [, time, size])=>{
+            if ((size >>> 0) < MMTIME_SIZE)
+            {
+                return MMSYSERR_ERROR;
+            }
+            const wanted = guest.u32(time);
+            const head = device.queue[0]?.length ?? 0;
+            const bytes = device.position + Math.floor(Math.min(device.playedBytes, head));
+            const unit = wanted === TIME_SAMPLES ? TIME_SAMPLES : TIME_BYTES;
+            guest.set32s(time, [unit, unit === TIME_SAMPLES
+                ? Math.floor(bytes / device.blockAlign) : bytes]);
+            return MMSYSERR_NOERROR;
+        }),
 
         /**
          * WAVE_FORMAT_QUERY asks whether the format would be accepted without
          * opening anything, and a program uses it to choose among formats.
          */
         waveOutOpen: {
-            sig: 'MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT_PTR uDeviceID, '
+            sig: 'MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, '
                 + 'LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, '
                 + 'DWORD fdwOpen)',
             /** @param {number[]} args */
@@ -1598,18 +1344,50 @@ export function createWinmmFunctions(host){
             },
         },
 
-        /** MMRESULT waveOutPrepareHeader / waveOutUnprepareHeader */
-        waveOutPrepareHeader: prepare,
-        waveOutUnprepareHeader: unprepare,
+        waveOutPrepareHeader: {
+            sig: 'MMRESULT waveOutPrepareHeader(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)',
+            /** @param {number[]} args */
+            handler: ([handle, header, size])=>{
+                if (!deviceOf(handle))
+                {
+                    return MMSYSERR_INVALHANDLE;
+                }
+                if ((size >>> 0) < WAVEHDR.SIZE)
+                {
+                    return MMSYSERR_INVALPARAM;
+                }
+                // A header already prepared is left as it is; one that is not
+                // starts afresh, neither done nor queued whatever its flags said,
+                // as winmm's wave tests read them back.
+                const flags = flagsOf(header);
+                if ((flags & WHDR_PREPARED) === 0)
+                {
+                    setFlags(header, flags & ~(WHDR_DONE | WHDR_INQUEUE) | WHDR_PREPARED);
+                }
+                return MMSYSERR_NOERROR;
+            },
+        },
+        waveOutUnprepareHeader: onDevice(
+            'MMRESULT waveOutUnprepareHeader(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)',
+            (device, [, header])=>{
+                const flags = flagsOf(header);
+                if ((flags & WHDR_INQUEUE) !== 0)
+                {
+                    // Unpreparing a buffer the device still owns would let the caller
+                    // reuse memory that is about to be read.
+                    return WAVERR_STILLPLAYING;
+                }
+                setFlags(header, flags & ~WHDR_PREPARED);
+                return MMSYSERR_NOERROR;
+            }),
 
         /**
          * The buffer stays the caller's; only its length is taken. Refusing an
          * unprepared header is not pedantry -- preparing is what tells the
          * caller its memory is about to be read by something else.
          */
-        waveOutWrite: signed(
-            'MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)',
-            onDevice(12, (device, [, header, size])=>{
+        waveOutWrite: onDevice('MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)',
+            (device, [, header, size])=>{
                 if ((size >>> 0) < WAVEHDR.SIZE)
                 {
                     return MMSYSERR_INVALPARAM;
@@ -1646,10 +1424,9 @@ export function createWinmmFunctions(host){
                 // drains, the block the driver's until its header comes back.
                 feedQueue(device);
                 return MMSYSERR_NOERROR;
-            })),
+            }),
 
-        /** MMRESULT waveOutPause / waveOutRestart */
-        waveOutPause: onDevice(4, device=>{
+        waveOutPause: onDevice('MMRESULT waveOutPause(HWAVEOUT hwo)', device=>{
             device.paused = true;
             if (device.track)
             {
@@ -1658,7 +1435,7 @@ export function createWinmmFunctions(host){
             return MMSYSERR_NOERROR;
         }),
         waveOutRestart: {
-            argBytes: 4,
+            sig: 'MMRESULT waveOutRestart(HWAVEOUT hwo)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const device = deviceOf(handle);
@@ -1711,72 +1488,36 @@ export function createWinmmFunctions(host){
             },
         },
 
-        waveOutClose: signed(
-            'MMRESULT waveOutClose(HWAVEOUT hwo)',
-            onDevice(4, (device, [handle])=>{
-                if (device.queue.length > 0)
-                {
-                // Documented, and a program depends on it: it closes, sees
-                // this, resets, and closes again.
-                    return WAVERR_STILLPLAYING;
-                }
-                device.track?.close();
-                devices.delete(handle >>> 0);
-                notice(device, MM_WOM_CLOSE, 0);
-                return MMSYSERR_NOERROR;
-            })),
-
-        PlaySoundA: {
-            sig: 'BOOL PlaySoundA(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-            /** @param {number[]} args */
-            handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
-        },
-        sndPlaySoundA: {
-            sig: 'BOOL sndPlaySoundA(LPCSTR pszSound, UINT fuSound)',
-            /** @param {number[]} args */
-            handler: ([sound, flags])=>playSound(sound, flags >>> 0),
-        },
-        /** PlaySoundA under the name it had first. */
-        PlaySound: {
-            sig: 'BOOL PlaySound(LPCSTR, HMODULE, DWORD)',
-            /** @param {number[]} args */
-            handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
-        },
-
-        /**
-         * BOOL PlaySoundW(LPCWSTR, HMODULE, DWORD) and
-         * The same calls: a sound is played only from a WAVE image in
-         * memory, and no name -- the one thing the width is about -- is read.
-         */
-        PlaySoundW: {
-            sig: 'BOOL PlaySound(LPCSTR, HMODULE, DWORD)',
-            /** @param {number[]} args */
-            handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
-        },
-        sndPlaySoundW: {
-            sig: 'BOOL sndPlaySoundW(LPCWSTR, UINT)',
-            /** @param {number[]} args */
-            handler: ([sound, flags])=>playSound(sound, flags >>> 0),
-        },
+        waveOutClose: onDevice('MMRESULT waveOutClose(HWAVEOUT hwo)', (device, [handle])=>{
+            if (device.queue.length > 0)
+            {
+            // Documented, and a program depends on it: it closes, sees
+            // this, resets, and closes again.
+                return WAVERR_STILLPLAYING;
+            }
+            device.track?.close();
+            devices.delete(handle >>> 0);
+            notice(device, MM_WOM_CLOSE, 0);
+            return MMSYSERR_NOERROR;
+        }),
 
         /**
          * Recording. There is no capture device, and saying so is what lets a
          * program fall back; the rest of the wave-in surface then answers on a
          * handle nothing ever opened.
          */
-        waveInGetNumDevs: { argBytes: 0, handler: ()=>0 },
-        waveInGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        waveInGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
-        waveInOpen: noDevice(24, MMSYSERR_BADDEVICEID),
-        waveInPrepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
-        waveInUnprepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
-        waveInAddBuffer: noDevice(12, MMSYSERR_INVALHANDLE),
-        waveInStart: noDevice(4, MMSYSERR_INVALHANDLE),
-        waveInStop: noDevice(4, MMSYSERR_INVALHANDLE),
-        waveInReset: noDevice(4, MMSYSERR_INVALHANDLE),
-        waveInClose: noDevice(4, MMSYSERR_INVALHANDLE),
-        waveInGetPosition: noDevice(12, MMSYSERR_INVALHANDLE),
-        waveInGetID: noDevice(8, MMSYSERR_INVALHANDLE),
+        ...noDevice(0, ['UINT waveInGetNumDevs(void)']),
+        ...noDevice(MMSYSERR_BADDEVICEID, [
+            'MMRESULT waveInOpen(LPHWAVEIN phwi, UINT uDeviceID, LPCWAVEFORMATEX pwfx, '
+                + 'DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)',
+        ]),
+        ...noDevice(MMSYSERR_INVALHANDLE, [
+            'MMRESULT waveInPrepareHeader/waveInUnprepareHeader/waveInAddBuffer(HWAVEIN hwi, '
+                + 'LPWAVEHDR pwh, UINT cbwh)',
+            'MMRESULT waveInStart/waveInStop/waveInReset/waveInClose(HWAVEIN hwi)',
+            'MMRESULT waveInGetPosition(HWAVEIN hwi, LPMMTIME pmmt, UINT cbmmt)',
+            'MMRESULT waveInGetID(HWAVEIN hwi, LPUINT puDeviceID)',
+        ]),
 
         /**
          * Only the mapper answers, and what it answers is that there is no
@@ -1795,134 +1536,98 @@ export function createWinmmFunctions(host){
         },
 
         /** Midi in: no port to record from. */
-        midiInGetNumDevs: { argBytes: 0, handler: ()=>0 },
-        midiInOpen: noDevice(20, MMSYSERR_BADDEVICEID),
-        midiInGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        midiInGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
-        midiInClose: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiInStart: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiInStop: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiInReset: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiInAddBuffer: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiInPrepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiInUnprepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiInGetID: noDevice(8, MMSYSERR_INVALHANDLE),
-        midiInMessage: noDevice(16, MMSYSERR_INVALHANDLE),
+        ...noDevice(0, ['UINT midiInGetNumDevs(void)']),
+        ...noDevice(MMSYSERR_BADDEVICEID, [
+            'MMRESULT midiInOpen(LPHMIDIIN phmi, UINT uDeviceID, DWORD_PTR dwCallback, '
+                + 'DWORD_PTR dwInstance, DWORD fdwOpen)',
+        ]),
+        ...noDevice(MMSYSERR_INVALHANDLE, [
+            'MMRESULT midiInClose/midiInStart/midiInStop/midiInReset(HMIDIIN hmi)',
+            'MMRESULT midiInAddBuffer/midiInPrepareHeader/midiInUnprepareHeader(HMIDIIN hmi, '
+                + 'LPMIDIHDR pmh, UINT cbmh)',
+            'MMRESULT midiInGetID(HMIDIIN hmi, LPUINT puDeviceID)',
+            'MMRESULT midiInMessage(HMIDIIN hmi, UINT uMsg, DWORD_PTR dw1, DWORD_PTR dw2)',
+        ]),
 
         /** Midi out: no synthesiser and no port. */
-        midiOutGetNumDevs: { argBytes: 0, handler: ()=>0 },
-        midiOutGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        midiOutGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
-        midiOutOpen: noDevice(20, MMSYSERR_BADDEVICEID),
-        midiOutClose: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiOutReset: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiOutShortMsg: noDevice(8, MMSYSERR_INVALHANDLE),
-        midiOutLongMsg: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiOutPrepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiOutUnprepareHeader: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiOutGetVolume: noDevice(8, MMSYSERR_INVALHANDLE),
-        midiOutSetVolume: noDevice(8, MMSYSERR_INVALHANDLE),
-        midiOutGetID: noDevice(8, MMSYSERR_INVALHANDLE),
-        midiOutMessage: noDevice(16, MMSYSERR_INVALHANDLE),
+        ...noDevice(0, ['UINT midiOutGetNumDevs(void)']),
+        ...noDevice(MMSYSERR_BADDEVICEID, [
+            'MMRESULT midiOutOpen(LPHMIDIOUT phmo, UINT uDeviceID, DWORD_PTR dwCallback, '
+                + 'DWORD_PTR dwInstance, DWORD fdwOpen)',
+        ]),
+        ...noDevice(MMSYSERR_INVALHANDLE, [
+            'MMRESULT midiOutClose/midiOutReset(HMIDIOUT hmo)',
+            'MMRESULT midiOutShortMsg(HMIDIOUT hmo, DWORD dwMsg)',
+            'MMRESULT midiOutLongMsg/midiOutPrepareHeader/midiOutUnprepareHeader(HMIDIOUT hmo, '
+                + 'LPMIDIHDR pmh, UINT cbmh)',
+            'MMRESULT midiOutGetVolume(HMIDIOUT hmo, LPDWORD pdwVolume)',
+            'MMRESULT midiOutSetVolume(HMIDIOUT hmo, DWORD dwVolume)',
+            'MMRESULT midiOutGetID(HMIDIOUT hmo, LPUINT puDeviceID)',
+            'MMRESULT midiOutMessage(HMIDIOUT hmo, UINT uMsg, DWORD_PTR dw1, DWORD_PTR dw2)',
+        ]),
 
         /** Midi streams, which play through a midi out device there is none of. */
-        midiStreamOpen: noDevice(24, MMSYSERR_BADDEVICEID),
-        midiStreamClose: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiStreamOut: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiStreamPause: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiStreamPosition: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiStreamProperty: noDevice(12, MMSYSERR_INVALHANDLE),
-        midiStreamRestart: noDevice(4, MMSYSERR_INVALHANDLE),
-        midiStreamStop: noDevice(4, MMSYSERR_INVALHANDLE),
+        ...noDevice(MMSYSERR_BADDEVICEID, [
+            'MMRESULT midiStreamOpen(LPHMIDISTRM phms, LPUINT puDeviceID, DWORD cMidi, '
+                + 'DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)',
+        ]),
+        ...noDevice(MMSYSERR_INVALHANDLE, [
+            'MMRESULT midiStreamClose/midiStreamPause/midiStreamRestart/midiStreamStop('
+                + 'HMIDISTRM hms)',
+            'MMRESULT midiStreamOut(HMIDISTRM hms, LPMIDIHDR pmh, UINT cbmh)',
+            'MMRESULT midiStreamPosition(HMIDISTRM hms, LPMMTIME lpmmt, UINT cbmmt)',
+            'MMRESULT midiStreamProperty(HMIDISTRM hms, LPBYTE lppropdata, DWORD dwProperty)',
+        ]),
 
         /** The mixer, which a program uses to find the volume controls. */
-        mixerGetNumDevs: noDevices(0),
-        mixerGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        mixerGetDevCapsW: noDevice(12, MMSYSERR_BADDEVICEID),
-        mixerOpen: noDevice(20, MMSYSERR_BADDEVICEID),
-        mixerClose: noDevice(4, MMSYSERR_INVALHANDLE),
-        mixerGetID: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineInfoA: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineInfoW: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineControlsA: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetLineControlsW: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetControlDetailsA: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerGetControlDetailsW: noDevice(12, MMSYSERR_INVALHANDLE),
-        mixerSetControlDetails: noDevice(12, MMSYSERR_INVALHANDLE),
+        ...noDevice(0, ['UINT mixerGetNumDevs(void)']),
+        ...noDevice(MMSYSERR_BADDEVICEID, [
+            'MMRESULT mixerOpen(LPHMIXER phmx, UINT uMxId, DWORD_PTR dwCallback, '
+                + 'DWORD_PTR dwInstance, DWORD fdwOpen)',
+        ]),
+        ...noDevice(MMSYSERR_INVALHANDLE, [
+            'MMRESULT mixerClose(HMIXER hmx)',
+            'MMRESULT mixerGetID(HMIXEROBJ hmxobj, UINT *puMxId, DWORD fdwId)',
+            'MMRESULT mixerSetControlDetails(HMIXEROBJ hmxobj, LPMIXERCONTROLDETAILS pmxcd, '
+                + 'DWORD fdwDetails)',
+        ]),
 
         /** The auxiliary output, an older way to the same volume. */
-        auxGetNumDevs: noDevices(0),
-        auxGetDevCapsA: noDevice(12, MMSYSERR_BADDEVICEID),
-        auxGetVolume: noDevice(8, MMSYSERR_BADDEVICEID),
-        auxSetVolume: noDevice(8, MMSYSERR_BADDEVICEID),
+        ...noDevice(0, ['UINT auxGetNumDevs(void)']),
+        ...noDevice(MMSYSERR_BADDEVICEID, [
+            'MMRESULT auxGetDevCapsA(UINT_PTR uDeviceID, LPAUXCAPSA pac, UINT cbac)',
+            'MMRESULT auxGetVolume(UINT uDeviceID, LPDWORD pdwVolume)',
+            'MMRESULT auxSetVolume(UINT uDeviceID, DWORD dwVolume)',
+        ]),
 
         /**
-         * MCI, which drives CD audio and video among other things. No MCI
-         * device is ever open here, so a command to a device id finds none,
-         * and an open fails the way it fails where the driver has nothing to
-         * drive.
+         * MCI: waveaudio and film devices, and no hardware behind any other type
+         * (`mci.js`).
          */
-        mciSendCommandA: sendCommand(false),
-        mciSendCommandW: sendCommand(true),
-
-        /**
-         * The string form of the same machine: what it answers is written to
-         * the caller's buffer, and an error leaves the buffer empty.
-         */
-        mciSendStringA: signed(
-            'MCIERROR mciSendStringA(LPCSTR lpszCommand, '
-                + 'LPSTR lpszReturnString, UINT cchReturn, HWND hwndCallback)',
-            sendString(false)),
-        mciSendStringW: signed(
-            'MCIERROR mciSendStringW(LPCWSTR, LPWSTR, UINT, HWND)',
-            sendString(true)),
-
-        /** No device of any name is open, and `all` is every device's id. */
-        mciGetDeviceIDA: {
-            sig: 'MCIDEVICEID mciGetDeviceIDA(LPCSTR pszDevice)',
-            /** @param {number[]} args */
-            handler: ([name])=>(!name ? 0 : deviceIdOf(guest.cstr(name, 128))
-                || (video?.deviceId(guest.cstr(name, 128)) ?? 0)),
-        },
-        mciGetDeviceIDW: {
-            sig: 'MCIDEVICEID mciGetDeviceIDW(LPCWSTR pszDevice)',
-            /** @param {number[]} args */
-            handler: ([name])=>(!name ? 0 : deviceIdOf(guest.wstr(name, 256))
-                || (video?.deviceId(guest.wstr(name, 256)) ?? 0)),
-        },
-        /** An element id belongs to a device that opened it, and none is open. */
-        mciGetDeviceIDFromElementIDA: {
-            sig: 'MCIDEVICEID mciGetDeviceIDFromElementIDA(DWORD dwElementID, '
-                + 'LPCSTR lpstrType)',
-            handler: ()=>0,
-        },
-        mciGetDeviceIDFromElementIDW: {
-            sig: 'MCIDEVICEID mciGetDeviceIDFromElementIDW(DWORD, '
-                + 'LPCWSTR)',
-            handler: ()=>0,
-        },
-
-        /**
-         * TRUE with the text of an MCI error, cut to the buffer; FALSE, and
-         * the buffer left alone, for a code MCI has no text for.
-         */
-        mciGetErrorStringA: signed(
-            'BOOL mciGetErrorStringA(MCIERROR mcierr, LPSTR pszText, '
-                + 'UINT cchText)',
-            errorString(false)),
-        mciGetErrorStringW: signed(
-            'BOOL mciGetErrorStringW(MCIERROR, LPWSTR, UINT)',
-            errorString(true)),
+        ...createMciCalls({
+            guest,
+            drivers: {
+                waveaudio: host.allocate && host.free && host.readFile ? createMciWave({ guest,
+                    player, allocate: host.allocate, free: host.free, readFile: host.readFile,
+                    openOutput: host.openOutput, divergence: host.divergence }) : null,
+                video: host.film ? createMciVideo({ film: host.film,
+                    keyDown: host.keyDown ?? (()=>false), divergence: host.divergence }) : null,
+            },
+            post: host.postMessage,
+            divergence: host.divergence,
+        }),
 
         /**
          * Joysticks. The input layer is a stub, so there are none -- and a
          * program polling one it was told about would read the same neutral
          * position for ever without knowing why.
          */
-        joyGetNumDevs: noDevices(0),
-        joyGetDevCapsA: { argBytes: 12, handler: ()=>JOYERR_PARMS },
-        joyGetPosEx: { argBytes: 8, handler: ()=>JOYERR_PARMS },
-        joyGetPos: { argBytes: 8, handler: ()=>JOYERR_PARMS },
+        ...noDevice(0, ['UINT joyGetNumDevs(void)']),
+        ...noDevice(JOYERR_PARMS, [
+            'MMRESULT joyGetDevCapsA(UINT_PTR uJoyID, LPJOYCAPSA pjc, UINT cbjc)',
+            'MMRESULT joyGetPosEx(UINT uJoyID, LPJOYINFOEX pji)',
+            'MMRESULT joyGetPos(UINT uJoyID, LPJOYINFO pji)',
+        ]),
         /**
          * The control panel telling
          * the driver its settings moved. With no joystick there is nothing to
@@ -1948,7 +1653,8 @@ export function createWinmmFunctions(host){
          * else's thread -- calls nothing while it spins, so without this the
          * flag it is waiting for can never be set and the wait is a deadlock by
          * construction. Whoever drives the machine calls this on its own
-         * schedule; the cost is one pass over the open devices.
+         * schedule, thousands of times a second: a turn with nothing playing makes
+         * nothing.
          *
          * The flag is set here, and so is the notification: the window and
          * event forms are host-side, and a callback-form WOM_DONE has a thread
@@ -1957,15 +1663,8 @@ export function createWinmmFunctions(host){
          * next entry point the program calls.
          */
         tick(){
-            for (const device of devices.values())
-            {
-                settle(device);
-                flush(device, MMSYSERR_NOERROR, false);
-            }
-            if (playing)
-            {
-                player.tick(playing.clip);
-            }
+            devices.forEach(moveOn);
+            player.tick();
         },
 
         /**

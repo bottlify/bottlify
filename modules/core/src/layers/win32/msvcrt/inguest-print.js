@@ -53,6 +53,13 @@ export const NULL_TEXT = Uint8Array.from('(null)', c=>c.charCodeAt(0));
 /** The byte of a digit's value, lower case. */
 const digitByte = (/** @type {number} */ d)=>(d < 10 ? (48 + d) | 0 : (87 + d) | 0);
 
+/**
+ * Where in the thread's block 2013's runtime, which sets errno for a text without room for its
+ * terminator, is told of one written already: whose list it was, and in its lowest bit whether
+ * the text was longer than the room. Zero in the others', which are not told.
+ */
+export const CUT_SHORT = new Uint32Array(1);
+
 /** Whether a byte is a digit. */
 const isDigit = (/** @type {number} */ c)=>(c >= 48 && c <= 57 ? 1 : 0);
 
@@ -62,6 +69,10 @@ const isLetter = (/** @type {number} */ c)=>((c | 32) >= 97 && (c | 32) <= 122 ?
 /** Whether a byte is one of the integer conversions, "diouxX", which alone take `I`, `z`, `t`. */
 const isInteger = (/** @type {number} */ c)=>(c === 100 || c === 105 || c === 111
     || c === 117 || c === 120 || c === 88 ? 1 : 0);
+
+/** Whether a byte is a conversion the code here renders: an integer or "csCSpn%". */
+const isRendered = (/** @type {number} */ c)=>(isInteger(c) !== 0 || c === 99 || c === 115
+    || c === 67 || c === 83 || c === 112 || c === 110 || c === 37 ? 1 : 0);
 
 /**
  * 1 when every conversion of a format is one `printInto` renders, else 0.
@@ -199,12 +210,9 @@ export function formatInGuest({ u8, pointerBytes }, format){
         {
             return 0;
         }
-        // A double, and %a's and %F's too: the universal runtime writes them
-        // as numbers where msvcrt writes the letter, which the host's
-        // printer knows by the call's style.
-        if (conversion === 90 || conversion === 101 || conversion === 69 || conversion === 102
-            || conversion === 103 || conversion === 71 || conversion === 97 || conversion === 65
-            || conversion === 70)
+        // A double, %F and %a, which the runtimes read apart, and one no runtime knows,
+        // which a strict printer refuses: the host's.
+        if (isRendered(conversion) === 0)
         {
             return 0;
         }
@@ -685,8 +693,8 @@ export function vsprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, bu
  * @param {ptr} list
  * @returns {i32}
  */
-export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, buffer, count,
-    format, list)
+export function _vsnprintf({ u8, u32, ptr, setU8, setU32, teb, host, pointerBytes }, buffer,
+    count, format, list)
 {
     if (buffer === 0 || format === 0 || formatInGuest({ u8, pointerBytes }, format) === 0)
     {
@@ -697,12 +705,14 @@ export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
     if (total < count)
     {
         setU8(buffer + total, 0);
+        return total | 0;
     }
-    if (total > count)
+    if (CUT_SHORT[0] === 0)
     {
-        return -1;
+        return total > count ? -1 : total | 0;
     }
-    return total | 0;
+    setU32(teb() + CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
+    return host();
 }
 
 /**
@@ -1016,12 +1026,9 @@ export function formatInGuestWide({ u16, pointerBytes }, format){
         {
             return 0;
         }
-        // A double, and %a's and %F's too: the universal runtime writes them
-        // as numbers where msvcrt writes the letter, which the host's
-        // printer knows by the call's style.
-        if (conversion === 90 || conversion === 101 || conversion === 69 || conversion === 102
-            || conversion === 103 || conversion === 71 || conversion === 97 || conversion === 65
-            || conversion === 70)
+        // A double, %F and %a, which the runtimes read apart, and one no runtime knows,
+        // which a strict printer refuses: the host's.
+        if (isRendered(conversion) === 0)
         {
             return 0;
         }
@@ -1483,29 +1490,32 @@ export function printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, b
  * @param {ptr} list
  * @returns {i32}
  */
-export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, host, pointerBytes }, buffer, count,
-    format, list)
+export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, teb, host, pointerBytes }, buffer,
+    count, format, list)
 {
     if (format === 0 || formatInGuestWide({ u16, pointerBytes }, format) === 0
         || buffer === 0 && count !== 0)
     {
         return host();
     }
-    const total = printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, buffer,
-        buffer === 0 ? 0 : count, format, list, 1);
     if (buffer === 0)
     {
-        return total | 0;
+        return printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, 0, 0, format, list,
+            1) | 0;
     }
+    const total = printIntoWide({ u16, u32, ptr, setU16, setU32, pointerBytes }, buffer, count,
+        format, list, 1);
     if (total < count)
     {
         setU16(buffer + total * 2, 0);
+        return total | 0;
     }
-    if (total > count)
+    if (CUT_SHORT[0] === 0)
     {
-        return -1;
+        return total > count ? -1 : total | 0;
     }
-    return total | 0;
+    setU32(teb() + CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
+    return host();
 }
 
 /**

@@ -22,6 +22,8 @@ import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { readIntoBy, writeAt } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
+import { Walked } from '../../../system/walked.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -40,6 +42,7 @@ const FILE_MAP_READ = 0x0004;
 /** A volume whose files are the program's own and all here. @type {any} */
 const hereAlready = {
     placeOf: ()=>null,
+    placeNow: ()=>null,
     /** @param {(files: any) => any} action */
     whenHere(action){
         return action({ readInto: this.readInto.bind(this),
@@ -51,7 +54,7 @@ const hereAlready = {
 
 /** @param {Record<number, string>} [names] @param {Record<string, any>} [extra] */
 function setup(names = {}, extra = {}){
-    const { files: given, ...others } = extra;
+    const { files: given, granted, ...others } = extra;
     const bytes = new Uint8Array(0x100000);
     /** Where a view was placed by address, so a second one there is refused. */
     const placed = new Set();
@@ -99,10 +102,11 @@ function setup(names = {}, extra = {}){
         release: address=>void placed.delete(address),
         zero: (address, length)=>void bytes.fill(0, address, address + length),
         handles: {
-            open: (type, object)=>{
+            open: (type, object, access = null)=>{
                 const handle = nextHandle;
                 nextHandle += 4;
                 table.set(handle, { type, object });
+                granted?.(handle, access);
                 return handle;
             },
             resolve: (handle, type)=>{
@@ -271,6 +275,21 @@ test('a section whose file cannot be made as large is refused: the disk is full'
     }
 });
 
+test('a section whose file\'s blocks cannot be fetched is refused, the loss said', async()=>{
+    // As SetEndOfFile answers the same failure.
+    /** @type {any[][]} */
+    const said = [];
+    const { fns, errors, errorsFor, table, fileHandle } = setup({}, {
+        divergence: (/** @type {any[]} */ ...what)=>said.push(what),
+        files: { grow: ()=>Promise.reject(new Error('no network')) } });
+    const before = table.size;
+    assert.equal(await fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READWRITE, 0, 0x10000, 0]), 0);
+    assert.equal(errorsFor.at(-1)?.[1] ?? errors.at(-1), 1117, 'ERROR_IO_DEVICE');
+    assert.equal(table.size, before, 'no handle');
+    assert.deepEqual(said.map(([api, , kind])=>[api, kind]), [['NtCreateSection', 'loss']]);
+});
+
 test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is refused', ()=>{
     // A handle opened for FILE_EXECUTE alone, as a loader may open a library.
     const { fns, file, fileHandle } = setup({}, { handleAccess: ()=>0x1000a0 });
@@ -280,6 +299,97 @@ test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is ref
             [0x300, 0xf001f, 0, 0, page, SEC_IMAGE, fileHandle])) >>> 0;
     assert.equal(create(0x10), 0xc0000045, 'STATUS_INVALID_PAGE_PROTECTION');
     assert.equal(create(0x20), 0xc0000022, 'to be read as well');
+});
+
+test('a section\'s handle is granted what it was made or opened for, and no view asks more', ()=>{
+    // Wine's security.c test_filemap_security, and virtual.c test_CreateFileMapping.
+    /** @type {Map<number, number | null>} */
+    const rights = new Map();
+    const { fns, errors, fileHandle } = setup({ 0x500: 'shared' }, {
+        handleAccess: (/** @type {number} */ handle)=>rights.get(handle) ?? null,
+        granted: (/** @type {number} */ handle, /** @type {number | null} */ access)=>
+            rights.set(handle, access) });
+    const NOBODY = 0xffffffff;
+    for (const [page, granted] of [[0x02, 0xf0005], [0x04, 0xf0007], [0x08, 0xf0005],
+        [0x20, 0xf000d], [0x40, 0xf000f]])
+    {
+        const made = Number(fns.CreateFileMappingA.handler([fileHandle, 0, page, 0, 8, 0]));
+        assert.notEqual(made, 0);
+        assert.equal(rights.get(made), granted, `page ${page}`);
+    }
+    fns.CreateFileMappingA.handler([NOBODY, 0, PAGE_READWRITE, 0, 0x1000, 0x500]);
+    const open = (/** @type {number} */ access)=>
+        fns.OpenFileMappingA.handler([access, 0, 0x500]);
+    for (const [asked, granted] of [[0x80000000, 0x20005], [0x40000000, 0x20002],
+        [0x20000000, 0x20008], [0x10000000, null], [6, 6], [2, 2], [5, 5], [1, 4]])
+    {
+        assert.equal(rights.get(open(Number(asked))), granted, `asked ${asked}`);
+    }
+    assert.equal(open(0), 0, 'for nothing');
+    assert.equal(errors.at(-1), 5);
+
+    const query = (/** @type {number} */ handle)=>
+        Number(fns.CreateFileMappingW.natives.NtQuerySection.handler(
+            [handle, 0, 0x300, 0x40, 0])) >>> 0;
+    const [reads, writes] = [open(FILE_MAP_READ), open(FILE_MAP_WRITE)];
+    for (const [handle, may, not] of [[reads, FILE_MAP_READ, FILE_MAP_WRITE],
+        [writes, FILE_MAP_WRITE, FILE_MAP_READ]])
+    {
+        assert.notEqual(fns.MapViewOfFile.handler([handle, may, 0, 0, 0]), 0);
+        assert.equal(fns.MapViewOfFile.handler([handle, not, 0, 0, 0]), 0);
+        assert.equal(errors.at(-1), 5, 'ERROR_ACCESS_DENIED');
+        assert.equal(query(handle), 0xc0000022, 'opened without SECTION_QUERY');
+    }
+    assert.equal(query(open(FILE_MAP_READ | 1)), 0);
+});
+
+test('a view asks its handle for what its protection needs, by either call', ()=>{
+    // MapViewOfFile makes a protection of its access (viewProtection) and NtMapViewOfSection is
+    // given one: to write asks SECTION_MAP_WRITE alone, anything else SECTION_MAP_READ, to
+    // execute SECTION_MAP_EXECUTE beside, for which FILE_MAP_EXECUTE serves (winnt.h's
+    // SECTION_MAP_EXECUTE_EXPLICIT, "all access rights except" it in FILE_MAP_ALL_ACCESS).
+    /** @type {Map<number, number | null>} */
+    const rights = new Map();
+    const { fns, errors, bytes } = setup({ 0x500: 'shared' }, {
+        handleAccess: (/** @type {number} */ handle)=>rights.get(handle) ?? null,
+        granted: (/** @type {number} */ handle, /** @type {number | null} */ access)=>
+            rights.set(handle, access) });
+    const at = new DataView(bytes.buffer);
+    fns.CreateFileMappingA.handler([0xffffffff, 0, 0x40, 0, 0x1000, 0x500]);
+    const { NtMapViewOfSection } = fns.CreateFileMappingW.natives;
+    /** The accesses a view may ask, with the page protection each one is. */
+    const VIEWS = /** @type {const} */ ([[0, 0x01], [1, 0x08], [2, 0x04], [4, 0x02], [6, 0x04],
+        [0xf001f, 0x04], [0x21, 0x80], [0x22, 0x40], [0x24, 0x20], [0x26, 0x40]]);
+    for (const [opened, may] of /** @type {[number, string][]} */ ([
+        [2, 'write, read or write, all'], [4, 'none, copy, read'],
+        [6, 'none, copy, write, read, read or write, all'],
+        [0x24, 'none, copy, read, copy and run, read and run'],
+        [0x0c, 'none, copy, read, copy and run, read and run'],
+        [0x22, 'write, read or write, all, write and run, read, write and run'],
+        [0xf001f, 'every one'], [0x10000000, 'every one']]))
+    {
+        const NAMES = ['none', 'copy', 'write', 'read', 'read or write', 'all', 'copy and run',
+            'write and run', 'read and run', 'read, write and run'];
+        const handle = fns.OpenFileMappingA.handler([opened, 0, 0x500]);
+        assert.notEqual(handle, 0, `opened for ${opened}`);
+        const mapped = VIEWS.map(([access])=>{
+            errors.length = 0;
+            const view = fns.MapViewOfFile.handler([handle, access, 0, 0, 0]);
+            assert.ok(view !== 0 || errors.at(-1) === 5, 'ERROR_ACCESS_DENIED');
+            return view !== 0;
+        });
+        assert.equal(mapped.every(Boolean) ? 'every one'
+            : NAMES.filter((_, k)=>mapped[k]).join(', '), may, `opened for ${opened}`);
+        const native = VIEWS.map(([, page])=>{
+            at.setUint32(0x300, 0, true);
+            at.setUint32(0x310, 0, true);
+            const status = Number(NtMapViewOfSection.handler([handle, 0xffffffff, 0x300, 0, 0, 0,
+                0x310, 1, 0, page])) >>> 0;
+            assert.ok(status === 0 || status === 0xc0000022, 'STATUS_ACCESS_DENIED');
+            return status === 0;
+        });
+        assert.deepEqual(native, mapped, `opened for ${opened}, by NtMapViewOfSection`);
+    }
 });
 
 // Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
@@ -509,8 +619,9 @@ test('CreateFileMappingA argBytes accounts for the name', ()=>{
 });
 
 test('unmapping an address nobody was given fails', ()=>{
-    const { fns } = setup();
+    const { fns, errors } = setup();
     assert.equal(fns.UnmapViewOfFile.handler([0x1234]), 0);
+    assert.equal(errors.at(-1), 487, 'ERROR_INVALID_ADDRESS (Wine\'s virtual.c)');
 });
 
 test('a view of a file whose bytes are not here yet is answered when they are', async()=>{
@@ -1281,7 +1392,7 @@ for (const cold of [false, true])
                 [handle, 1, 0x300, 48, 0x340]), 0);
             assert.equal(dword(bytes, 0x300 + 40), input.length);
             const held = handles.get(handle)?.object.image;
-            assert.equal(held.headers.buffer, run.memory.buffer);
+            assert.ok(liesIn(held.headers, run.memory));
             assert.equal(run.count(), 2);
             held.dispose();
             run.close();
@@ -1403,7 +1514,7 @@ test('a refused second frame releases the requested address and its service watc
             }
             return testRun.place(bytes);
         } });
-    const regions = new Map();
+    const regions = new Walked();
     const { fns, bytes, errors, table } = setup({}, { viewRegions: regions,
         sharedViews: { shared, process: 1 } });
     const handle = fns.CreateFileMappingA.handler(
@@ -1422,7 +1533,7 @@ test('a refused second frame releases the requested address and its service watc
     const b = 0x40000;
     assert.equal(map(b), 0);
     assert.equal(errors.at(-1), 8);
-    assert.equal(regions.has(b), false);
+    assert.equal(regions.list.some(view=>view.base === b), false);
     assert.equal(watches, 1);
     assert.equal(fns.UnmapViewOfFile.handler([b]), 0);
     assert.equal(shared.diagnostics().reservedBytes, 0);
@@ -1473,7 +1584,7 @@ test('a refused unmap keeps both frames writable until a successful retry', ()=>
             }
             return testRun.place(bytes);
         } });
-    const regions = new Map();
+    const regions = new Walked();
     const { fns, bytes, errors, table, said } = setup({}, { viewRegions: regions,
         sharedViews: { shared, process: 1 } });
     const handle = fns.CreateFileMappingA.handler(
@@ -1485,14 +1596,14 @@ test('a refused unmap keeps both frames writable until a successful retry', ()=>
     assert.equal(fns.UnmapViewOfFile.handler([a]), 0);
     assert.equal(errors.at(-1), 8);
     assert.ok(said.some(line=>line.startsWith('UnmapViewOfFile:')));
-    assert.equal(regions.has(a), true);
+    assert.equal(regions.list.some(view=>view.base === a), true);
     assert.equal(shared.diagnostics().reservedBytes, 0);
     assert.equal(map(), 0);
     bytes[a] = 77;
     bytes[a + 65536] = 66;
     left = 2;
     assert.equal(fns.UnmapViewOfFile.handler([a]), 1);
-    assert.equal(regions.has(a), false);
+    assert.equal(regions.list.some(view=>view.base === a), false);
     bytes.fill(0, a, a + size);
     assert.equal(map(), a);
     assert.equal(bytes[a], 77);

@@ -16,14 +16,23 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
+import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
-import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
+import { formationOf, releaseBlocks, withRecords } from '../region.js';
+import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
-import { packRegion } from './cache.js';
-import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
-import { eachPiece } from './region-words.js';
+import { RELAXED_READS, REFUSALS, UNSUPPORTED, addCounted, anyOk, relaxedX87Reads, rowAt,
+    okCount, rowMessage, rowOk } from './batch-rows.js';
+import { packWords } from './cache.js';
+import { NamedModules } from './named-modules.js';
+import { CLOSED, CUT, ENTRY_TOP, FLAGS, LABELS, LINKED, exportOf, listHas, placeOf }
+    from './record-words.js';
+import { SUMMARY_PARTS, crtOf, emptyAt, outside, ownPageAt, pagesFrom, summaryOf, throughStack }
+    from './summary.js';
+import { PAGES, eachPiece } from './region-words.js';
 import { usesX87 } from './variants.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -31,17 +40,18 @@ import { usesX87 } from './variants.js';
 /** @typedef {import('./state.js').Waiting} Waiting */
 /** @typedef {import('./state.js').Publishing} Publishing */
 
+/** @type {RegionRecord[]} */
+const NONE = [];
+/** A record the store did not take is made again by the next run: the store says so itself. */
+const notKept = ()=>{};
+
 /** @param {Record<string, number>} counted @param {string} label */
 const tally = (counted, label)=>{
     counted[label] = (counted[label] ?? 0) + 1;
 };
 
-/** @param {Record<string, number>} counted @param {[string, number][] | undefined} pairs */
+/** @param {Record<string, number>} counted @param {[string, number][]} pairs */
 function addCounts(counted, pairs){
-    if (!pairs)
-    {
-        return;
-    }
     for (let i = 0; i < pairs.length; i++)
     {
         const pair = pairs[i];
@@ -49,23 +59,35 @@ function addCounts(counted, pairs){
     }
 }
 
+/** Whether a region formed again got callees, or its calls are only sampled no more: `sites`
+ * names the calls of both. @param {{ sites?: number[], quiet?: number }} one */
+const namesCallees = ({ sites, quiet = 0 })=>(sites?.length ?? 0) > quiet;
+
+/** A list without one of its numbers. @param {number[]} list @param {number} one */
+const without = (list, one)=>list.filter(other=>other !== one);
+
+/** The start of the first block of a region on a page, the page's own where none is.
+ * @param {import('../region.js').Region} region @param {number} page */
+const startOn = (region, page)=>region.blocks.find(({ start })=>start >>> 12 === page)?.start
+    ?? page * 4096;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
- * @param {(labels: ArrayLike<number>) => void} [onPublished]  told the block starts of a
- *     region that has entries from now on, each before its label
+ * @param {(words: Uint32Array, from: number, to: number) => void} [onPublished]  told the
+ *     block starts of a region that has entries from now on, each before its label
  */
 export function createPublish(state, onPublished){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
-        formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
+        formOptions, found, settings } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
         askAgain, cameOf, checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts,
-        cover, coverKeys, crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
-        inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
+        cover, coverKeys, crtFormed, dropped, emitOptions, goneRegions, freeTranslator, heldStarts,
+        candidates, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
-        regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
-        stackPages, stamp, storeKey, storedOf, storeModule, trace,
+        regions, relaxedFlagReads, roundedKeys, shapeOf, share, stackCodeSeen,
+        stackPages, stampOf, storeKey, storedOf, storeModule, trace,
         uncoverKeys, unpublish, watch } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
@@ -75,33 +97,41 @@ export function createPublish(state, onPublished){
     let emittedHereMs = 0;
     /** @type {Publishing[]} */
     const toPublish = [];
+    /** Regions with a function too large to be compiled at its first call, each until a
+     * translator has (`publishCompiled`). @type {Set<Waiting>} */
+    const uncompiled = new Set();
     let workerRequest = 0;
 
-    /** Folds what the emitter left out into the run's refusal maps, the reads of
-     * flags the fast default leaves undefined into theirs, and the x87 status-word
+    /** Folds what the emitter left out of a row's region into the run's refusal maps, the reads
+     * of flags the fast default leaves undefined into theirs, and the x87 status-word
      * reads it let see what it relaxed into their count.
-     * @param {{ unsupported?: [string, number][], refusals?: [string, number][],
-     *     relaxedReads?: [string, number][], x87RelaxedReads?: number }} built */
-    const foldTranslation = built=>{
-        counts.x87RelaxedReads += built.x87RelaxedReads ?? 0;
-        addCounts(relaxedFlagReads, built.relaxedReads);
-        addCounts(refused, built.unsupported);
-        addCounts(refusedWhy, built.refusals);
+     * @param {import('./batch-rows.js').BatchRows} rows @param {number} row */
+    const foldTranslation = (rows, row)=>{
+        counts.x87RelaxedReads += relaxedX87Reads(rows, row);
+        addCounted(rows, row, RELAXED_READS, relaxedFlagReads);
+        addCounted(rows, row, UNSUPPORTED, refused);
+        addCounted(rows, row, REFUSALS, refusedWhy);
     };
-    /** Batch modules instantiated since the last relink began. */
-    let modulesSinceRelink = 0;
+    /** Regions published since the last relink began that the next one is for. */
+    let regionsGathered = 0;
     /** The records of this relink's regions on their way to the store, for the other
      * executors to take once there (`relinksStored`). @type {Promise<void>[]} */
     const relinkPuts = [];
-    // What the translated code had retired when the last of them was published: a
+    const namedModules = new NamedModules();
+    // What the translated code had retired when the last new module was made live: a
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
 
-    /** @param {Set<number>} pages */
-    const touched = pages=>{
-        for (const page of pages)
+    /** Whether a write dropped code on a page of a region before.
+     * @param {import('./summary.js').RegionSummary} summary */
+    const touched = summary=>{
+        if (dropped.size === 0)
         {
-            if (dropped.has(page))
+            return false;
+        }
+        for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
+        {
+            if (dropped.has(ownPageAt(summary, i)))
             {
                 return true;
             }
@@ -114,41 +144,47 @@ export function createPublish(state, onPublished){
     /** @param {import('./summary.js').RegionSummary} summary */
     const markCode = summary=>eachPiece(summary, 0, SUMMARY_PARTS, markPiece);
 
+    /** The entries of the region being published, as they are made. @type {number[]} */
+    const slotsNow = [];
     /**
      * Stamps a built or stored region and publishes every block start as an
      * entry: its function out of the instance of the module that holds it.
      * The whole of the publish half of the old batch loop, so a worker's
      * answer and an inline emission take the same path.
      *
-     * @param {{ region: import('../region.js').Region, entryTop: number, stamp: string,
+     * @param {{ region: import('./summary.js').SummedRegion, entryTop: number, stamp: number,
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
-     *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
+     *     loose?: boolean, wrapped?: boolean, flat?: boolean, byMap?: boolean, anyTop?: boolean,
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
-     *     sites?: number[], waited?: boolean, moduleKey?: string }} one
+     *     sites?: number[], waited?: boolean, moduleKey?: string,
+     *     came?: 'instance' | 'module' | 'cut' }} one
+     *     came: what a store's hit was found in (`gone-regions.js`);
      *     moduleKey: the stored module its function is in;
      *     replaces: the region it is formed again from, with
      *     the callees of its indirect calls (`targets`), or with copies of the blocks inside
      *     its loops (`copying`); sites: the indirect calls it was formed again for, each
      *     spending one of its own reforms;
      *     waited: the guest ran between its forming and now
-     * @param {Omit<import('./cache.js').CachedRegion, 'module' | 'instructions'>} built
+     * @param {Uint32Array} words  its translation (`record-words.js`), a row's or a record's
+     * @param {number} at  where that begins
      * @param {WebAssembly.Instance} instance
      * @returns {number} 1 when a region was published, 0 when it was dropped
      */
-    const applyBuilt = (one, built, instance)=>{
+    const applyBuilt = (one, words, at, instance)=>{
         const { region } = one;
-        inFlight.delete(keyOf(region.entry, one.entryTop));
+        candidates.land(region.entry, one.entryTop);
         const eip = region.entry;
         const publishAt = clock();
         // A store before publication need not move a generation. Recheck
         // regions the guest ran past and keep sources on previously dropped pages.
-        const keepsSources = region.sources !== undefined && touched(region.pages);
-        const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
-        if ((moved && (region.sources !== undefined
-            ? sourcesChanged(region.sources, 0, 0x100000000)
-            : one.stamp !== stamp(region.pages) || hashRegion(read, region) !== region.hash))
+        const known = region.sources !== undefined || region.summary !== undefined;
+        // Kept for the record a relink stores this region under again too.
+        const summary = summaryOf(region, one.entryTop);
+        const keepsSources = known && touched(summary);
+        const moved = one.stamp !== stampOf(region) || one.waited === true || keepsSources;
+        if ((moved && (!known && one.stamp !== stampOf(region) || rt.regionWritten(region)))
             || ((one.wide === true || one.narrow === true)
                 && precisionOf(region) !== (one.wide === true ? 'wide' : 'narrow'))
             || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
@@ -169,10 +205,9 @@ export function createPublish(state, onPublished){
             askAgain(one);
             return 0;
         }
-        cameOf(keyOf(eip, one.entryTop));
-        const cut = built.cut.length ? new Set(built.cut) : null;
-        const closed = built.closed ?? [];
-        const closedSet = closed.length ? new Set(closed) : null;
+        const anyCut = words[at + CUT] > 0;
+        const closed = placeOf(words, at, CLOSED);
+        const closedEnd = closed + words[at + CLOSED];
         // Entries for every block start but the cut ones; a region with x87
         // in it is keyed by the top it was compiled for. A block closed in a
         // loop is no x87 matter.
@@ -181,27 +216,35 @@ export function createPublish(state, onPublished){
         // the one its record was stored under - a store's hit entered at the
         // stored top left the asked one with no entry, and the exit came again.
         const withX87 = usesX87(region);
-        const { labels } = built;
-        let entered = 0;
+        const labels = placeOf(words, at, LABELS);
+        const blocks = words[at + LABELS];
+        const labelsEnd = labels + 2 * blocks;
+        let entered = blocks;
         let openCut = false;
-        for (let i = 0; i < labels.length; i += 2)
+        for (let i = anyCut ? labels : labelsEnd; i < labelsEnd; i += 2)
         {
-            const isCut = cut !== null && cut.has(labels[i + 1]);
-            entered += isCut ? 0 : 1;
-            openCut ||= isCut && !closedSet?.has(labels[i]);
+            if (listHas(words, at, CUT, words[i + 1]))
+            {
+                entered--;
+                openCut ||= !listHas(words, at, CLOSED, words[i]);
+            }
         }
-        const top = withX87 ? built.entryTop
+        const top = withX87 ? words[at + ENTRY_TOP]
             : openCut ? one.entryTop : ANY_TOP;
         if (entered === 0)
         {
             // Every block leaves at once (an instruction the other executor's
             // first): nothing to enter, nothing to keep.
             counts.publishMs += clock() - publishAt;
+            if (region.bytes === 0)
+            {
+                // Formed while its page was shut, open by now.
+                askAgain(one);
+                return 0;
+            }
             barrenAdd(eip, top, 'every block cut');
             return 0;
         }
-        // Kept for the record a relink stores this region under again.
-        const summary = summaryOf(region, one.entryTop);
         if (outside(summary))
         {
             // No entry, page or holder has been published at this point.
@@ -211,26 +254,38 @@ export function createPublish(state, onPublished){
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, slots: [], table: -1,
-            facts: rt.facts.put(summary, labels, closed),
-            ...settings.summaries === false || rt.summaryStored() ? {} : { summary },
+            entry: region.entry, slots: [], table: -1, blocksSent: false,
+            facts: rt.facts.put(summary, words, at),
             entryTop: one.entryTop, hash: region.hash,
-            linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
+            linked: (words[at + FLAGS] & LINKED) !== 0,
+            wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
             narrow: one.narrow === true, floats: one.floats === true,
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
             moduleKey: one.moduleKey,
-            copies: one.copies === true, blocks: labels.length / 2,
+            copies: one.copies === true, blocks,
             anyTop: one.anyTop ?? !withX87,
-            ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
-            ...formationOf(region, one.targets),
         };
+        // What few regions have, and an object spread in for each was made for all.
+        if (settings.summaries !== false && !rt.summaryStored())
+        {
+            record.summary = summary;
+        }
+        if (one.byMap === true)
+        {
+            record.byMap = true;
+        }
+        if ((one.byHash ?? one.replaces?.byHash) === true)
+        {
+            record.byHash = true;
+        }
+        Object.assign(record, formationOf(region, one.targets));
         if (keepsSources && codeShared === null)
         {
             // A store into code met this page before: what forming read is kept,
             // so the next store there is judged by what it changes (`storedInto`).
-            record.sources = region.sources;
+            record.sources = rt.sourcesNow(region);
         }
         if (one.replaces !== undefined)
         {
@@ -243,21 +298,37 @@ export function createPublish(state, onPublished){
             {
                 record.reforms.set(site, (record.reforms.get(site) ?? 0) + 1);
             }
+            // Each time it waits four times as long: calls come due one by one for as long as the
+            // program runs, and a region with many was formed again for each.
+            record.reformed = (one.replaces.reformed ?? 0) + (one.copying === true ? 0 : 1);
+            record.reformAfter = one.copying === true ? one.replaces.reformAfter
+                : rt.corkRetired + settings.reformWait * 4 ** (record.reformed - 1);
             // The same code for the merges' bounds: formed again, it would
             // otherwise start over at none.
             record.merged = one.replaces.merged;
             record.movedAlone = one.replaces.movedAlone;
             if (regions.has(one.replaces))
             {
-                unpublish([one.replaces]);
+                unpublish([one.replaces], one.copying ? 'copies'
+                    : namesCallees(one) ? 'calls' : 'quieted');
             }
         }
-        const fn = bindFunction(record, instance, built.exportName ?? 'r0');
-        for (let i = 0; i < labels.length; i += 2)
+        if (settings.absorb)
         {
-            const start = labels[i];
-            const label = labels[i + 1];
-            if (cut !== null && cut.has(label))
+            const whole = heldWhole(record, words, at, top);
+            if (whole.length > 0)
+            {
+                unpublish(whole, 'absorbed');
+                counts.absorbed += whole.length;
+            }
+        }
+        const fn = bindFunction(record, instance, exportOf(words, at));
+        let kept = 0;
+        for (let i = labels; i < labelsEnd; i += 2)
+        {
+            const start = words[i];
+            const label = words[i + 1];
+            if (anyCut && listHas(words, at, CUT, label))
             {
                 continue;
             }
@@ -281,11 +352,11 @@ export function createPublish(state, onPublished){
             const holder = recordOf.get(slot);
             if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
                 && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)
-                && label < labels.length)
+                && label < 2 * blocks)
             {
                 entries.remove(slot);
                 recordOf.delete(slot);
-                holder.slots = holder.slots.filter(other=>other !== slot);
+                holder.slots = without(holder.slots, slot);
                 slot = entries.add(start, fn, label, top, record.table, empty);
             }
             // The same function there already -- this region published again
@@ -295,63 +366,67 @@ export function createPublish(state, onPublished){
             const owner = recordOf.get(slot);
             if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
             {
-                record.slots.push(slot);
+                slotsNow[kept++] = slot;
                 recordOf.set(slot, record);
                 entries.hold(slot, record.facts);
             }
         }
-        onPublished?.(labels);
+        // At its length: an array grown by a push has room for seventeen.
+        record.slots = slotsNow.slice(0, kept);
+        onPublished?.(words, labels, labelsEnd);
         // A cut block start has no entry here: an address the runtime must
         // answer for with a region of its own at the machine's top, so a miss
         // there is a candidate, not an unknown address. A block closed in a
         // loop is this region's to answer for, formed again with copies once
         // translated code keeps leaving for it (`missAt`); the interpreter
         // runs through it to the loop's head, which has an entry.
-        if (cut)
+        for (let i = anyCut ? labels : labelsEnd; i < labelsEnd; i += 2)
         {
-            for (let i = 0; i < labels.length; i += 2)
+            if (listHas(words, at, CUT, words[i + 1]) && !listHas(words, at, CLOSED, words[i]))
             {
-                const start = labels[i];
-                const label = labels[i + 1];
-                if (cut.has(label) && !closedSet?.has(start))
+                entries.noteStart(words[i]);
+                if (words[i] === eip)
                 {
-                    entries.noteStart(start);
+                    // Its own start, an instruction left to the interpreter: made again it would
+                    // be cut again, and it was at every feed, a module each time.
+                    barrenAdd(eip, top, 'its first block cut');
                 }
             }
         }
-        for (const start of closed)
+        for (let i = closed; i < closedEnd; i++)
         {
-            let holders = closedIn.get(start);
-            if (holders === undefined)
+            const start = words[i];
+            if (closedIn.add(start, record))
             {
-                holders = new Set();
-                closedIn.set(start, holders);
                 const page = start >>> 12;
                 closedPages.set(page, (closedPages.get(page) ?? 0) + 1);
                 codePages.set(page, PageFlag.CLOSED);
             }
-            holders.add(record);
         }
         markCode(summary);
         // Only a low code page can coincide with an unchecked stack store.
-        if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
+        if (codeBase === 0 && rt.loose && (stackPages.bounds.length > 0 || codeShared !== null))
         {
-            for (const page of region.pages)
+            for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
             {
-                if (!rt.watchable(page))
+                const page = ownPageAt(summary, i);
+                if (page >= 0 && !rt.watchable(page))
                 {
-                    const on = region.blocks.find(block=>block.start >>> 12 === page);
-                    stackCodeSeen('stackCode', `code at 0x${(on?.start ?? page * 4096)
-                        .toString(16)} on a stack, in the region at 0x${
-                        region.entry.toString(16)}`);
+                    stackCodeSeen('stackCode', `code at 0x${startOn(region, page).toString(16)}`
+                        + ` on a stack, in the region at 0x${region.entry.toString(16)}`);
                     // Dropping loose neighbours can clear pages this region just marked.
                     markCode(summary);
                     break;
                 }
             }
         }
-        for (const page of region.pages)
+        for (let i = pagesFrom(summary), end = i + summary[PAGES]; i < end; i++)
         {
+            const page = ownPageAt(summary, i);
+            if (page < 0)
+            {
+                continue;
+            }
             let set = byPage.get(page);
             if (!set)
             {
@@ -359,6 +434,7 @@ export function createPublish(state, onPublished){
                 byPage.set(page, set);
             }
             set.add(record);
+            rt.wakeCalls(page);
             watch(page, WATCH_REGIONS);
         }
         countExtents(record, 1);
@@ -369,8 +445,9 @@ export function createPublish(state, onPublished){
             // Its own code lies on a stack (`stackCodeSeen` above, which ran before
             // it was among the regions): its stores through esp, untested, could
             // write it. Asked for again, it is formed tested.
-            unpublish([record]);
+            unpublish([record], 'form');
             counts.dropped++;
+            askAgain(one);
             counts.publishMs += clock() - publishAt;
             return 0;
         }
@@ -379,27 +456,39 @@ export function createPublish(state, onPublished){
         // could see that is caught here, one after it by the check. Its own
         // slices do not tell this one (`waited`), and the store moved no
         // generation while the pages held no code.
-        if (codeShared !== null && (region.sources !== undefined
-            ? sourcesChanged(region.sources, 0, 0x100000000)
-            : hashRegion(read, region) !== region.hash))
+        if (codeShared !== null && rt.regionWritten(region))
         {
-            unpublish([record]);
+            unpublish([record], 'written');
             counts.dropped++;
+            askAgain(one);
             counts.publishMs += clock() - publishAt;
             return 0;
         }
-        rt.transferChecks?.publish(record, summary, built);
+        // It stands: what is asked for again from here on is asked anew.
+        cameOf(eip, one.entryTop);
+        const returned = goneRegions.cameBack(record, one.came);
+        if (!record.linked && !(returned && one.came !== undefined))
+        {
+            // A step toward the next relink. Not one this run let go of and the store gave back:
+            // a relink lets go of what was not entered yet, and each return asked for another.
+            regionsGathered++;
+        }
+        const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
+        rt.madeLog?.published({ entry: eip, spans, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
+            hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
+            copying: one.copying, calls: namesCallees(one), returned,
+            guest: spans.reduce((sum, [from, to])=>sum + to - from, 0),
+            stored: one.came !== undefined });
+        rt.transferChecks?.publish(record, summary, words, at);
         joinHeld(record, instance);
-        const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
-        if (bounced !== undefined && record.held !== undefined)
+        if (returned && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
             // and the return counts as a visit at relink.
-            counts.broughtBack++;
             record.heat = (record.heat ?? 0) + 1;
             record.held.keepUntil = Math.max(record.held.keepUntil,
-                rt.corkRetired + EVICT_HOLD * 2 ** Math.min(bounced - 1, 6));
+                rt.corkRetired + EVICT_HOLD * 2 ** Math.min(goneRegions.times(record) - 1, 6));
         }
         counts.publishMs += clock() - publishAt;
         return 1;
@@ -426,8 +515,8 @@ export function createPublish(state, onPublished){
     /**
      * A module's instance made live, the one account of it for a fresh batch,
      * a store hit and a relinked chunk: kept under its key, and, when it is
-     * new translation (`counted`), a step toward the next relink and the
-     * moment its quiet is measured from. A relinked chunk is neither.
+     * new translation (`counted`), the moment a relink's quiet is measured from. A
+     * relinked chunk is not.
      *
      * @param {WebAssembly.Instance | null} instance @param {string | undefined} key
      * @param {boolean} counted
@@ -439,7 +528,6 @@ export function createPublish(state, onPublished){
         }
         if (counted)
         {
-            modulesSinceRelink++;
             modulePublishedAt = rt.corkRetired;
         }
     };
@@ -455,10 +543,58 @@ export function createPublish(state, onPublished){
             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
 
-    /** The keys asked for again because a copy of their bytes was wrong, and whether one that
-     * was so twice was said. @type {Set<number>} */
-    const misread = new Set();
-    let misreadSaid = false;
+    /**
+     * Whether a region's code is another by now than it was formed from. The pages' stamps say
+     * so of a write this executor was told of; of another's, while no code of this one's lay
+     * there, only the bytes do.
+     *
+     * @param {any} one
+     */
+    const writtenSince = ({ stamp: formed, region })=>formed !== stampOf(region)
+        || (region.sources !== undefined || region.summary !== undefined)
+            && rt.regionWritten(region);
+
+    /**
+     * The running regions every entry of which a new one has at the same top: they give way
+     * to it, as an entry stays with who made it first and both would run on. Not one with
+     * callees its calls were seen to go to that the new one goes out for.
+     * @param {RegionRecord} record  the new one
+     * @param {Uint32Array} words  its translation @param {number} at @param {number} top
+     */
+    const heldWhole = (record, words, at, top)=>{
+        /** Of each region met, its entries the new one has.
+         * @type {Map<RegionRecord, number> | null} */
+        let met = null;
+        const labels = placeOf(words, at, LABELS);
+        for (let i = labels; i < labels + 2 * words[at + LABELS]; i += 2)
+        {
+            const start = words[i];
+            const slot = entries.entryOf(start, top);
+            const old = slot < 0 ? undefined : recordOf.get(slot);
+            if (old !== undefined && entries.topOf(slot) === top
+                && !listHas(words, at, CUT, words[i + 1])
+                && (start === record.entry || !heldStarts.has(start * 16 + top)))
+            {
+                met ??= new Map();
+                met.set(old, (met.get(old) ?? 0) + 1);
+            }
+        }
+        if (met === null)
+        {
+            return NONE;
+        }
+        /** @type {RegionRecord[]} */
+        const whole = [];
+        for (const [old, count] of met)
+        {
+            if (count === old.slots.length && (old.targets ?? []).every(([site])=>
+                record.targets?.some(([named])=>named === site)))
+            {
+                whole.push(old);
+            }
+        }
+        return whole;
+    };
 
     /**
      * An emitted batch: its module instantiated once, kept under its own key
@@ -472,19 +608,31 @@ export function createPublish(state, onPublished){
      *     (`publishOn`) rather than in this one
      * @param {number[]} [covers]  what the regions cover until they are published
      *     (`coveredOut`)
+     * @param {string[]} [large]  the exports of regions to publish once they are compiled
      * @returns {number} regions published
      */
-    const publishBatch = (metas, batch, compiled, store, later = false, covers = [])=>{
-        const built = batch.results.filter(result=>result.ok);
+    const publishBatch = (metas, batch, compiled, store, later = false, covers = [],
+        large = [])=>
+    {
+        const { rows } = batch;
+        if (batch.bodies !== undefined)
+        {
+            // Emitted here, it is compiled here too.
+            addFirstCalls(counts.firstCalls, firstCallsOf(batch.bodies, [], Infinity).firstCalls);
+        }
         /** @type {any[]} */
         const apart = [];
         /** @type {import('./emit-built.js').EmitJob[]} */
         const apartJobs = [];
         for (let i = 0; i < metas.length; i++)
         {
-            const result = batch.results[i];
-            const changed = !result.ok && result.message === 'changed';
-            const unwritten = changed && metas[i].stamp === stamp(metas[i].region.pages);
+            if (rowOk(rows, i))
+            {
+                continue;
+            }
+            const message = rowMessage(rows, i);
+            const changed = message === 'changed';
+            const unwritten = changed && !writtenSince(metas[i]);
             const job = unwritten ? emitJob(metas[i]) : null;
             if (job !== null)
             {
@@ -497,15 +645,6 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (unwritten && !misread.has(keyOf(metas[i].region.entry, metas[i].entryTop)))
-            {
-                // Its own copy forms otherwise too, though nobody wrote the code: the copy is
-                // wrong, and another is taken.
-                const { region: { entry }, entryTop } = metas[i];
-                misread.add(keyOf(entry, entryTop));
-                counts.askedAgain++;
-                askAgain(metas[i]);
-            }
             else if (changed && !unwritten)
             {
                 // Written since it was formed: the code is another now, asked for as such.
@@ -513,28 +652,28 @@ export function createPublish(state, onPublished){
                 counts.dropped++;
                 askAgain(metas[i]);
             }
-            else if (!result.ok)
+            else
             {
-                if (unwritten && !misreadSaid)
+                // Nobody wrote its code, and its own copy forms another region: a record that
+                // does not say all the region was formed with.
+                if (unwritten && counts.formedOther++ === 0)
                 {
-                    misreadSaid = true;
                     settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
-                        + ' to the interpreter: a copy of its bytes twice formed otherwise than'
-                        + ' the code, which nobody wrote');
+                        + ' to the interpreter: its own record forms another region');
                 }
-                refused[`emit at ${metas[i].region.entry.toString(16)}: ${result.message}`] = 1;
+                refused[`emit at ${metas[i].region.entry.toString(16)}: ${message}`] = 1;
                 // Done with, as a region the emitter took is: left in flight,
                 // a candidate the emitter failed on was sent again once overdue
                 // and failed again, and translated code left for it all the while.
                 // Barren until its page is written, which forms it again.
-                inFlight.delete(keyOf(metas[i].region.entry, metas[i].entryTop));
-                barrenAdd(metas[i].region.entry, metas[i].entryTop, `emit: ${result.message}`);
+                candidates.land(metas[i].region.entry, metas[i].entryTop);
+                barrenAdd(metas[i].region.entry, metas[i].entryTop, `emit: ${message}`);
                 counts.emitFailures++;
             }
         }
         const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apartJobs,
             emitLayout, found, emitOptions()), null, store);
-        if (built.length === 0)
+        if (!anyOk(rows))
         {
             uncoverKeys(covers);
             return here;
@@ -543,46 +682,95 @@ export function createPublish(state, onPublished){
         const key = moduleKey(store, batch);
         const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
         moduleLive(instance, key, true);
+        key !== undefined && namedModules.made(key, okCount(rows));
         let published = 0;
         /** @type {Waiting[] | null} */
         const waiting = later && instance !== null ? [] : null;
+        const { words } = rows;
+        const keep = store === null ? undefined : { store, key, options: batch.options };
         for (let i = 0; i < metas.length; i++)
         {
-            const result = batch.results[i];
-            if (!result.ok)
+            if (!rowOk(rows, i))
             {
                 continue;
             }
-            foldTranslation(result.region);
-            if (store !== null)
-            {
-                metas[i].moduleKey = key;
-                const storeAt = clock();
-                trace('put', metas[i]);
-                store.put(storeKey(metas[i]), packRegion({ ...result.region,
-                    module: new Uint8Array(0), moduleKey: key, options: batch.options,
-                    shape: shapeOf(metas[i]) }, cacheVersion),
-                key === undefined ? undefined : { needs: key }).catch(()=>{});
-                counts.storeMs += clock() - storeAt;
-            }
+            foldTranslation(rows, i);
+            const at = rowAt(rows, i);
             if (waiting !== null)
             {
-                waiting.push({ one: metas[i], built: result.region, instance });
+                waiting.push({ one: metas[i], words, at, instance, keep });
+                continue;
             }
-            else if (instance !== null)
+            keepBuilt(metas[i], words, at, keep);
+            if (instance !== null)
             {
-                published += place(metas[i], result.region, instance);
+                published += place(metas[i], words, at, instance);
             }
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, covers);
+            publishLater(compiledFirst(waiting, compiled, large), covers);
         }
         else
         {
             uncoverKeys(covers);
         }
         return published + here;
+    };
+
+    /**
+     * How many regions the module a running region's record names has, 0 where that is not
+     * known: one cut to some of its regions says nothing of the stored one's.
+     * @param {RegionRecord} record
+     */
+    const regionsBeside = ({ moduleKey: from, held })=>(from === undefined || held === undefined
+        || rt.keyOfInstance(held.instance) !== from ? 0 : held.functions);
+    /** A stored record names a module no more, which goes with the last that did.
+     * @param {string | undefined} from @param {number} regionsIn  as `regionsBeside` says
+     * @param {any} store */
+    const nameGone = (from, regionsIn, store)=>{
+        if (from !== undefined && regionsIn > 0 && namedModules.left(from, regionsIn))
+        {
+            counts.modulesDropped++;
+            store?.dropModule?.(from);
+        }
+    };
+    /** The record of a running region is forgotten (`flushStore`).
+     * @param {RegionRecord} record @param {any} store */
+    const forgotten = (record, store)=>nameGone(record.moduleKey, regionsBeside(record), store);
+
+    /**
+     * A region made here or on a worker goes to the store: with its publication, as a batch of
+     * two hundred written in one go held the engine's thread for ten milliseconds.
+     *
+     * @param {any} one @param {Uint32Array} words  its translation @param {number} at
+     * @param {Waiting['keep']} keep  where, none without a store
+     */
+    const keepBuilt = (one, words, at, keep)=>{
+        if (keep === undefined)
+        {
+            return;
+        }
+        const { store, key, options } = keep;
+        one.moduleKey = key;
+        const storeAt = clock();
+        trace('put', one);
+        store.put(storeKey(one), packWords(words, at,
+            { moduleKey: key, options, shape: shapeOf(one) }, cacheVersion),
+        key === undefined ? undefined : { needs: key })?.catch(notKept);
+        counts.storeMs += clock() - storeAt;
+    };
+
+    /** The run ends: what waits to be published goes to the store before its last write. */
+    const keepWaiting = ()=>{
+        for (const { waiting, next } of toPublish)
+        {
+            for (const entry of waiting.slice(next))
+            {
+                keepBuilt(entry.one, entry.words, entry.at, entry.keep);
+                entry.keep = undefined;
+            }
+        }
     };
 
     /**
@@ -599,19 +787,22 @@ export function createPublish(state, onPublished){
      * @param {any} store
      * @param {boolean} [later]  the regions moved a credit's worth a call
      *     (`publishOn`) rather than in this one
+     * @param {string[]} [large]  the exports of regions to move once they are compiled
      */
-    const applyRelink = (records, batch, compiled, store, later = false)=>{
+    const applyRelink = (records, batch, compiled, store, later = false, large = [])=>{
         // Absent from a module another runtime relinked, taken from the store.
         for (let i = 0; i < records.length && batch.how !== undefined; i++)
         {
             tally(counts.relinkHow, batch.how[i]);
         }
-        if (!batch.results.some(result=>result.ok))
+        const { rows } = batch;
+        if (!anyOk(rows))
         {
             return;
         }
         counts.moduleBytes += batch.module.length;
         counts.relinkBytes += batch.module.length;
+        rt.relinkApplied();
         const key = moduleKey(store, batch);
         const instance = instantiate(compiled ?? batch.module, batch.module.length, key);
         if (instance === null)
@@ -619,28 +810,69 @@ export function createPublish(state, onPublished){
             return;
         }
         moduleLive(instance, key, false);
+        key !== undefined && namedModules.made(key, okCount(rows));
+        const relink = { store, key, options: batch.options };
         // A region left on its old module until it is moved runs the same
         // code there: each moves on its own.
         /** @type {Waiting[] | null} */
         const waiting = later ? [] : null;
         for (let i = 0; i < records.length; i++)
         {
-            const result = batch.results[i];
-            if (!result.ok)
+            if (!rowOk(rows, i))
             {
                 continue;
             }
             if (waiting !== null)
             {
-                waiting.push({ one: records[i], built: result.region, instance,
-                    relink: { store, key, options: batch.options } });
+                waiting.push({ one: records[i], words: rows.words, at: rowAt(rows, i), instance,
+                    relink });
                 continue;
             }
-            place(records[i], result.region, instance, { store, key, options: batch.options });
+            place(records[i], rows.words, rowAt(rows, i), instance, relink);
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting);
+            publishLater(compiledFirst(waiting, compiled, large));
+        }
+    };
+
+    /**
+     * Of a module's regions those to publish now: one with a large function waits, alone, for
+     * a translator to compile it (`publishCompiled`). The rest do not wait for it, nor does
+     * the next batch: the functions go one by one, each to a translator free by then.
+     *
+     * @param {Waiting[]} waiting @param {WebAssembly.Module | null} compiled
+     * @param {string[]} large
+     */
+    const compiledFirst = (waiting, compiled, large)=>{
+        const those = new Set(compiled === null ? [] : large);
+        const held = waiting.filter(({ words, at })=>those.has(exportOf(words, at)));
+        if (compiled === null || held.length === 0)
+        {
+            return waiting;
+        }
+        for (const entry of held)
+        {
+            uncompiled.add(entry);
+            // They are few, and another executor that wants one need not wait as well.
+            keepBuilt(entry.one, entry.words, entry.at, entry.keep);
+            entry.keep = undefined;
+        }
+        counts.waitedCompiled += held.length;
+        publishCompiled(held, compiled).catch(()=>{});
+        return waiting.filter(one=>!uncompiled.has(one));
+    };
+
+    /** @param {Waiting[]} held @param {WebAssembly.Module} module */
+    const publishCompiled = async(held, module)=>{
+        // One made anew answers for its addresses meanwhile; a running one does already.
+        const covers = held.map(({ one, relink })=>(relink === undefined
+            ? cover(coverKeys([one])) : []));
+        for (let i = 0; i < held.length; i++)
+        {
+            await rt.compiledAhead(module, [exportOf(held[i].words, held[i].at)]);
+            uncompiled.delete(held[i]);
+            publishLater([held[i]], covers[i]);
         }
     };
 
@@ -648,38 +880,43 @@ export function createPublish(state, onPublished){
      * Moves a running region to its function in a relinked module, should it
      * still run the code the relink formed again, and stores it as that.
      *
-     * @param {RegionRecord} record @param {any} region  its translation in the module
+     * @param {RegionRecord} record @param {Uint32Array} words  its translation @param {number} at
      * @param {WebAssembly.Instance} instance
      * @param {NonNullable<Waiting['relink']>} relink  where the store keeps the module
      */
-    const relinkOne = (record, region, instance, { store, key, options })=>{
-        if (!regions.has(record) || !rt.facts.labelled(record.facts, region.labels))
+    const relinkOne = (record, words, at, instance, { store, key, options })=>{
+        if (!regions.has(record) || !rt.facts.labelled(record.facts, words, at))
         {
             return;
         }
-        bindFunction(record, instance, region.exportName);
-        rt.transferChecks?.relink(record, region.privateLabels);
+        const from = record.moduleKey;
+        const regionsIn = from === key ? 0 : regionsBeside(record);
+        const left = ()=>nameGone(from, regionsIn, store ?? rt.storeHere());
+        bindFunction(record, instance, exportOf(words, at));
+        rt.transferChecks?.relink(record, words, at);
         joinHeld(record, instance);
         record.linked = true;
         record.moduleKey = key;
         counts.relinked++;
+        rt.madeLog?.relinked(record.entry, 0);
         // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
         if (store === null && key !== undefined)
         {
             counts.adopted++;
+            left();
         }
         if (store !== null)
         {
             const one = storedOf(record);
             /** @param {import('./summary.js').RegionSummary | null} kept */
-            const again = kept=>store.put(storeKey(one), packRegion({ ...region,
-                module: new Uint8Array(0), moduleKey: key, options, linked: true,
-                shape: shapeOf({ ...one, summary: kept }) },
-            cacheVersion), key === undefined ? undefined : { needs: key });
+            const again = kept=>store.put(storeKey(one), packWords(words, at,
+                { moduleKey: key, options, linked: true,
+                    shape: shapeOf({ ...one, summary: kept }) },
+                cacheVersion), key === undefined ? undefined : { needs: key });
             // Read before the record is put over.
             const summary = rt.summaryKept(one);
-            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
-                .catch(()=>{});
+            const put = (summary instanceof Promise ? summary.then(again)
+                : Promise.resolve(again(summary))).then(left, notKept);
             if (codeShared !== null)
             {
                 relinkPuts.push(put);
@@ -692,18 +929,18 @@ export function createPublish(state, onPublished){
      * (`relinkOne`), any other is published from it (`applyBuilt`). A batch
      * emitted here or on a worker, a relink and a store hit all end here.
      *
-     * @param {any} one @param {any} built  its translation in the module
+     * @param {any} one @param {Uint32Array} words  its translation @param {number} at
      * @param {WebAssembly.Instance} instance
      * @param {Waiting['relink']} [relink]  where the store keeps a relinked module
      * @returns {number} 1 when a region was published, 0 otherwise
      */
-    const place = (one, built, instance, relink)=>{
+    const place = (one, words, at, instance, relink)=>{
         if (relink !== undefined)
         {
-            relinkOne(one, built, instance, relink);
+            relinkOne(one, words, at, instance, relink);
             return 0;
         }
-        const published = applyBuilt(one, built, instance);
+        const published = applyBuilt(one, words, at, instance);
         releaseBlocks(one.region);
         return published;
     };
@@ -725,8 +962,9 @@ export function createPublish(state, onPublished){
         const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
-        for (const { one, built, instance, source, bytes, relink } of waiting)
+        for (let i = 0; i < waiting.length; i++)
         {
+            const { one, words, at, instance, source, bytes, relink } = waiting[i];
             if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
@@ -748,7 +986,7 @@ export function createPublish(state, onPublished){
             // One the program asked for, or one it runs that another executor relinked.
             if (relink === undefined || rt.entered.lately(one.entry))
             {
-                ahead.push(built.exportName ?? 'r0');
+                ahead.push(exportOf(words, at));
             }
         }
         toPublish.push({ waiting, next: 0, ready: compile.length === 0, compile, started: [],
@@ -788,7 +1026,8 @@ export function createPublish(state, onPublished){
             counts.compiledApart++;
             // A module the store reads in place is read again and compiled inside that read.
             batch.started.push((bytes instanceof Uint8Array
-                ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
+                ? turning(WebAssembly.compile(
+                    /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
                 : bytes.start())
                 .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
                     ? rt.compiledAhead(module, ahead) : module))
@@ -887,12 +1126,14 @@ export function createPublish(state, onPublished){
                 }
                 any = true;
                 const entry = batch.waiting[batch.next];
-                const { one, built, relink } = entry;
+                const { one, words, at, relink, keep } = entry;
+                keepBuilt(one, words, at, keep);
                 const instance = entry.instance
-                    ?? instanceFor(batch, entry.source, built.linked === true);
+                    ?? instanceFor(batch, entry.source,
+                        (words[at + FLAGS] & LINKED) !== 0);
                 if (instance !== null)
                 {
-                    published += place(one, built, instance, relink);
+                    published += place(one, words, at, instance, relink);
                 }
             }
             uncoverKeys(batch.covers);
@@ -928,8 +1169,9 @@ export function createPublish(state, onPublished){
         // size, ten milliseconds for one of five megabytes.
         /** @type {Waiting[] | null} */
         const waiting = rt.holding() ? [] : null;
-        for (const one of formed)
+        for (let i = 0; i < formed.length; i++)
         {
+            const one = formed[i];
             if (one.cached === null)
             {
                 continue;
@@ -951,7 +1193,7 @@ export function createPublish(state, onPublished){
                 // The guest runs before it is published; the entry holds the
                 // instance found until then, as `batchInstance` did.
                 one.waited = true;
-                waiting.push({ one, built: one.cached, instance: instance ?? null,
+                waiting.push({ one, words: one.cached.words, at: 0, instance: instance ?? null,
                     source: cut ?? key ?? one, bytes });
                 continue;
             }
@@ -974,43 +1216,56 @@ export function createPublish(state, onPublished){
             }
             if (instance !== undefined)
             {
-                published += place(one, one.cached, instance);
+                published += place(one, one.cached.words, 0, instance);
             }
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, cover(waiting.flatMap(({ one })=>coverKeys(one))));
+            publishLater(waiting, cover(coverKeys(formed, true)));
         }
-        const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
-        const firsts = formed.filter(one=>one.first === true);
-        // Built as the region's precision and the shape tests now say, whatever
-        // they said when formed.
-        for (const one of unbuilt)
+        /** Those to be made; those a translator forms first, past them. @type {any[]} */
+        const unbuilt = [];
+        /** @type {any[]} */
+        let firsts = NONE;
+        for (let i = 0; i < formed.length; i++)
         {
-            Object.assign(one, precisionFlags(one.region, one.entryTop));
-            one.loose = rt.loose;
-            one.wrapped = !rt.readsChecked;
-            one.flat = !rt.mapped;
-            one.checked = checkedAt(one.region, one.entryTop);
+            const one = formed[i];
+            if (one.first === true)
+            {
+                (firsts = firsts === NONE ? [] : firsts).push(one);
+            }
+            else if (one.cached === null)
+            {
+                // Built as the region's precision and the shape tests now say, whatever
+                // they said when formed.
+                Object.assign(one, precisionFlags(one.region, one.entryTop));
+                one.loose = rt.loose;
+                one.wrapped = !rt.readsChecked;
+                one.flat = !rt.mapped;
+                one.checked = checkedAt(one.region, one.entryTop);
+                unbuilt.push(one);
+            }
         }
         const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
         if (firsts.length > 0 && translator?.words === undefined)
         {
-            // The one they were kept for has gone.
-            firsts.splice(0).forEach(askAgain);
+            // The one they were kept for has gone. A region to form again runs on as it is.
+            firsts.splice(0).filter(one=>one.replaces === undefined).forEach(askAgain);
             return finishBatch(unbuilt, store) + published;
         }
         if (translator !== null)
         {
+            const metas = firsts.length === 0 ? unbuilt : [...unbuilt, ...firsts];
             // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
-            const pending = { id: ++workerRequest, metas: [...unbuilt, ...firsts], store,
+            const pending = { id: ++workerRequest, metas, store,
                 at: performance.now(),
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
-                ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
-                covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
+                ...rt.postingAlone
+                    ? { ahead: metas.map((_, at)=>`r${at}`) } : {},
+                covers: cover(coverKeys(metas)) };
             for (const one of unbuilt)
             {
                 one.waited = true;
@@ -1019,15 +1274,15 @@ export function createPublish(state, onPublished){
                 const region = one.region;
                 const summary = summaryOf(region, one.entryTop);
                 const { entry, hash, entries: starts, pages, reads, formable, sources, stops,
-                    bases, bytes } = region;
+                    bases, bytes, read, looked } = region;
                 one.region = { entry, hash, entries: starts, pages, reads, formable, sources,
-                    stops, bases, bytes, summary };
+                    stops, bases, bytes, summary, read, looked };
                 one.formedRegion = undefined;
                 releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.
-                for (const start of one.region.entries)
+                for (let i = 0; i < starts.length; i++)
                 {
-                    noteWay(start, 'sent');
+                    noteWay(starts[i], 'sent');
                 }
             }
             const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads
@@ -1057,10 +1312,12 @@ export function createPublish(state, onPublished){
         get emittedHereMs(){ return emittedHereMs; },
         set emittedHereMs(value){ emittedHereMs = value; },
         toPublish,
+        uncompiled,
+        keepWaiting,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },
-        get modulesSinceRelink(){ return modulesSinceRelink; },
-        set modulesSinceRelink(value){ modulesSinceRelink = value; },
+        get regionsGathered(){ return regionsGathered; },
+        set regionsGathered(value){ regionsGathered = value; },
         get modulePublishedAt(){ return modulePublishedAt; },
         publishBatch,
         applyRelink,
@@ -1069,5 +1326,6 @@ export function createPublish(state, onPublished){
         compileOn,
         publishOn,
         finishBatch,
+        forgotten,
     };
 }

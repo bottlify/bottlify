@@ -21,7 +21,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NONANTIALIASED_QUALITY, PAGE_CODES, createFontEngine } from './fonts.js';
+import { NONANTIALIASED_QUALITY } from '../../win32/gdi32/faces.js';
+import { PAGE_CODES, createFontEngine } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { OPAQUE, TRANSPARENT } from './brush.js';
 import { createPainter } from './shapes.js';
@@ -52,6 +53,7 @@ function fakeCanvas(){
     let font = '';
     let dx = 0;
     let dy = 0;
+    let fine = 1;
     const em = ()=>Number(/(\d+)px/.exec(font)?.[1] ?? 0);
     const salt = ()=>[...font].reduce((sum, c)=>(sum * 31 + c.charCodeAt(0)) >>> 0, 7);
     /** @param {string} text */
@@ -92,6 +94,7 @@ function fakeCanvas(){
         setTransform(a, b, c, d, e, f){
             dx = e;
             dy = f;
+            fine = d;
         },
         /** @param {number} x @param {number} y @param {number} w @param {number} h */
         clearRect(x, y, w, h){
@@ -117,16 +120,17 @@ function fakeCanvas(){
         fillText(text, x, y){
             const code = text.charCodeAt(0);
             const box = context.measureText(text);
-            const left = Math.round(x + dx - box.actualBoundingBoxLeft);
-            const top = Math.round(y + dy - box.actualBoundingBoxAscent);
+            const left = Math.round(x + dx - box.actualBoundingBoxLeft * fine);
+            const top = Math.round(y + dy - box.actualBoundingBoxAscent * fine);
             const w = Math.ceil(box.actualBoundingBoxLeft + box.actualBoundingBoxRight);
             const h = Math.ceil(box.actualBoundingBoxAscent + box.actualBoundingBoxDescent);
             const mix = salt() ^ Math.imul(code, 2654435761);
-            for (let row = 0; row < h; row++)
+            for (let row = 0; row < h * fine; row++)
             {
-                for (let column = 0; column < w; column++)
+                for (let column = 0; column < w * fine; column++)
                 {
-                    const value = (Math.imul(mix ^ (row * 131 + column * 17), 2246822519) >>> 24);
+                    const value = (Math.imul(mix ^ (Math.floor(row / fine) * 131
+                        + Math.floor(column / fine) * 17), 2246822519) >>> 24);
                     plot(left + column, top + row, value < 64 ? 0 : value);
                 }
             }
@@ -160,6 +164,15 @@ const FACE_NAMES = ['Tahoma', 'Arial', 'MS Sans Serif', 'Courier New', 'Some Unk
 const taken = glyph=>[glyph.advance, glyph.left, glyph.top, glyph.width, glyph.height,
     [...glyph.bytes.subarray(glyph.offset, glyph.offset + glyph.width * glyph.height)].join(',')]
     .join(':');
+
+/**
+ * A string's glyphs asked for one at a time, which is what `string` has to equal.
+ *
+ * @param {import('./fonts.js').FontEngine} engine @param {any} font
+ */
+const oneByOne = (engine, font)=>(/** @type {string} */ text, /** @type {any} */ read,
+    /** @type {any} */ arg)=>[...text].forEach(one=>engine.glyph(one.charCodeAt(0), font, read,
+    arg));
 
 /**
  * One seeded program: everything it observed, in order.
@@ -216,17 +229,25 @@ async function run(seed, where, { mutate = false } = {}){
         const measured = /** @type {import('./fonts.js').FontMetrics} */ (engine.metrics(font));
         const metrics = { cellWidth: measured.aveCharWidth, cellHeight: measured.height,
             ascent: measured.ascent,
-            glyphs: (/** @type {number} */ code, /** @type {any} */ read, /** @type {any} */ arg)=>
-                engine.glyph(code, font, read, arg) };
-        seen.push(`extent ${textExtent(text, metrics)}`);
+            glyphs: where === 'none' ? oneByOne(engine, font)
+                : (/** @type {string} */ string, /** @type {any} */ read, /** @type {any} */ arg)=>
+                    engine.string(string, font, read, arg) };
+        // Advances of the program's own: none, for all of it, or for its beginning.
+        const given = next() % 3;
+        const dx = given === 0 ? undefined : Array.from({ length: given === 1 ? text.length
+            : next() % text.length }, ()=>next() % 20);
+        seen.push(`extent ${textExtent(text, metrics)}, ${textExtent(text, metrics, dx)}`);
         const surface = createSurface({ width: 160, height: 48 });
         clearSurface(surface, 0x00203040);
         const clipped = next() % 3 === 0;
         const result = extTextOut(createPainter(surface), {
             x: next() % 40 - 8, y: next() % 16 - 4, text, metrics,
             textColor: next() & 0xffffff, bkColor: next() & 0xffffff,
-            bkMode: next() % 2 === 0 ? OPAQUE : TRANSPARENT,
-            ...clipped ? { rect: { left: 10, top: 4, right: 120, bottom: 40 }, flags: 4 } : {},
+            bkMode: next() % 2 === 0 ? OPAQUE : TRANSPARENT, dx,
+            align: [0, 2, 6][next() % 3] | [0, 8, 24][next() % 3],
+            ...clipped ? { rect: { left: 10, top: 4, right: 120, bottom: 40 },
+                flags: [2, 4, 6][next() % 3] }
+                : {},
         });
         seen.push(JSON.stringify(result), [...surface.bytes].join(','));
         // Idle long enough for the cache to let pages go: drawn again later.
@@ -277,4 +298,80 @@ test('the gate sees a wrong read of a page in the run\'s cache', { timeout: 300_
         differed += wrong.seen.some((answer, at)=>answer !== plain.seen[at]) ? 1 : 0;
     }
     assert.equal(differed, 3, 'every program reads a page wrong');
+});
+
+test('a string looks a page up once for as many characters in a row as it has', async()=>{
+    const cache = await testCache({});
+    const inner = cache.space('glyphs');
+    let looks = 0;
+    const engine = createFontEngine({ scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas(),
+        space: { ...inner, put: inner.put.bind(inner), with: (key, read, options)=>{
+            looks++;
+            return inner.with(key, read, options);
+        } } });
+    const font = { faceName: 'Tahoma', height: -11, weight: 0, italic: 0, underline: 0,
+        strikeOut: 0 };
+    /** @param {string} text */
+    const count = text=>{
+        /** @type {number[]} */
+        const read = [];
+        engine.string(text, font, (glyph, into)=>into.push(glyph.advance), read);
+        looks = 0;
+        const again = /** @type {number[]} */ ([]);
+        engine.string(text, font, (glyph, into)=>into.push(glyph.advance), again);
+        assert.deepEqual(again, read);
+        assert.equal(read.length, text.length);
+        return looks;
+    };
+    assert.equal(count(''), 0);
+    assert.equal(count('lowercase'), 1, 'one page');
+    assert.equal(count('1234.50'), 1);
+    // The capital, its word, a space, a word: four stretches.
+    assert.equal(count('Save changes'), 4);
+    assert.equal(count('ABCabc'), 2);
+});
+
+test('a page let go of before its glyph is read is read where it was built', async()=>{
+    const inner = (await testCache({})).space('glyphs');
+    // Every page is gone as soon as it is put.
+    const engine = createFontEngine({ scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas(),
+        space: { ...inner, put: ()=>true, with: ()=>undefined } });
+    const plain = createFontEngine({ scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas(),
+        space: inner });
+    const font = { faceName: 'Tahoma', height: -11, weight: 0, italic: 0, underline: 0,
+        strikeOut: 0 };
+    const read = [engine, plain].map(each=>{
+        /** @type {string[]} */
+        const seen = [];
+        each.string('Save it', font, (glyph, into)=>into.push(taken(glyph)), seen);
+        return seen;
+    });
+    assert.equal(read[0].length, 7);
+    assert.deepEqual(read[0], read[1]);
+});
+
+test('an unsmoothed glyph advances as the smoothed one, its line where the line was', async()=>{
+    const engine = createFontEngine({ space: (await testCache({})).space('glyphs'),
+        scratch: testScratch('gdi/glyph-page'), canvas: fakeCanvas() });
+    for (const faceName of FACE_NAMES)
+    {
+        const font = { faceName, height: -11, weight: 0, italic: 0, underline: 1, strikeOut: 0 };
+        for (const code of [0x20, 0x41, 0x69, 0x6c])
+        {
+            const [smooth, sharp] = [0, NONANTIALIASED_QUALITY].map(quality=>engine.glyph(code,
+                { ...font, quality }, glyph=>{
+                    const { advance, left, top, width, height, bytes, offset } = glyph;
+                    const ascent = /** @type {any} */ (engine.metrics(font)).ascent;
+                    // The first row of the line, from the pen to the advance.
+                    const line = (ascent + 1 - top) * width - left + offset;
+                    return { advance, under: [...bytes.subarray(line, line + advance)],
+                        partly: bytes.subarray(offset, offset + width * height)
+                            .some(alpha=>alpha > 0 && alpha < 255) };
+                }, null));
+            assert.equal(sharp?.advance, smooth?.advance);
+            assert.deepEqual(sharp?.under, Array(sharp?.advance).fill(255));
+            assert.deepEqual(sharp?.under, smooth?.under);
+            assert.equal(sharp?.partly, false);
+        }
+    }
 });

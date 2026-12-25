@@ -161,7 +161,8 @@ export function createDataLoaders(host, how){
      * @param {boolean} wide
      */
     const fileLoader = wide=>({
-        argBytes: 8,
+        sig: 'HRESULT D3DX10CreateAsyncFileLoader(LPCTSTR pFileName, '
+            + 'ID3DX10DataLoader **ppDataLoader)',
         handler: (/** @type {number[]} */ [nameAt, out])=>{
             if (nameAt === 0 || out === 0)
             {
@@ -205,7 +206,8 @@ export function createDataLoaders(host, how){
      * @param {boolean} wide
      */
     const resourceLoader = wide=>({
-        argBytes: 12,
+        sig: 'HRESULT D3DX10CreateAsyncResourceLoader(HMODULE hSrcModule, LPCTSTR pSrcResource, '
+            + 'ID3DX10DataLoader **ppDataLoader)',
         handler: async(/** @type {number[]} */ [module, nameAt, out])=>{
             if (out === 0)
             {

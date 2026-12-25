@@ -25,8 +25,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends make pkg-config python3 git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-ARG FFMPEG_TAG=n9.0.2
-ARG FFMPEG_COMMIT=946fcce07b6dcd0331c8cc609192aeff5e1924f8
+ARG FFMPEG_TAG=n9.1
+ARG FFMPEG_COMMIT=74e4393595cf2b5857f0da925c4e0dd74ea306e5
 RUN git clone --depth 1 --branch "${FFMPEG_TAG}" https://github.com/FFmpeg/FFmpeg /ffmpeg \
  && cd /ffmpeg \
  && test "$(git rev-parse HEAD)" = "${FFMPEG_COMMIT}" \

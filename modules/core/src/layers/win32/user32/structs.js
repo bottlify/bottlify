@@ -497,6 +497,11 @@ export function readRect(memory, address){
     };
 }
 
+/** MSGBOXPARAMS in either spelling: its text and caption are pointers, or string ids. */
+export const MSGBOXPARAMS = struct([['cbSize', 'u32'], ['hwndOwner', 'handle'],
+    ['hInstance', 'handle'], ['lpszText', 'ptr'], ['lpszCaption', 'ptr'], ['dwStyle', 'u32'],
+    ['lpszIcon', 'ptr'], ['dwContextHelpId', 'ptr'], ['lpfnMsgBoxCallback', 'ptr'],
+    ['dwLanguageId', 'u32']]);
 /** ICONINFO, what GetIconInfo fills: the two bitmaps are handles at the process's width. */
 export const ICONINFO = struct([['fIcon', 'i32'], ['xHotspot', 'u32'], ['yHotspot', 'u32'],
     ['hbmMask', 'handle'], ['hbmColor', 'handle']]);

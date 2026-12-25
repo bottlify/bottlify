@@ -31,7 +31,7 @@ export { VERSION as version } from './version.js';
 import { replaySlice } from './testing/differential.js';
 
 export {
-    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, runReaches,
+    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, runReach,
     NULL_RANGE, pageFlagsAt,
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
@@ -39,6 +39,7 @@ export {
     LOW_STATE, WRAP_SLACK, WRAP_WORD,
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
+export { decode } from './decode/decoder.js';
 export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/write-trace.js';
 export { interpret, blockState, forgetRuns } from './interp.js';
 export { interpret64, blockState64 } from './interp64.js';

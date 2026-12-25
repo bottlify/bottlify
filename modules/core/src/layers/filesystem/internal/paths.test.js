@@ -190,3 +190,35 @@ test('resolution clamps dot-dot at the root of the drive it lands on', ()=>{
     assert.equal(formatPath('C', state.resolve('..\\..\\x').components), 'C:\\x');
     assert.equal(formatPath('C', []), 'C:\\');
 });
+
+test('a few paths asked about in turn are each resolved once', ()=>{
+    // A database looks for its journal and its log before every step.
+    const state = createDirectoryState({ drive: 'C', directory: ['Game'] });
+    const paths = ['t.db-journal', 't.db-wal', 'data\\a.txt', 't.db'];
+    const first = paths.map(path=>state.resolve(path));
+    assert.deepEqual(first.map(one=>one.components.at(-1)),
+        ['t.db-journal', 't.db-wal', 'a.txt', 't.db']);
+    for (let round = 0; round < 3; round++)
+    {
+        paths.forEach((path, at)=>assert.equal(state.resolve(path), first[at], path));
+    }
+    // Only a few are kept, and a path let go of is the same path resolved anew.
+    for (let i = 0; i < 100; i++)
+    {
+        assert.deepEqual(state.resolve(`other${i}`).components, ['Game', `other${i}`]);
+    }
+    assert.notEqual(state.resolve('t.db'), first[3]);
+    assert.deepEqual(state.resolve('t.db'), first[3]);
+    state.setCurrent('C', []);
+    assert.deepEqual(state.resolve('t.db').components, ['t.db'], 'none outlives the directory');
+});
+
+test('a path asked again is resolved once, and anew once a current directory has moved', ()=>{
+    const state = createDirectoryState({ drive: 'C', directory: ['Game'] });
+    const first = state.resolve('data\\a.txt');
+    assert.equal(state.resolve('data\\a.txt'), first);
+    assert.throws(()=>first.components.push('b'), TypeError, 'shared, so not to be written');
+    state.setCurrent('D', ['Other']);
+    assert.deepEqual(state.resolve('data\\a.txt').components, ['Other', 'data', 'a.txt']);
+    assert.equal(state.resolve('data\\a.txt').drive, 'D');
+});

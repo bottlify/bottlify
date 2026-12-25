@@ -154,11 +154,13 @@ test('a frame of an image reads only its own part of the file', ()=>{
 // and the same fill once they are reads right.
 test('an image\'s source fills its frames as the image laid out whole, later where its bytes'
     + ' are on their way', ()=>{
-    for (const bits of [32, 64])
+    const large = images.map(each=>({ ...each, image: parsePe(each.file, { wide: true }) }))
+        .filter(({ image })=>image.sizeOfImage > 0x20000);
+    assert.deepEqual(new Set(large.map(({ image })=>image.bits)), new Set([32, 64]));
+    assert.ok(large.some(({ image })=>image.sections.some(each=>each.writable)));
+    for (const { name, file, image } of large)
     {
-        const { name, file } = images.find(each=>parsePe(each.file, { wide: true }).bits === bits
-            && parsePe(each.file, { wide: true }).sizeOfImage > 0x20000) ?? assert.fail(`${bits}`);
-        const image = parsePe(file, { wide: true });
+        const { bits } = image;
         const base = basesOf(image).at(-1) ?? 0;
         const whole = layOutWhole(file, base);
         const reader = bytesReader(file);
@@ -186,11 +188,20 @@ test('an image\'s source fills its frames as the image laid out whole, later whe
             expected.set(whole.subarray((at - first) * 0x10000, (at - first + 1) * 0x10000));
             assert.deepEqual(out, expected, `${name} (${bits}-bit), frame ${at - first}`);
         }
+        // The program's own: a frame a writable section lies in, every one of an image laid flat,
+        // and the last where the image shares it with what follows.
         const last = first + Math.ceil(whole.length / 0x10000) - 1;
-        assert.equal(source.writable(last), whole.length % 0x10000 !== 0,
-            'the frame the image shares with what follows it is the program\'s');
-        assert.equal(image.sections.some(each=>each.writable), [...Array(last - first + 1)
-            .keys()].some(k=>source.writable(first + k)), 'a writable section\'s frames');
+        for (let at = first; at <= last; at++)
+        {
+            const from = at * 0x10000 - base;
+            const written = image.sectionAlignment < 0x1000
+                || image.sections.some(({ writable, virtualAddress, virtualSize, rawSize })=>
+                    writable && virtualAddress < from + 0x10000
+                        && virtualAddress + (virtualSize || rawSize) > from);
+            assert.equal(source.writable(at),
+                written || (at === last && whole.length % 0x10000 !== 0),
+                `${name} (${bits}-bit): whether frame ${at - first} is the program's`);
+        }
     }
 });
 

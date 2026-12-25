@@ -204,12 +204,15 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  * @property {import('./loader.js').LoaderHost['shutdown']} [processShutdown]  The
  *           process's shutdown: whether it began, and LdrShutdownProcess's beginning.
  * @property {Record<string, Entry>} crt       The assembled msvcrt.dll table.
+ * @property {import('./debug.js').DebugHost['guardedCall']} [guardedCall]
  * @property {(library: string, name: string) => number} [exportAddress]  Where a
  *           system library's export was placed, 0 for none.
  * @property {() => number} teb  The running thread's block.
  * @property {() => number} [processBlock]  The process block, whichever thread runs
  *           or none: a call its parent makes in it runs between its threads' turns.
  * @property {() => any} [currentThread]
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread: any) => number} [lastErrorOf]  A thread's last error, which a call
  *           answered by another process leaves after its thread stopped running.
  * @property {{ base: number, size: number }} arena  The memory the process has.
@@ -362,7 +365,7 @@ function createUserInfoFunctions(kernel32, guest){
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * Everything ntdll defines itself is stdcall, which is the bridge's default, so
  * none of those says so; the C runtime functions arrive from msvcrt already
@@ -373,6 +376,8 @@ function createUserInfoFunctions(kernel32, guest){
  */
 export function createNtdllFunctions(host){
     const { kernel32, crt, guest } = host;
+    /** What `afterWait` goes on as the caller by. */
+    const waits = { callerThread: host.callerThread, answering: host.answering };
 
     // The process heap, reached the way a program reaches it. What this library
     // hands a caller has to be what RtlFreeHeap and HeapFree both take back, and
@@ -471,7 +476,7 @@ export function createNtdllFunctions(host){
         if (kernel32.GetSystemTimes)
         {
             const count = host.processors.count();
-            classes[SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION] = { read: ()=>{
+            classes[SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION] = { each: 48, read: ()=>{
                 const times = new DataView(scratch(24, at=>
                     kernel32.GetSystemTimes.handler([at, at + 8, at + 16])).buffer);
                 const out = new DataView(new ArrayBuffer(48 * count));
@@ -565,12 +570,14 @@ export function createNtdllFunctions(host){
         ...time.table,
 
         ...(host.pool && POOL_ENTRIES.every(name=>kernel32[name])
-            ? createPoolFunctions({ kernel32, deletions: host.pool, guest: host.guest })
+            ? createPoolFunctions({ kernel32, deletions: host.pool, guest: host.guest,
+                ...waits })
             : {}),
 
         ...(LOADER_ENTRIES.every(name=>kernel32[name])
             ? createLoaderFunctions({ guest: host.guest, kernel32, allocate, free,
-                notifications: host.dllNotifications, shutdown: host.processShutdown })
+                notifications: host.dllNotifications, shutdown: host.processShutdown,
+                ...waits })
             : {}),
 
         ...(['GetEnvironmentStringsW', 'SetEnvironmentVariableW'].every(name=>kernel32[name])
@@ -738,6 +745,7 @@ export function createNtdllFunctions(host){
         ...(MEMORY_ENTRIES.every(name=>kernel32[name])
             ? createMemoryFunctions({ guest, kernel32, allocate, pointerSize: host.pointerSize,
                 currentThread: host.currentThread, lastErrorOf: host.lastErrorOf,
+                ...waits,
                 ...host.divergence ? { divergence: host.divergence } : {} })
             : {}),
 
@@ -753,12 +761,14 @@ export function createNtdllFunctions(host){
             free,
             ...host.divergence ? { divergence: host.divergence } : {},
             breakPoint: ()=>host.exportAddress?.('ntdll.dll', 'DbgBreakPoint') ?? 0,
+            ...host.guardedCall ? { guardedCall: host.guardedCall } : {},
         }),
 
         ...(PROCESS_ENTRIES.every(name=>kernel32[name])
             ? createProcessFunctions({
                 guest: host.guest,
                 kernel32,
+                ...waits,
                 teb: host.teb,
                 allocate,
                 free,
@@ -1109,9 +1119,6 @@ export function createNtdllFunctions(host){
     if (query && kernel32.GetLogicalProcessorInformationEx)
     {
         /**
-         * NTSTATUS NtQuerySystemInformationEx(SYSTEM_INFORMATION_CLASS, PVOID InputBuffer,
-         *     ULONG InputLength, PVOID SystemInformation, ULONG Length, PULONG ReturnLength)
-         *
          * The classes that take an input: the logical processors of one
          * relationship (kernel32's records, which GetLogicalProcessorInformationEx
          * is built on). Any other class takes none and is not asked this way.

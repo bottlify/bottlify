@@ -10,6 +10,7 @@ import { box, createShapes, cylinder, polygon, sphere, torus } from './shapes.js
 import { createMeshObjects } from './mesh-object.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { deviceRig } from './device.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const D3DERR_INVALIDCALL = 0x8876086c;
 const NO = 0xffffffff;
@@ -98,7 +99,7 @@ test('D3DXCreateBox makes a managed XYZ | NORMAL mesh of one subset, and its adj
     /** @type {Uint8Array[]} */
     const given = [];
     const giveBuffer = (/** @type {number} */ out, /** @type {Uint8Array} */ bytes)=>{
-        assert.equal(bytes.buffer, run.memory.buffer);
+        assert.ok(liesIn(bytes, run.memory));
         given.push(bytes.slice());
         r.view.setUint32(out, 0xb0f, true);
         return 0;

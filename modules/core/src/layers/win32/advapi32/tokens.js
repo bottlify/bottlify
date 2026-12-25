@@ -25,13 +25,16 @@
  * call that hands one out.
  */
 
+import { everyRight } from '../kernel32/access.js';
 import { guestFields } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
-import { EXPLICIT_ACCESS, TRUSTEE, createDescriptorCodec } from './descriptors.js';
+import {
+    ABSOLUTE, EXPLICIT_ACCESS, TRUSTEE, SD, createDescriptorCodec,
+    descriptorReader,
+} from './descriptors.js';
 import { probedNatives } from '../ntdll/probe.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * Who the program is running as. There is one account and no way to become
@@ -60,6 +63,7 @@ const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
 const STATUS_ACCESS_DENIED = 0xc0000022;
 /** A success that says some of the privileges asked for are not the token's. */
 const STATUS_NOT_ALL_ASSIGNED = 0x106;
+const STATUS_GENERIC_NOT_MAPPED = 0xc00000e6;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 
 /** Codes this surface reports. */
@@ -82,6 +86,7 @@ const ERROR_NO_SUCH_PRIVILEGE = 1313;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_UNKNOWN_REVISION = 1305;
 const ERROR_INVALID_ACL = 1336;
+const ERROR_GENERIC_NOT_MAPPED = 1360;
 const ERROR_INVALID_SID = 1337;
 const ERROR_INVALID_SECURITY_DESCR = 1338;
 const ERROR_ALLOTTED_SPACE_EXCEEDED = 1344;
@@ -93,12 +98,6 @@ const SE_PRIVILEGE_USED_FOR_ACCESS = 0x80000000;
 /** A machine named other than this one: there is no network to reach it over. */
 const RPC_S_SERVER_UNAVAILABLE = 1722;
 
-/**
- * An absolute SECURITY_DESCRIPTOR: revision, a pad byte, the control word,
- * then pointers to the owner, the group, the SACL and the DACL.
- */
-const SD = Object.freeze({ REVISION: 0, CONTROL: 2, OWNER: 4, GROUP: 8, SACL: 12, DACL: 16,
-    SIZE: 20 });
 const SECURITY_DESCRIPTOR_REVISION = 1;
 const SE_OWNER_DEFAULTED = 0x0001;
 const SE_GROUP_DEFAULTED = 0x0002;
@@ -212,7 +211,8 @@ const TokenIsAppContainer = 29;
 const STATUS_OF_ERROR = new Map([[ERROR_INVALID_HANDLE, STATUS_INVALID_HANDLE],
     [ERROR_NO_TOKEN, STATUS_NO_TOKEN],
     [ERROR_INSUFFICIENT_BUFFER, STATUS_BUFFER_TOO_SMALL],
-    [ERROR_NOT_ALL_ASSIGNED, STATUS_NOT_ALL_ASSIGNED]]);
+    [ERROR_NOT_ALL_ASSIGNED, STATUS_NOT_ALL_ASSIGNED],
+    [ERROR_GENERIC_NOT_MAPPED, STATUS_GENERIC_NOT_MAPPED]]);
 
 /** CreateRestrictedToken's flag that leaves a token SeChangeNotifyPrivilege alone. */
 const DISABLE_MAX_PRIVILEGE = 0x1;
@@ -358,8 +358,6 @@ const SE_REGISTRY_WOW64_32KEY = 12;
 /** @param {number} type */
 const isKeyType = type=>(type >>> 0) === SE_REGISTRY_KEY
     || (type >>> 0) === SE_REGISTRY_WOW64_32KEY;
-/** Every standard and specific right: what GENERIC_ALL comes to on any object. */
-const ALL_RIGHTS = 0x001fffff;
 
 /** @param {Sid} sid @returns {Uint8Array} the SID, laid out */
 export const sidBytes = sid=>{
@@ -865,6 +863,7 @@ export const accountNamed = written=>{
  * @property {(code: number) => void} setLastError
  * @property {(bytes: number) => number} allocate  LocalFree-compatible.
  * @property {{ open: (type: string, object: any) => number,
+ *              typeOf?: (handle: number) => string | null,
  *              resolve: (handle: number, type?: string) => any,
  *              close?: (handle: number) => any }} handles
  *           The one handle table: a token is closed with CloseHandle like
@@ -884,7 +883,7 @@ export const accountNamed = written=>{
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {TokenHost} host
  */
@@ -934,7 +933,7 @@ export function createTokenFunctions(host){
 
     /** @param {boolean} wide */
     const convertSid = wide=>({
-        argBytes: 8,
+        sig: 'BOOL ConvertSidToStringSid(PSID Sid, LPSTR *StringSid)',
         /** @param {number[]} args */
         handler: ([sid, out])=>{
             if ((sid >>> 0) === 0 || (out >>> 0) === 0)
@@ -960,7 +959,7 @@ export function createTokenFunctions(host){
             const memory = encodeText(text, wide);
             const block = host.allocate(memory.length);
             guest.setBytes(block, memory);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1197,50 +1196,23 @@ export function createTokenFunctions(host){
         return guest.u8(sid) === 1 && count <= 15 ? guest.snapshot(sid, 8 + 4 * count) : null;
     };
 
+    /** An absolute descriptor in memory, whose parts are written as pointers. */
+    const absolute = ABSOLUTE.at(guest.pointerSize);
     /**
-     * An absolute descriptor the caller made, or null: InitializeSecurity-
-     * Descriptor's revision, and not the self-relative form this surface
-     * does not build.
+     * Any descriptor a getter is handed: an absolute one, or a self-relative one -- what
+     * GetFileSecurity and RegGetKeySecurity fill in. Null for anything else.
+     */
+    const anyDescriptor = descriptorReader(guest);
+
+    /**
+     * Where an absolute descriptor the caller made is, or null: a setter
+     * does not build the self-relative form.
      *
      * @param {number} descriptor
      */
     const descriptorAt = descriptor=>{
-        if ((descriptor >>> 0) === 0)
-        {
-            return null;
-        }
-        return guest.u8(descriptor + SD.REVISION) === SECURITY_DESCRIPTOR_REVISION
-            && (guest.u16(descriptor + 2) & SE_SELF_RELATIVE) === 0 ? descriptor >>> 0 : null;
-    };
-
-    /**
-     * Any descriptor a getter is handed: an absolute one, whose parts are
-     * pointers, or a self-relative one -- what GetFileSecurity and
-     * RegGetKeySecurity fill in -- whose parts are offsets from its start.
-     * Null for anything else.
-     *
-     * @param {number} descriptor
-     * @returns {{ at: number, control: number, part: (slot: number) => number } | null}
-     */
-    const anyDescriptor = descriptor=>{
-        if ((descriptor >>> 0) === 0)
-        {
-            return null;
-        }
-        const at = wholeAddress(descriptor);
-        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
-        {
-            return null;
-        }
-        const control = guest.u16(at + SD.CONTROL);
-        const relative = (control & SE_SELF_RELATIVE) !== 0;
-        return {
-            at, control,
-            part: slot=>{
-                const value = guest.u32(at + slot);
-                return relative && value !== 0 ? (at + value) >>> 0 : value;
-            },
-        };
+        const held = anyDescriptor(descriptor);
+        return held === null || held.relative ? null : held.at;
     };
 
     /** @param {number} acl  An ACL's size, from its header. */
@@ -1253,10 +1225,11 @@ export function createTokenFunctions(host){
      * GetSecurityDescriptorOwner and Group: the SID's pointer, and whether
      * it was defaulted.
      *
-     * @param {number} slot @param {number} bit
+     * @param {string} sig
+     * @param {import('./descriptors.js').PartName} name @param {number} bit
      */
-    const getSidOf = (slot, bit)=>({
-        argBytes: 12,
+    const getSidOf = (sig, name, bit)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, out, defaulted])=>{
             const held = anyDescriptor(descriptor);
@@ -1268,7 +1241,7 @@ export function createTokenFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            guest.set32(out, held.part(slot));
+            guest.setPtr(out, held.part(name));
             guest.set32(defaulted, (held.control & bit) !== 0 ? 1 : 0);
             return 1;
         },
@@ -1279,10 +1252,12 @@ export function createTokenFunctions(host){
      * when it is, its pointer -- null for the null list -- and whether it was
      * defaulted; an absent one leaves the other two as they were.
      *
-     * @param {number} slot @param {number} presentBit @param {number} defaultedBit
+     * @param {string} sig
+     * @param {import('./descriptors.js').PartName} name @param {number} presentBit
+     * @param {number} defaultedBit
      */
-    const getAclOf = (slot, presentBit, defaultedBit)=>({
-        argBytes: 16,
+    const getAclOf = (sig, name, presentBit, defaultedBit)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, present, out, defaulted])=>{
             const held = anyDescriptor(descriptor);
@@ -1298,9 +1273,9 @@ export function createTokenFunctions(host){
             guest.set32(present, isPresent ? 1 : 0);
             if (isPresent)
             {
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    guest.set32(out, held.part(slot));
+                    guest.setPtr(out, held.part(name));
                 }
                 if ((defaulted >>> 0) !== 0)
                 {
@@ -1316,10 +1291,11 @@ export function createTokenFunctions(host){
      * The owner or group pointer of a descriptor, and the bit that says it
      * was defaulted.
      *
-     * @param {number} slot @param {number} bit
+     * @param {string} sig
+     * @param {import('./descriptors.js').PartName} name @param {number} bit
      */
-    const setSidOf = (slot, bit)=>({
-        argBytes: 12,
+    const setSidOf = (sig, name, bit)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, sid, defaulted])=>{
             const at = descriptorAt(descriptor);
@@ -1327,7 +1303,7 @@ export function createTokenFunctions(host){
             {
                 return fail(ERROR_INVALID_SECURITY_DESCR);
             }
-            guest.set32(at + slot, wholeAddress(sid));
+            guest.setPtr(at + absolute[name], wholeAddress(sid));
             const control = guest.u16(at + SD.CONTROL);
             guest.set16(at + SD.CONTROL, defaulted ? control | bit : control & ~bit);
             return 1;
@@ -1366,7 +1342,7 @@ export function createTokenFunctions(host){
             const type = guest.u8(acl + at);
             const flags = guest.u8(acl + at + 1);
             const mask = guest.u32(acl + at + 4);
-            const sid = type <= SYSTEM_ALARM_ACE_TYPE ? sidAt((acl >>> 0) + at + 8) : null;
+            const sid = type <= SYSTEM_ALARM_ACE_TYPE ? sidAt(wholeAddress(acl) + at + 8) : null;
             aces.push({ type, flags, mask, sid, at, next: at + aceSize });
             at += aceSize;
         }
@@ -1440,7 +1416,7 @@ export function createTokenFunctions(host){
 
     /** @param {boolean} wide */
     const convertText = wide=>({
-        argBytes: 8,
+        sig: 'BOOL ConvertStringSidToSid(LPCSTR StringSid, PSID *Sid)',
         /** @param {number[]} args */
         handler: ([text, out])=>{
             if ((text >>> 0) === 0 || (out >>> 0) === 0)
@@ -1455,7 +1431,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(sid.length);
             guest.setBytes(block, sid);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1463,7 +1439,9 @@ export function createTokenFunctions(host){
 
     /** @param {boolean} wide */
     const convertDescriptor = wide=>({
-        argBytes: 16,
+        sig: 'BOOL ConvertStringSecurityDescriptorToSecurityDescriptor('
+            + 'LPCSTR StringSecurityDescriptor, DWORD StringSDRevision, '
+            + 'PSECURITY_DESCRIPTOR *SecurityDescriptor, PULONG SecurityDescriptorSize)',
         /** @param {number[]} args */
         handler: ([text, revision, out, size])=>{
             if ((text >>> 0) === 0 || (out >>> 0) === 0)
@@ -1482,7 +1460,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(descriptor.length);
             guest.setBytes(block, descriptor);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             if ((size >>> 0) !== 0)
             {
                 guest.set32(size, descriptor.length);
@@ -1494,7 +1472,7 @@ export function createTokenFunctions(host){
 
     /** @param {boolean} wide */
     const lookupPrivilegeValue = wide=>({
-        argBytes: 12,
+        sig: 'BOOL LookupPrivilegeValue(LPCSTR lpSystemName, LPCSTR lpName, PLUID lpLuid)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [system, name, out])=>{
             if (!isThisMachine(accountText(system, wide)))
@@ -1520,10 +1498,6 @@ export function createTokenFunctions(host){
     });
 
     /**
-     * BOOL LookupAccountSid(LPCTSTR lpSystemName, PSID Sid, LPTSTR Name,
-     *   LPDWORD cchName, LPTSTR ReferencedDomainName, LPDWORD cchReferencedDomainName,
-     *   PSID_NAME_USE peUse)
-     *
      * Both names fit or neither is written: a size too small for its name and
      * terminator fails the call with ERROR_INSUFFICIENT_BUFFER and both sizes
      * set to what is needed, terminators counted; a fit writes the names
@@ -1533,7 +1507,7 @@ export function createTokenFunctions(host){
      * @param {boolean} wide
      */
     const lookupAccountSid = wide=>({
-        argBytes: 28,
+        sig: 'BOOL LookupAccountSid(LPCSTR, PSID, LPSTR, LPDWORD, LPSTR, LPDWORD, PSID_NAME_USE)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [system, sid, name, nameSize, domain, domainSize,
             use])=>{
@@ -1579,17 +1553,15 @@ export function createTokenFunctions(host){
     });
 
     /**
-     * BOOL LookupAccountName(LPCTSTR lpSystemName, LPCTSTR lpAccountName, PSID Sid,
-     *   LPDWORD cbSid, LPTSTR ReferencedDomainName, LPDWORD cchReferencedDomainName,
-     *   PSID_NAME_USE peUse)
-     *
      * The account a name names, alone or after its domain; the sizes work as
      * LookupAccountSid's do -- both fit or neither is written.
      *
      * @param {boolean} wide
      */
     const lookupAccountName = wide=>({
-        argBytes: 28,
+        sig: 'BOOL LookupAccountName(LPCTSTR lpSystemName, LPCTSTR lpAccountName, PSID Sid, '
+            + 'LPDWORD cbSid, LPTSTR ReferencedDomainName, LPDWORD cchReferencedDomainName, '
+            + 'PSID_NAME_USE peUse)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [system, accountName, sid, sidSize, domain, domainSize,
             use])=>{
@@ -1680,9 +1652,6 @@ export function createTokenFunctions(host){
      */
 
     /**
-     * DWORD SetEntriesInAcl(ULONG cCountOfExplicitEntries,
-     *   PEXPLICIT_ACCESS pListOfExplicitEntries, PACL OldAcl, PACL *NewAcl)
-     *
      * A new ACL, in a LocalAlloc block, of the old one's ACEs with the
      * entries applied in order, as ACCESS_MODE documents each: a grant adds
      * its rights to the trustee's allowed ACE of the same inheritance, a deny
@@ -1697,7 +1666,8 @@ export function createTokenFunctions(host){
      * @param {boolean} wide
      */
     const setEntriesInAcl = wide=>({
-        argBytes: 16,
+        sig: 'DWORD SetEntriesInAcl(ULONG, PEXPLICIT_ACCESS_A, PACL OldAcl, PACL *NewAcl)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [count, entries, old, out])=>{
             if ((out >>> 0) === 0)
@@ -1875,7 +1845,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', { process: process >>> 0 }));
+        guest.setPtr(out, host.handles.open('token', { process: process >>> 0 }));
         return ERROR_SUCCESS;
     };
 
@@ -1952,6 +1922,10 @@ export function createTokenFunctions(host){
     const PSEUDO_OBJECTS = new Map([[0xffffffff, { pseudo: 'process' }],
         [0xfffffffe, { pseudo: 'thread' }], [0xfffffffd, { pseudo: 'token' }]]);
 
+    /** What kind of object a handle names, '' for none. @param {number} handle */
+    const kindOf = handle=>PSEUDO_OBJECTS.get(handle >>> 0)?.pseudo
+        ?? host.handles.typeOf?.(handle >>> 0) ?? '';
+
     /** @param {number} handle @returns {object | null} the kernel object a handle names */
     const kernelObject = handle=>{
         const pseudo = PSEUDO_OBJECTS.get(handle >>> 0);
@@ -1978,13 +1952,18 @@ export function createTokenFunctions(host){
      */
     const objectSecurity = new WeakMap();
 
-    /** @returns {import('./descriptors.js').DescriptorParts} what an object starts with */
-    const defaultParts = ()=>({
+    /**
+     * What an object starts with: the administrators and the system have every right of its
+     * kind.
+     *
+     * @param {string} [kind] @returns {import('./descriptors.js').DescriptorParts}
+     */
+    const defaultParts = (kind = '')=>({
         control: SE_DACL_PRESENT,
         owner: sidBytes(DEFAULT_OWNER),
         group: sidBytes(PRIMARY_GROUP),
         dacl: aclBytes([GROUP_SIDS[2], SYSTEM_SID].map(sid=>
-            aceBytes(ACCESS_ALLOWED_ACE_TYPE, 0, ALL_RIGHTS, sidBytes(sid)))),
+            aceBytes(ACCESS_ALLOWED_ACE_TYPE, 0, everyRight(kind), sidBytes(sid)))),
     });
 
     /**
@@ -1997,7 +1976,7 @@ export function createTokenFunctions(host){
      * @returns {import('./descriptors.js').DescriptorParts}
      */
     const tokenDefaultParts = ()=>({
-        ...defaultParts(),
+        ...defaultParts('token'),
         control: SE_DACL_PRESENT | SE_SACL_PRESENT,
         sacl: aclBytes([aceBytes(SYSTEM_MANDATORY_LABEL_ACE_TYPE, 0,
             MANDATORY_LABEL_NO_WRITE_UP, sidBytes(HIGH_INTEGRITY))]),
@@ -2007,10 +1986,10 @@ export function createTokenFunctions(host){
      * The parts a SECURITY_INFORMATION names, put over the object's.
      *
      * @param {object} object @param {import('./descriptors.js').DescriptorParts} parts
-     * @param {number} wanted
+     * @param {number} wanted @param {string} [kind]  the object's, where a handle says it
      */
-    const storeParts = (object, parts, wanted)=>{
-        const held = { ...objectSecurity.get(object) ?? defaultParts() };
+    const storeParts = (object, parts, wanted, kind)=>{
+        const held = { ...objectSecurity.get(object) ?? defaultParts(kind) };
         if ((wanted & OWNER_SECURITY_INFORMATION) !== 0 && parts.owner)
         {
             held.owner = parts.owner;
@@ -2058,7 +2037,7 @@ export function createTokenFunctions(host){
             return null;
         }
         const parts = objectSecurity.get(object)
-            ?? (isToken(handle) ? tokenDefaultParts() : defaultParts());
+            ?? (isToken(handle) ? tokenDefaultParts() : defaultParts(kindOf(handle)));
         const asked = codec.partsAskedFor(parts, wanted);
         return codec.selfRelative(asked);
     };
@@ -2084,7 +2063,7 @@ export function createTokenFunctions(host){
         {
             return ERROR_INVALID_PARAMETER;
         }
-        guest.set32(out, host.handles.open('token', token));
+        guest.setPtr(out, host.handles.open('token', token));
         return ERROR_SUCCESS;
     };
 
@@ -2104,7 +2083,7 @@ export function createTokenFunctions(host){
      * @returns {number | null}
      */
     const rightsBy = (held, member, map)=>{
-        const dacl = held.part(SD.DACL);
+        const dacl = held.part('DACL');
         if ((held.control & SE_DACL_PRESENT) === 0 || dacl === 0)
         {
             return EVERY_RIGHT;
@@ -2166,6 +2145,11 @@ export function createTokenFunctions(host){
         {
             return { code: ERROR_INVALID_PARAMETER };
         }
+        // "The mask must have been mapped by MapGenericMask to contain no generic rights."
+        if ((desired & (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL)) !== 0)
+        {
+            return { code: ERROR_GENERIC_NOT_MAPPED };
+        }
         if (guest.u32(privilegesLength) < PRIVILEGE_SET_EMPTY)
         {
             guest.set32(privilegesLength, PRIVILEGE_SET_EMPTY);
@@ -2187,7 +2171,9 @@ export function createTokenFunctions(host){
         const allowed = rights === EVERY_RIGHT ? (map[3] | wanted & ~MAXIMUM_ALLOWED) >>> 0
             : rights;
         const asked = (wanted & MAXIMUM_ALLOWED) !== 0 ? (wanted & ~MAXIMUM_ALLOWED) : wanted;
-        const ok = (asked & ~allowed) === 0 && (wanted === MAXIMUM_ALLOWED ? allowed !== 0 : true);
+        // Asking for nothing is granted nothing, and refused.
+        const ok = wanted !== 0 && (asked & ~allowed) === 0
+            && (wanted === MAXIMUM_ALLOWED ? allowed !== 0 : true);
         const answer = (wanted & MAXIMUM_ALLOWED) !== 0 ? allowed >>> 0 : asked;
         return { code: ERROR_SUCCESS, ok, granted: ok ? answer : 0 };
     };
@@ -2240,7 +2226,6 @@ export function createTokenFunctions(host){
 
     /** @param {boolean} all  every desired right, or any */
     const accessesGranted = all=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [granted, desired])=>{
             const covered = (granted & desired) >>> 0;
@@ -2249,19 +2234,6 @@ export function createTokenFunctions(host){
     });
 
     return {
-        /**
-         * The native calls over the same tokens, for ntdll to publish: a
-         * status rather than a last error, and the last error left alone.
-         * The one failure besides a bad handle is an out-pointer that is
-         * null, which the kernel meets as an access violation.
-         *
-         * NTSTATUS NtOpenProcessToken(HANDLE, ACCESS_MASK, PHANDLE TokenHandle)
-         * NTSTATUS NtOpenProcessTokenEx(HANDLE, ACCESS_MASK, ULONG HandleAttributes,
-         *   PHANDLE TokenHandle)
-         * NTSTATUS NtAdjustPrivilegesToken(HANDLE, BOOLEAN DisableAllPrivileges,
-         *   PTOKEN_PRIVILEGES NewState, ULONG BufferLength,
-         *   PTOKEN_PRIVILEGES PreviousState, PULONG ReturnLength)
-         */
         /**
          * A freshly created kernel object keeps the descriptor its
          * SECURITY_ATTRIBUTES carried: owner, group, DACL and SACL as the
@@ -2304,24 +2276,40 @@ export function createTokenFunctions(host){
                 : (attributes & SE_PRIVILEGE_ENABLED) !== 0 ? 'enabled' : 'held';
         },
 
+        /**
+         * The native calls over the same tokens, for ntdll to publish: a
+         * status rather than a last error, and the last error left alone.
+         * The one failure besides a bad handle is an out-pointer that is
+         * null, which the kernel meets as an access violation.
+         */
         [TOKEN_NATIVES]: probedNatives({
-            RtlAreAllAccessesGranted: accessesGranted(true),
-            RtlAreAnyAccessesGranted: accessesGranted(false),
+            // No public header declares the first two: a count of bytes is all there is.
+            RtlAreAllAccessesGranted: {
+                sig: 'BOOLEAN RtlAreAllAccessesGranted(ACCESS_MASK GrantedAccess, '
+                    + 'ACCESS_MASK DesiredAccess)',
+                ...accessesGranted(true),
+            },
+            RtlAreAnyAccessesGranted: {
+                sig: 'BOOLEAN RtlAreAnyAccessesGranted(ACCESS_MASK GrantedAccess, '
+                    + 'ACCESS_MASK DesiredAccess)',
+                ...accessesGranted(false),
+            },
             RtlMapGenericMask: mapGenericMask,
             NtOpenProcessToken: {
-                argBytes: 12,
+                sig: 'NTSTATUS NtOpenProcessToken(HANDLE ProcessHandle, '
+                    + 'ACCESS_MASK DesiredAccess, PHANDLE TokenHandle)',
                 /** @param {number[]} args */
                 handler: ([process, , out])=>statusOf(openProcessToken(process, out)),
             },
             NtOpenProcessTokenEx: {
-                argBytes: 16,
+                sig: 'NTSTATUS NtOpenProcessTokenEx(HANDLE ProcessHandle, '
+                    + 'ACCESS_MASK DesiredAccess, ULONG HandleAttributes, PHANDLE TokenHandle)',
                 /** @param {number[]} args */
                 handler: ([process, , , out])=>statusOf(openProcessToken(process, out)),
             },
             /**
-             * NTSTATUS NtOpenThreadToken(HANDLE Thread, ACCESS_MASK, BOOLEAN OpenAsSelf,
-             *   PHANDLE TokenHandle), and the Ex form with HandleAttributes: a
-             *   thread not impersonating is STATUS_NO_TOKEN.
+             * And the Ex form with HandleAttributes: a thread not
+             * impersonating is STATUS_NO_TOKEN.
              */
             NtOpenThreadToken: {
                 sig: 'NTSTATUS NtOpenThreadToken(HANDLE Thread, ACCESS_MASK, BOOLEAN OpenAsSelf, '
@@ -2330,12 +2318,16 @@ export function createTokenFunctions(host){
                 handler: ([thread, , , out])=>statusOf(openThreadToken(thread, out)),
             },
             NtOpenThreadTokenEx: {
-                argBytes: 20,
+                sig: 'NTSTATUS NtOpenThreadTokenEx(HANDLE ThreadHandle, '
+                    + 'ACCESS_MASK DesiredAccess, BOOLEAN OpenAsSelf, ULONG HandleAttributes, '
+                    + 'PHANDLE TokenHandle)',
                 /** @param {number[]} args */
                 handler: ([thread, , , , out])=>statusOf(openThreadToken(thread, out)),
             },
             NtAdjustPrivilegesToken: {
-                argBytes: 24,
+                sig: 'NTSTATUS NtAdjustPrivilegesToken(HANDLE TokenHandle, '
+                    + 'BOOLEAN DisableAllPrivileges, PTOKEN_PRIVILEGES NewState, '
+                    + 'ULONG BufferLength, PTOKEN_PRIVILEGES PreviousState, PULONG ReturnLength)',
                 /** @param {number[]} args */
                 handler: ([token, disableAll, newState, length, previous, returnLength])=>{
                     // DisableAllPrivileges is a BOOLEAN here, a byte.
@@ -2365,7 +2357,7 @@ export function createTokenFunctions(host){
                     {
                         return STATUS_ACCESS_VIOLATION;
                     }
-                    storeParts(object, parts, wanted >>> 0);
+                    storeParts(object, parts, wanted >>> 0, kindOf(handle));
                     return STATUS_SUCCESS;
                 },
             },
@@ -2482,7 +2474,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const bytes = new Uint8Array(SD.SIZE);
+                const bytes = new Uint8Array(absolute.SIZE);
                 bytes[SD.REVISION] = SECURITY_DESCRIPTOR_REVISION;
                 guest.setBytes(descriptor, bytes);
                 return 1;
@@ -2517,25 +2509,17 @@ export function createTokenFunctions(host){
             },
         },
 
-        GetSecurityDescriptorOwner: signed(
-            'BOOL GetSecurityDescriptorOwner(PSECURITY_DESCRIPTOR, '
-                + 'PSID *, LPBOOL)',
-            getSidOf(SD.OWNER, SE_OWNER_DEFAULTED)),
+        GetSecurityDescriptorOwner: getSidOf('BOOL GetSecurityDescriptorOwner('
+            + 'PSECURITY_DESCRIPTOR, PSID *, LPBOOL)', 'OWNER', SE_OWNER_DEFAULTED),
 
-        GetSecurityDescriptorGroup: signed(
-            'BOOL GetSecurityDescriptorGroup(PSECURITY_DESCRIPTOR, '
-                + 'PSID *, LPBOOL)',
-            getSidOf(SD.GROUP, SE_GROUP_DEFAULTED)),
+        GetSecurityDescriptorGroup: getSidOf('BOOL GetSecurityDescriptorGroup('
+            + 'PSECURITY_DESCRIPTOR, PSID *, LPBOOL)', 'GROUP', SE_GROUP_DEFAULTED),
 
-        GetSecurityDescriptorDacl: signed(
-            'BOOL GetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR, '
-                + 'LPBOOL, PACL *, LPBOOL)',
-            getAclOf(SD.DACL, SE_DACL_PRESENT, SE_DACL_DEFAULTED)),
+        GetSecurityDescriptorDacl: getAclOf('BOOL GetSecurityDescriptorDacl(PSECURITY_DESCRIPTOR, '
+            + 'LPBOOL, PACL *, LPBOOL)', 'DACL', SE_DACL_PRESENT, SE_DACL_DEFAULTED),
 
-        GetSecurityDescriptorSacl: signed(
-            'BOOL GetSecurityDescriptorSacl(PSECURITY_DESCRIPTOR, '
-                + 'LPBOOL, PACL *, LPBOOL)',
-            getAclOf(SD.SACL, SE_SACL_PRESENT, SE_SACL_DEFAULTED)),
+        GetSecurityDescriptorSacl: getAclOf('BOOL GetSecurityDescriptorSacl(PSECURITY_DESCRIPTOR, '
+            + 'LPBOOL, PACL *, LPBOOL)', 'SACL', SE_SACL_PRESENT, SE_SACL_DEFAULTED),
 
         /**
          * What the descriptor takes made self-relative: its header and each
@@ -2550,9 +2534,9 @@ export function createTokenFunctions(host){
                 {
                     return 0;
                 }
-                return SD.SIZE + sidLength(held.part(SD.OWNER)) + sidLength(held.part(SD.GROUP))
-                    + ((held.control & SE_DACL_PRESENT) !== 0 ? aclLength(held.part(SD.DACL)) : 0)
-                    + ((held.control & SE_SACL_PRESENT) !== 0 ? aclLength(held.part(SD.SACL)) : 0);
+                return SD.SIZE + sidLength(held.part('OWNER')) + sidLength(held.part('GROUP'))
+                    + ((held.control & SE_DACL_PRESENT) !== 0 ? aclLength(held.part('DACL')) : 0)
+                    + ((held.control & SE_SACL_PRESENT) !== 0 ? aclLength(held.part('SACL')) : 0);
             },
         },
 
@@ -2563,15 +2547,11 @@ export function createTokenFunctions(host){
             handler: ([acl])=>(wholeAddress(acl) !== 0 && acesOf(acl) !== null ? 1 : 0),
         },
 
-        SetSecurityDescriptorOwner: signed(
-            'BOOL SetSecurityDescriptorOwner(PSECURITY_DESCRIPTOR, '
-                + 'PSID, BOOL bOwnerDefaulted)',
-            setSidOf(SD.OWNER, SE_OWNER_DEFAULTED)),
+        SetSecurityDescriptorOwner: setSidOf('BOOL SetSecurityDescriptorOwner('
+            + 'PSECURITY_DESCRIPTOR, PSID, BOOL bOwnerDefaulted)', 'OWNER', SE_OWNER_DEFAULTED),
 
-        SetSecurityDescriptorGroup: signed(
-            'BOOL SetSecurityDescriptorGroup(PSECURITY_DESCRIPTOR, '
-                + 'PSID, BOOL bGroupDefaulted)',
-            setSidOf(SD.GROUP, SE_GROUP_DEFAULTED)),
+        SetSecurityDescriptorGroup: setSidOf('BOOL SetSecurityDescriptorGroup('
+            + 'PSECURITY_DESCRIPTOR, PSID, BOOL bGroupDefaulted)', 'GROUP', SE_GROUP_DEFAULTED),
 
         /**
          * Present with a NULL ACL is the null DACL, which grants everything;
@@ -2593,7 +2573,7 @@ export function createTokenFunctions(host){
                     control |= SE_DACL_PRESENT | (defaulted ? SE_DACL_DEFAULTED : 0);
                 }
                 guest.set16(at + SD.CONTROL, control);
-                guest.set32(at + SD.DACL, present ? wholeAddress(acl) : 0);
+                guest.setPtr(at + absolute.DACL, present ? wholeAddress(acl) : 0);
                 return 1;
             },
         },
@@ -2783,14 +2763,8 @@ export function createTokenFunctions(host){
         },
 
         /** The answer is the error code; the last error is left alone. */
-        SetEntriesInAclA: signed(
-            'DWORD SetEntriesInAclA(ULONG, PEXPLICIT_ACCESS_A, '
-                + 'PACL OldAcl, PACL *NewAcl)',
-            setEntriesInAcl(false)),
-        SetEntriesInAclW: signed(
-            'DWORD SetEntriesInAclW(ULONG, PEXPLICIT_ACCESS_W, '
-                + 'PACL OldAcl, PACL *NewAcl)',
-            setEntriesInAcl(true)),
+        SetEntriesInAclA: setEntriesInAcl(false),
+        SetEntriesInAclW: setEntriesInAcl(true),
 
         /**
          * The object's descriptor with the parts asked for, self-relative in a
@@ -2803,11 +2777,12 @@ export function createTokenFunctions(host){
             sig: 'DWORD GetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, '
                 + 'SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup, '
                 + 'PACL *ppDacl, PACL *ppSacl, PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, type, wanted, owner, group, dacl, sacl,
                 descriptor])=>{
                 const outs = [owner, group, dacl, sacl, descriptor];
-                if (outs.every(out=>(out >>> 0) === 0))
+                if (outs.every(out=>wholeAddress(out) === 0))
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -2824,10 +2799,10 @@ export function createTokenFunctions(host){
                 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
                 [[owner, SD.OWNER], [group, SD.GROUP], [sacl, SD.SACL], [dacl, SD.DACL]]
                     .forEach(([out, slot])=>{
-                        if ((out >>> 0) !== 0)
+                        if (wholeAddress(out) !== 0)
                         {
                             const offset = view.getUint32(slot, true);
-                            guest.set32(out, offset === 0 ? 0 : block + offset);
+                            guest.setPtr(out, offset === 0 ? 0 : block + offset);
                         }
                     });
                 if (wholeAddress(descriptor) !== 0)
@@ -2846,6 +2821,7 @@ export function createTokenFunctions(host){
             sig: 'DWORD SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, '
                 + 'SECURITY_INFORMATION SecurityInfo, PSID psidOwner, PSID psidGroup, '
                 + 'PACL pDacl, PACL pSacl)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, type, wanted, owner, group, dacl, sacl])=>{
                 if ((type >>> 0) === SE_SERVICE)
@@ -2870,7 +2846,7 @@ export function createTokenFunctions(host){
                     return host.keySecurity?.().keep(handle, wanted >>> 0, parts)
                         ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
                 }
-                storeParts(object, parts, wanted >>> 0);
+                storeParts(object, parts, wanted >>> 0, kindOf(handle));
                 return ERROR_SUCCESS;
             },
         },
@@ -2927,28 +2903,26 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_SECURITY_DESCR);
                 }
-                storeParts(object, parts, wanted >>> 0);
+                storeParts(object, parts, wanted >>> 0, kindOf(handle));
                 return 1;
             },
         },
 
         /**
-         * void MapGenericMask(PDWORD AccessMask, PGENERIC_MAPPING GenericMapping)
-         *
          * Each generic right in the mask replaced by the specific rights the
          * mapping gives it, as AccessCheck maps the access it is asked for.
          */
         MapGenericMask: mapGenericMask,
 
-        /**
-         * and AreAnyAccessesGranted: whether the granted rights cover every
-         * desired one, or any of them.
-         */
-        AreAllAccessesGranted: signed(
-            'BOOL AreAllAccessesGranted(DWORD GrantedAccess, '
-                + 'DWORD DesiredAccess)',
-            accessesGranted(true)),
-        AreAnyAccessesGranted: accessesGranted(false),
+        /** Whether the granted rights cover every desired one, or any of them. */
+        AreAllAccessesGranted: {
+            sig: 'BOOL AreAllAccessesGranted(DWORD GrantedAccess, DWORD DesiredAccess)',
+            ...accessesGranted(true),
+        },
+        AreAnyAccessesGranted: {
+            sig: 'BOOL AreAnyAccessesGranted(DWORD GrantedAccess, DWORD DesiredAccess)',
+            ...accessesGranted(false),
+        },
 
         /**
          * The DACL read ACE by ACE against the one account's SIDs: an
@@ -3359,16 +3333,8 @@ export function createTokenFunctions(host){
             },
         },
 
-        LookupAccountNameA: signed(
-            'BOOL LookupAccountNameA(LPCTSTR lpSystemName, '
-                + 'LPCTSTR lpAccountName, PSID Sid, LPDWORD cbSid, LPTSTR ReferencedDomainName, '
-                + 'LPDWORD cchReferencedDomainName, PSID_NAME_USE peUse)',
-            lookupAccountName(false)),
-        LookupAccountNameW: signed(
-            'BOOL LookupAccountNameW(LPCTSTR lpSystemName, '
-                + 'LPCTSTR lpAccountName, PSID Sid, LPDWORD cbSid, LPTSTR ReferencedDomainName, '
-                + 'LPDWORD cchReferencedDomainName, PSID_NAME_USE peUse)',
-            lookupAccountName(true)),
+        LookupAccountNameA: lookupAccountName(false),
+        LookupAccountNameW: lookupAccountName(true),
 
         /**
          * Two calls, by design: the first with no room learns how much is
@@ -3456,14 +3422,8 @@ export function createTokenFunctions(host){
          * this one, named by NULL or its own name, and any other is out of
          * reach with no network.
          */
-        LookupPrivilegeValueA: signed(
-            'BOOL LookupPrivilegeValueA(LPCSTR lpSystemName, '
-                + 'LPCSTR lpName, PLUID lpLuid)',
-            lookupPrivilegeValue(false)),
-        LookupPrivilegeValueW: signed(
-            'BOOL LookupPrivilegeValueW(LPCWSTR lpSystemName, '
-                + 'LPCWSTR lpName, PLUID lpLuid)',
-            lookupPrivilegeValue(true)),
+        LookupPrivilegeValueA: lookupPrivilegeValue(false),
+        LookupPrivilegeValueW: lookupPrivilegeValue(true),
 
         /**
          * The names an English Windows XP gives: Everyone with no domain,
@@ -3472,14 +3432,8 @@ export function createTokenFunctions(host){
          * GetUserName names it. A SID this machine has no name for is
          * ERROR_NONE_MAPPED.
          */
-        LookupAccountSidA: signed(
-            'BOOL LookupAccountSidA(LPCSTR, PSID, LPSTR, LPDWORD, '
-                + 'LPSTR, LPDWORD, PSID_NAME_USE)',
-            lookupAccountSid(false)),
-        LookupAccountSidW: signed(
-            'BOOL LookupAccountSidW(LPCWSTR, PSID, LPWSTR, LPDWORD, '
-                + 'LPWSTR, LPDWORD, PSID_NAME_USE)',
-            lookupAccountSid(true)),
+        LookupAccountSidA: lookupAccountSid(false),
+        LookupAccountSidW: lookupAccountSid(true),
 
         /**
          * Granted, whatever was asked: the token is an administrator's and
@@ -3554,38 +3508,18 @@ export function createTokenFunctions(host){
          * LocalAlloc block the caller frees with LocalFree; only SDDL_REVISION_1
          * exists, and text that names no descriptor is ERROR_INVALID_PARAMETER.
          */
-        ConvertStringSecurityDescriptorToSecurityDescriptorA: signed(
-            'BOOL ConvertStringSecurityDescriptorToSecurityDescriptorA(LPCSTR StringSecurityDes'
-                + 'criptor, DWORD StringSDRevision, PSECURITY_DESCRIPTOR *SecurityDes'
-                + 'criptor, PULONG SecurityDescriptorSize)',
-            convertDescriptor(false)),
-        ConvertStringSecurityDescriptorToSecurityDescriptorW: signed(
-            'BOOL ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCSTR StringSecurityDes'
-                + 'criptor, DWORD StringSDRevision, PSECURITY_DESCRIPTOR *SecurityDes'
-                + 'criptor, PULONG SecurityDescriptorSize)',
-            convertDescriptor(true)),
+        ConvertStringSecurityDescriptorToSecurityDescriptorA: convertDescriptor(false),
+        ConvertStringSecurityDescriptorToSecurityDescriptorW: convertDescriptor(true),
 
-        ConvertSidToStringSidA: signed(
-            'BOOL ConvertSidToStringSidA(PSID Sid, '
-                + 'LPSTR *StringSid)',
-            convertSid(false)),
-        ConvertSidToStringSidW: signed(
-            'BOOL ConvertSidToStringSidW(PSID Sid, '
-                + 'LPWSTR *StringSid)',
-            convertSid(true)),
+        ConvertSidToStringSidA: convertSid(false),
+        ConvertSidToStringSidW: convertSid(true),
 
         /**
          * The SID a text names (parseSid), in a LocalAlloc block the caller
          * frees with LocalFree; text that names none is ERROR_INVALID_SID.
          */
-        ConvertStringSidToSidA: signed(
-            'BOOL ConvertStringSidToSidA(LPCSTR StringSid, '
-                + 'PSID *Sid)',
-            convertText(false)),
-        ConvertStringSidToSidW: signed(
-            'BOOL ConvertStringSidToSidW(LPCWSTR StringSid, '
-                + 'PSID *Sid)',
-            convertText(true)),
+        ConvertStringSidToSidA: convertText(false),
+        ConvertStringSidToSidW: convertText(true),
 
         /**
          * The SID's bytes into a buffer of the caller's, which has to hold all

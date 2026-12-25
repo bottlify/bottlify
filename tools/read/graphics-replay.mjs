@@ -15,7 +15,8 @@
  * what it handed the device -- draws, bind groups, bytes to copy.
  *
  *     node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N] [--profile OUT]
- *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT]
+ *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT] [--indices]
+ *         [--submits] [--differences]
  *
  * `--reps` plays the capture that many times, each on a worker of its own,
  * and reports every one: the first frames of the measured window are warm
@@ -29,8 +30,8 @@
  * bytes written and bytes marked by unlocks and draws, and the uniform
  * ring's -- from the diagnostics the run asked the device for in them (the
  * driver asks every few seconds), the first answer after the mark against
- * the last. The bytes a capture zeroed (vertices, texels) cost
- * as much to move as the program's; a device's own work -- a real GPU's
+ * the last. A capture has the program's memory the calls read, and the devices
+ * read it. A device's own work -- a real GPU's
  * encoding, its copies -- is not here: what the frame costs on a device is
  * this plus that.
  *
@@ -41,6 +42,13 @@
  * work, and the first line that differs is where they parted. The device then
  * keeps its log, so the times are not a measurement.
  *
+ * `--indices` counts, over the whole capture, the draws by index that reach past their vertices
+ * and the good ones after them from the same buffer (`lib/indices-past.mjs`): what Safari drops.
+ * `--submits` counts the bytes each submit carried, over the whole capture
+ * (`lib/submit-bytes.mjs`): what a load holds at once.
+ * `--differences` says in what each measured draw differs from the one before it
+ * (`lib/draw-differences.mjs`): what of a draw is worth keeping for the next.
+ *
  * `--root DIR` names a checkout whose graphics worker takes each root's calls
  * through its rings (`remote/ring.js`), as this one's does.
  */
@@ -50,11 +58,16 @@ import { createGunzip } from 'node:zlib';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Session } from 'node:inspector/promises';
-import { CAPTURE, captureRecords } from '../../modules/core/src/layers/graphics/remote/capture.js';
+import { CAPTURE, captureRecords, capturedBatches }
+    from '../../modules/core/src/layers/graphics/remote/capture.js';
 import { FNV_OFFSET, FNV_PRIME } from '../../modules/core/src/system/hash.js';
-import { IN_PLACE, createMemory } from '@bottlify/cellar';
+import { createMemory } from '@bottlify/cellar';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
+import { createCaptureBorrower } from '../lib/capture-borrower.mjs';
+import { differencesText, watchDraws } from '../lib/draw-differences.mjs';
+import { indicesLine, watchIndices } from '../lib/indices-past.mjs';
+import { submitsLine, watchSubmits } from '../lib/submit-bytes.mjs';
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -65,7 +78,8 @@ const file = args.find((arg, index)=>!arg.startsWith('--')
 if (!file)
 {
     console.error('usage: node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N]'
-        + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--json] [--digest OUT]');
+        + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--json]'
+        + ' [--digest OUT] [--indices] [--submits] [--differences]');
     process.exit(2);
 }
 const root = pathToFileURL(`${resolve(flag('--root', '.'))}/`).href;
@@ -79,7 +93,7 @@ const digestOut = flag('--digest', '');
 
 const graphics = `${root}modules/core/src/layers/graphics/`;
 const { serveGraphics } = await import(`${graphics}remote/worker.js`);
-const { createFakeDevice } = await import(`${graphics}webgpu/internal/fake-device.js`);
+const { createFakeDevice } = await import(`${graphics}webgpu/internal/fake-device.fixture.js`);
 const { createWriteStamps } = await import(`${graphics}remote/write-stamps.js`);
 const { KIND, openRingIn, openRingOut, placeRings } = await import(`${graphics}remote/ring.js`);
 const { createReader } = await import(`${graphics}remote/wire.js`);
@@ -88,8 +102,8 @@ const { createReader } = await import(`${graphics}remote/wire.js`);
  * The capture's records as they are decompressed: zeros keep their places, so
  * a run's capture is gigabytes once open, and a rep reads it again.
  */
-const records = ()=>captureRecords(createReadStream(file)
-    .pipe(createGunzip({ chunkSize: 1 << 20 })));
+const records = ()=>capturedBatches(captureRecords(createReadStream(file)
+    .pipe(createGunzip({ chunkSize: 1 << 20 }))));
 
 /** Turns of the event loop: what a played frame leaves to promises settles in them. */
 const settle = async(turns = 2)=>{
@@ -215,52 +229,14 @@ const createDigest = ()=>{
 };
 
 /**
- * Captures carry lend numbers and ranges but no guest bytes. A replay
- * reads zeros for every range, growing a reusable window on demand.
- * Older windows remain readable until the root's last batch is done.
- *
- * @param {import('@bottlify/cellar').MemoryHandle} run
+ * @param {boolean} profiled
+ * @param {boolean} [checked]  its reads are held to what the capture has: not to be timed
  */
-function replayBorrower(run){
-    const stamps = createWriteStamps(run);
-    /** @type {number[]} */
-    const places = [];
-    let zeros = new Uint8Array(run.memory.buffer, 0, 0);
-    /** @param {number} address @param {number} length */
-    const placed = (address, length)=>{
-        if (length > zeros.length)
-        {
-            const size = Math.max(length, zeros.length * 2, 65536);
-            const at = run.place(size);
-            places.push(at);
-            zeros = new Uint8Array(run.memory.buffer, at, size);
-        }
-        return 0;
-    };
-    return {
-        stamps, placed, memory: ()=>zeros,
-        lends: {
-            expect: ()=>true, begin: ()=>IN_PLACE, over: ()=>0,
-            finish(){}, release(){}, done(){},
-            /** @param {number} at @param {number} length */
-            viewOf: (at, length)=>zeros.subarray(at, at + length),
-            /** @param {number} at @param {number} length @param {Uint8Array} out
-             * @param {number} offset */
-            readInto: (at, length, out, offset)=>out.fill(0, offset, offset + length),
-        },
-        close(){
-            stamps.close();
-            for (const at of places)
-            {
-                run.give(at);
-            }
-        },
-    };
-}
-
-/** @param {boolean} profiled */
-const play = async profiled=>{
+const play = async(profiled, checked = false)=>{
     const gpu = createFakeDevice({ quiet: digestOut === '' });
+    const pastVertices = checked && args.includes('--indices') ? watchIndices(gpu) : null;
+    const handed = checked && args.includes('--submits') ? watchSubmits(gpu) : null;
+    const compared = checked && args.includes('--differences') ? watchDraws(gpu) : null;
     const digest = digestOut === '' ? null : createDigest();
     if (digest)
     {
@@ -269,32 +245,55 @@ const play = async profiled=>{
     /** One line a batch that presented: its place, its presents, the digest. @type {string[]} */
     const digests = [];
     let batches = 0;
-    Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
+    /** What the device can do: what the captured run's could, its textures' formats among it. */
+    const features = new Set();
+    Object.assign(gpu.device, { queue: gpu.queue, features,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     /** @type {any} */
     const scope = { postMessage: ()=>{}, onmessage: null };
     // Driven: each batch is played here, when it is put in, and timed so.
     // A run's cache of this thread's, where the roots and the backend hold
     // their memory as a run's graphics worker holds it in the run's.
-    const run = await openRunCache();
-    const machine = await createMemory({ memory: { hot: 256 << 20 } });
+    // One memory for both, as a run's: with the rings in another, every copy out of them past
+    // 64 bytes made a view, which no run does.
+    const machine = await createMemory({ memory: { hot: 1 << 30 } });
+    const run = await openRunCache({ memory: machine.arena, pages: machine.pages });
+    /** What the capture says of itself. */
+    let about = /** @type {any} */ ({});
+    /** The memory of the root made last, borrowed as it opens. */
+    let borrower = /** @type {ReturnType<typeof createCaptureBorrower>} */ (
+        /** @type {unknown} */ (null));
+    /** @type {ReturnType<typeof createCaptureBorrower>[]} */
+    const borrowers = [];
+    /** The reads with no bytes so far, over every root. */
+    const missed = ()=>borrowers.reduce((sum, one)=>sum + (one.missing()?.reads ?? 0), 0);
+    let missedBefore = 0;
+    const borrow = ()=>{
+        borrower = createCaptureBorrower(createWriteStamps(machine), detail=>{
+            console.error(`not in the capture: ${detail}`);
+            process.exitCode = 1;
+        }, checked);
+        borrowers.push(borrower);
+        return borrower;
+    };
     /**
      * Each root's rings: its calls, which the capture's batches are put in, and
      * what its played side says, read after each.
      *
-     * @type {Map<number, { calls: any, replies: any, places: number[] }>}
+     * @type {Map<number, { calls: any, replies: any, places: number[],
+     *     borrower: ReturnType<typeof createCaptureBorrower> }>}
      */
     const roots = new Map();
     const served = serveGraphics(scope, {
         run: Promise.resolve(machine),
-        driven: { borrow: ()=>replayBorrower(machine), drain(){
+        driven: { borrow, drain(){
             for (const ends of roots.values())
             {
                 ends.replies.drain();
             }
         } },
         hold: cacheSpace(run.reader, 'rooms').hold,
-        gpu: { requestAdapter: async()=>({ features: new Set(), info: { vendor: 'fake' },
+        gpu: { requestAdapter: async()=>({ features, info: { vendor: 'fake' },
             requestDevice: async()=>gpu.device }) },
         canvas: (/** @type {number} */ width, /** @type {number} */ height)=>
             Object.assign(gpu.canvas, { width, height,
@@ -328,7 +327,17 @@ const play = async profiled=>{
     let session = null;
     for await (const record of records())
     {
-        if (record.kind === CAPTURE.ROOT)
+        if (record.kind === CAPTURE.OPEN)
+        {
+            about = record.json;
+            (about.features ?? []).forEach((/** @type {string} */ one)=>features.add(one));
+        }
+        else if (record.cut)
+        {
+            console.error(`the capture ends inside a batch: its last ${record.cut} records are`
+                + ' not played');
+        }
+        else if (record.kind === CAPTURE.ROOT)
         {
             const { places, ...rings } = placeRings(machine);
             // Both sides run on this thread. A full ring serves its peer synchronously.
@@ -373,11 +382,13 @@ const play = async profiled=>{
             }
             const calls = openRingOut(rings.calls, { identity: machine.identity,
                 whileFull: ()=>served.take() });
-            roots.set(record.root, { calls, replies, places });
+            roots.set(record.root, { calls, replies, places, borrower });
         }
         else if (record.kind === CAPTURE.CALLS)
         {
-            const ends = /** @type {{ calls: any, replies: any }} */ (roots.get(record.root));
+            const ends = /** @type {NonNullable<ReturnType<typeof roots.get>>} */ (
+                roots.get(record.root));
+            ends.borrower.prepare(record.reads ?? []);
             const began = performance.now();
             ends.calls.put(KIND.BATCH, new Uint8Array(record.buffer), 0);
             served.take();
@@ -429,6 +440,8 @@ const play = async profiled=>{
         else if (record.kind === CAPTURE.MARK)
         {
             measuring = true;
+            missedBefore = missed();
+            compared?.begin();
             before = { ...gpu.stats };
             if (profiled && (profileOut !== '' || heapOut !== ''))
             {
@@ -479,9 +492,17 @@ const play = async profiled=>{
     }
     served.take();
     served.close();
+    // The rings and the backend give their places back in a turn of their own.
+    await settle();
     run.close();
     machine.close();
-    return { frames, told, digests };
+    const looked = borrowers.length > 0 && borrowers.every(one=>one.missing() !== null);
+    const missing = looked ? { reads: missed(), measured: missed() - missedBefore,
+        first: borrowers.map(one=>one.missing()?.first).find(Boolean) ?? '' } : null;
+    return { about, missing, frames, told, digests,
+        indices: pastVertices && indicesLine(pastVertices),
+        submits: handed && submitsLine(handed.submits),
+        differences: compared && differencesText(compared.found) };
 };
 
 /**
@@ -523,9 +544,22 @@ const uploadsBetween = (from, to)=>{
 };
 
 const results = [];
+/** What the capture says of itself: a word of its commit and its device. */
+let about = /** @type {any} */ ({});
+/**
+ * A play of its own first, not timed: how many reads the capture had nothing for, as a
+ * checkout that reads more than the one captured makes. Null, not measured.
+ */
+const { missing, indices, submits, differences } = await play(false, true);
+if (missing && missing.reads > 0)
+{
+    process.exitCode = 1;
+}
 for (let rep = 0; rep < reps; rep++)
 {
-    const { frames, told, digests } = await play(rep === reps - 1);
+    const { frames, told, digests, about: said } = await play(rep === reps - 1);
+    about = { format: said.format ?? 1, commit: said.commit ?? 'not recorded',
+        features: said.features ?? 'not recorded' };
     if (digestOut !== '' && rep === reps - 1)
     {
         writeFileSync(digestOut, `${digests.join('\n')}\n`);
@@ -559,10 +593,12 @@ for (let rep = 0; rep < reps; rep++)
 }
 if (json)
 {
-    console.log(JSON.stringify({ file, root, results }));
+    console.log(JSON.stringify({ file, root, about, missing, indices, submits, differences,
+        results }));
 }
 else
 {
+    console.log(`a capture of ${about.commit}`);
     for (const one of results)
     {
         console.log(`rep ${one.rep}: ${one.frames} frames, ${one.msPerFrame.toFixed(2)} ms a frame`
@@ -596,4 +632,22 @@ else
     {
         console.log(`profile of the measured frames: ${profileOut}`);
     }
+    if (submits)
+    {
+        console.log(submits);
+    }
+    if (differences)
+    {
+        console.log(differences);
+    }
+    if (indices)
+    {
+        console.log(indices);
+    }
+    console.log(!missing ? 'reads the capture has no bytes for: not measured (the checkout'
+        + ' played has no place to look from)'
+        : missing.reads === 0 ? 'every read had its bytes in the capture'
+            : `${missing.reads} reads had no bytes in the capture and read zeros,`
+                + ` ${missing.measured} of them in the measured frames, the first`
+                + ` ${missing.first}: the times above are not of the program's frames`);
 }

@@ -6,13 +6,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createScanFunctions, SCAN_EOF, STANDARD_SCAN } from './scan.js';
+import { createScanFunctions, createScanStore, SCAN_EOF, STANDARD_SCAN } from './scan.js';
+import { createTextForms } from './text-forms.js';
 import { fakeMemory } from './harness.test.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const build = ()=>{
     const memory = fakeMemory();
-    return { memory, table: createScanFunctions(memory) };
+    const forms = createTextForms({ guest: memory.guest, errno: ()=>{}, text: ()=>'',
+        values: ()=>[], store: createScanStore(memory), toConsole: ()=>{}, streams: ()=>null });
+    return { memory, table: { ...createScanFunctions(memory),
+        ...forms(['sscanf_s', '_snscanf', 'swscanf']) } };
 };
 
 /**

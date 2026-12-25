@@ -51,29 +51,34 @@ export const ETO_CLIPPED = 0x0004;
  * @returns {number} how wide the string is, in pixels
  */
 export function textExtent(text, metrics, dx){
-    if ((!dx || dx.length === 0) && !metrics.glyphs)
+    if (!metrics.glyphs || (dx && dx.length >= text.length))
     {
-        return text.length * metrics.cellWidth;
+        let total = 0;
+        for (let index = 0; index < text.length; index++)
+        {
+            total += dx?.[index] ?? metrics.cellWidth;
+        }
+        return total;
     }
-    let total = 0;
-    for (let index = 0; index < text.length; index++)
-    {
-        total += dx?.[index] ?? advanceOf(text.charCodeAt(index), metrics);
-    }
-    return total;
+    extent.dx = dx;
+    extent.index = 0;
+    extent.total = 0;
+    metrics.glyphs(text, addAdvance, extent);
+    extent.dx = undefined;
+    return extent.total;
 }
 
 /**
- * @param {number} code
- * @param {import("./contract.js").TextMetrics} metrics
- * @returns {number}
+ * The string being measured, one object for all of them: a string is measured in one go.
+ *
+ * @type {{ dx: number[] | undefined, index: number, total: number }}
  */
-function advanceOf(code, metrics){
-    return metrics.glyphs?.(code, advanceRead) ?? metrics.cellWidth;
-}
+const extent = { dx: undefined, index: 0, total: 0 };
 
-/** @param {import("./fonts.js").Glyph} glyph */
-const advanceRead = glyph=>glyph.advance;
+/** @param {import("./fonts.js").Glyph} glyph @param {typeof extent} sum */
+const addAdvance = (glyph, sum)=>{
+    sum.total += sum.dx?.[sum.index++] ?? glyph.advance;
+};
 
 /**
  * A pixel of the text colour over what is there, by the glyph's coverage.
@@ -94,17 +99,27 @@ function mix(ink, under, alpha){
 }
 
 /**
+ * Where a string's next glyph goes: the painter, the pen, the top of the cell, the ink, the
+ * advances given and how many are used.
+ *
+ * @typedef {{ painter: import("./shapes.js").Painter, x: number, y: number, ink: number,
+ *     dx: number[] | undefined, index: number }} Pen
+ */
+
+/** The pen of the string being written, one for all of them: a string is written in one go. */
+const writing = { painter: /** @type {Pen["painter"] | null} */ (null), x: 0, y: 0, ink: 0,
+    dx: /** @type {Pen["dx"]} */ (undefined), index: 0 };
+
+/**
  * Composites one glyph's coverage at the pen. Fully covered pixels go
  * through the painter as any other ink does; partly covered ones are mixed
  * with what is under them first, which is what anti-aliasing is.
  *
- * A glyph read in place (`fonts.js` `GlyphReader`): `pen` is where, one
- * object a run of text, moved on for each character.
+ * A glyph read in place (`fonts.js` `StringReader`): `pen` is where, one
+ * object a run of text, moved on past each character.
  *
  * @param {import("./fonts.js").Glyph} glyph
- * @param {{ painter: import("./shapes.js").Painter, x: number, y: number, ink: number }} pen
- *     the painter, the pen, the top of the cell and the ink
- * @returns {true}
+ * @param {Pen} pen
  */
 function compositeGlyph(glyph, pen){
     const { painter, x, y, ink } = pen;
@@ -129,7 +144,7 @@ function compositeGlyph(glyph, pen){
                 alpha === 255 ? ink : mix(ink, surface.read(across, at), alpha));
         }
     }
-    return true;
+    pen.x += pen.dx?.[pen.index++] ?? glyph.advance;
 }
 
 /**
@@ -156,11 +171,13 @@ export function extTextOut(painter, options){
     const align = options.align ?? 0;
     const flags = options.flags ?? 0;
     const metrics = options.metrics;
-    const width = textExtent(options.text, metrics, options.dx);
-
     // The reference point names a different corner depending on the alignment,
     // so the box is derived from it rather than the other way round.
     const horizontal = align & HORIZONTAL_MASK;
+    const boxed = (flags & ETO_OPAQUE) !== 0 && !!options.rect;
+    // Text from its left with nothing under it is as wide as the pen goes: measured as drawn.
+    const width = metrics.glyphs && horizontal === TA_LEFT && (boxed || options.bkMode !== OPAQUE)
+        ? 0 : textExtent(options.text, metrics, options.dx);
     const left = horizontal === TA_RIGHT
         ? (options.x | 0) - width
         : (horizontal === TA_CENTER ? (options.x | 0) - Math.floor(width / 2) : options.x | 0);
@@ -175,7 +192,7 @@ export function extTextOut(painter, options){
         ? painter.narrow(options.rect)
         : painter;
 
-    if ((flags & ETO_OPAQUE) !== 0 && options.rect)
+    if (boxed && options.rect)
     {
         // ETO_OPAQUE fills the caller's rectangle whatever the background mode
         // says: the flag is the request, and the mode is not consulted.
@@ -192,6 +209,21 @@ export function extTextOut(painter, options){
     }
 
     const ink = colorToPixel(options.textColor);
+    if (metrics.glyphs)
+    {
+        // The engine's glyphs are composited where they lie, inside their read.
+        const pen = /** @type {Pen} */ (writing);
+        pen.painter = clipped;
+        pen.x = left;
+        pen.y = top;
+        pen.ink = ink;
+        pen.dx = options.dx;
+        pen.index = 0;
+        metrics.glyphs(options.text, compositeGlyph, pen);
+        writing.painter = null;
+        pen.dx = undefined;
+        return { ok: true, width: pen.x - left };
+    }
     // The face is scaled by the largest whole number that keeps it inside
     // the cell, with a column and a row of the cell left bare so adjacent
     // characters stay apart, and its last row sits on the baseline.
@@ -202,15 +234,11 @@ export function extTextOut(painter, options){
     const bodyWidth = Math.max(1, metrics.cellWidth - 1);
     const bodyHeight = Math.max(1, metrics.ascent - 1);
     let pen = left;
-    const place = { painter: clipped, x: left, y: top, ink };
     for (let index = 0; index < options.text.length; index++)
     {
         const code = options.text.charCodeAt(index);
-        const advance = options.dx?.[index] ?? advanceOf(code, metrics);
-        place.x = pen;
-        // A glyph of the engine's is composited where it lies, inside its read.
-        const drawn = metrics.glyphs?.(code, compositeGlyph, place) ?? null;
-        const rows = drawn ? null : glyphOf(code);
+        const advance = options.dx?.[index] ?? metrics.cellWidth;
+        const rows = glyphOf(code);
         if (rows)
         {
             for (let row = 0; row < GLYPH_ROWS; row++)
@@ -229,7 +257,7 @@ export function extTextOut(painter, options){
                 }
             }
         }
-        else if (!drawn && code !== 0x20)
+        else if (code !== 0x20)
         {
             fillRect(clipped, {
                 left: pen,

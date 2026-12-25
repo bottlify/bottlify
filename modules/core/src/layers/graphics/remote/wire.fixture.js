@@ -16,7 +16,7 @@ import { OP, allocationAt, eachLend } from './wire.js';
  * @param {import('./wire.js').ReadCall} call
  */
 export function callFields(call){
-    const { batch, allocAt, allocCount, lentAt, lentCount, ...rest } = call;
+    const { batch, allocAt, allocCount, lentAt, lentCount, refused, ...rest } = call;
     if (lentCount && (!batch || lentAt < 0))
     {
         throw new Error('call has no readable lend descriptors');
@@ -26,7 +26,8 @@ export function callFields(call){
     eachLend(call, (slot, address, length)=>ranges.push({ address, length, slot }));
     const allocs = allocAt ? Array.from({ length: allocCount }, (_, i)=>allocationAt(call, i))
         : undefined;
-    return { ...rest, allocs, lent: lentCount === 0 && call.op !== OP.LENT ? undefined : ranges };
+    return { ...rest, refused: refused || undefined, allocs,
+        lent: lentCount === 0 && call.op !== OP.LENT ? undefined : ranges };
 }
 
 /**

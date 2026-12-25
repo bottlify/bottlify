@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
     FNV_OFFSET, contentName, crc32, fnv1a, fnv1aKey, fnv1aLowBytes, fnv1aStep, fnv1aString,
-    fnv1aWord, guestContentName, x65599Step,
+    fnv1aWord, guestContentName, mixedString, x65599Step,
 } from './hash.js';
 
 const ascii = (/** @type {string} */ text)=>Uint8Array.from(text, c=>c.charCodeAt(0));
@@ -394,5 +394,20 @@ test('cache names agree for direct and disjoint bytes, including an empty range'
     for (const [at, size] of [[0, 0], [1, 23], [4095, 2], [317, 8823]])
     {
         assert.equal(guestContentName(fold, at, size), contentName(memory.subarray(at, at + size)));
+    }
+});
+
+// A file open is told from another by the two hashes alone, so neither may follow the other:
+// FNV-1a from two starts meets ten times as often, its low bits the same.
+test('a string\'s two hashes meet together no more often than chance has it', ()=>{
+    const names = Array.from({ length: 200_000 }, (_, i)=>
+        `c::games\\data\\textures\\${(i * 7919 % 1_000_003).toString(36)}_${i % 97}.tga`);
+    for (const shift of [0, 16])
+    {
+        const half = (/** @type {number} */ hash)=>hash >>> shift & 0xffff;
+        const seen = new Set(names.map(name=>
+            half(fnv1aString(name)) * 65536 + half(mixedString(name))));
+        // 32 bits of the pair, 200,000 names: 4.7 meetings by chance.
+        assert.ok(names.length - seen.size < 16, `${names.length - seen.size} from bit ${shift}`);
     }
 });

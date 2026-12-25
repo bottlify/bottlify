@@ -40,6 +40,8 @@ import { bitsFloat } from '../../../system/floats.js';
  *     as: 'byte' | 'word' | 'float' | 'double' | 'pointer') => void} writeQuery
  * @property {import('../../../system/port.js').Port} guest
  * @property {(address: number) => string} readName  a name, at most 256 bytes
+ * @property {(answered: any, write: (value: any) => void) => number | Promise<number>} once
+ *     an answer written once it is there
  * @property {(address: number) => string} readText  a string of any length, to its NUL
  */
 
@@ -63,7 +65,7 @@ const asDouble = (low, high)=>{
 
 /**
  * @param {LaterHelpers} h
- * @returns {Record<string, (args: number[]) => number>}
+ * @returns {Record<string, (args: number[]) => number | Promise<number>>}
  */
 export function laterEntryPoints(h){
     const { current, call, answer, readTyped, writeQuery, guest } = h;
@@ -99,7 +101,7 @@ export function laterEntryPoints(h){
      * glBlendFunci, glBlendFuncSeparatei, glBlendEquationi and
      * glBlendEquationSeparatei (4.0).
      *
-     * @returns {Record<string, (args: number[]) => number>}
+     * @returns {Record<string, (args: number[]) => number | Promise<number>>}
      */
     const blendsApart = ()=>({
         glBlendFunci: ([buffer, src, dst])=>answer(current()?.glBlendFuncSeparatei(buffer >>> 0,
@@ -116,10 +118,10 @@ export function laterEntryPoints(h){
      * The packed attribute forms (3.3), each word given or read from where
      * the program points.
      *
-     * @returns {Record<string, (args: number[]) => number>}
+     * @returns {Record<string, (args: number[]) => number | Promise<number>>}
      */
     const packedAttributes = ()=>{
-        /** @type {Record<string, (args: number[]) => number>} */
+        /** @type {Record<string, (args: number[]) => number | Promise<number>>} */
         const forms = {};
         /**
          * @param {string} name @param {any} kind @param {number} count
@@ -161,10 +163,10 @@ export function laterEntryPoints(h){
      * glVertexAttribI1i to glVertexAttribI4usv: each form's components, the
      * missing ones (0, 0, 1) as the 4i form fills them.
      *
-     * @returns {Record<string, (args: number[]) => number>}
+     * @returns {Record<string, (args: number[]) => number | Promise<number>>}
      */
     const integerAttributes = ()=>{
-        /** @type {Record<string, (args: number[]) => number>} */
+        /** @type {Record<string, (args: number[]) => number | Promise<number>>} */
         const forms = {};
         /** @param {number} index @param {'int' | 'uint'} kind @param {number[]} given */
         const set = (index, kind, given)=>{
@@ -308,7 +310,7 @@ export function laterEntryPoints(h){
         });
     };
 
-    /** @type {Record<string, (args: number[]) => number>} */
+    /** @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const handlers = {
         // --- shaders and programs ---
 
@@ -355,34 +357,18 @@ export function laterEntryPoints(h){
             program >>> 0, h.readName(name)) ?? -1),
         glGetActiveAttrib: args=>active(args, 'glGetActiveAttrib'),
         glGetActiveUniform: args=>active(args, 'glGetActiveUniform'),
-        glGetUniformfv: ([program, location, out])=>call(context=>{
-            const answered = context.getUniform(program >>> 0, location | 0);
-            if (answered)
-            {
-                writeQuery(out, answered.values, 'float');
-            }
-        }),
-        glGetUniformdv: ([program, location, out])=>call(context=>{
-            const answered = context.getUniform(program >>> 0, location | 0);
-            if (answered)
-            {
-                writeQuery(out, answered.values, 'double');
-            }
-        }),
-        glGetnUniformdv: ([program, location, size, out])=>call(context=>{
-            const answered = context.getnUniform(program >>> 0, location | 0, (size | 0) / 2);
-            if (answered)
-            {
-                writeQuery(out, answered.values, 'double');
-            }
-        }),
-        glGetUniformiv: ([program, location, out])=>call(context=>{
-            const answered = context.getUniform(program >>> 0, location | 0);
-            if (answered)
-            {
-                writeQuery(out, answered.values, 'word');
-            }
-        }),
+        glGetUniformfv: ([program, location, out])=>h.once(
+            current()?.getUniform(program >>> 0, location | 0),
+            answered=>answered && writeQuery(out, answered.values, 'float')),
+        glGetUniformdv: ([program, location, out])=>h.once(
+            current()?.getUniform(program >>> 0, location | 0),
+            answered=>answered && writeQuery(out, answered.values, 'double')),
+        glGetnUniformdv: ([program, location, size, out])=>h.once(
+            current()?.getnUniform(program >>> 0, location | 0, (size | 0) / 2),
+            answered=>answered && writeQuery(out, answered.values, 'double')),
+        glGetUniformiv: ([program, location, out])=>h.once(
+            current()?.getUniform(program >>> 0, location | 0),
+            answered=>answered && writeQuery(out, answered.values, 'word')),
 
         // --- buffer ranges ---
 
@@ -991,23 +977,16 @@ export function laterEntryPoints(h){
 
         // --- 3.0's unsigned uniforms and fragment outputs ---
 
-        glGetUniformuiv: ([program, location, out])=>call(context=>{
-            const answered = context.getUniform(program >>> 0, location | 0);
-            if (answered)
-            {
-                writeQuery(out, answered.values, 'word');
-            }
-        }),
+        glGetUniformuiv: ([program, location, out])=>h.once(
+            current()?.getUniform(program >>> 0, location | 0),
+            answered=>answered && writeQuery(out, answered.values, 'word')),
         // 4.5's robustness: the same answers, into a buffer of a size.
         ...Object.fromEntries(['f', 'i', 'ui'].flatMap(kind=>{
             /** @param {number[]} args */
-            const handler = ([program, location, size, out])=>call(context=>{
-                const answered = context.getnUniform(program >>> 0, location | 0, size | 0);
-                if (answered)
-                {
-                    writeQuery(out, answered.values, kind === 'f' ? 'float' : 'word');
-                }
-            });
+            const handler = ([program, location, size, out])=>h.once(
+                current()?.getnUniform(program >>> 0, location | 0, size | 0),
+                answered=>answered && writeQuery(out, answered.values,
+                    kind === 'f' ? 'float' : 'word'));
             return [[`glGetnUniform${kind}v`, handler]];
         })),
         glGetGraphicsResetStatus: ()=>current()?.glGetGraphicsResetStatus() ?? GL.NO_ERROR,
@@ -1233,7 +1212,7 @@ export function laterEntryPoints(h){
  * written where the program said.
  *
  * @param {LaterHelpers} h
- * @returns {Record<string, (args: number[]) => number>}
+ * @returns {Record<string, (args: number[]) => number | Promise<number>>}
  */
 function storageAndNamedEntryPoints(h){
     const { current, call, answer, readTyped, writeQuery, guest } = h;

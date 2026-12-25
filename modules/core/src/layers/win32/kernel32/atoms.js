@@ -44,10 +44,9 @@ const MAX_ATOM_NAME = 255;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against; all
- * of these are stdcall, the bridge's default.
+ * All of these are stdcall, the bridge's default.
  *
  * @param {AtomHost} host
  */
@@ -220,27 +219,42 @@ export function createAtomFunctions(host){
     return {
         /** And the global spelling, one table. */
         AddAtomA: { sig: 'ATOM AddAtomA(LPCSTR lpString)', handler: (/** @type {number[]} */ [p])=>add(p) },
-        GlobalAddAtomA: { argBytes: 4, handler: (/** @type {number[]} */ [p])=>add(p) },
+        GlobalAddAtomA: {
+            sig: 'ATOM GlobalAddAtomA(LPCSTR lpString)',
+            handler: (/** @type {number[]} */ [p])=>add(p),
+        },
 
         FindAtomA: { sig: 'ATOM FindAtomA(LPCSTR lpString)', handler: (/** @type {number[]} */ [p])=>find(p) },
-        GlobalFindAtomA: { argBytes: 4, handler: (/** @type {number[]} */ [p])=>find(p) },
+        GlobalFindAtomA: {
+            sig: 'ATOM GlobalFindAtomA(LPCSTR lpString)',
+            handler: (/** @type {number[]} */ [p])=>find(p),
+        },
 
         /** ATOM AddAtomW(LPCWSTR lpString), FindAtomW and the global spellings: one table */
         AddAtomW: { sig: 'ATOM AddAtomW(LPCWSTR lpString)', handler: (/** @type {number[]} */ [p])=>add(p, true) },
-        GlobalAddAtomW: { argBytes: 4, handler: (/** @type {number[]} */ [p])=>add(p, true) },
+        GlobalAddAtomW: {
+            sig: 'ATOM GlobalAddAtomW(LPCWSTR lpString)',
+            handler: (/** @type {number[]} */ [p])=>add(p, true),
+        },
         FindAtomW: { sig: 'ATOM FindAtomW(LPCSTR lpString)', handler: (/** @type {number[]} */ [p])=>find(p, true) },
-        GlobalFindAtomW: { argBytes: 4, handler: (/** @type {number[]} */ [p])=>find(p, true) },
+        GlobalFindAtomW: {
+            sig: 'ATOM GlobalFindAtomW(LPCWSTR lpString)',
+            handler: (/** @type {number[]} */ [p])=>find(p, true),
+        },
 
         /** Zero on success, the atom back on failure. */
         DeleteAtom: { sig: 'ATOM DeleteAtom(ATOM nAtom)', handler: (/** @type {number[]} */ [a])=>remove(a) },
-        GlobalDeleteAtom: { argBytes: 4, handler: (/** @type {number[]} */ [a])=>remove(a) },
+        GlobalDeleteAtom: {
+            sig: 'ATOM GlobalDeleteAtom(ATOM nAtom)',
+            handler: (/** @type {number[]} */ [a])=>remove(a),
+        },
 
         GetAtomNameA: {
             sig: 'UINT GetAtomNameA(ATOM nAtom, LPSTR lpBuffer, int nSize)',
             handler: (/** @type {number[]} */ [atom, buffer, size])=>name(atom, buffer, size, false, false),
         },
         GlobalGetAtomNameA: {
-            argBytes: 12,
+            sig: 'UINT GlobalGetAtomNameA(ATOM nAtom, LPSTR lpBuffer, int nSize)',
             handler: (/** @type {number[]} */ [atom, buffer, size])=>name(atom, buffer, size, false, true),
         },
 
@@ -250,7 +264,7 @@ export function createAtomFunctions(host){
             handler: (/** @type {number[]} */ [atom, buffer, size])=>name(atom, buffer, size, true, false),
         },
         GlobalGetAtomNameW: {
-            argBytes: 12,
+            sig: 'UINT GlobalGetAtomNameW(ATOM nAtom, LPWSTR lpBuffer, int nSize)',
             handler: (/** @type {number[]} */ [atom, buffer, size])=>name(atom, buffer, size, true, true),
         },
     };

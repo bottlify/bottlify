@@ -100,4 +100,6 @@ test('a reserved page faults, and the handler that commits it goes on -- with no
         assert.equal(await run({}), 7, 'interpreted and translated alike');
         assert.equal(await run({ checkReads: true }), 7, 'reads tested from the start');
         assert.equal(await run({ translate: false }), 7, 'interpreted only');
+        // Translated from its first block, no interpreter is there to meet the first fault.
+        assert.equal(await run({ translateFirst: true }), 7, 'translated before it runs');
     });

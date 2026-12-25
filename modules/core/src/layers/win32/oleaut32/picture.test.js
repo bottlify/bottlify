@@ -20,6 +20,7 @@ import {
     CTL_E_INVALIDPICTURE, IID_IPICTURE, IID_IPICTUREDISP, PICTYPE, createPictureObjects,
 } from './picture.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const S_OK = 0;
 const E_NOINTERFACE = 0x80004002 | 0;
@@ -605,7 +606,7 @@ test('a picture trims exclusive stream capacity and borrows shared files only du
         {
             // A shared input needs an exact placement in the run. The
             // backing buffer contains all the run's other allocations too.
-            assert.equal(retained.buffer, guest.run?.memory.buffer);
+            assert.ok(liesIn(retained, guest.run?.memory));
             assert.equal(published[0].object.state.source.bytes.length, file.length);
             assert.notEqual(retained.buffer, storage.buffer);
             storage.fill(0);
@@ -627,7 +628,7 @@ test('IPicture owns one run range and returns it on reload, failure and Release'
     fx.guest.run = run;
     assert.equal(fx.pictures.fromFile(file, IID_IPICTURE, OUT, true), S_OK);
     const object = fx.published[0].object;
-    assert.equal(object.state.original.buffer, run.memory.buffer);
+    assert.ok(liesIn(object.state.original, run.memory));
     assert.equal(run.count(), 1);
     const persist = '{00000109-0000-0000-C000-000000000046}';
     assert.equal(await fx.method(persist, 'Load', STREAM), S_OK);

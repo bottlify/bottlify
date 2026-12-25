@@ -7,14 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inputRecipient } from './process/system-host.js';
-import { createWindowManager } from './layers/win32/user32/manager.js';
+import { testManager } from './layers/win32/user32/directory.fixture.js';
 
 /**
  * A dialog of process 0x100 in the middle of a screen with nothing else on it:
  * the desktop all around.
  */
 function dialogOnTheDesktop(){
-    const manager = createWindowManager();
+    const manager = testManager();
     const rect = { left: 300, top: 160, right: 700, bottom: 400 };
     manager.publish({
         hwnd: 0x10, processId: 0x100, threadId: 0x104, parent: 0, owner: 0, className: '#32770',

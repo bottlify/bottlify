@@ -24,6 +24,7 @@ import {
 } from './vfs.js';
 import { heapGuest, heapOver, piecesVolume, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 async function volume(){
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
@@ -870,7 +871,7 @@ test('a file held for a use that waits lies in a heap block until the use is don
     assert.equal(await withHeldFile(files, memoryOf, 'C:\\none', ()=>1), null);
     const answer = await withHeldFile(files, memoryOf, 'C:\\file', async bytes=>{
         await new Promise(settled=>setTimeout(settled, 1));
-        assert.equal(bytes.buffer, memory.buffer, 'in the program\'s memory');
+        assert.ok(liesIn(bytes, memory), 'in the program\'s memory');
         assert.equal(heap.live.size, 1, 'its block held while the use waits');
         return bytes.every((value, at)=>value === file[at]) ? bytes.length : -1;
     });

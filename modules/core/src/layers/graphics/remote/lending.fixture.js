@@ -26,7 +26,8 @@ const AT_ONCE_BYTES = 256 << 10;
  * The ring of calls played where they are made (`playedAtOnce`), in the run: a root's ring
  * of calls, whose room bell its writer waits on as it plays them itself.
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} run
  */
 const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).calls;
@@ -37,14 +38,15 @@ const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).c
  * @param {number} [more]  the lendings it has room for beside its own
  * @param {number} [cacheBytes]  room beside them for a cache opened in the run, as a run's is
  * @param {number} [reserve]  address room past the RAM, which a place reaching grows into
+ * @param {number} [stash]  the lending's
  */
 export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, cacheBytes = 0,
-    reserve = 0)
+    reserve = 0, stash = STASH_BYTES)
 {
     const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
         + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) + cacheBytes, reserve } });
     const at = run.place(ramBytes);
-    const lending = placeLending(run);
+    const lending = placeLending(run, stash);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
     const frames = tableAt < 0 ? -1 : at + tableAt;
     /** Where the lender put a span, for the borrower. @param {number} address @param {number} length */
@@ -128,10 +130,18 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
     let ramWords = new Int32Array(ram.buffer, ram.byteOffset, ram.length >>> 2);
     const raw = portOver(ram, { readInto, placedWords }, pointerSize, base);
     const stamps = createWriteStamps(run);
+    /** The number of each page's last store. @type {Map<number, number>} */
+    const storedAt = new Map();
+    let stores = 0;
     /** A store: after the holds over it, and seen by the watch. @param {number} address @param {number} length */
     const writing = (address, length)=>{
         holds.writing(address, length);
         stamps.mark(address, length);
+        stores++;
+        for (let page = Math.floor(address / 4096); page * 4096 < address + length; page++)
+        {
+            storedAt.set(page, stores);
+        }
     };
     return {
         ...over,
@@ -141,6 +151,15 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         guest: createPort(observed(raw, { writing }), pointerSize),
         /** The engine's write watch (`watchWrites`): the pages stored to, by either way. */
         watchWrites: stamps.watch,
+        /** And its number of a range's last store (`lastWrite`). @param {number} address @param {number} length */
+        lastWrite(address, length){
+            let last = 0;
+            for (let page = Math.floor(address / 4096); page * 4096 < address + length; page++)
+            {
+                last = Math.max(last, storedAt.get(page) ?? 0);
+            }
+            return last;
+        },
         /** The memory layer's hold (`holdPages`). @type {import('./fence.js').PageHold['hold']} */
         holdPages: (address, length, reader, anyway)=>holds.hold(address, length, reader, anyway),
         /** The sender's lending (`createSender({ lending })`). */
@@ -156,7 +175,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
          * `more` lendings.
          */
         another(){
-            const placed = placeLending(run);
+            const placed = placeLending(run, STASH_BYTES);
             return { lent: { lending: placed, identity: run.identity, ramAt: ram.byteOffset,
                 ramBytes: ram.length, base }, calls: atOnceRing(run),
             borrower: createBorrower(placed, address=>ram.byteOffset + address - base,
@@ -179,7 +198,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
  * @param {(address: number, bytes: Uint8Array) => void} write
  */
 export function spaceLending(run, frames, write){
-    const lending = placeLending(run);
+    const lending = placeLending(run, STASH_BYTES);
     const whole = new Uint8Array(run.memory.buffer);
     return {
         lent: { lending, identity: run.identity, frames },

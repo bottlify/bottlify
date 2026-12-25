@@ -121,7 +121,8 @@ export function classServers(deps){
         const line = { current: server, main: false, service: request.service ?? null };
         serving.add(line);
         const listed = { id: ids.processId, image: found.path, beside: /** @type {true} */ (true),
-            diagnostics: ()=>line.current.diagnostics(),
+            diagnostics: (/** @type {boolean} */ whole)=>
+                (whole ? line.current.debug.tables() : line.current.diagnostics()),
             read: (/** @type {number} */ address, /** @type {number} */ length)=>
                 line.current.debug.read(address, length),
             hook: (/** @type {number} */ address, /** @type {any} */ how)=>

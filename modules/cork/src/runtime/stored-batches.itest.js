@@ -77,8 +77,9 @@ async function start(records, wanted, step, config = {}){
         assert.equal(state.getUint32(layout.regs, true), i + 5050, `function ${i}`);
     }
     await runtime.flush();
-    const { cacheHits = 0, cacheMisses = 0, heldBytes = 0 } = runtime.diagnostics();
-    return { hits: cacheHits, made: cacheMisses, held: heldBytes };
+    const { cacheHits = 0, cacheMisses = 0, heldBytes = 0, heldModules = 0 }
+        = runtime.diagnostics();
+    return { hits: cacheHits, made: cacheMisses, held: heldBytes, modules: heldModules };
 }
 
 for (const step of [1, 3, 8, BATCH])
@@ -107,7 +108,9 @@ for (const step of [1, 3, 8, BATCH])
 }
 
 test('a start that wants a few regions of every batch holds little more than those', async()=>{
-    for (const few of [1, 2, 4])
+    // Four of these regions cut out one by one weigh as much as their batch: there a batch is
+    // taken as well (`cutWorth`), and what is held is within twice the better, as above.
+    for (const few of [1, 2, 3])
     {
         const records = new Map();
         const whole = await start(records, ALL, FUNCTIONS);
@@ -119,5 +122,18 @@ test('a start that wants a few regions of every batch holds little more than tho
             assert.ok(one.held <= alone.held * 1.1, `${few} of ${BATCH}, ${step} at a time: held`
                 + ` ${one.held}, made alone ${alone.held}, all the batches ${whole.held}`);
         }
+    }
+});
+
+test('told to cut nothing, a start that wants a few regions of a batch takes it whole', async()=>{
+    const records = new Map();
+    const cold = await start(records, ALL, FUNCTIONS);
+    const some = ALL.filter(i=>i % BATCH < 2);
+    for (const cutStored of [true, false])
+    {
+        const one = await start(new Map(records), some, 1, { cutStored });
+        assert.equal(one.made, 0);
+        assert.equal(one.modules, cutStored ? some.length : FUNCTIONS / BATCH);
+        assert.equal(one.held === cold.held, !cutStored, `${one.held} of ${cold.held}`);
     }
 });

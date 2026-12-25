@@ -14,18 +14,14 @@
  *
  * The semantics decided here, which the facades above must not relitigate:
  *
- * - **One encoder, one submit per frame.** There is no submit anywhere on the
- *   surface. A frame owns the only encoder; ending the frame is the only thing
- *   that reaches the queue, and it can happen once. Switching render targets
- *   opens a new pass on the same encoder.
- * - **Locking a dynamic buffer.** `DISCARD` means the old contents are gone, so
- *   only the bytes the guest wrote have to travel. `NOOVERWRITE` means the guest
- *   promises not to touch bytes recorded draws still read, so the buffer is not
- *   renamed and the newly written ranges are enough. A lock with neither flag
- *   renames -- a write into a buffer earlier draws in this frame already read is
- *   otherwise a hazard -- and a rename leaves the old contents observable, so
- *   the whole buffer travels. Uploaded ranges round outward to the API's
- *   alignment and are sent from their own offset.
+ * - **One submit per frame.** All passes share the frame's draw encoder.
+ *   The same submission can include copies between buffer generations
+ *   ahead of the draws. Only ending the frame submits, once.
+ * - **Locking a dynamic buffer.** A discard renames the backing, as does a
+ *   write that could change an unsubmitted draw. NOOVERWRITE permits a
+ *   write in place outside the ranges read. Uploads round outwards to
+ *   whole words. A rename that preserves contents copies the gaps on
+ *   the GPU, so the queue's writes into the new backing survive.
  * - **Bindings.** Bind-group layouts are explicit; a pipeline with an automatic
  *   layout is refused. Uniform blocks live in one ring buffer and are bound at
  *   a dynamic offset, so a group names a texture, a sampler and the ring and
@@ -49,6 +45,7 @@
  * @property {(desc: any)=>any} createShaderModule
  * @property {(desc: any)=>any} createRenderPipeline
  * @property {(desc: any)=>Promise<any>} createRenderPipelineAsync
+ * @property {(desc: any)=>any} [createComputePipeline]
  * @property {(desc: any)=>Promise<any>} [createComputePipelineAsync]
  * @property {(desc?: any)=>GpuCommandEncoderLike} createCommandEncoder
  * @property {(desc: any)=>any} createQuerySet
@@ -56,6 +53,7 @@
  *     The optional features the device was made with.
  * @property {Record<string, number>} [limits]
  *     The limits it was made with (`maxTextureArrayLayers`, ...).
+ * @property {PromiseLike<{ reason?: string, message?: string }>} [lost]
  */
 
 /**
@@ -100,11 +98,14 @@
  */
 
 /**
- * What `presentTo` receives, and what `lastPresented()` returns.
+ * What `presentTo` receives, and what `lastPresented()` returns: one record, filled again by
+ * the next frame. Its surface's texels stand until the microtasks queued in `presentTo` have
+ * run; who needs them later copies them.
  *
  * @typedef {Object} PresentedFrame
  * @property {Surface} surface
  * @property {number} frameIndex
+ * @property {number} at  when it was cut (`markPresent`), 0 where nobody said
  */
 
 /**
@@ -145,13 +146,23 @@
  * @property {GpuDeviceLike} device
  * @property {GpuQueueLike} queue
  * @property {(frame: PresentedFrame)=>void} presentTo
+ * @property {{ wrote: (texture: any) => void, submitting: (presents: boolean) => void,
+ *     overwriting: (texture?: any) => void }} [onScreen]  told of a texture a frame writes into,
+ *     of its submit, and of a texture about to be written or destroyed at once (undefined: any):
+ *     the screen shows a surface presented where it lies
  * @property {()=>number} [now]            clock for the frame profiler
+ * @property {(detail: string) => void} [late]  told once of an answer the device owes for long
+ * @property {number} [answersLateAfter]   how long that is, in milliseconds
  * @property {number} [frameHistory]       how many frame records to keep
+ * @property {number} [shortPass]          the most draws by index of a pass with a stencil
+ *     reference, until the device has shown it keeps one through more (`internal/long-pass.js`)
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} [run]
  *     the run the device opens in. Pass timing places its history here at open, before a
  *     cache is attached. Without a run or room for the history, the device draws without timing.
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]
  *     memory held in the run's cache for staging. The uniform pool requires it.
+ * @property {number} [uploadsAtMost]      bytes of texture uploads under way before
+ *     `uploadRoom` asks to wait (`internal/uploads.js`)
  */
 
 // Intentionally no runtime exports: types are used through JSDoc-import.

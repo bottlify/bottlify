@@ -821,11 +821,10 @@ export function byteText(bytes){
  *         The region containing an address; null when nothing does, and then
  *         the whole window is read and a genuinely unmapped list faults there.
  * @param {number} list @param {number} slots
- * @param {number} [slotWords]  Two in a 64-bit process, whose slots are
- *         eight bytes (`wideSlots`).
- * @returns {number[]}
+ * @returns {number[]}  In a 64-bit process of eight-byte slots (`wideSlots`).
  */
-export function varargsSlots(guest, locate, list, slots, slotWords = 1){
+export function varargsSlots(guest, locate, list, slots){
+    const slotWords = guest.pointerSize === 8 ? 2 : 1;
     const words = slots * slotWords;
     const width = words * 4;
     const at = wholeAddress(list);
@@ -861,7 +860,7 @@ export function wideSlots(values){
 }
 
 /** @param {number[]} values @returns {number} the dwords one argument takes, at least */
-const slotWordsOf = values=>(/** @type {{ slotWords?: number }} */ (values).slotWords ?? 1);
+export const slotWordsOf = values=>(/** @type {{ slotWords?: number }} */ (values).slotWords ?? 1);
 
 /**
  * What a printer over guest memory hands the engine: %Z's counted string read
@@ -1044,6 +1043,39 @@ export { MAX_STRING };
 
 /** One positional conversion: `%`, its index and `$`, what is left of the spec. */
 const POSITIONAL = /%(?:(\d+)\$)?([-+ #0]*)(\*(?:(\d+)\$)?|\d*)(?:\.(\*(?:(\d+)\$)?|\d*))?(ll|I64|I32|[hlLwIjzt]*)?(.)/g;
+
+/**
+ * Whether a strict printer takes a format: every conversion one it knows, and for a
+ * `positional` one either no argument named by its position or all of them, none left out.
+ *
+ * @param {string} format @param {boolean} positional
+ */
+export function formatHolds(format, positional){
+    /** @type {Set<number>} */
+    const named = new Set();
+    let unnamed = false;
+    let known = true;
+    const rest = format.replace(POSITIONAL, (...found)=>{
+        const [whole, position, , width, widthAt, precision, precisionAt, , conversion] = found;
+        if (whole === '%%')
+        {
+            return '';
+        }
+        known &&= 'cCdiouxXeEfFgGaAsSpZ'.includes(conversion);
+        for (const [taken, at] of [[true, position], [width.startsWith('*'), widthAt],
+            [precision?.startsWith('*'), precisionAt]])
+        {
+            if (at)
+            {
+                named.add(Number(at));
+            }
+            unnamed ||= taken && !at;
+        }
+        return '';
+    });
+    return known && !rest.includes('%') && (named.size === 0
+        || (positional && !unnamed && Math.max(...named) === named.size && !named.has(0)));
+}
 
 /**
  * A format of the `_p` printers -- `%2$s %1$d`, `%2$*3$s` -- as the ordinary

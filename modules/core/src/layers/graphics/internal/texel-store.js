@@ -56,7 +56,7 @@ import { letGoOf } from './held-bytes.js';
  *
  * `restore`: where an offered body goes back if the cache gives it no room (`offer`).
  *
- * @typedef {{ bytes: Uint8Array | null, length: number, name: string | null,
+ * @typedef {{ bytes: Uint8Array | null, length: number, name: string | null, number?: number,
  *     staging?: ByteRange,
  *     restore: ((bytes: Uint8Array) => void) | null }} Body
  */
@@ -235,8 +235,10 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
         {
             letGo(held);
         }
+        // At the end of the map's order, a key put again too: the first is the oldest.
+        bodies.delete(key);
         bodies.set(key, body);
-        counts.put++;
+        body.number = ++counts.put;
         counts.putBytes += body.length;
     };
 
@@ -413,5 +415,16 @@ export function createTexelStore({ cache = null, divergence = null } = {}){
          * taken back (`takenBytes` copied out of the cache) and lost.
          */
         figures: ()=>({ bodies: bodies.size, cache: cache !== null, ...counts }),
+        /**
+         * What is kept now, as one line; `puts ago` is how many bodies were put since the oldest
+         * of those kept: many, for one that no frame to come will let go of.
+         */
+        line(){
+            const mib = (/** @type {number} */ bytes)=>(bytes / (1 << 20)).toFixed(2);
+            const [oldest] = bodies.values();
+            return `${bodies.size}: ${mib(counts.plainBytes + counts.cachedBytes)} MiB of`
+                + ` ${counts.put} put, ${mib(counts.putBytes)} MiB in all`
+                + (oldest ? `; the oldest ${counts.put - (oldest.number ?? 0)} puts ago` : '');
+        },
     };
 }

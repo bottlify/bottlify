@@ -10,13 +10,14 @@
  * installation is not writable.
  *
  * The read-only layer, `source`, is the bundle, and a title owns the files in
- * it: writing one copies it up, and deleting one leaves a tombstone.
+ * it: writing one lays it over the bundle's, and deleting one leaves a tombstone.
  *
  * Three rules do all of the work:
  *
  * - A lookup finds the writable layer first, then the bundle.
- * - The first write to a file that exists only in the bundle copies it up, so
- *   the bundle is never modified and never has to be.
+ * - The first change to a file that exists only in the bundle lays it over the
+ *   bundle's: the writable layer holds what was written, a piece at a time, and
+ *   reads the rest where it lies, so the bundle is never modified.
  * - Deleting something that came from the bundle leaves a tombstone, because
  *   the bundle cannot forget it and would otherwise hand it back on the next
  *   enumeration.
@@ -37,8 +38,8 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
-import { foldName, matchName } from './paths.js';
-import { PIECE_SIZE, bytesOf, readFromInto } from './memory-store.js';
+import { foldName, hasWildcard, matchFolded } from './paths.js';
+import { bytesOf, readFromInto } from './memory-store.js';
 import { fromBase64, toBase64 } from '../../../system/base64.js';
 
 /**
@@ -64,6 +65,8 @@ function inIndexOrder(entries){
  *                                or where it will be made.
  * @property {string} sourcePath  Its key in the source, which may spell a directory
  *                                on the way to it otherwise.
+ * @property {number} sourceSize  A file's size there, as the source listed it: it does not change
+ *                                (`SourceStore`), and a loading program asks at every look.
  * @property {Node | null} parent
  * @property {boolean} directory
  * @property {boolean} inSource
@@ -158,8 +161,8 @@ const IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003;
 const tagOf = (/** @type {Node} */ node)=>node.reparse?.tag
     ?? (node.junction ? IO_REPARSE_TAG_MOUNT_POINT : 0);
 
-/** How many junctions a path may pass through before it is a loop. */
-const MAX_JUNCTIONS = 32;
+/** How many junctions a path may pass through before it is a loop: Windows' own limit. */
+const MAX_JUNCTIONS = 63;
 
 /**
  * The longest name an NTFS volume holds, in UTF-16 units: the maximum
@@ -180,6 +183,7 @@ function makeNode(parent, name){
         name,
         path: joinPath(parent?.path ?? '', name),
         sourcePath: joinPath(parent?.sourcePath ?? '', name),
+        sourceSize: 0,
         parent,
         directory: false,
         inSource: false,
@@ -209,6 +213,27 @@ const storePath = node=>(node.body?.owner ?? node).path;
 const namesOf = node=>(node.body ? [...node.body.names] : [node]);
 
 /**
+ * `each` for every name a file has, with no list made of them: a write says itself so.
+ *
+ * @template T
+ * @param {Node} node @param {(name: Node, given: T) => void} each @param {T} given
+ */
+function forNames(node, each, given){
+    if (!node.body)
+    {
+        each(node, given);
+        return;
+    }
+    for (const name of node.body.names)
+    {
+        each(name, given);
+    }
+}
+
+/** @param {Node} name @param {number} time */
+const setTime = (name, time)=>{ name.modified = time; };
+
+/**
  * The root's number, as NTFS numbers its root directory. A file's number is
  * handed out from FIRST_FILE_ID up, past the records NTFS keeps for itself.
  */
@@ -224,7 +249,7 @@ const CHANGES = /** @type {const} */ (['setModified', 'replace', 'write', 'trunc
  * @param {Object} options
  * @param {import('./memory-store.js').SourceStore | null} [options.source]
  * @param {import('./memory-store.js').WritableStore} options.writable
- * @param {((change: { path: string, kind: string }) => void) | null} [options.onChanged]
+ * @param {((path: string, kind: string) => void) | null} [options.onChanged]
  * @param {() => number} [options.now]  The clock a write is stamped with.
  * @param {boolean} [options.readOnly]
  *        The whole volume is read-only media, a disc: every write, create and
@@ -250,16 +275,13 @@ export function createOverlay({
      * @param {string} path
      * @param {'written' | 'removed' | 'named'} kind
      */
-    const changed = (path, kind)=>onChanged?.({ path, kind });
+    const changed = (path, kind)=>onChanged?.(path, kind);
+    /** @param {Node} name @param {'written' | 'removed' | 'named'} kind */
+    const tellChanged = (name, kind)=>changed(name.path, kind);
     const root = makeNode(null, '');
-    /**
-     * A copy up a miss stopped, and the writable path it was copying to: the
-     * file there is as long as the copy had gone.
-     *
-     * @type {WeakMap<Node, string>}
-     */
-    const copying = new WeakMap();
     root.directory = true;
+    /** Grows with every name made, gone or pointed elsewhere (`find`). */
+    let names = 0;
     root.inSource = source !== null;
     root.inWritable = true;
     root.id = ROOT_ID;
@@ -272,6 +294,8 @@ export function createOverlay({
      * @type {Map<number, Node>}
      */
     const numbered = new Map([[ROOT_ID, root]]);
+    /** Files a miss stopped as they were brought in whole (`layOver`). @type {WeakSet<Node>} */
+    const copying = new WeakSet();
     let nextId = FIRST_FILE_ID;
 
     /**
@@ -365,6 +389,7 @@ export function createOverlay({
             {
                 child.sourcePath = key;
                 child.inSource = true;
+                child.sourceSize = leaf ? entry?.size ?? 0 : 0;
                 if (leaf && typeof entry?.modified === 'number')
                 {
                     child.modified = entry.modified;
@@ -417,11 +442,11 @@ export function createOverlay({
     }
     settleKeys(root);
 
-    /**
-     * @param {string[]} components
-     * @returns {Node | null}
-     */
-    const find = components=>{
+    /** Whether a junction is being followed, and those followed for it so far (`follow`). */
+    let following = false;
+    let followed = 0;
+    /** @param {string[]} components @returns {Node | null} */
+    const lookUp = components=>{
         let node = root;
         for (const part of components)
         {
@@ -441,6 +466,28 @@ export function createOverlay({
     };
 
     /**
+     * Where the paths an open file goes by led, found again only once a name has changed: a
+     * program that logs a byte at a time looked its one file up at every byte.
+     *
+     * @type {WeakMap<string[], { node: Node | null, names: number }>}
+     */
+    const places = new WeakMap();
+    /** @param {string[]} components @returns {Node | null} */
+    const find = components=>{
+        const place = places.get(components);
+        if (place === undefined)
+        {
+            return lookUp(components);
+        }
+        if (place.names !== names)
+        {
+            place.node = lookUp(components);
+            place.names = names;
+        }
+        return place.node;
+    };
+
+    /**
      * The directory a junction stands for, followed to the end of a chain of
      * them; any other node itself. A junction whose directory is gone, or a
      * chain that loops, stands for nothing.
@@ -450,13 +497,18 @@ export function createOverlay({
      */
     const follow = node=>{
         let at = /** @type {Node | null} */ (node);
-        for (let depth = 0; at?.junction; depth++)
+        const outermost = !following;
+        while (at?.junction)
         {
-            if (depth === MAX_JUNCTIONS)
-            {
-                return null;
-            }
-            at = find(at.junction);
+            following = true;
+            // Counted through the paths they stand for too: one may lead into itself, and two
+            // into each other at every step of the way.
+            at = followed++ < MAX_JUNCTIONS ? find(at.junction) : null;
+        }
+        if (outermost)
+        {
+            following = false;
+            followed = 0;
         }
         return at;
     };
@@ -531,7 +583,7 @@ export function createOverlay({
         {
             return writable.stat(storePath(node))?.size ?? 0;
         }
-        return node.inSource ? source?.stat(node.sourcePath)?.size ?? 0 : 0;
+        return node.inSource ? node.sourceSize : 0;
     };
 
     /**
@@ -540,12 +592,7 @@ export function createOverlay({
      *
      * @param {Node} node @param {number} time
      */
-    const stamp = (node, time)=>{
-        for (const name of namesOf(node))
-        {
-            name.modified = time;
-        }
-    };
+    const stamp = (node, time)=>forNames(node, setTime, time);
 
     /**
      * Announces a write to a file under every name it has: a reader watching
@@ -553,12 +600,7 @@ export function createOverlay({
      *
      * @param {Node} node
      */
-    const written = node=>{
-        for (const name of namesOf(node))
-        {
-            changed(name.path, 'written');
-        }
-    };
+    const written = node=>forNames(node, tellChanged, 'written');
 
     /**
      * Refuses a change on read-only media before anything else is looked at:
@@ -597,42 +639,76 @@ export function createOverlay({
     };
 
     /**
-     * Copy-on-write: the moment a source file is first written to, its bytes
-     * move into the writable layer and every later read comes from there.
-     * A piece at a time: a game's archive of a gigabyte read whole was the
-     * gigabyte held three times over at once -- read, decoded, written. The
-     * source hands a piece straight to the memory the writable layer keeps it in.
-     *
-     * A source that fetches what is not here stops the copy at the first
-     * piece it lacks (a miss), and the copy done again goes on where it
-     * stopped rather than from the start: a source that keeps what it read in
-     * a bounded cache (`session-source.js`) would otherwise have let go of the
-     * first pieces by the time it reached the last, and never finish.
+     * Whether a file is one its source keeps as its own, a session's: a save puts another
+     * in its place, so one laid over it may not go on reading there.
      *
      * @param {Node} node
      */
-    const copyUp = node=>{
+    const replaceable = node=>Boolean(source?.kept?.(node.sourcePath));
+
+    /**
+     * Has the writable layer hold the first `length` bytes of a file of the source's, which
+     * it reads there until they are written over: a game that writes into an archive of a
+     * gigabyte holds what it wrote and no more. A file a save may replace is brought in
+     * whole, a piece at a time: one a miss stopped goes on from there, or a source that
+     * keeps a few pieces at once would never be read to its end.
+     *
+     * @param {Node} node @param {number} length
+     */
+    const layOver = (node, length)=>{
         if (node.inWritable)
         {
             return;
         }
         materialise(/** @type {Node} */ (node.parent));
-        const size = source?.stat(node.sourcePath)?.size ?? 0;
-        let at = copying.get(node) === node.path ? writable.stat(node.path)?.size ?? 0 : 0;
-        if (at === 0)
+        const from = /** @type {import('./memory-store.js').SourceStore} */ (source);
+        const size = Math.min(node.sourceSize, length);
+        if (!copying.has(node) || writable.stat(node.path)?.size !== size)
         {
-            writable.truncate(node.path, 0);
+            writable.over(node.path, from, node.sourcePath, size);
         }
-        for (; at < size; at += PIECE_SIZE)
+        if (replaceable(node))
         {
-            copying.set(node, node.path);
-            const length = Math.min(PIECE_SIZE, size - at);
-            writable.append(node.path, length, put=>readFromInto(
-                /** @type {import('./memory-store.js').SourceStore} */ (source), node.sourcePath, at, length, put));
+            copying.add(node);
+            writable.bringIn(node.path);
+            copying.delete(node);
         }
-        copying.delete(node);
         node.inWritable = true;
     };
+
+    /**
+     * `work` done to a file the writable layer holds, laid over the source's first where it
+     * is one. Where it fails - a full disk, a miss - the file is the source's again: one
+     * nobody changed is no part of a session. One brought in whole stays, for `work` again.
+     *
+     * @param {Node} node @param {() => void} work
+     * @param {number} [length]  how much of the source's file `work` leaves
+     */
+    const changeFile = (node, work, length = Infinity)=>{
+        const undone = !node.inWritable && !replaceable(node);
+        layOver(node, length);
+        try
+        {
+            work();
+        }
+        catch (e){
+            if (undone)
+            {
+                writable.remove(node.path);
+                node.inWritable = false;
+            }
+            throw e;
+        }
+    };
+
+    /**
+     * The first write to a file of the source's (`changeFile`): apart, as a function given for
+     * the work is made at each call, and most writes are not a file's first.
+     *
+     * @param {Node} node @param {number} offset @param {Uint8Array} bytes @param {boolean} urgent
+     */
+    const writeOver = (node, offset, bytes, urgent)=>
+        changeFile(node, ()=>writable.write(storePath(node), offset, bytes, urgent));
 
     /**
      * @param {Node} parent
@@ -640,6 +716,7 @@ export function createOverlay({
      * @returns {Node}
      */
     const childFor = (parent, name)=>{
+        names++;
         const key = foldName(name);
         const existing = parent.children.get(key);
         if (!existing)
@@ -671,13 +748,13 @@ export function createOverlay({
      * @param {Node} node
      */
     const forget = node=>{
-        copying.delete(node);
+        names++;
         passFile(node, null);
         if (node.body)
         {
             unname(node);
         }
-        else if (node.inWritable)
+        else if (node.inWritable || copying.delete(node))
         {
             writable.remove(node.path);
             node.inWritable = false;
@@ -733,15 +810,14 @@ export function createOverlay({
     };
 
     /**
-     * Gives an existing file one more name. The file is copied up first if
-     * the source holds it, as a write would: the names share bytes only the
-     * writable layer can keep.
+     * Gives an existing file one more name. A source's file is laid over it
+     * first, as a write would: the names share a file only the writable layer
+     * can keep.
      *
      * @param {Node} node @param {Node} parent @param {string} name
      */
     const addName = (node, parent, name)=>{
-        copyUp(node);
-        materialise(parent);
+        changeFile(node, ()=>materialise(parent));
         const body = node.body ?? { owner: node, names: new Set([node]) };
         node.body = body;
         const target = childFor(parent, name);
@@ -810,7 +886,28 @@ export function createOverlay({
     const overlay = {
         readOnly,
 
-        /** @param {string[]} components @returns {Entry | null} */
+        /**
+         * `components`, this very array, is an open file's path from here on: where it leads
+         * is kept until a name changes.
+         *
+         * @param {string[]} components
+         */
+        remember(components){
+            places.set(components, { node: null, names: -1 });
+        },
+
+        /**
+         * What an open asks of a name, the node itself: `stat` spells out all there is.
+         *
+         * @param {string[]} components
+         * @returns {{ readonly path: string, readonly directory: boolean } | null}
+         */
+        peek: components=>find(components),
+
+        /**
+         * @param {string[]} components
+         * @returns {Entry | null}
+         */
         stat(components){
             const node = find(components);
             return node
@@ -886,9 +983,16 @@ export function createOverlay({
                 throw fsError(ErrorCode.NOT_A_DIRECTORY, `"${node.path}" is not a directory`);
             }
             const entries = [];
-            for (const child of node.children.values())
+            const wanted = pattern ? foldName(pattern) : null;
+            // A name is one look: a folder may hold thousands. Not one that ends in a dot,
+            // which the matcher takes for none.
+            const only = wanted === null || hasWildcard(wanted) || wanted.endsWith('.') ? null
+                : node.children.get(wanted);
+            const among = only === null ? node.children.values() : only === undefined ? [] : [only];
+            for (const child of among)
             {
-                if (child.tombstone || (pattern && !matchName(pattern, child.name)))
+                if (child.tombstone || (only === null && wanted !== null
+                    && !matchFolded(wanted, foldName(child.name))))
                 {
                     continue;
                 }
@@ -1059,8 +1163,14 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.IS_A_DIRECTORY, `"${node.path}" is a directory`);
             }
-            copyUp(node);
-            writable.write(storePath(node), offset, bytes, urgent);
+            if (node.inWritable)
+            {
+                writable.write(storePath(node), offset, bytes, urgent);
+            }
+            else
+            {
+                writeOver(node, offset, bytes, urgent);
+            }
             stamp(node, now());
             written(node);
         },
@@ -1073,18 +1183,7 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.IS_A_DIRECTORY, `"${node.path}" is a directory`);
             }
-            if (size === 0 && !node.inWritable)
-            {
-                // Nothing of the source file survives a truncation to nothing,
-                // so copying it up first would only be work.
-                materialise(/** @type {Node} */ (node.parent));
-            }
-            else
-            {
-                copyUp(node);
-            }
-            writable.truncate(storePath(node), size);
-            node.inWritable = true;
+            changeFile(node, ()=>writable.truncate(storePath(node), size), size);
             stamp(node, now());
             written(node);
         },
@@ -1149,7 +1248,7 @@ export function createOverlay({
         /**
          * Gives a file another name with its bytes where they are: what a
          * rename is for a file the writable layer holds. One the source holds
-         * is copied up first, as a write would, and its old name left a
+         * is laid over it first, as a write would, and its old name left a
          * tombstone - the source keeps the name whatever happens. False, with
          * nothing done, for a directory or a store that cannot move a file;
          * the caller copies it then.
@@ -1174,9 +1273,11 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.ALREADY_EXISTS, `"${existing.path}" already exists`);
             }
-            copyUp(node);
-            materialise(parent);
-            writable.move(node.path, joinPath(parent.path, name));
+            const move = /** @type {NonNullable<typeof writable.move>} */ (writable.move);
+            changeFile(node, ()=>{
+                materialise(parent);
+                move(node.path, joinPath(parent.path, name));
+            });
             const target = childFor(parent, name);
             target.directory = false;
             target.inWritable = true;
@@ -1223,7 +1324,13 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.DIRECTORY_NOT_EMPTY, `"${node.path}" is not empty`);
             }
+            const link = tagOf(node) !== 0;
             forget(node);
+            if (link)
+            {
+                // The session keeps links, and no directory for itself.
+                changed(node.path, 'removed');
+            }
         },
 
         /**
@@ -1268,6 +1375,7 @@ export function createOverlay({
         setReparse(components, point){
             mustBeWritable(components);
             const node = mustFind(components);
+            names++;
             if (point === null)
             {
                 if (!node.reparse && !node.junction)
@@ -1312,8 +1420,9 @@ export function createOverlay({
             return node.reparse ?? { tag: IO_REPARSE_TAG_MOUNT_POINT, data: null };
         },
 
-        /** Room for a write refused as a full disk, where the writable layer can make any. */
-        makeRoom: ()=>writable.makeRoom?.() === true,
+        /** Room for a write refused as a full disk, where the writable layer can make any.
+         * @param {boolean} [urgent]  asked of the programs' frames too */
+        makeRoom: urgent=>writable.makeRoom?.(urgent) === true,
         /** Such a write refused for good. */
         sayFull: ()=>writable.sayFull?.(),
 
@@ -1374,6 +1483,24 @@ export function createOverlay({
             {
                 passFile(leaving, arriving);
             }
+        },
+
+        /**
+         * Whether a name made at `to` would lie under the directory at `from`, by whichever
+         * junctions the way to it leads.
+         *
+         * @param {string[]} from @param {string[]} to
+         */
+        holds(from, to){
+            const holder = find(from);
+            for (let at = /** @type {Node | null} */ (parentOf(to)); at !== null; at = at.parent)
+            {
+                if (at === holder)
+                {
+                    return true;
+                }
+            }
+            return false;
         },
 
         /**
@@ -1507,6 +1634,7 @@ export function createOverlay({
                     if (node)
                     {
                         node.reparse = pointOf(record);
+                        names++;
                         node.junction = record.target
                             ? record.target.split('\\').filter(part=>part.length > 0) : null;
                     }
@@ -1527,6 +1655,7 @@ export function createOverlay({
                         const node = find(components);
                         if (node?.directory && !node.junction)
                         {
+                            names++;
                             node.junction = record.owner.split('\\')
                                 .filter(part=>part.length > 0);
                             node.reparse = pointOf(record);

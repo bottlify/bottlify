@@ -130,6 +130,9 @@ build_libs() {
 # side answers any leftover import with a no-op rather than failing to
 # instantiate.
 #
+# Memory starts at what the code and its tables take, and grows by what a film's
+# frames need: the film itself is never in it.
+#
 # The export list is the C surface decoder.js answers to; a function missing
 # here is a function the JavaScript side finds absent and treats as a build
 # without it.
@@ -145,9 +148,9 @@ link_decoder() {
         --no-entry \
         -sSTANDALONE_WASM=1 \
         -sALLOW_MEMORY_GROWTH=1 \
-        -sINITIAL_MEMORY=33554432 \
+        -sINITIAL_MEMORY=4194304 \
         -sERROR_ON_UNDEFINED_SYMBOLS=0 \
-        -sEXPORTED_FUNCTIONS='["_media_alloc","_media_free","_media_open","_media_open_streams","_media_info","_media_codec_name","_media_decode","_media_frame","_media_audio_pending","_media_audio_read","_media_close","_media_open_audio","_media_feed_audio","_media_flush_audio"]' \
+        -sEXPORTED_FUNCTIONS='["_media_alloc","_media_free","_media_open","_media_info","_media_codec_name","_media_decode","_media_frame","_media_audio_pending","_media_audio_read","_media_close","_media_open_audio","_media_feed_audio","_media_flush_audio"]' \
         -o "${OUT}/video-decoder.wasm"
 
     cd "${OUT}"

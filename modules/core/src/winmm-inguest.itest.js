@@ -159,12 +159,13 @@ function buildClockExe(){
  */
 async function run(){
     const app = await createApp({
+        windows: 'auto',
         executable: buildClockExe(),
     });
     try
     {
         const code = await app.run({ timeoutMs: 30000 });
-        const bridge = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
         return { code, hot: /** @type {[string, number][]} */ (bridge?.metrics?.hot ?? []) };
     }
     finally

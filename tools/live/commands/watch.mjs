@@ -110,15 +110,8 @@ for (let tick = 0; ; tick++)
     try
     {
         // The frames of the process that presents them: where a launcher
-        // started the game beside it, the game's, not the launcher's none.
-        const frames = await evaluate(`const listed = (await app.debug?.processes?.()) ?? [];
-            const beside = listed.filter(one=>one.beside && app.debug.framesOf);
-            let fr = await app.log.frames(200);
-            for (const one of beside)
-            {
-                const theirs = await app.debug.framesOf(one.id, 200);
-                if ((theirs?.length ?? 0) > (fr?.length ?? 0)) fr = theirs;
-            }
+        // started the game, the game's.
+        const frames = await evaluate(`const fr = await app.log.frames(200);
             return JSON.stringify(fr.map(x=>({ index: x.index, ms: x.ms, at: x.startedAt,
                 host: Math.round(x.byKind?.host ?? 0),
                 guest: Math.round(x.byKind?.guest ?? 0) })));`);
@@ -143,7 +136,7 @@ for (let tick = 0; ; tick++)
                 const out = [];
                 for (const one of list)
                 {
-                    const d = one.id === 'run' ? await app.diagnostics()
+                    const d = one.id === 'run' ? await app.debug.tables()
                         : await app.debug.diagnosticsOf(one.id);
                     const of = name=>d?.find?.(x=>x.name === name)?.metrics ?? {};
                     out.push({ id: one.id, image: one.image ?? '',

@@ -10,13 +10,14 @@ import { Worker } from 'node:worker_threads';
 import { storesOnCode } from './code-granules.js';
 import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.js';
 import { random } from '../testing/sequences.js';
-import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
-    from './layout.js';
+import { PAGE, Tables, frameTableOf, inRun, nullFrameOf, ownLayout, pageFlagsAt, pagesFor,
+    tablesSize } from './layout.js';
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
-import { PageFlag, readableFrameOffset } from './pages.js';
+import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
+import { relinkBatch } from './emit-built.js';
 import { keyOf } from './entries.js';
 
 /** The most a test here makes. */
@@ -57,6 +58,10 @@ test('the write watch fills the caller list from its start and answers how many'
     assert.deepEqual(out, [1, 4], 'past the count the list is as it was');
     assert.equal(a.takeWrites(4096, 4, out), 0, 'a clean page: none');
     assert.equal(out.length, 2, 'the list keeps its room');
+});
+
+test('the record of two executors, in the program\'s RAM, takes no word a page', ()=>{
+    assert.ok(sharedCodeBytes(2) < 1 << 20, `${sharedCodeBytes(2)} bytes`);
 });
 
 test('a page stays held while any executor holds code on it', ()=>{
@@ -192,6 +197,144 @@ test('threads writing and looking at once: a store marked before a look is seen 
     assert.deepEqual([...seen], [...code], 'the last store to every page');
     assert.ok(reader.counts().looks > 100, 'the writers were met at work');
 });
+
+test('threads taking and leaving one page\'s code at once: whoever holds some finds it marked',
+    async()=>{
+        const [HOLDERS, ROUNDS] = [2, 200_000];
+        const layout = ownLayout({ ramSize: 1 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 1 << 20 });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const size = Math.ceil((at + sharedCodeBytes(HOLDERS)) / PAGE);
+        const ram = new WebAssembly.Memory({ initial: size, maximum: size, shared: true });
+        const met = await Promise.all(Array.from({ length: HOLDERS }, (_, i)=>
+            new Promise((resolve, reject)=>{
+                const worker = new Worker(`
+                    const { workerData: { ram, at, layout, record, pages, i, HOLDERS, ROUNDS },
+                        parentPort } = require('node:worker_threads');
+                    Promise.all([import(record), import(pages)]).then(([record, pages])=>{
+                        const table = pages.createPageTable(ram, { ...layout, processor: 1 },
+                            record.createSharedCode(ram, at, i));
+                        const met = new Int32Array(ram.buffer, 0, 1);
+                        Atomics.add(met, 0, 1);
+                        while (Atomics.load(met, 0) < HOLDERS);
+                        let unmarked = 0, narrow = 0;
+                        for (let n = 0; n < ROUNDS; n++)
+                        {
+                            table.markCode(0x5000 + i * 0x800, 1);
+                            const [from, to] = table.codeRange(5);
+                            const own = table.codeRange(5);
+                            unmarked += Number((table.get(5) & pages.PageFlag.HAS_CODE) === 0);
+                            narrow += Number(to === 0 || own[1] === 0);
+                            table.clearCode(5);
+                        }
+                        parentPort.postMessage({ unmarked, narrow });
+                    });`, { eval: true, workerData: { ram, at, layout, i, HOLDERS, ROUNDS,
+                    record: new URL('./shared-code.js', import.meta.url).href,
+                    pages: new URL('./pages.js', import.meta.url).href } });
+                worker.on('message', resolve);
+                worker.on('error', reject);
+            })));
+        assert.deepEqual(met, met.map(()=>({ unmarked: 0, narrow: 0 })));
+    });
+
+test('an executor that ended as it let a page go holds up no other, one alive still does', ()=>{
+    const m = memory();
+    const [gone, b, c] = [0, 1, 2].map(index=>executor(m, index));
+    gone.hold(9);
+    assert.equal(gone.leaving(5), true);
+    assert.equal(b.heldElsewhere(9), true);
+    assert.equal(b.leaving(6), false, 'one at a time');
+    b.executorGone(0);
+    assert.equal(b.leaving(6), true);
+    assert.equal(b.heldElsewhere(9), false, 'and holds none itself');
+    c.executorGone(0);
+    assert.equal(c.leaving(7), false, 'b is alive, and at it');
+    b.left();
+    // One opened in the place of an executor that ended.
+    assert.equal(b.leaving(5), true);
+    executor(m, 1);
+    assert.equal(c.leaving(7), true);
+});
+
+test('code marked by one that waited no longer for a page being let go is marked in the end', ()=>{
+    const layout = ownLayout({ ramSize: 1 << 20, ramBase: 0, hashSlots: 1 << 16,
+        stateAt: 1 << 20 });
+    const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+    const size = Math.ceil((at + sharedCodeBytes(2)) / PAGE);
+    const ram = new WebAssembly.Memory({ initial: size, maximum: size, shared: true });
+    const [slow, other] = [0, 1].map(index=>createSharedCode(ram, at, index));
+    const table = createPageTable(ram, layout, other);
+    for (const left of [0, 2])
+    {
+        /** @param {(page: number) => boolean} ask */
+        const putOff = ask=>(/** @type {number} */ page)=>{
+            const held = ask(page);
+            // Put off here, past the other's patience.
+            table.markCode(0x5000, 64);
+            return held;
+        };
+        let asked = 0;
+        const own = createPageTable(ram, { ...layout, processor: 1 }, { ...slow,
+            release: putOff(slow.release),
+            heldElsewhere: page=>(asked++ === 0 && left > 0
+                ? putOff(slow.heldElsewhere)(page) : slow.heldElsewhere(page)) });
+        own.markCode(0x5000, 4096);
+        own.clearCode(5, 0, left);
+        assert.ok(table.get(5) & PageFlag.HAS_CODE);
+        assert.deepEqual(table.codeRange(5), [0, 4096 >> Tables.CODE_GRANULE_SHIFT],
+            'as wide as the page: whose granules it was, nobody says');
+        table.clearCode(5);
+        createPageTable(ram, { ...layout, processor: 1 }, slow).clearCode(5);
+        assert.equal(table.get(5) & PageFlag.HAS_CODE, 0);
+    }
+});
+
+test('a page whose code goes in part stays marked throughout, for a store on another executor',
+    async()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 1 << 20 });
+        const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+        const size = Math.ceil((at + sharedCodeBytes(2)) / PAGE);
+        const ram = new WebAssembly.Memory({ initial: size, maximum: size, shared: true });
+        const table = createPageTable(ram, layout, createSharedCode(ram, at, 0));
+        // Word 0: 1 once the page is marked, 2 once this side has looked enough.
+        const said = new Int32Array(ram.buffer, 0, 1);
+        const worker = new Worker(`
+            const { ram, at, layout, record, pages }
+                = require('node:worker_threads').workerData;
+            Promise.all([import(record), import(pages)]).then(([record, pages])=>{
+                const table = pages.createPageTable(ram, { ...layout, processor: 1 },
+                    record.createSharedCode(ram, at, 1));
+                const said = new Int32Array(ram.buffer, 0, 1);
+                table.markCode(0x5000, 4096);
+                Atomics.store(said, 0, 1);
+                while (Atomics.load(said, 0) === 1)
+                {
+                    table.clearCode(5, 1, 2);
+                    table.markCode(0x5000, 4096);
+                }
+                table.clearCode(5, 1, 2);
+            });`, { eval: true, workerData: { ram, at, layout,
+            record: new URL('./shared-code.js', import.meta.url).href,
+            pages: new URL('./pages.js', import.meta.url).href } });
+        const ended = new Promise((resolve, reject)=>{
+            worker.on('error', reject);
+            worker.on('exit', resolve);
+        });
+        while (Atomics.load(said, 0) === 0)
+        {
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+        let down = 0;
+        for (let n = 0; n < 2_000_000; n++)
+        {
+            down += Number((table.get(5) & PageFlag.HAS_CODE) === 0);
+        }
+        Atomics.store(said, 0, 2);
+        await ended;
+        assert.equal(down, 0);
+        assert.deepEqual(table.codeRange(5), [1, 2], 'and is as wide as what is left');
+    });
 
 test('a store to a page found marked already is seen all the same, however the reader falls'
     + ' between the store and its mark', async()=>{
@@ -329,6 +472,31 @@ test('closing a page under flat addressing replaces old reads on every executor'
     assert.equal(b.diagnostics().framesMapped, true);
     assert.equal(b.readsChecked(), false, 'the frame table now checks the closed page');
     assert.equal(b.entryOf(entry), -1);
+});
+
+test('a stack that lies elsewhere has every executor test its stores while a page is away', ()=>{
+    const { a, b } = sharedRuntimes(inRun(ownLayout({ ramSize: 4 << 20, ramBase: 0,
+        stateAt: 4 << 20, hashSlots: 1 << 16 }), { at: 1 << 16, bytes: 2 << 20 }));
+    /** @param {{ stacksLoose?: () => boolean }[]} of */
+    const loose = (...of)=>of.map(one=>one.stacksLoose?.());
+    for (const one of [a, b])
+    {
+        one.runWhole?.();
+        one.takeCodeWrites();
+    }
+    assert.deepEqual(loose(a, b), [true, true]);
+    b.runHoled?.();
+    assert.deepEqual(loose(b), [true], 'every stack is at its place');
+    assert.equal(b.codeWaits?.(), false);
+    a.stackAstray?.('one of them');
+    assert.equal(b.codeWaits?.(), true, 'told as a call comes back, not at the next slice');
+    b.takeCodeWrites();
+    assert.equal(b.codeWaits?.(), false);
+    a.runHoled?.();
+    assert.deepEqual(loose(a, b), [false, false]);
+    b.runWhole?.();
+    assert.deepEqual(loose(b), [true], 'with all there none is tested');
+    assert.equal(/** @type {any} */ (b.diagnostics()).stackAstrayFor, 'told by another executor');
 });
 
 test('shared stores replace the page without keeping a comparison copy', async()=>{
@@ -596,6 +764,67 @@ test('one executor of a process relinks at a time', ()=>{
     assert.equal(b.claimRelink(), true);
 });
 
+test('a stored module run whole is known to the others, one of whom pays for its code', ()=>{
+    const shared = memory();
+    const [first, second, third] = [0, 1, 2].map(index=>createSharedCode(shared, 0, index));
+    assert.equal(first.moduleElsewhere('m'), false);
+    assert.equal(first.holdModule('m'), 'pays');
+    assert.deepEqual([first, second].map(one=>one.moduleElsewhere('m')), [false, true]);
+    assert.equal(second.holdModule('m'), 'paid');
+    assert.equal(third.holdModule('m'), 'paid');
+    assert.equal(second.payForModule('m'), false, 'the first pays still');
+    first.dropModule('m');
+    assert.equal(second.payForModule('m'), true, 'one takes it up');
+    assert.equal(third.payForModule('m'), false, 'and one alone');
+    second.dropModule('m');
+    third.dropModule('m');
+    assert.equal(first.moduleElsewhere('m'), false);
+    assert.equal(third.payForModule('m'), false, 'nobody runs it');
+    // One that ended without a word runs nothing once its place is opened again.
+    third.holdModule('n');
+    createSharedCode(shared, 0, 2);
+    assert.equal(first.moduleElsewhere('n'), false);
+    assert.equal(first.holdModule('n'), 'pays');
+    second.holdModule('n');
+    second.executorGone(0);
+    assert.deepEqual([second.moduleElsewhere('n'), second.payForModule('n')], [false, true]);
+});
+
+test('modules held and dropped in any order are known as a map of them would', ()=>{
+    const shared = memory();
+    const executors = [0, 1, 2].map(index=>createSharedCode(shared, 0, index));
+    const next = random(0x51ab);
+    const keys = Array.from({ length: 600 }, (_, i)=>`cork/x/module/${(i * 2654435761 >>> 0)
+        .toString(16)}-${i}`);
+    /** @type {Map<string, Set<number>>} */
+    const known = new Map(keys.map(key=>[key, new Set()]));
+    let refused = 0;
+    for (let step = 0; step < 30_000; step++)
+    {
+        const key = keys[(next() >>> 0) % keys.length];
+        const who = (next() >>> 0) % 3;
+        const holders = /** @type {Set<number>} */ (known.get(key));
+        if (holders.has(who))
+        {
+            executors[who].dropModule(key);
+            holders.delete(who);
+        }
+        else if (executors[who].holdModule(key) !== null)
+        {
+            holders.add(who);
+        }
+        else
+        {
+            refused++;
+        }
+        const asked = keys[(next() >>> 0) % keys.length];
+        const by = /** @type {Set<number>} */ (known.get(asked));
+        executors.forEach((one, i)=>assert.equal(one.moduleElsewhere(asked),
+            [...by].some(other=>other !== i), `${asked} by ${i} after ${step}`));
+    }
+    assert.ok(refused < 300, `${refused} without a place`);
+});
+
 test('a window of the entered bytes is one executor\'s to end, once it is over', context=>{
     context.mock.timers.enable({ apis: ['Date'], now: 2 ** 31 - 10 });
     const m = memory();
@@ -616,9 +845,12 @@ test('a window of the entered bytes is one executor\'s to end, once it is over',
  * region at `entry`.
  *
  * @param {32 | 64} bits @param {object[]} configs  each runtime's own settings
+ * @param {boolean} [placed]  its code made for a range placed anywhere
+ * @param {((() => number) | undefined)[]} [clocks]  each runtime's own, for one that has it
  */
-const executorPair = (bits, configs)=>{
-    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+const executorPair = (bits, configs, placed = false, clocks = [])=>{
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits,
+        ...placed ? { ramBase: 0, stateAt: 16 << 20, processors: 2 } : {} });
     const at = pagesFor(layout, tablesSize(layout)) * PAGE;
     const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
     const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
@@ -650,8 +882,10 @@ const executorPair = (bits, configs)=>{
             memory: ram, layout,
             read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
             config: { store: one, bundleId: 'test', relinkAfter: 1, relinkQuiet: 0,
+                relinkUnrun: true,
                 sharedCode: { at, index }, ...configs[index] },
             imports: { trap: ()=>0, rdtsc: ()=>0 },
+            ...clocks[index] === undefined ? {} : { now: clocks[index] },
         }));
     /** @param {number} entry @param {number} i */
     const place = (entry, i)=>bytes.set([0x05, i, 0, 0, 0, 0x35, 7, 0, 0, 0, 0xf4], entry);
@@ -892,6 +1126,86 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
     }
 
+    for (const early of [53, 13])
+    {
+        test(`what another relinked is taken over by portions of what runs, ${bits}-bit${early < 53
+            ? ', some of it met only after' : ''}`, async()=>{
+            // The adopting executor's clock stands but between two looks.
+            let now = 0;
+            const portion = 5;
+            const { a, b, place } = executorPair(bits, [{}, { relinkAfter: 0, worker: true,
+                translators: 0, relinkLive: portion }], false, [undefined, ()=>now]);
+            lendOnce(b);
+            const live = Array.from({ length: 23 }, (_, i)=>0x100000 + i * 64);
+            const idle = Array.from({ length: 30 }, (_, i)=>0x200000 + i * 64);
+            const all = [...live, ...idle];
+            // What it has by then moves; what it meets later comes from the store as relinked.
+            const had = all.slice(0, early);
+            all.forEach(place);
+            const turn = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+            const adopted = ()=>b.diagnostics().adopted ?? 0;
+            /** Each runs what it has entries for: the first all of it, the second its live code.
+             * @param {typeof a} who @param {number[]} those */
+            const run = (who, those)=>{
+                for (const at of those)
+                {
+                    const entry = who.entryOf(at);
+                    entry >= 0 && who.run(entry, 100);
+                    entry < 0 && who.noteHot(at, 0, 64);
+                }
+            };
+            // As many turns as a busy machine takes: the test's own timeout is the bound.
+            while (!had.every(at=>b.entryOf(at) >= 0))
+            {
+                run(b, had.filter(at=>b.entryOf(at) < 0));
+                await b.translatePending();
+                await turn();
+            }
+            // Long after all of it was made, what runs is what was entered lately.
+            now += 100_000;
+            for (let i = 0; i < 3; i++)
+            {
+                run(b, live.slice(0, early));
+                await b.translatePending();
+            }
+            while ((a.diagnostics().relinked ?? 0) < all.length)
+            {
+                run(a, all);
+                await a.translatePending();
+                await turn();
+            }
+            /** Moved at each stand of the clock. @type {number[]} */
+            const moved = [];
+            for (let stand = 0; stand < 60 && adopted() < had.length; stand++)
+            {
+                const before = adopted();
+                for (let i = 0; i < 20; i++)
+                {
+                    run(b, live);
+                    await b.translatePending();
+                    await turn();
+                }
+                moved.push(adopted() - before);
+                now += 500;
+            }
+            assert.equal(adopted(), had.length, `${moved}`);
+            assert.ok(moved.every(count=>count <= portion + idle.length), `${moved} at once`);
+            assert.ok(moved.filter(count=>count > 0).length >= Math.ceil(
+                Math.min(early, live.length) / portion),
+            `${moved}: more than a portion of what runs`);
+            while (!all.every(at=>b.entryOf(at) >= 0))
+            {
+                run(b, all);
+                await b.translatePending();
+                await turn();
+            }
+            assert.ok(all.every(at=>/** @type {any} */ (b).recordOf(b.entryOf(at)).linked),
+                'none stays on a module of before the relink');
+            assert.ok(live.every(at=>b.run(b.entryOf(at), 100).kind === 'halt'));
+            await Promise.all([a.flush(), b.flush()]);
+        });
+    }
+
     for (const [why, options] of /** @type {const} */ ([['runs none of its code',
         { disjoint: true }], ['cannot read the store', { failing: true }]]))
     {
@@ -954,3 +1268,84 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
     });
 }
+
+test('a region left to another executor is asked for again with no word from the host', async()=>{
+    // The host tells of a start as hot but once, and a thread may stand in it.
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
+    const at = pagesFor(layout, tablesSize(layout)) * PAGE;
+    const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
+    const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+    const view = new DataView(ram.buffer);
+    const entry = 0x100000;
+    const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+    bytes.set([0x05, 1, 0, 0, 0, 0xf4], entry);
+    const one = createCorkRuntime({ memory: ram, layout,
+        read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
+        config: { store: { getNow: ()=>null, get: async()=>null, put: async()=>{} },
+            bundleId: 'test', formingMarkMs: 100, sharedCode: { at, index: 0 } },
+        imports: { trap: ()=>0, rdtsc: ()=>0 } });
+    // Another executor that marked it and never comes back with it.
+    createSharedCode(ram, at, 1).markForming(keyOf(entry, 0));
+    one.noteHot(entry, 0, 64);
+    await one.translatePending();
+    assert.ok(one.entryOf(entry) < 0);
+    const until = performance.now() + 5000;
+    while (one.entryOf(entry) < 0 && performance.now() < until)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 10));
+    }
+    assert.ok(one.entryOf(entry) >= 0, 'formed here once the mark was old');
+    assert.ok(Number(one.diagnostics().formingElsewhere) > 1);
+    await one.flush();
+});
+
+test('a relink is the executor\'s till its last region has moved, one that waits for its large'
+    + ' function too', async()=>{
+    const { a, at, ram, place } = executorPair(32,
+        [{ worker: true, translators: 0 }, {}], true);
+    const other = createSharedCode(ram, at, 1);
+    /** @type {any[]} */
+    const posts = [];
+    /** @type {(data: any) => void} */
+    let answer = ()=>{};
+    a.attachTranslator?.({ post: (/** @type {any} */ message)=>posts.push(message),
+        terminate: ()=>{}, onLost: ()=>{}, onMessage: on=>{
+            answer = on;
+        } });
+    answer({ ready: true });
+    const entries = [0x100000, 0x100040, 0x100080];
+    entries.forEach(place);
+    /** @type {any} */
+    let asked = null;
+    /** Turns until `done`, each batch answered; of a relink, its first region is large.
+     * @param {() => boolean} done */
+    const turnsUntil = async done=>{
+        for (let turn = 0; turn < 500 && !done(); turn++)
+        {
+            entries.filter(entry=>a.entryOf(entry) < 0).forEach(entry=>a.noteHot(entry, 0, 64));
+            await a.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 1));
+            for (const { id, compile, relink, layout, features, options, ahead } of posts.splice(0))
+            {
+                if (compile !== undefined)
+                {
+                    asked = compile;
+                    continue;
+                }
+                const batch = relink && relinkBatch(relink, layout, features, options);
+                relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'],
+                    compiled: new WebAssembly.Module(batch.module) });
+            }
+        }
+        assert.ok(done());
+    };
+    const relinked = ()=>a.diagnostics().relinked ?? 0;
+    await turnsUntil(()=>asked !== null && relinked() === entries.length - 1);
+    await a.translatePending();
+    assert.equal(other.claimRelink(), false, 'one has not moved yet');
+    answer({ compile: asked, compiledAhead: 1 });
+    await turnsUntil(()=>relinked() === entries.length);
+    await a.translatePending();
+    assert.equal(other.claimRelink(), true);
+    await a.flush?.();
+});

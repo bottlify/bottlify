@@ -22,9 +22,9 @@
  * resource is the identifier's `DriverVersion`, as a real driver's is. A
  * program reads the driver's version from the file it names, and a name that
  * is no file answered GetFileVersionInfoSize with 0 -- a size one benchmark
- * then allocated less one.
+ * then allocated less one. The version is the card's (`devices.js`).
  */
-export const DISPLAY_DRIVER = Object.freeze({ file: 'bottlifyumd.dll', version: '1.0.0.0' });
+export const DISPLAY_DRIVER = Object.freeze({ file: 'bottlifyumd.dll' });
 
 /** The refresh rate a display reports when it is told none (`refreshOf`). */
 export const REFRESH_HZ = 60;

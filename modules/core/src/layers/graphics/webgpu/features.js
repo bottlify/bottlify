@@ -12,8 +12,8 @@
  *
  *  - texture-compression-bc: DXT textures stay compressed on the GPU;
  *  - texture-compression-bc-sliced-3d: and so do DXT volume textures;
- *  - texture-compression-astc: where there is no BC, a phone's GPU, DXT1
- *    textures stay compressed as ASTC (`internal/astc.js`);
+ *  - texture-compression-astc: where there is no BC, a phone's GPU, DXT
+ *    textures are of ASTC's blocks made of theirs (`internal/astc.js`);
  *  - depth-clip-control: a draw can leave depth unclipped (D3D10's
  *    DepthClipEnable = FALSE);
  *  - clip-distances: the user clip planes are the rasteriser's; without it a
@@ -48,7 +48,7 @@ export const OPTIONAL_GPU_FEATURES = Object.freeze(['texture-compression-bc',
  * @property {boolean | 'no device'} deviceHasBc  the drawing device has texture-compression-bc
  * @property {boolean | 'no device'} deviceHasAstc  and texture-compression-astc
  * @property {boolean} on  DXT blocks stay blocks, as BC
- * @property {boolean} astc  no BC, and OpenGL's DXT1 blocks go as ASTC (`internal/astc.js`)
+ * @property {boolean} astc  no BC, and DXT's blocks go as ASTC's (`internal/astc.js`)
  */
 
 /**
@@ -102,6 +102,25 @@ export const RAISED_GPU_LIMITS = Object.freeze(['maxTextureDimension1D', 'maxTex
     'maxColorAttachmentBytesPerSample', 'maxBufferSize', 'maxComputeWorkgroupStorageSize',
     'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY',
     'maxComputeWorkgroupSizeZ', 'maxComputeWorkgroupsPerDimension']);
+
+/**
+ * The GPU that draws a run, as plain data: its adapter's name and the optional features its
+ * device was made with. Known once, where that device is, and handed to every process: which
+ * thread a program runs on is not to change the card it finds.
+ *
+ * @typedef {{ vendor: string, architecture: string, description: string,
+ *     features: string[] }} GpuFacts
+ */
+
+/**
+ * @param {{ vendor?: string, architecture?: string, description?: string } | null | undefined} info
+ *     the adapter's
+ * @param {{ features?: Iterable<string> } | null | undefined} device
+ * @returns {GpuFacts}
+ */
+export const gpuFacts = (info, device)=>({ vendor: info?.vendor ?? '',
+    architecture: info?.architecture ?? '', description: info?.description ?? '',
+    features: [...device?.features ?? []] });
 
 /**
  * Those limits at what the adapter has, for `requestDevice`'s requiredLimits;

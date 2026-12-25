@@ -1,0 +1,33 @@
+{
+ "about": "Single floats moved through a JavaScript number today (check-float-copies.mjs). Only shrinks: copy by bits, then --write.",
+ "files": {
+  "modules/core/src/layers/audio/asi/layer3.js": {
+   "element": 1
+  },
+  "modules/core/src/system/floats.js": {
+   "element": 1
+  },
+  "modules/core/src/layers/graphics/d3d8/render.js": {
+   "element": 3
+  },
+  "modules/core/src/layers/graphics/seam/structs.js": {
+   "element": 1
+  },
+  "modules/core/src/layers/graphics/opengl/gpu-layout.js": {
+   "element": 19
+  },
+  "modules/core/src/layers/graphics/opengl/gpu.js": {
+   "element": 12
+  },
+  "modules/core/src/layers/graphics/opengl/immediate.js": {
+   "element": 11
+  },
+  "modules/core/src/layers/graphics/opengl/context-glsl.js": {
+   "element": 1
+  },
+  "modules/core/src/layers/win32/d3dx10/texels.js": {
+   "element": 1,
+   "write": 1
+  }
+ }
+}

@@ -160,11 +160,8 @@ export function createKit(host){
 /** @typedef {ReturnType<typeof createKit>} Kit */
 
 /**
- * An export: its 32-bit argument bytes, its handler, and the arguments that
- * are not a dword by value (`floats`: a REAL, which an x86-64 caller passes
- * in an XMM register), for the bridge to read back into that layout.
+ * An export: its signature and what answers it.
  *
- * @param {number} argBytes @param {(args: number[]) => any} handler
- * @param {{ floats?: Record<number, 'f32' | 'f64'> }} [wide]
+ * @param {string} sig @param {(args: number[]) => any} handler
  */
-export const fn = (argBytes, handler, wide = {})=>({ argBytes, handler, ...wide });
+export const fn = (sig, handler)=>({ sig, handler });

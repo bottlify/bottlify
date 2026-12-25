@@ -134,10 +134,10 @@ export function createDsetupFunctions(host){
      * dsetup32's own answers. The text is the copy's: this table only stands
      * in for the library that would have read it.
      *
-     * @param {boolean} wide
+     * @param {string} sig @param {boolean} wide
      */
-    const licence = wide=>({
-        argBytes: 12,
+    const licence = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: async([buffer, room, language])=>{
             const to = buffer;
@@ -213,14 +213,10 @@ export function createDsetupFunctions(host){
             'INT DirectXSetupW(HWND hWnd, LPWSTR lpszRootPath, '
                 + 'DWORD dwFlags)',
             setup),
-        DirectXSetupGetEULAA: signed(
-            'UINT DirectXSetupGetEULAA(LPSTR lpszEULA, '
-                + 'UINT cchEULA, WORD LangID)',
-            licence(false)),
-        DirectXSetupGetEULAW: signed(
-            'UINT DirectXSetupGetEULAW(LPWSTR lpszEULA, '
-                + 'UINT cchEULA, WORD LangID)',
-            licence(true)),
+        DirectXSetupGetEULAA: licence('UINT DirectXSetupGetEULAA(LPSTR lpszEULA, UINT cchEULA, '
+            + 'WORD LangID)', false),
+        DirectXSetupGetEULAW: licence('UINT DirectXSetupGetEULAW(LPWSTR lpszEULA, UINT cchEULA, '
+            + 'WORD LangID)', true),
 
         // The rest of what a program that brought its own copy may look up:
         // this one is loaded in its place, and an export it lacks would be a

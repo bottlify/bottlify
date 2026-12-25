@@ -26,8 +26,7 @@
 
 import { partsOf } from '../../../system/signature.js';
 import {
-    IID_IDATAOBJECT, IID_IOLECACHE, IID_IOLECACHE2, IID_IOLECACHECONTROL, IID_IPERSISTSTORAGE,
-    IID_IVIEWOBJECT, IID_IVIEWOBJECT2,
+    IID_IDATAOBJECT, IID_IOLECACHECONTROL, IID_IPERSISTSTORAGE, IID_IVIEWOBJECT2,
 } from './datacache.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -68,24 +67,6 @@ const SLOT = Object.freeze({
     CACHE_ON_RUN: 3, CACHE_ON_STOP: 4,
     VIEW_GET_EXTENT: 9,
     DATA_GET: 3, DATA_QUERY: 5, DATA_DADVISE: 3, DATA_DUNADVISE: 4, DATA_ENUM_DADVISE: 5,
-});
-
-/**
- * The cache's interfaces, method by method, as the handler sends them on:
- * the name and the stdcall bytes of each after IUnknown's three.
- *
- * @type {Readonly<Record<string, [string, number][]>>}
- */
-const FORWARDED = Object.freeze({
-    [IID_IOLECACHE]: [['Cache', 16], ['Uncache', 8], ['EnumCache', 8], ['InitCache', 8],
-        ['SetData', 16]],
-    [IID_IOLECACHE2]: [['Cache', 16], ['Uncache', 8], ['EnumCache', 8], ['InitCache', 8],
-        ['SetData', 16], ['UpdateCache', 16], ['DiscardCache', 8]],
-    [IID_IOLECACHECONTROL]: [['OnRun', 8], ['OnStop', 4]],
-    [IID_IVIEWOBJECT]: [['Draw', 44], ['GetColorSet', 28], ['Freeze', 20], ['Unfreeze', 8],
-        ['SetAdvise', 16], ['GetAdvise', 16]],
-    [IID_IVIEWOBJECT2]: [['Draw', 44], ['GetColorSet', 28], ['Freeze', 20], ['Unfreeze', 8],
-        ['SetAdvise', 16], ['GetAdvise', 16], ['GetExtent', 20]],
 });
 
 /**
@@ -145,15 +126,20 @@ export function createDefaultHandlers(context){
         return pointer;
     };
 
-    /** @param {string} iid @returns {import('./objects.js').ComMethod[]} */
-    const forwarding = iid=>FORWARDED[iid].map(([name, argBytes], index)=>({
-        name, argBytes,
+    /**
+     * An interface of the cache's as the handler has it: each method sent on.
+     *
+     * @param {import('./objects.js').ComInterfaceDescriptor} cached
+     * @returns {import('./objects.js').ComInterfaceDescriptor}
+     */
+    const forwarding = ({ id, methods })=>({ id, methods: methods.map(({ sig, name }, index)=>({
+        sig, name,
         invoke: async(/** @type {any} */ object, /** @type {number[]} */ args)=>{
             const thread = env.callerThread();
-            const pointer = await cacheInterface(object.state, iid, thread);
+            const pointer = await cacheInterface(object.state, id, thread);
             return pointer === 0 ? E_NOINTERFACE : call(pointer, 3 + index, args, thread);
         },
-    }));
+    })) });
 
     /** @param {any} object @returns {HandlerState} */
     const stateOf = object=>object.state;
@@ -801,7 +787,7 @@ export function createDefaultHandlers(context){
                     { id: IID_IRUNNABLEOBJECT, methods: RUNNABLE_METHODS },
                     { id: IID_IPERSISTSTORAGE, methods: PERSIST_METHODS },
                     { id: IID_IPERSIST, methods: PERSIST_METHODS.slice(0, 1) },
-                    ...Object.keys(FORWARDED).map(id=>({ id, methods: forwarding(id) })),
+                    ...caches.interfaces.map(forwarding),
                 ],
                 lastRelease: async()=>{
                     const caller = env.callerThread();

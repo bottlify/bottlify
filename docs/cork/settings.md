@@ -24,6 +24,8 @@ page or the core's `EngineConfig` parts from it.
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, and which executor this runtime is, when other executors share its page flags. |
+| `engine` | none | The browser's wasm engine by name, where a default is its own: `'JavaScriptCore'` has shorter regions and relinks none. |
+| `codeByBytes` | `false` | Whether the engine keeps one compiled code for a module's bytes in every worker of the process, as V8 does: a stored module another executor runs is then taken whole and charged in part (`sharedWholeBytes`); else it is cut and charged as if nobody ran it. |
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
 | `awaited` | none | Whether another executor waits for this one's answer: forming and lookups stop at the next region while it does. |
@@ -32,14 +34,14 @@ page or the core's `EngineConfig` parts from it.
 | `cacheVersion` | the translator's | A version above the translator's own: every record of another version misses. |
 | `feed` | `'frame'` | When candidates are formed: once a frame, and at a slice's end once the program has run a frame's worth with none presented, or after every slice (`'slice'`; `createMachine`'s). |
 | `cacheBytes` | 256 MiB | The wasm bytes of the modules running regions are in, past which those gone longest without running are let go (0: no ceiling); the core sets a ceiling only where `crossTailCalls` is off, the iOS path below. |
-| `coldMs` | 10000 | Milliseconds of the runtime's own work (its translated instructions, a million a millisecond) with none of a module's functions entered (by the host's loop or a tail call from another module) before it is let go to the store, brought back from it if asked for again (0: never). A runtime left idle ages nothing. |
+| `coldMs` | 10000 | Milliseconds of the runtime's own work (its translated instructions, a million a millisecond) with none of a module's functions entered (by the host's loop or a tail call from another module) before it is let go to the store, brought back from it if asked for again (0: never), then twice as long for each time. A runtime left idle ages nothing. |
 | `charge` | none | Where a host bounds what its runtimes hold together: `{ take(bytes), overdraw(bytes), give(bytes) }`. Each module held is taken by its wasm bytes and given back as it is let go; one it has no room for lets those gone longest without running go until there is, and where none is left it is taken past the bound (`overdraw`, which the host counts and says; `overdrawnBytes` in the diagnostics). |
 | `sharedCharge` | none | What the modules kept for the runtimes sharing a store (`sharedModuleBytes`) are taken from, by the first runtime of the thread to keep one: `{ take(bytes), give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime running it; one it has no room for lets the kept used longest ago go until it fits, and is not kept where none is left. |
-| `onLoss` | none | Told once of hot code the runtime leaves to the interpreter for a fault of its own: the copy the host hands of its bytes is not the code there. |
+| `onLoss` | none | Told once of code the runtime leaves to the interpreter for a fault of its own: a region its own record forms otherwise. |
 | `letGo` | none | Told the wasm bytes of each module the runtime lets go (no running region in it any more: replaced, evicted or written over), so a host can ask its engine to collect the compiled code it no longer reaches. |
 | `sharedModuleBytes` | 256 MiB | The wasm bytes of compiled batch modules kept for every runtime handed the same `store` (`shared-modules.js`): a process the run starts again instantiates what an earlier one compiled, its lazily compiled and tiered-up code with it (0: none kept). The store's own `hold`, where it has one, keeps each such module alive for runtimes in other threads too. A store made for one runtime (`alone: true`, as a process or an executor in a worker of its own is handed) is kept beside only from the second runtime handed it on; `hold` is called all the same. |
 | `crossTailCalls` | `true` | HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671): `false` keeps every tail call inside its own instance, as iOS 27, which kills the page on a tail call into another instance ([WebKit bug 325447](https://bugs.webkit.org/show_bug.cgi?id=325447)), is given it. |
-| `dispatch` | `false` | Each module placed in a range of the table, a transfer inside it a direct tail call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls: false`, where it is asked for. |
+| `dispatch` | `false` | Each module placed in a range of the table, a transfer inside it a direct tail call. |
 | `callDepth` | 256 | With `callReturn`, the calls made as wasm calls that may wait at once. Unset, the engine measures its own thread's native stack at start (a probe recursion shaped like a region's call, once per thread) and takes what it holds with a margin, 256 at most; a depth named here is used as given. A call past it goes through the dispatcher. Translated code reads it from the thread's state, so a translation is the same on every thread. (`withoutFaultingTailCalls` names 64 where it is asked for.) |
 <!-- /settings -->
 
@@ -62,18 +64,24 @@ the reference arm of a differential gate.
 | `wasmInterpreter` | `true` | `false` runs the JavaScript interpreter alone (the core's host). |
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
-| `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table. |
+| `flatSpace` | `true` | A process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and in a region that keeps missing the run. `false` keeps every process to the table; `true`, named, has the run on JavaScriptCore too. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
+| `functionStarts` | `false` | `true` forms a function from its start once code inside it runs hot, where a scan of the program's image knows the function. |
+| `functionStops` | `false` | `true` stops a region at a block of its function that another region holds, on no loop of the function, where a scan of the program's image knows it. |
+| `functionStopBytes` | 0 | Bytes of code a region leaves to others by `functionStops` at least; less, and it stops at none of those blocks. |
+| `switchOnce` | `true` | `false` forms the loop round a switch again at each way into it, though little of it fits a region. |
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
+| `tableAfter` | 8 | Accesses off the space's one run a flat region leaves for, before it is formed again reading the frame table (0: never). |
+| `tableWait` | 8192 MiB | Instructions of translated code after which a running region that went to the frame table is tried flat again, its pages home by then or not; four times as many after each time it went back (0: it stays). |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
 | `emptyCalls` | `true` | `false` enters a function that does nothing rather than returning from it in the transfer. |
-| `linkedCalls` | `true` | `false` sends every direct call through the transfer rather than calling the function its first hash slot holds. |
+| `doorstep` | `true` | `false` hands a region its registers from JavaScript rather than by a wasm function that reads them. |
 | `callTargets` | `true` | `false` samples no indirect call and forms no predicted callee in. |
 | `wideFirst` | `true` | `false` tests the precision control at every x87 rounding operation. |
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
@@ -81,6 +89,9 @@ the reference arm of a differential gate.
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
 | `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
+| `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
+| `regionRows` | `false` | `regionRows` in the diagnostics: every live region, what it holds and what forming it was told, so the regions of two executors can be compared. Megabytes for a game. |
+| `madeLog` | `false` | `madeLog` in the diagnostics: the regions published, by the minute and by why each was, the twenty addresses met most often, and the wasm bytes made and dead, these by what the regions died of (`made-log.js`). `"rows"`: each region made here with its time as well, megabytes for a game. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
@@ -98,8 +109,13 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
+| `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
+| `translateFirst` | `false` | Code is translated before one instruction of it is interpreted, on the calling thread and however slow, with no store: a short program judges the translator. Its reads are tested from the start, a game's from its first fault on: `checkReads: null` has that, and `false`, none ever tested, is no game's. What the translator refuses is interpreted an instruction at a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in it, not only what ran. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
+| `cutStored` | `true` | Regions are cut out of a stored batch while that is less than the batch; `false` takes each batch whole. |
+| `sharedWholeBytes` | 10 MiB | The largest stored module taken whole for a few of its regions because another executor of the process runs it so: the code is then one for both, where regions cut out of it are a copy. Its bytes are walked again on the thread that takes it, some 0.5 ms a megabyte; a larger one is cut as if nobody ran it, and 0 cuts all. |
+| `sharedModulePart` | 3 | An executor running a stored module whole that another pays for is charged this part of it (a third): its instance and the records of its regions. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 64 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
@@ -114,16 +130,23 @@ default is the product's.
 | `maxRegionBlocks` | 128 | Blocks of the largest region. |
 | `leafBytes` | 512 | Bytes of a leaf callee formed in. |
 | `coldReach` | 4096 | Bytes a callee's conditional branch may reach and still be followed; a farther one is a way out to cold code, not part of the callee (0: every branch followed). |
+| `reformWait` | 2^16 | Translated instructions from a region's first forming again for its calls to the next, four times as many from each to the one after; its calls due meanwhile are formed in together (0: each as it is due). |
 | `predictAfter` | 48 | Samples of an indirect call before its callees are looked at. |
 | `callWindow` | 1024 | The readings an indirect call's samples are kept for. |
-| `relinkAfter` | 16 | Batch modules published before the running regions are gathered into large ones (0: never). |
+| `relinkAfter` | 160 | Regions published before the running ones are gathered into large modules (0: never); not one the run had let go of and its store gave back. |
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
+| `relinkWait` | 2^32 | Instructions of translated code a relink that has enough waits for such a quiet; then it begins without one. |
+| `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
 | `relinkRegions` | 512 | Regions in each gathered module. |
+| `relinkLive` | 40 | Regions the program runs in a module a relink builds, and so moved at once. |
+| `relinkPauseMs` | 1000 | Milliseconds between two such modules let in, where a worker translates. |
 | `relinkCold` | 128 | Regions in each module a relink builds of those no entry reached lately. |
+| `relinkUnrun` | `false` | `true` has a relink take along regions no entry ever reached; else they are let go to the store, which gives them back if one is asked for. |
 | `summaries` | `true` | A stored region is taken by its record's summary, without forming it (`summary.js`); false: formed as its record says, then compared. |
 | `mergeAfter` | 2^16 | Transfers between two modules before they are merged on the translation worker (0: never). |
+| `absorb` | `true` | A region with every entry of a running one takes them, and that one goes. |
 | `checkedAfter` | 4 | Failed x87 shape tests before a region is formed again without one. |
-| `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each). |
+| `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each); the core gives a bottle under 1 GiB fewer, 2^18 at the least (`entrySlotsOf`). |
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
 | `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |

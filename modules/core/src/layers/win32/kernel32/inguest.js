@@ -117,7 +117,7 @@ export function MultiByteToWideChar({ u8, setU16, host }, page, flags, source, s
  * @guestCode stdcall
  * @param {Guest} guest @param {u32} page @param {u32} flags @param {ptr} source
  * @param {u32} sourceChars @param {ptr} destination @param {u32} destinationBytes
- * @param {u32} defaultChar @param {ptr} usedDefault
+ * @param {ptr} defaultChar @param {ptr} usedDefault
  * @returns {i32}
  */
 export function WideCharToMultiByte({ u16, setU8, setU32, host }, page, flags, source,
@@ -192,4 +192,24 @@ export function WideCharToMultiByte({ u16, setU8, setU32, host }, page, flags, s
  */
 export function FlushInstructionCache(process, base, size){ // eslint-disable-line no-unused-vars
     return 1;
+}
+
+/**
+ * HANDLE GetCurrentProcess(VOID): the pseudo-handle, -1, as wide as a handle is.
+ *
+ * @guestCode stdcall
+ * @returns {i32}
+ */
+export function GetCurrentProcess(){
+    return -1;
+}
+
+/**
+ * HANDLE GetCurrentThread(VOID): the pseudo-handle, -2.
+ *
+ * @guestCode stdcall
+ * @returns {i32}
+ */
+export function GetCurrentThread(){
+    return -2;
 }

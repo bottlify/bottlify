@@ -66,7 +66,7 @@ export function sharedStoreOf(store){
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
  *     retain: (key: string, module: WebAssembly.Module) => boolean,
  *     release: (key: string, now: number) => void, retire: (key: string) => void,
- *     sweep: (now: number, age: number) => void,
+ *     sweep: (now: number, age?: number) => number,
  *     shrink: (enough: () => boolean) => boolean,
  *     stats: () => { held: number, bytes: number, hits: number, added: number,
  *         dropped: number, activeBytes: number }, paid: boolean }} SharedModules
@@ -100,7 +100,7 @@ export function createSharedModules(cap, charge = null){
     /**
      * How long a module no runtime took is kept: the age the runtimes sweep by,
      * cork's `coldMs` until one does. A keeping on a thread no runtime runs on
-     * (the run's, its processes each in a worker) is swept as modules come.
+     * (the run's, its processes each in a worker) is swept by who made it (`withHeldModules`).
      */
     let age = SETTINGS.coldMs.value;
     /** @param {string} key @param {{ bytes: number }} one */
@@ -115,22 +115,24 @@ export function createSharedModules(cap, charge = null){
      * own modules untouched that long (`coldMs`): kept here, they held the
      * code a runtime let go alive. In the order used, so the oldest come first.
      *
-     * @param {number} now @param {number} after
+     * @param {number} now @param {number} [after]
+     * @returns {number} the milliseconds until the next would go, Infinity where none is idle
      */
-    const sweep = (now, after)=>{
+    const sweep = (now, after = age)=>{
         age = after;
         if (!(after > 0))
         {
-            return;
+            return Infinity;
         }
         for (const [oldest, one] of held)
         {
             if (now - one.at < after)
             {
-                break;
+                return one.at + after - now;
             }
             letGo(oldest, one);
         }
+        return Infinity;
     };
     /**
      * The modules used longest ago let go until `enough` answers true: whether

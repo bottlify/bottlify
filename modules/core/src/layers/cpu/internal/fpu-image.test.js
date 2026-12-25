@@ -27,41 +27,38 @@ const seeded = seed=>{
     };
 };
 
-/** @param {number} value */
-const bitsOf = value=>{
+/** @param {number} value @returns {[number, number]} */
+const wordsOf = value=>{
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, value, true);
-    return view.getBigUint64(0, true);
+    return [view.getUint32(0, true), view.getUint32(4, true)];
 };
 
 test('extended values: a double is held exactly and read back as itself, a quadword exactly', ()=>{
     // 1.0 is 0x3fff 8000000000000000 (Intel SDM's extended format).
-    assert.deepEqual(doubleToExtended(1), [0, 0x80000000, 0x3fff]);
-    assert.deepEqual(doubleToExtended(-2), [0, 0x80000000, 0xc000]);
-    assert.deepEqual(doubleToExtended(Infinity), [0, 0x80000000, 0x7fff]);
+    assert.deepEqual(doubleToExtended(...wordsOf(1)), [0, 0x80000000, 0x3fff]);
+    assert.deepEqual(doubleToExtended(...wordsOf(-2)), [0, 0x80000000, 0xc000]);
+    assert.deepEqual(doubleToExtended(...wordsOf(Infinity)), [0, 0x80000000, 0x7fff]);
     const next = seeded(7);
     const view = new DataView(new ArrayBuffer(8));
     for (let k = 0; k < 2000; k++)
     {
         view.setUint32(0, next() * 2 ** 32 >>> 0, true);
         view.setUint32(4, next() * 2 ** 32 >>> 0, true);
-        // Every class: normal, denormal (a zero exponent), zero, infinity, NaN.
-        if (k % 5 === 1)
-        {
-            view.setUint32(4, view.getUint32(4, true) & 0x800fffff, true);
-        }
-        const value = view.getFloat64(0, true);
-        const { value: back, exact } = extendedToDouble(...doubleToExtended(value));
+        // Every class: normal, denormal (a zero exponent), a NaN or an infinity (all ones).
+        const high = view.getUint32(4, true);
+        view.setUint32(4, k % 5 === 1 ? high & 0x800fffff : k % 5 === 2 ? high | 0x7ff00000
+            : high, true);
+        const words = [view.getUint32(0, true), view.getUint32(4, true)];
+        const { words: back, exact } = extendedToDouble(...doubleToExtended(words[0], words[1]));
         assert.equal(exact, null);
-        assert.equal(bitsOf(back), Number.isNaN(value) ? bitsOf(back) : bitsOf(value),
-            `${value} as an extended value and back`);
-        assert.equal(Number.isNaN(back), Number.isNaN(value));
+        assert.deepEqual(back, words, 'as an extended value and back');
     }
     for (const integer of [2n ** 53n + 1n, -(2n ** 62n) - 3n, 2n ** 63n - 1n, -(2n ** 63n) + 1n])
     {
-        const { value, exact } = extendedToDouble(...quadwordToExtended(integer));
+        const { words, exact } = extendedToDouble(...quadwordToExtended(integer));
         assert.equal(exact, integer, `${integer}, which no double holds`);
-        assert.equal(value, Number(integer));
+        assert.deepEqual(words, wordsOf(Number(integer)));
     }
     assert.equal(extendedToDouble(...quadwordToExtended(12345n)).exact, null,
         'one a double holds needs no quadword');
@@ -125,7 +122,8 @@ test('FXSAVE\'s image and the FLOATING_SAVE_AREA of a context, and either put ba
         assert.deepEqual(
             [view.getUint32(32, true), view.getUint32(36, true), view.getUint16(40, true)],
             exactTop ? quadwordToExtended(blockView.getBigInt64(LAYOUT.x87 + top * 16 + 8, true))
-                : doubleToExtended(blockView.getFloat64(LAYOUT.x87 + top * 16, true)),
+                : doubleToExtended(blockView.getUint32(LAYOUT.x87 + top * 16, true),
+                    blockView.getUint32(LAYOUT.x87 + top * 16 + 4, true)),
             'ST(0) first: the physical register at the top');
         assert.deepEqual([...image.subarray(160, 288)],
             [...context.block.subarray(LAYOUT.xmm, LAYOUT.xmm + 128)], 'XMM0 to XMM7');
@@ -139,5 +137,36 @@ test('FXSAVE\'s image and the FLOATING_SAVE_AREA of a context, and either put ba
         fromFloatSave.block.set(context.block.subarray(LAYOUT.xmm, LAYOUT.mxcsr + 4), LAYOUT.xmm);
         restoreFloatSave(fromFloatSave, floatSaveArea(context));
         assert.deepEqual(state(fromFloatSave), seen, `round ${round}: FRSTOR`);
+    }
+});
+
+test('a context saved and put back keeps a NaN\'s bits', ()=>{
+    // Quiet and signalling, of either sign, their payload in both words.
+    const highs = [0x7ff80000, 0xfff80000, 0xffffffff, 0x7ff00001, 0xfff40000, 0x7ffabcde];
+    const low = 0x12345678;
+    const context = { block: new Uint8Array(512), layout: LAYOUT };
+    const view = new DataView(context.block.buffer);
+    highs.forEach((high, k)=>{
+        view.setUint32(LAYOUT.x87 + k * 16, low, true);
+        view.setUint32(LAYOUT.x87 + k * 16 + 4, high, true);
+    });
+    const extended = extendedImage(context);
+    const floatSave = floatSaveArea(context);
+    for (const [image, at, size] of /** @type {[Uint8Array, number, number][]} */ (
+        [[extended, 32, 16], [floatSave, 28, 10]]))
+    {
+        const from = new DataView(image.buffer);
+        assert.deepEqual(highs.map((_, k)=>[from.getUint32(at + k * size, true),
+            from.getUint32(at + k * size + 4, true), from.getUint16(at + k * size + 8, true)]),
+        highs.map(high=>[low << 11 >>> 0,
+            (0x80000000 | (high & 0xfffff) << 11 | low >>> 21) >>> 0, high >>> 16 | 0xf]));
+    }
+    for (const put of [()=>restoreExtended(context, extended),
+        ()=>restoreFloatSave(context, floatSave)])
+    {
+        context.block.fill(0, LAYOUT.x87, LAYOUT.x87 + 128);
+        put();
+        assert.deepEqual(highs.map((_, k)=>[view.getUint32(LAYOUT.x87 + k * 16, true),
+            view.getUint32(LAYOUT.x87 + k * 16 + 4, true)]), highs.map(high=>[low, high]));
     }
 });

@@ -10,6 +10,7 @@
  * layers, and the volume furnished as a fresh Windows has it.
  */
 
+import { FilesUnread } from '../system/files-unread.js';
 import { coalescedSaver, noted, normaliseSession, resolveStorage } from '../storage.js';
 import {
     SESSION_LAYER, createSessionSource,
@@ -18,6 +19,9 @@ import { createUnionSource } from '../layers/filesystem/internal/union-source.js
 import { foldName } from '../layers/filesystem/internal/paths.js';
 import { mountDiscs } from '../discs.js';
 import { cacheSpace } from '../layers/cache/module.js';
+import { laterWindows, windowsVersion } from '../layers/win32/kernel32/versions.js';
+import { savedWindows } from '../layers/win32/advapi32/registry.js';
+import { linkProfiles } from './profile-links.js';
 
 /**
  * The session storage holds for a run, its registry laid into `registry`
@@ -51,6 +55,7 @@ export async function openSession(deps){
      *
      * @type {{ storage: any, owner: object | null, saved: Promise<unknown>,
      *     unsaved: Map<string, import('../storage.js').SessionChange>,
+     *     windows?: import('../layers/win32/kernel32/versions.js').WindowsName,
      *     waiting: { self: object, start: () => void }[] } | null}
      */
     const run = system && !remote
@@ -58,6 +63,7 @@ export async function openSession(deps){
             saved: Promise.resolve(), unsaved: new Map(), waiting: [] }) : null;
     // A run's saves go to its store in the order their sessions were taken, whichever
     // process took them: an older one done last would be what the next run reads.
+    /** @type {Pick<NonNullable<typeof run>, 'saved' | 'unsaved' | 'windows'>} */
     const queue = run ?? { saved: Promise.resolve(), unsaved: new Map() };
     const storage = run?.storage ?? resolveStorage(options.storage, options.id ?? 'session');
     if (run)
@@ -72,6 +78,10 @@ export async function openSession(deps){
     // reading the folder while that process saves into it -- a launcher
     // starting a compiler for every shader -- catches an entry mid-write.
     const seeded = normaliseSession(standing && inherited ? null : await storage.load());
+    // The Windows the bottle is, which only goes up: a run on an older one that names it
+    // does not make the bottle older.
+    const bottle = queue.windows ??= laterWindows(
+        seeded.registry?.windows ?? savedWindows(seeded.registry) ?? undefined, options.windows);
     // The registry first, and before the program's first instruction: its
     // settings and its name are here as often as in a file, and a program
     // that finds the key empty writes its defaults over them. The files wait
@@ -100,7 +110,19 @@ export async function openSession(deps){
             queue.unsaved.clear();
         }
         catch (e){
-            events.emit('error', { reason: 'session-save', error: e });
+            if (!(e instanceof FilesUnread))
+            {
+                events.emit('error', { reason: 'session-save', error: e });
+                return;
+            }
+            // The rest is stored; these go with the next save, or the end's.
+            queue.unsaved.clear();
+            noted(queue.unsaved, e.files.map(({ path })=>({ kind: 'written', path })));
+            for (const { path, error } of e.files)
+            {
+                events.emit('loss', { api: 'session', detail: `${path} is not saved as it is now:`
+                    + ` some of its bundle could not be fetched (${error?.message ?? error})` });
+            }
         }
         finally
         {
@@ -127,8 +149,13 @@ export async function openSession(deps){
             snapshot: ()=>({
                 files: filesystem.export(),
                 links: filesystem.exportLinks?.() ?? null,
-                // The bottle's revision it was saved under rides with the hive.
-                registry: { ...registry.toJSON(), revision: options.bundle?.revision ?? 0 },
+                // The bottle's revision it was saved under, and its Windows, ride with the hive.
+                // Made when a store reads it: a save of a file alone needs none of it, and
+                // a hive an installer filled is megabytes as JSON.
+                get registry(){
+                    return { ...registry.toJSON(), revision: options.bundle?.revision ?? 0,
+                        windows: bottle };
+                },
             }),
             // One that throws past its own report, by a listener of the host's, stops no other.
             persist: (session, changes)=>(queue.saved = queue.saved.then(
@@ -266,7 +293,6 @@ function sessionUnder(blocks, seeded, reader){
                 return Promise.all([own.length > 0 ? session.fetch(own) : null,
                     rest.length > 0 ? blocks?.fetch(rest) : null]).then(()=>{});
             },
-            held: ()=>({ ...blocks?.held?.(), ...session.held() }),
             sessionReads: ()=>session.reads(),
         },
     };
@@ -332,6 +358,8 @@ export async function furnishVolume(deps){
     {
         filesystem.applyLinks(seeded.links, { saved: true });
     }
+    linkProfiles(filesystem, windowsVersion(options.windows), detail=>
+        events.emit('divergence', { api: 'profile', detail }));
     // The person's own edits to the title's files -- a realm list, a config
     // line -- laid over the session's, so they win over what the program
     // last saved and never touch the bundle itself.

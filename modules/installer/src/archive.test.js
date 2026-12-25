@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { archiveDisc, isZipArchive, readZip } from './archive.js';
-import { discOptions } from './disc.js';
+import { archiveDisc, archiveMedia, isZipArchive, readZip } from './archive.js';
+import { discOptions, isDiscMedia } from './disc.js';
+import { prefixOptions } from './prefix.js';
 
 /** @param {Uint8Array} bytes */
 const deflate = async bytes=>new Uint8Array(await new Response(new Blob([
@@ -95,6 +96,31 @@ test('an archive is the disc it stands in for, and the program picked out of it 
         assert.equal(run.discs[0].letter, 'D');
         await assert.rejects(()=>discOptions(media), /names no program to start/,
             'an archive has no autorun.inf, so nothing is started unless it is picked');
+    });
+
+test('an archive of one program is that program in C:\\Install, where it can unpack beside itself',
+    async()=>{
+        // A self-extractor offers its own folder to unpack into, and D: takes no write.
+        const program = new Uint8Array([0x4d, 0x5a, 9]);
+        const readme = new Uint8Array([0x52]);
+        const media = archiveMedia('game_demo.zip', await readZip(await zipOf([
+            ['Demo/Game Demo.exe', program, false], ['Demo/Read me.TXT', readme, false]])));
+        assert.equal(isDiscMedia(media), false);
+        const run = prefixOptions(/** @type {import('./prefix.js').InstallMedia} */ (media));
+        assert.equal(run.imagePath, 'C:\\Install\\Demo\\Game Demo.exe');
+        assert.deepEqual(run.executable, program);
+        assert.deepEqual(await run.storage.load(), [
+            { path: 'C:\\Install\\Demo\\Game Demo.exe', bytes: program },
+            { path: 'C:\\Install\\Demo\\Read me.TXT', bytes: readme }], 'its papers beside it');
+
+        // A setup with anything of its own beside it, two programs, or a package that
+        // msiexec opens, is a distribution read from its medium.
+        for (const files of [['Setup.exe', 'data1.cab'], ['Setup.exe', 'Redist.exe'], ['Setup.msi'],
+            ['autorun.inf', 'Setup.exe'], ['Read me.txt']])
+        {
+            const entries = await readZip(await zipOf(files.map(name=>[name, program, false])));
+            assert.equal(isDiscMedia(archiveMedia('a.zip', entries)), true, files.join(' and '));
+        }
     });
 
 test('an archive of a copied disc\'s folder is that disc, its autorun at the root', async()=>{

@@ -33,7 +33,11 @@
  */
 
 import { GL } from './constants.js';
+import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { visitRecords } from '../internal/guest-records.js';
+import { hasFourthColour } from '../webgpu/internal/astc.js';
 
 /**
  * An incomplete texture -- one whose minification filter wants mipmaps it
@@ -54,6 +58,13 @@ const MIPMAP_FILTERS = new Set([
     GL.NEAREST_MIPMAP_LINEAR,
     GL.LINEAR_MIPMAP_LINEAR,
 ]);
+
+/**
+ * The device copy a level lies in (`gpu.js` `settle`), and its place there.
+ *
+ * @typedef {{ copy: any, texture: any, format: string, kind: string, level: number,
+ *     face: number, asData: boolean }} LevelHome
+ */
 
 /**
  * @typedef {Object} TextureLevel
@@ -79,7 +90,13 @@ const MIPMAP_FILTERS = new Set([
  *           kept as its own bytes in (`formats.js`), or absent for one kept as RGBA
  * @property {Uint8Array | null} [data]  that format's bytes, slices one after another,
  *           or null where this context keeps none
- * @property {(level: TextureLevel) => void} [releaseHome]  gives up this level's device copy
+ * @property {boolean} [fourthColour]  whether a DXT1 level was given a block with a texel of its
+ *           fourth colour (`noteBlocks`)
+ * @property {boolean} [asked]  whether it was given whole as texels in a format of blocks, for
+ *           the driver to compress, and not written in part since
+ * @property {LevelHome} [home]  where the device has it, until a carry moves it or it leaves
+ *           its texture
+ * @property {(level: TextureLevel) => void} [releaseHome]  gives that up
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
  */
@@ -130,8 +147,8 @@ export class Level
      * @param {{ width: number, height: number, depth?: number, internalFormat: number,
      *     border?: number, baseFormat: number, sized?: import('./formats.js').SizedFormat | null,
      *     compressedFormat?: number, compressedBytes?: number, source?: TextureLevel,
-     *     texels?: any, data?: any, compressed?: any }} fields  a byte kind a plain
-     *     value or a `LevelBytes`; absent, null
+     *     asked?: boolean, texels?: any, data?: any, compressed?: any }} fields  a byte kind a
+     *     plain value or a `LevelBytes`; absent, null
      */
     constructor(fields){
         this.width = fields.width;
@@ -144,6 +161,10 @@ export class Level
         this.compressedFormat = fields.compressedFormat;
         this.compressedBytes = fields.compressedBytes;
         this.source = fields.source;
+        this.fourthColour = false;
+        this.asked = fields.asked ?? false;
+        /** @type {TextureLevel['home']} */
+        this.home = undefined;
         /** @type {TextureLevel['releaseHome']} */
         this.releaseHome = undefined;
         /** @type {TextureLevel['blockWrites']} */
@@ -208,6 +229,8 @@ export class Level
         {
             this.heldCompressed = value;
         }
+        // Whether a level has blocks decides its texture's format on the device.
+        textureEdits++;
     }
 }
 
@@ -368,11 +391,12 @@ const ownsBytes = (level, bytes)=>level !== undefined && LEVEL_KINDS.some(kind=>
  */
 
 /**
- * Every change to any texture's levels or parameters made through a `TextureMap`, counted:
- * a texture's completeness is asked of every bound texture on every draw, and is
- * found again only after some texture changed (`isTextureComplete`).
+ * Every change to any texture's levels or parameters made through a `TextureMap`, and to a
+ * level's blocks, counted: what a draw asks of each texture it samples is found again only
+ * after some texture changed (`knownOf`, and the device's copy of it). Texels are not: what
+ * is written to upload is `dirty`.
  */
-let textureEdits = 0;
+export let textureEdits = 0;
 
 /**
  * A texture's levels or parameters: a map whose every change is counted (`textureEdits`).
@@ -441,6 +465,13 @@ export class TextureLevels extends TextureMap
 }
 
 /**
+ * An image of a texture as a target names it, a cube's by its face.
+ *
+ * @typedef {{ readonly texture: TextureObject, readonly face: number,
+ *     readonly cube: boolean }} TextureImage
+ */
+
+/**
  * @typedef {Object} TextureObject
  * @property {number} name
  * @property {number} target
@@ -448,8 +479,16 @@ export class TextureLevels extends TextureMap
  * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
- * @property {number} [completeAt]  the count of texture edits its completeness was found at
- * @property {boolean} [complete]  what it was found
+ * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
+ * @property {number} knownAt  the count of texture edits the five below were found at:
+ *           read through `knownOf`
+ * @property {boolean} complete  whether it can be sampled at all
+ * @property {number} baseLevel  GL_TEXTURE_BASE_LEVEL
+ * @property {import('./formats.js').SizedFormat | null | undefined} baseSized  its base level's
+ * @property {string} swizzle  as `swizzleCode`, with what its format's alpha asks
+ * @property {boolean} compares  whether its comparison is on (GL_TEXTURE_COMPARE_MODE)
+ * @property {boolean} plain  whether its device copy went back from blocks to texels, where it
+ *           stays (`gpu.js` `madeFormatOf`)
  * @property {{ buffer: number, internal: number, offset: number, size: number | null,
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
  *           are, in which format, over which range (null: to its end), and the
@@ -475,6 +514,11 @@ export class TextureLevels extends TextureMap
  *           bytes belong to the store.
  * @property {import('../../cache/scratch.js').Held | null} [held]  the store's room, let
  *           go of when the room changes or the buffer goes
+ * @property {boolean} away  its bytes are kept by the side that draws alone, `data` empty
+ * @property {boolean} asked  this side's calls ask for them: kept here too from then on
+ * @property {boolean} blank  nothing was written since the store was made with no data: its
+ *           bytes are undefined, and zeros here
+ * @property {boolean} device  bound where a shader or transform feedback writes
  * @property {boolean} [captured]  transform feedback has written it on the device
  * @property {boolean} immutable  its store was made by glBufferStorage (4.4)
  * @property {number} storageFlags  GL_BUFFER_STORAGE_FLAGS: what the store may be
@@ -553,6 +597,7 @@ export function createProgramObject(name, target, localParameters){
  * @typedef {Object} DisplayList
  * @property {number} name
  * @property {{ call: string, args: any[] }[]} commands
+ * @property {{ release: () => void }[]} held  the bytes its calls keep
  */
 
 /**
@@ -661,20 +706,94 @@ const SWIZZLES = [GL.TEXTURE_SWIZZLE_R, GL.TEXTURE_SWIZZLE_G, GL.TEXTURE_SWIZZLE
 const SWIZZLE_LETTERS = new Map([[GL.RED, 'r'], [GL.GREEN, 'g'], [GL.BLUE, 'b'],
     [GL.ALPHA, 'a'], [GL.ZERO, '0'], [GL.ONE, '1']]);
 
+/** The DXT1 formats, and whether each has alpha. @type {ReadonlyMap<number, boolean>} */
+const DXT1_ALPHA = new Map([[GL.COMPRESSED_RGB_S3TC_DXT1_EXT, false],
+    [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, true], [TEX.COMPRESSED_SRGB_S3TC_DXT1, false],
+    [TEX.COMPRESSED_SRGB_ALPHA_S3TC_DXT1, true]]);
+
+/**
+ * Notes what blocks given to a level hold (`fourthColour`): asked as they come, since the
+ * device may hold them alone afterwards. It stays noted where they are written over.
+ *
+ * @param {TextureLevel} level
+ * @param {import('../internal/guest-span.js').ByteSource | null | undefined} blocks
+ */
+export function noteBlocks(level, blocks){
+    if (!blocks || level.fourthColour || !DXT1_ALPHA.has(level.internalFormat))
+    {
+        return;
+    }
+    if (blocks instanceof GuestSpan)
+    {
+        noteSpan(level, blocks);
+    }
+    else if (hasFourthColour(blocks))
+    {
+        noteFourthColour(level);
+    }
+}
+
+/** Apart, so the closure is made only for blocks still the guest's. @param {TextureLevel} level @param {GuestSpan} blocks */
+const noteSpan = (level, blocks)=>visitRecords(blocks.guest.foldBytes, blocks.address,
+    blocks.length >>> 3, 8, part=>{
+        if (hasFourthColour(part))
+        {
+            noteFourthColour(level);
+        }
+    });
+
+/** @param {TextureLevel} level  given a block with a texel of its fourth colour */
+export function noteFourthColour(level){
+    if (!level.fourthColour)
+    {
+        level.fourthColour = true;
+        textureEdits++;
+    }
+}
+
+/**
+ * Whether the device's copy of a texture may read an alpha its format has not: the fourth
+ * colour of a DXT1 texture without alpha is black and opaque, and WebGPU has one BC1 format,
+ * where it is transparent (EXT_texture_compression_s3tc).
+ *
+ * @param {TextureObject} texture
+ */
+function strayAlpha(texture){
+    const base = baseLevelOf(texture);
+    return !!base && DXT1_ALPHA.get(base.internalFormat) === false && holdsFourthColour(texture);
+}
+
+/** Whether any level of a texture was given a fourth colour. @param {TextureObject} texture */
+export function holdsFourthColour(texture){
+    for (const level of texture.levels.values())
+    {
+        if ((level.source ?? level).fourthColour)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * A texture's swizzle (3.3) as four letters, red's source to alpha's: `r`,
  * `g`, `b`, `a`, `0` or `1`; empty for the identity, which every reader
  * skips.
  *
  * @param {Map<number, number>} parameters
+ * @param {boolean} [opaque]  its alpha is one, whatever its texels say (`strayAlpha`)
  * @returns {string}
  */
-export function swizzleCode(parameters){
+export function swizzleCode(parameters, opaque = false){
     // Asked for every sampled texture of every draw: the identity makes no string.
     const r = swizzleLetter(parameters, 0);
     const g = swizzleLetter(parameters, 1);
     const b = swizzleLetter(parameters, 2);
     const a = swizzleLetter(parameters, 3);
+    if (opaque)
+    {
+        return (r + g + b + a).replace(/a/g, '1');
+    }
     return r === 'r' && g === 'g' && b === 'b' && a === 'a' ? '' : r + g + b + a;
 }
 
@@ -696,6 +815,18 @@ export function swizzleTexel(texel, code, one){
 }
 
 /**
+ * A vector's components remapped by a swizzle code (`swizzleCode`), in WGSL: each a component of
+ * `value`, which is a name read as many times as the code says, or a constant.
+ *
+ * @param {string} value @param {string} code @param {string} scalar
+ * @returns {string}
+ */
+export function swizzledTexel(value, code, scalar){
+    return `vec4<${scalar}>(${[...code].map(letter=>(letter === '0' ? `${scalar}(0)`
+        : letter === '1' ? `${scalar}(1)` : `${value}.${letter}`)).join(', ')})`;
+}
+
+/**
  * @param {number} name
  * @param {number} target
  * @returns {TextureObject}
@@ -711,9 +842,15 @@ export function createTextureObject(name, target){
         parametersVersion: 0,
         borderColour: [0, 0, 0, 0],
         levels: new TextureLevels(),
+        images: [],
         dirty: new Map(),
-        completeAt: -1,
+        knownAt: -1,
         complete: false,
+        baseLevel: 0,
+        baseSized: null,
+        swizzle: '',
+        compares: false,
+        plain: false,
     };
 }
 
@@ -770,11 +907,20 @@ export function markDirty(texture, key, rect){
         texture.dirty.set(key, [rect]);
         return;
     }
-    if (existing.some(held=>contains(held, rect)))
+    addRect(texture, key, existing, rect);
+}
+
+/**
+ * Apart from `markDirty`: its closures would make a scope for each level a load defines.
+ *
+ * @param {TextureObject} texture @param {number} key
+ * @param {DirtyRect[]} existing @param {DirtyRect} rect
+ */
+function addRect(texture, key, existing, rect){
+    if (!existing.some(held=>contains(held, rect)))
     {
-        return;
+        texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
     }
-    texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
 }
 
 /**
@@ -801,7 +947,37 @@ export function createBufferObject(name){
     return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
         immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
         mapLength: 0, flushed: [], written: null,
-        version: 1 };
+        version: 1, away: false, asked: false, blank: true, device: false };
+}
+
+/**
+ * A texture with what a draw asks of its levels and parameters as they stand: kept until any
+ * texture changes.
+ *
+ * @param {TextureObject} texture
+ * @returns {TextureObject}  itself
+ */
+export function knownOf(texture){
+    // Kept where every change to what it reads is counted: its own maps, or a view's
+    // levels, which are its root's.
+    if (texture.knownAt === textureEdits && texture.parameters instanceof TextureMap
+        && (texture.levels instanceof TextureMap || texture.view !== undefined))
+    {
+        return texture;
+    }
+    texture.knownAt = textureEdits;
+    texture.complete = completeNow(texture);
+    texture.baseLevel = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
+    texture.baseSized = baseLevelOf(texture)?.sized;
+    texture.swizzle = swizzleCode(texture.parameters, strayAlpha(texture));
+    texture.compares = texture.parameters.get(TEX.TEXTURE_COMPARE_MODE)
+        === TEX.COMPARE_REF_TO_TEXTURE;
+    return texture;
+}
+
+/** Whether a texture can be sampled at all, kept (`knownOf`). @param {TextureObject} texture */
+export function isTextureComplete(texture){
+    return knownOf(texture).complete;
 }
 
 /**
@@ -816,25 +992,6 @@ export function createBufferObject(name){
  * @param {TextureObject} texture
  * @returns {boolean}
  */
-export function isTextureComplete(texture){
-    // Kept where every change to what it reads is counted: its own maps, or a view's
-    // levels, which are its root's.
-    const counted = texture.parameters instanceof TextureMap
-        && (texture.levels instanceof TextureMap || texture.view !== undefined);
-    if (counted && texture.completeAt === textureEdits)
-    {
-        return /** @type {boolean} */ (texture.complete);
-    }
-    const complete = completeNow(texture);
-    if (counted)
-    {
-        texture.completeAt = textureEdits;
-        texture.complete = complete;
-    }
-    return complete;
-}
-
-/** @param {TextureObject} texture */
 function completeNow(texture){
     const target = texture.target;
     const faces = target === GL.TEXTURE_CUBE_MAP ? 6 : 1;
@@ -997,6 +1154,13 @@ function createNamespace(){
             reserved.delete(name);
             low = name > 0 ? Math.min(low, name) : low;
         },
+
+        /** Every name unused again. */
+        clear(){
+            objects.clear();
+            reserved.clear();
+            low = 1;
+        },
     };
 }
 
@@ -1136,22 +1300,33 @@ export const RENDERBUFFER_FORMATS = new Map([
     [GL.DEPTH_STENCIL, 'depthStencil'], [GL.DEPTH24_STENCIL8, 'depthStencil'],
 ]);
 
+/** @typedef {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
+ *     height: number, internalFormat: number }} AttachedImage */
+
 /**
  * What an attachment holds, by its image's format: colour, depth, stencil
  * or both, or null when it has no image.
  *
  * @param {Attachment} attachment
- * @returns {{ holds: 'colour' | 'depth' | 'stencil' | 'depthStencil', width: number,
- *     height: number, internalFormat: number } | null}
+ * @param {AttachedImage} [into]  the record filled: a draw's own, kept
+ * @returns {AttachedImage | null}
  */
-export function attachmentImage(attachment){
+export function attachmentImage(attachment,
+    into = { holds: 'colour', width: 0, height: 0, internalFormat: 0 })
+{
     if (attachment.kind === 'renderbuffer')
     {
         const rb = attachment.renderbuffer;
         const holds = RENDERBUFFER_FORMATS.get(rb.internalFormat);
-        return holds && rb.width > 0 && rb.height > 0
-            ? { holds, width: rb.width, height: rb.height, internalFormat: rb.internalFormat }
-            : null;
+        if (!holds || rb.width <= 0 || rb.height <= 0)
+        {
+            return null;
+        }
+        into.holds = holds;
+        into.width = rb.width;
+        into.height = rb.height;
+        into.internalFormat = rb.internalFormat;
+        return into;
     }
     const level = attachment.texture.levels.get(attachedLevelKey(attachment));
     if (!level || level.width === 0 || level.height === 0)
@@ -1163,10 +1338,12 @@ export function attachmentImage(attachment){
         return null;
     }
     const base = level.baseFormat;
-    const holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
+    into.holds = base === GL.DEPTH_COMPONENT ? 'depth' : base === GL.DEPTH_STENCIL
         ? 'depthStencil' : base === GL.STENCIL_INDEX ? 'stencil' : 'colour';
-    return { holds, width: level.width, height: level.height,
-        internalFormat: level.internalFormat };
+    into.width = level.width;
+    into.height = level.height;
+    into.internalFormat = level.internalFormat;
+    return into;
 }
 
 /**

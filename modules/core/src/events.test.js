@@ -228,3 +228,36 @@ test('an event about a process carries its layers\' numbers and flags, not their
     ]);
     assert.equal(diagnosticsSummary(undefined), null, 'none for a process that said nothing');
 });
+
+test('to `error` an Error alone is an answer: a promise or a value leaves the failure as it is,'
+    + ' and that is said once', ()=>{
+    const events = createEvents();
+    /** @type {any[]} */
+    const said = [];
+    events.on('divergence', one=>{
+        said.push(one.api);
+    });
+    events.on('error', async()=>{});
+    events.on('error', ()=>7);
+    events.on('error', ()=>null);
+    assert.equal(events.emit('error', { reason: 'guest-fault' }), undefined);
+    const own = new TypeError('the page\'s own words');
+    events.on('error', ()=>own);
+    assert.equal(events.emit('error', { reason: 'guest-fault' }), own);
+    assert.deepEqual(said, ['error']);
+});
+
+test('a handler of `error` that returns something keeps no other from being told', ()=>{
+    const events = createEvents();
+    /** @type {string[]} */
+    const told = [];
+    events.on('error', ()=>told.push('a push, whose count it returns'));
+    events.on('error', async()=>{
+        told.push('async');
+    });
+    events.on('error', ()=>{
+        told.push('last');
+    });
+    events.emit('error', {});
+    assert.deepEqual(told, ['a push, whose count it returns', 'async', 'last']);
+});

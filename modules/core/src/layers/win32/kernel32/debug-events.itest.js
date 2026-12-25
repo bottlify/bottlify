@@ -15,8 +15,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createApp } from '../../../app.js';
 import { assemble, buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
+import { waitingParent } from '../../../../../../tools/fixtures/spawn-program.mjs';
 
 /** @param {number} value */
 const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
@@ -143,8 +145,13 @@ const faulting = buildExe({
  *     and whether in a worker of its own
  */
 async function run(executable, child, concurrency = 1, started = []){
-    const app = await createApp({ executable, imagePath: 'C:\\debugger.exe', concurrency,
-        files: [{ path: 'C:\\child.exe', bytes: child }] });
+    // With room for two the debugger is a launcher's child, in a worker of its own.
+    const across = concurrency > 1;
+    const app = await createApp({
+        executable: across ? waitingParent('C:\\debugger.exe') : executable,
+        imagePath: across ? 'C:\\launcher.exe' : 'C:\\debugger.exe', concurrency,
+        files: [{ path: 'C:\\child.exe', bytes: child },
+            ...across ? [{ path: 'C:\\debugger.exe', bytes: executable }] : []] });
     app.on('process-started', (/** @type {any} */ event)=>
         started.push([event.image, event.worker === true]));
     try
@@ -302,3 +309,26 @@ test('a process its debugger attaches to stays stopped while what the attach rep
     { timeout: 120_000 }, async()=>{
         assert.equal(await run(holding, counting), 0, 'its count did not move');
     });
+
+for (const name of ['debugs', 'debugs64'])
+{
+    for (const concurrency of /** @type {const} */ ([1, 2]))
+    {
+        test(`a program debugs its child, each event as its compiler lays it out: ${name},`
+            + ` concurrency ${concurrency}`, { timeout: 120_000 }, async t=>{
+            const program = new Uint8Array(await readFile(
+                new URL(`../../../../test/fixtures/${name}.exe`, import.meta.url)));
+            const app = await createApp({ executable: program, imagePath: 'C:\\debugger.exe',
+                // GetThreadId, which it asks, is Vista's.
+                windows: 'win7', concurrency, exitNotice: false,
+                files: [{ path: 'C:\\child.exe', bytes: program }] });
+            t.after(()=>app.dispose());
+            let said = '';
+            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
+                said += text;
+            });
+            assert.equal(await app.run({ timeoutMs: 60_000 }), 0, said);
+            assert.equal(said.match(/ok {3}/g)?.length, 13, said);
+        });
+    }
+}

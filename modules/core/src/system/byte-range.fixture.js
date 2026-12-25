@@ -13,7 +13,7 @@ export async function trackedRun(){
     const held = new Set();
     return {
         memory: memory.memory,
-        grow: memory.grow,
+        growIfRoom: memory.growIfRoom,
         /** @param {number} size */
         place(size){
             const at = memory.place(size);

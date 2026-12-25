@@ -24,16 +24,18 @@
   of one and two channels) is written as its texture's bytes in a buffer, copied there before the
   pass and back after it: slower, and a texel narrower than four bytes is set by two atomics. An indirect draw whose
   arguments a shader wrote draws nothing if its first instance is not zero, unless the device
-  has `indirect-first-instance`. A constant
-  buffer offset (`*SetConstantBuffers1`) is ignored and the whole buffer bound
-  (`ConstantBufferOffsetting` is false); a logic operation in a blend state and a forced sample
+  has `indirect-first-instance`. A logic operation in a blend state and a forced sample
   count in a rasterizer state are refused; `ClearView` of rectangles is not made. A texture past
   the GPU device's own limits (texels a side, array layers: from 8192 and 256 on WebGPU, 16384
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
-- Vulkan draws on the engine thread; Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
-- Direct3D 10's command ring, which Direct3D 11's immediate context shares, is i386 code: a
-  64-bit process traps every device and context call. A deferred context's calls trap.
+- Vulkan draws on the engine thread, on a GPU device made at the program's `vkCreateDevice`, and
+  has none in a process in a worker of its own (`concurrency` 2 or 4), where that call fails;
+  Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
+- Direct3D 10's command ring, which Direct3D 11's immediate context shares, takes the setters,
+  draws, clears, buffer maps and small buffer updates of a 32- and a 64-bit process; every other
+  device and context call, and all of a deferred context's, traps to the host. OpenGL's ring is i386 code: a 64-bit process traps
+  every OpenGL call.
 - Shader model 5's doubles are exact (rounded to nearest, denormals kept) but worked out in
   integers, so much slower than floats. A shader's interfaces are translated for the class
   instances bound with it, but none can be made yet: `CreateClassInstance` answers `E_NOTIMPL`.
@@ -59,6 +61,10 @@
   answered from the bytes kept there, a loss said. `glGetCompressedTexImage`
   answers an S3TC level's blocks while they are held and refuses them (`GL_INVALID_OPERATION`, a
   loss said) once they were let go.
+- Texels given to `glTexImage2D` for an S3TC format, or for `GL_COMPRESSED_RGB` and
+  `GL_COMPRESSED_RGBA` (which become DXT1 and DXT5), are compressed by the GPU where it takes BC;
+  the blocks differ from any one Windows driver's. Such a level is no colour attachment
+  (`GL_FRAMEBUFFER_UNSUPPORTED`).
 - OpenGL goes up to 4.6, compatibility and core profiles (`wglCreateContextAttribsARB`), with
   GLSL 1.10 to 4.60. A feature the shader translator does not write fails the program's link
   with its reason. Doubles are single precision; a geometry shader's streams past 0 are not
@@ -67,7 +73,8 @@
   separate depth and stencil images, or a slice of a 3D texture is
   `GL_FRAMEBUFFER_UNSUPPORTED`; `glBlitFramebuffer` copies colour only. Some limits are below
   4.6's minimums: 8192 texels a side (2048 for 3D, 256 layers), 16 texture units, 4 draw
-  buffers, 32 varying components, 4 image uniforms a stage, WebGPU's compute limits.
+  buffers, 32 varying components, 4 image uniforms a stage, 6 clip planes and distances (8
+  since 3.1), WebGPU's compute limits.
 - OpenGL texturing departs from 2.1 where WebGPU or the fixed pipeline here has no way to follow,
   each said as a divergence: `GL_TEXTURE_LOD_BIAS` (a texture's or a unit's) and
   `GL_DEPTH_TEXTURE_MODE` are kept and not applied; `GL_CLAMP` and `GL_CLAMP_TO_BORDER` clamp to the
@@ -140,10 +147,17 @@
   but leaves the window where fullscreen put it, and `ResizeTarget` on a windowed swap chain does
   not resize the window.
 - A lost GPU device is not recovered: `Present` and `Reset` answer `D3DERR_DEVICELOST`
-  (`D3DERR_DEVICEREMOVED` on 9Ex) and no new frames arrive.
-- DXT textures are decoded on the CPU unless `graphics.compressedTextures` is on and the GPU has
-  `texture-compression-bc`.
+  (`D3DERR_DEVICEREMOVED` on 9Ex) and no new frames of the device
+  arrive. What the program's windows draw themselves is still shown.
+- DXT textures are decoded on the CPU where the GPU has no `texture-compression-bc`, or
+  `graphics.compressedTextures` is false.
 - Shaders and pipelines are cached in memory only; every run builds them again.
+- A shared handle is opened, by any device of the process, for a texture of two dimensions or a
+  render target. Direct3D 9Ex makes a cube, a volume, a depth surface, a plain surface and a
+  vertex buffer shared too, and writes their handles, but opens none of those, and says so. Between
+  Direct3D 9Ex and Direct3D 10 or 11 the format is A8R8G8B8, X8R8G8B8 or A16B16G16R16F. What one
+  device drew the other sees once the first flushed it, as on Windows. A handle is not known to
+  another process.
 - Direct3D 9 claims vertex and pixel shader model 3.0. A draw from a stream whose offset, past
   its whole vertices, is not a multiple of four bytes is refused (WebGPU binds a vertex buffer
   only at such offsets). What WebGPU lacks, the shader makes up, at a cost only to the draws that

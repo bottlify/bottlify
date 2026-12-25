@@ -376,6 +376,32 @@ test('running feeds a frame at a time by the film clock, then ends in EC_COMPLET
     assert.equal(m.host.queue.length, 0, 'nothing after the end');
 });
 
+test('a film whose bytes are on their way is not at its end, and goes on with them', async()=>{
+    const { m, seen, graph, tick } = await built();
+    const control = m.host.stream.publish(m.host.stream.objectAt(graph), IID_IMEDIA_CONTROL);
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    const clip = m.host.clips[0];
+    const { decode } = clip;
+    tick(1000);
+    await m.pump();
+    clip.decode = ()=>/** @type {any} */ ('wait');
+    for (let at = 1100; at <= 2000; at += 100)
+    {
+        tick(at);
+        await m.pump();
+    }
+    assert.deepEqual([seen.frames.length, seen.ended], [1, 0]);
+    clip.decode = decode;
+    for (let at = 2100; at <= 2500; at += 100)
+    {
+        tick(at);
+        await m.pump();
+    }
+    // The frame due when they came was a tick late by then, and the newest is sent.
+    assert.deepEqual(seen.frames.map(frame=>frame[0]), [1, 3]);
+    assert.equal(seen.ended, 1);
+});
+
 test('a seek to the start opens the film again and flushes the renderer first', async()=>{
     const { m, seen, graph, tick } = await built();
     const object = m.host.stream.objectAt(graph);

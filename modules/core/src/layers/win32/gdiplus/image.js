@@ -30,7 +30,6 @@ import {
 } from './codecs.js';
 import { writePacked } from '../common/packed.js';
 import { MADE_BYTES, guestFields } from '../../../system/port.js';
-import { signed } from '../../../system/signature.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
@@ -1224,12 +1223,18 @@ export function createImageFunctions(kit, host){
         {
             return OutOfMemory;
         }
+        const line = new ByteRange(guest.run);
         try
         {
             for (let y = 0; y < height; y++)
             {
                 guest.assertRange?.(rowAt(image, y), row, 'read');
                 guest.assertRange?.(rowAt(image, y), row, 'write');
+            }
+            // Before a row moves: refused later, the picture would be left half turned.
+            if (across)
+            {
+                line.reserve(row);
             }
             if (down && !overlap)
             {
@@ -1257,29 +1262,20 @@ export function createImageFunctions(kit, host){
             const tail = width * bits % 8;
             if (across)
             {
-                const line = new ByteRange(guest.run);
-                try
+                for (let y = 0; y < height; y++)
                 {
-                    line.reserve(row);
-                    for (let y = 0; y < height; y++)
+                    const source = rowAt(image, overlap && down ? height - 1 - y : y);
+                    const input = guestFields(guest, source, row);
+                    const out = line.bytes;
+                    if (bits < 8)
                     {
-                        const source = rowAt(image, overlap && down ? height - 1 - y : y);
-                        const input = guestFields(guest, source, row);
-                        const out = line.bytes;
-                        if (bits < 8)
-                        {
-                            out.fill(0);
-                        }
-                        for (let x = 0; x < width; x++)
-                        {
-                            movePixel(input, x * bits, out, (width - 1 - x) * bits, bits);
-                        }
-                        guest.setBytes(overlap ? temp + y * row : rowAt(image, y), out);
+                        out.fill(0);
                     }
-                }
-                finally
-                {
-                    line.dispose();
+                    for (let x = 0; x < width; x++)
+                    {
+                        movePixel(input, x * bits, out, (width - 1 - x) * bits, bits);
+                    }
+                    guest.setBytes(overlap ? temp + y * row : rowAt(image, y), out);
                 }
             }
             else if (overlap || tail)
@@ -1309,6 +1305,7 @@ export function createImageFunctions(kit, host){
         }
         finally
         {
+            line.dispose();
             if (temp)
             {
                 host.free(temp);
@@ -1355,350 +1352,290 @@ export function createImageFunctions(kit, host){
 
     const functions = {
         /**
-         * Status GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
-         *   PixelFormat format, BYTE *scan0, GpBitmap **bitmap)
-         *
          * Over the caller's pixels, which the bitmap keeps using - its stride a
          * nonzero multiple of four, negative for rows bottom-up - or zeroed
          * pixels of its own when there are none.
          */
-        GdipCreateBitmapFromScan0: signed(
-            'Status GdipCreateBitmapFromScan0(INT width, '
-                + 'INT height, INT stride, PixelFormat format, BYTE *scan0, GpBitmap **bitmap)',
-            fn(24, ([width, height, stride, format, scan0, out])=>{
-                if (!out || (scan0 !== 0 && (stride | 0) === 0))
-                {
-                    return InvalidParameter;
-                }
-                if ((width | 0) <= 0 || (height | 0) <= 0 || !WIC_NAME.has(format >>> 0)
-                || (scan0 !== 0 && (stride | 0) % 4 !== 0))
-                {
-                    guest.setPtr(out, 0);
-                    return InvalidParameter;
-                }
-                const image = makeBitmap(width | 0, height | 0, format >>> 0, stride, scan0);
-                return image ? publish(image, out) : OutOfMemory;
-            })),
+        GdipCreateBitmapFromScan0: fn('Status GdipCreateBitmapFromScan0(INT width, INT height, '
+            + 'INT stride, PixelFormat format, BYTE *scan0, GpBitmap **bitmap)',
+        ([width, height, stride, format, scan0, out])=>{
+            if (!out || (scan0 !== 0 && (stride | 0) === 0))
+            {
+                return InvalidParameter;
+            }
+            if ((width | 0) <= 0 || (height | 0) <= 0 || !WIC_NAME.has(format >>> 0)
+            || (scan0 !== 0 && (stride | 0) % 4 !== 0))
+            {
+                guest.setPtr(out, 0);
+                return InvalidParameter;
+            }
+            const image = makeBitmap(width | 0, height | 0, format >>> 0, stride, scan0);
+            return image ? publish(image, out) : OutOfMemory;
+        }),
         /**
-         * Status GdipCreateBitmapFromFile(const WCHAR *filename, GpBitmap **bitmap)
-         *
          * The file's first image, decoded by the codec its first bytes name. A
          * file not there is InvalidParameter, as GDI+ answers it; one no codec
          * reads, UnknownImageFormat.
          */
-        GdipCreateBitmapFromFile: signed(
-            'Status GdipCreateBitmapFromFile(const WCHAR *filename, '
-                + 'GpBitmap **bitmap)',
-            fn(8, async([name, out])=>{
-                if (!name || !out)
-                {
-                    return InvalidParameter;
-                }
-                return loadFile(name, out, InvalidParameter);
-            })),
-        /** Status GdipCreateBitmapFromFileICM(const WCHAR *filename, GpBitmap **bitmap) */
-        GdipCreateBitmapFromFileICM: signed(
-            'Status GdipCreateBitmapFromFileICM(const WCHAR *filename, '
-                + 'GpBitmap **bitmap)',
-            fn(8, ([name, out])=>
-                functions.GdipCreateBitmapFromFile.handler([name, out]))),
+        GdipCreateBitmapFromFile: fn('Status GdipCreateBitmapFromFile(const WCHAR *filename, '
+            + 'GpBitmap **bitmap)', async([name, out])=>{
+            if (!name || !out)
+            {
+                return InvalidParameter;
+            }
+            return loadFile(name, out, InvalidParameter);
+        }),
+        GdipCreateBitmapFromFileICM: fn('Status GdipCreateBitmapFromFileICM('
+            + 'const WCHAR *filename, GpBitmap **bitmap)', ([name, out])=>
+            functions.GdipCreateBitmapFromFile.handler([name, out])),
+        /** A file not there is OutOfMemory, as GDI+ answers it. */
+        GdipLoadImageFromFile: fn('Status GdipLoadImageFromFile(const WCHAR *filename, '
+            + 'GpImage **image)', async([name, out])=>{
+            if (!name || !out)
+            {
+                return InvalidParameter;
+            }
+            return loadFile(name, out, OutOfMemory);
+        }),
+        GdipLoadImageFromFileICM: fn('Status GdipLoadImageFromFileICM(const WCHAR *filename, '
+            + 'GpImage **image)', ([name, out])=>
+            functions.GdipLoadImageFromFile.handler([name, out])),
+        /** The image from where the stream stands to its end. */
+        GdipCreateBitmapFromStream: fn('Status GdipCreateBitmapFromStream(IStream *stream, '
+            + 'GpBitmap **bitmap)', async([stream, out])=>{
+            if (!stream || !out)
+            {
+                return InvalidParameter;
+            }
+            return loadStream(stream, out);
+        }),
+        GdipCreateBitmapFromStreamICM: fn('Status GdipCreateBitmapFromStreamICM(IStream *stream, '
+            + 'GpBitmap **bitmap)', ([stream, out])=>
+            functions.GdipCreateBitmapFromStream.handler([stream, out])),
+        GdipLoadImageFromStream: fn('Status GdipLoadImageFromStream(IStream *stream, '
+            + 'GpImage **image)', ([stream, out])=>
+            functions.GdipCreateBitmapFromStream.handler([stream, out])),
+        GdipLoadImageFromStreamICM: fn('Status GdipLoadImageFromStreamICM(IStream *stream, '
+            + 'GpImage **image)', ([stream, out])=>
+            functions.GdipCreateBitmapFromStream.handler([stream, out])),
+        GdipCreateBitmapFromGdiDib: fn('Status GdipCreateBitmapFromGdiDib(const BITMAPINFO *info, '
+            + 'void *bits, GpBitmap **bitmap)', ([info, bits, out])=>{
+            if (!info || !bits || !out)
+            {
+                return InvalidParameter;
+            }
+            const image = fromDib(info, bits);
+            return image ? publish(image, out) : InvalidParameter;
+        }),
         /**
-         * Status GdipLoadImageFromFile(const WCHAR *filename, GpImage **image): a
-         * file not there is OutOfMemory, as GDI+ answers it.
-         */
-        GdipLoadImageFromFile: signed(
-            'Status GdipLoadImageFromFile(const WCHAR *filename, '
-                + 'GpImage **image)',
-            fn(8, async([name, out])=>{
-                if (!name || !out)
-                {
-                    return InvalidParameter;
-                }
-                return loadFile(name, out, OutOfMemory);
-            })),
-        /** Status GdipLoadImageFromFileICM(const WCHAR *filename, GpImage **image) */
-        GdipLoadImageFromFileICM: signed(
-            'Status GdipLoadImageFromFileICM(const WCHAR *filename, '
-                + 'GpImage **image)',
-            fn(8, ([name, out])=>
-                functions.GdipLoadImageFromFile.handler([name, out]))),
-        /**
-         * Status GdipCreateBitmapFromStream(IStream *stream, GpBitmap **bitmap)
-         *
-         * The image from where the stream stands to its end.
-         */
-        GdipCreateBitmapFromStream: signed(
-            'Status GdipCreateBitmapFromStream(IStream *stream, '
-                + 'GpBitmap **bitmap)',
-            fn(8, async([stream, out])=>{
-                if (!stream || !out)
-                {
-                    return InvalidParameter;
-                }
-                return loadStream(stream, out);
-            })),
-        /** Status GdipCreateBitmapFromStreamICM(IStream *stream, GpBitmap **bitmap) */
-        GdipCreateBitmapFromStreamICM: signed(
-            'Status GdipCreateBitmapFromStreamICM(IStream *stream, '
-                + 'GpBitmap **bitmap)',
-            fn(8, ([stream, out])=>
-                functions.GdipCreateBitmapFromStream.handler([stream, out]))),
-        /** Status GdipLoadImageFromStream(IStream *stream, GpImage **image) */
-        GdipLoadImageFromStream: signed(
-            'Status GdipLoadImageFromStream(IStream *stream, '
-                + 'GpImage **image)',
-            fn(8, ([stream, out])=>
-                functions.GdipCreateBitmapFromStream.handler([stream, out]))),
-        /** Status GdipLoadImageFromStreamICM(IStream *stream, GpImage **image) */
-        GdipLoadImageFromStreamICM: signed(
-            'Status GdipLoadImageFromStreamICM(IStream *stream, '
-                + 'GpImage **image)',
-            fn(8, ([stream, out])=>
-                functions.GdipCreateBitmapFromStream.handler([stream, out]))),
-        /**
-         * Status GdipCreateBitmapFromGdiDib(const BITMAPINFO *info, void *bits,
-         *   GpBitmap **bitmap)
-         */
-        GdipCreateBitmapFromGdiDib: signed(
-            'Status GdipCreateBitmapFromGdiDib(const BITMAPINFO *info, '
-                + 'void *bits, GpBitmap **bitmap)',
-            fn(12, ([info, bits, out])=>{
-                if (!info || !bits || !out)
-                {
-                    return InvalidParameter;
-                }
-                const image = fromDib(info, bits);
-                return image ? publish(image, out) : InvalidParameter;
-            })),
-        /**
-         * Status GdipCreateBitmapFromHBITMAP(HBITMAP hbm, HPALETTE hpal, GpBitmap **bitmap)
-         *
          * A copy of the GDI bitmap's pixels at its depth: 16 bits as 24, its
          * colour table the palette of an indexed one.
          */
-        GdipCreateBitmapFromHBITMAP: signed(
-            'Status GdipCreateBitmapFromHBITMAP(HBITMAP hbm, '
-                + 'HPALETTE hpal, GpBitmap **bitmap)',
-            fn(12, ([hbm, , out])=>{
-                if (!hbm || !out)
-                {
-                    return InvalidParameter;
-                }
-                const image = fromHbitmap(hbm);
-                return image ? publish(image, out) : InvalidParameter;
-            })),
+        GdipCreateBitmapFromHBITMAP: fn('Status GdipCreateBitmapFromHBITMAP(HBITMAP hbm, '
+            + 'HPALETTE hpal, GpBitmap **bitmap)', ([hbm, , out])=>{
+            if (!hbm || !out)
+            {
+                return InvalidParameter;
+            }
+            const image = fromHbitmap(hbm);
+            return image ? publish(image, out) : InvalidParameter;
+        }),
         /**
-         * Status GdipCreateBitmapFromHICON(HICON icon, GpBitmap **bitmap)
-         *
          * The icon's colour as 32bpp ARGB: its own alpha where it has any,
          * else opaque where its mask is clear.
          */
-        GdipCreateBitmapFromHICON: signed(
-            'Status GdipCreateBitmapFromHICON(HICON icon, '
-                + 'GpBitmap **bitmap)',
-            fn(8, ([icon, out])=>{
-                if (!icon || !out || !host.user32 || !host.gdi32)
+        GdipCreateBitmapFromHICON: fn('Status GdipCreateBitmapFromHICON(HICON icon, '
+            + 'GpBitmap **bitmap)', ([icon, out])=>{
+            if (!icon || !out || !host.user32 || !host.gdi32)
+            {
+                return InvalidParameter;
+            }
+            const info = allocate(iconLayout.SIZE);
+            if (info === 0)
+            {
+                return OutOfMemory;
+            }
+            const pixelsWork = new ByteRange(guest.run);
+            const maskWork = new ByteRange(guest.run);
+            let maskBitmap = 0;
+            let colourBitmap = 0;
+            /** @type {Bitmap | null} */
+            let mask = null;
+            /** @type {Bitmap | null} */
+            let colour = null;
+            /** @type {Bitmap | null} */
+            let image = null;
+            try
+            {
+                if (host.user32('GetIconInfo', [icon, info]) === 0)
                 {
                     return InvalidParameter;
                 }
-                const info = allocate(iconLayout.SIZE);
-                if (info === 0)
+                maskBitmap = guest.iptr(info + iconLayout.hbmMask);
+                colourBitmap = guest.iptr(info + iconLayout.hbmColor);
+                mask = fromHbitmap(maskBitmap);
+                colour = colourBitmap ? fromHbitmap(colourBitmap) : null;
+                if (!mask || (colourBitmap && !colour))
+                {
+                    return InvalidParameter;
+                }
+                const width = mask.width;
+                const height = colour ? colour.height : Math.floor(mask.height / 2);
+                if (!height || height > mask.height || (colour && colour.width < width))
+                {
+                    return InvalidParameter;
+                }
+                // A private 32-bit colour block already has the desired
+                // layout. Keep its alpha if any pixel supplies one.
+                const reuse = colour?.format === PixelFormat.RGB32 && colour.width === width;
+                if (reuse && colour)
+                {
+                    image = colour;
+                    image.format = PixelFormat.ARGB32;
+                    colour = null;
+                }
+                else
+                {
+                    image = makeBitmap(width, height, PixelFormat.ARGB32);
+                }
+                if (!image)
                 {
                     return OutOfMemory;
                 }
-                const pixelsWork = new ByteRange(guest.run);
-                const maskWork = new ByteRange(guest.run);
-                let maskBitmap = 0;
-                let colourBitmap = 0;
-                /** @type {Bitmap | null} */
-                let mask = null;
-                /** @type {Bitmap | null} */
-                let colour = null;
-                /** @type {Bitmap | null} */
-                let image = null;
-                try
+                const pixels = colour ?? (reuse ? image : mask);
+                const raw = pixels.format === PixelFormat.RGB32 || reuse;
+                let ownAlpha = false;
+                if (raw)
                 {
-                    if (host.user32('GetIconInfo', [icon, info]) === 0)
+                    for (let y = 0; !ownAlpha && y < height; y++)
                     {
-                        return InvalidParameter;
+                        ownAlpha = guest.foldBytes(rowAt(pixels, y), width * 4,
+                            alphaPresent, false);
                     }
-                    maskBitmap = guest.iptr(info + iconLayout.hbmMask);
-                    colourBitmap = guest.iptr(info + iconLayout.hbmColor);
-                    mask = fromHbitmap(maskBitmap);
-                    colour = colourBitmap ? fromHbitmap(colourBitmap) : null;
-                    if (!mask || (colourBitmap && !colour))
+                }
+                if (!reuse || !ownAlpha)
+                {
+                    const read = raw ? null
+                        : sampler(pixels, undefined, 0, 0, width, height, pixelsWork);
+                    const and = ownAlpha ? null
+                        : sampler(mask, undefined, 0, 0, width, height, maskWork);
+                    for (let y = 0; y < height; y++)
                     {
-                        return InvalidParameter;
-                    }
-                    const width = mask.width;
-                    const height = colour ? colour.height : Math.floor(mask.height / 2);
-                    if (!height || height > mask.height || (colour && colour.width < width))
-                    {
-                        return InvalidParameter;
-                    }
-                    // A private 32-bit colour block already has the desired
-                    // layout. Keep its alpha if any pixel supplies one.
-                    const reuse = colour?.format === PixelFormat.RGB32 && colour.width === width;
-                    if (reuse && colour)
-                    {
-                        image = colour;
-                        image.format = PixelFormat.ARGB32;
-                        colour = null;
-                    }
-                    else
-                    {
-                        image = makeBitmap(width, height, PixelFormat.ARGB32);
-                    }
-                    if (!image)
-                    {
-                        return OutOfMemory;
-                    }
-                    const pixels = colour ?? (reuse ? image : mask);
-                    const raw = pixels.format === PixelFormat.RGB32 || reuse;
-                    let ownAlpha = false;
-                    if (raw)
-                    {
-                        for (let y = 0; !ownAlpha && y < height; y++)
+                        const dest = rowAt(image, y);
+                        const source = rowAt(pixels, y);
+                        for (let x = 0; x < width; x++)
                         {
-                            ownAlpha = guest.foldBytes(rowAt(pixels, y), width * 4,
-                                alphaPresent, false);
-                        }
-                    }
-                    if (!reuse || !ownAlpha)
-                    {
-                        const read = raw ? null
-                            : sampler(pixels, undefined, 0, 0, width, height, pixelsWork);
-                        const and = ownAlpha ? null
-                            : sampler(mask, undefined, 0, 0, width, height, maskWork);
-                        for (let y = 0; y < height; y++)
-                        {
-                            const dest = rowAt(image, y);
-                            const source = rowAt(pixels, y);
-                            for (let x = 0; x < width; x++)
+                            const at = dest + x * 4;
+                            const alpha = and && (and(x, y) & 255) === 0 ? 255 : 0;
+                            if (reuse)
                             {
-                                const at = dest + x * 4;
-                                const alpha = and && (and(x, y) & 255) === 0 ? 255 : 0;
-                                if (reuse)
-                                {
-                                    guest.set8(at + 3, alpha);
-                                    continue;
-                                }
-                                const pixel = read ? read(x, pixels === mask ? height + y : y)
-                                    : guest.u32(source + x * 4);
-                                guest.set32(at, and ? (pixel & 0xffffff) | alpha << 24 : pixel);
+                                guest.set8(at + 3, alpha);
+                                continue;
                             }
+                            const pixel = read ? read(x, pixels === mask ? height + y : y)
+                                : guest.u32(source + x * 4);
+                            guest.set32(at, and ? (pixel & 0xffffff) | alpha << 24 : pixel);
                         }
                     }
-                    const result = image;
-                    image = null;
-                    return publish(result, out);
                 }
-                finally
+                const result = image;
+                image = null;
+                return publish(result, out);
+            }
+            finally
+            {
+                if (image)
                 {
-                    if (image)
-                    {
-                        dispose(image);
-                    }
-                    if (mask)
-                    {
-                        dispose(mask);
-                    }
-                    if (colour)
-                    {
-                        dispose(colour);
-                    }
-                    pixelsWork.dispose();
-                    maskWork.dispose();
-                    if (maskBitmap)
-                    {
-                        host.gdi32('DeleteObject', [maskBitmap]);
-                    }
-                    if (colourBitmap)
-                    {
-                        host.gdi32('DeleteObject', [colourBitmap]);
-                    }
-                    host.free(info);
+                    dispose(image);
                 }
-            })),
-        /**
-         * Status GdipCreateHBITMAPFromBitmap(GpBitmap *bitmap, HBITMAP *hbm, ARGB background)
-         */
-        GdipCreateHBITMAPFromBitmap: signed(
-            'Status GdipCreateHBITMAPFromBitmap(GpBitmap *bitmap, '
-                + 'HBITMAP *hbm, ARGB background)',
-            fn(12, onImage((image, [out, background])=>{
-                if (!out || !host.gdi32)
+                if (mask)
                 {
-                    return InvalidParameter;
+                    dispose(mask);
                 }
-                const section = toHbitmap(image, background);
-                if (section === 0)
+                if (colour)
+                {
+                    dispose(colour);
+                }
+                pixelsWork.dispose();
+                maskWork.dispose();
+                if (maskBitmap)
+                {
+                    host.gdi32('DeleteObject', [maskBitmap]);
+                }
+                if (colourBitmap)
+                {
+                    host.gdi32('DeleteObject', [colourBitmap]);
+                }
+                host.free(info);
+            }
+        }),
+        GdipCreateHBITMAPFromBitmap: fn('Status GdipCreateHBITMAPFromBitmap(GpBitmap *bitmap, '
+            + 'HBITMAP *hbm, ARGB background)', onImage((image, [out, background])=>{
+            if (!out || !host.gdi32)
+            {
+                return InvalidParameter;
+            }
+            const section = toHbitmap(image, background);
+            if (section === 0)
+            {
+                return GenericError;
+            }
+            guest.setPtr(out, section);
+            return Ok;
+        })),
+        /** An icon of the bitmap's pixels with their alpha, its mask clear. */
+        GdipCreateHICONFromBitmap: fn('Status GdipCreateHICONFromBitmap(GpBitmap *bitmap, '
+            + 'HICON *icon)', onImage((image, [out])=>{
+            if (!out || !host.gdi32 || !host.user32)
+            {
+                return InvalidParameter;
+            }
+            const info = allocate(iconLayout.SIZE);
+            let colour = 0;
+            let mask = 0;
+            if (info === 0)
+            {
+                return OutOfMemory;
+            }
+            try
+            {
+                colour = toHbitmap(image, null);
+                if (colour === 0)
                 {
                     return GenericError;
                 }
-                guest.setPtr(out, section);
+                mask = host.gdi32('CreateBitmap', [image.width, image.height, 1, 1, 0]);
+                if (mask === 0)
+                {
+                    return GenericError;
+                }
+                guest.set32(info + iconLayout.fIcon, 1);
+                guest.setIptr(info + iconLayout.hbmMask, mask);
+                guest.setIptr(info + iconLayout.hbmColor, colour);
+                const icon = host.user32('CreateIconIndirect', [info]);
+                if (icon === 0)
+                {
+                    return GenericError;
+                }
+                guest.setIptr(out, icon);
                 return Ok;
-            }))),
-        /**
-         * Status GdipCreateHICONFromBitmap(GpBitmap *bitmap, HICON *icon)
-         *
-         * An icon of the bitmap's pixels with their alpha, its mask clear.
-         */
-        GdipCreateHICONFromBitmap: signed(
-            'Status GdipCreateHICONFromBitmap(GpBitmap *bitmap, '
-                + 'HICON *icon)',
-            fn(8, onImage((image, [out])=>{
-                if (!out || !host.gdi32 || !host.user32)
+            }
+            finally
+            {
+                if (colour)
                 {
-                    return InvalidParameter;
+                    host.gdi32('DeleteObject', [colour]);
                 }
-                const info = allocate(iconLayout.SIZE);
-                let colour = 0;
-                let mask = 0;
-                if (info === 0)
+                if (mask)
                 {
-                    return OutOfMemory;
+                    host.gdi32('DeleteObject', [mask]);
                 }
-                try
-                {
-                    colour = toHbitmap(image, null);
-                    if (colour === 0)
-                    {
-                        return GenericError;
-                    }
-                    mask = host.gdi32('CreateBitmap', [image.width, image.height, 1, 1, 0]);
-                    if (mask === 0)
-                    {
-                        return GenericError;
-                    }
-                    guest.set32(info + iconLayout.fIcon, 1);
-                    guest.setIptr(info + iconLayout.hbmMask, mask);
-                    guest.setIptr(info + iconLayout.hbmColor, colour);
-                    const icon = host.user32('CreateIconIndirect', [info]);
-                    if (icon === 0)
-                    {
-                        return GenericError;
-                    }
-                    guest.setIptr(out, icon);
-                    return Ok;
-                }
-                finally
-                {
-                    if (colour)
-                    {
-                        host.gdi32('DeleteObject', [colour]);
-                    }
-                    if (mask)
-                    {
-                        host.gdi32('DeleteObject', [mask]);
-                    }
-                    host.free(info);
-                }
-            }))),
-        /** Status GdipCloneImage(GpImage *image, GpImage **clone): its pixels in its own memory. */
-        GdipCloneImage: signed(
-            'Status GdipCloneImage(GpImage *image, GpImage **clone)',
-            fn(8, onImage((image, [out])=>{
+                host.free(info);
+            }
+        })),
+        /** its pixels in its own memory. */
+        GdipCloneImage: fn('Status GdipCloneImage(GpImage *image, GpImage **clone)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
@@ -1714,417 +1651,346 @@ export function createImageFunctions(kit, host){
                 copy.decoded?.storage?.retain();
                 copy.properties = image.properties && new Map(image.properties);
                 return publish(copy, out);
-            }))),
-        /**
-         * Status GdipCloneBitmapArea(REAL x, REAL y, REAL width, REAL height,
-         *   PixelFormat format, GpBitmap *source, GpBitmap **bitmap)
-         */
-        GdipCloneBitmapArea: signed(
-            'Status GdipCloneBitmapArea(REAL x, REAL y, REAL width, '
-                + 'REAL height, PixelFormat format, GpBitmap *source, GpBitmap **bitmap)',
-            fn(28, ([x, y, width, height, format, source, out])=>
-                functions.GdipCloneBitmapAreaI.handler([kit.real(x), kit.real(y), kit.real(width),
-                    kit.real(height)].map(v=>Math.round(v)).concat([format, source, out])),
-            { floats: { 0: 'f32', 1: 'f32', 2: 'f32', 3: 'f32' } })),
-        /**
-         * Status GdipCloneBitmapAreaI(INT x, INT y, INT width, INT height,
-         *   PixelFormat format, GpBitmap *source, GpBitmap **bitmap)
-         */
-        GdipCloneBitmapAreaI: signed(
-            'Status GdipCloneBitmapAreaI(INT x, INT y, INT width, '
-                + 'INT height, PixelFormat format, GpBitmap *source, GpBitmap **bitmap)',
-            fn(28, ([x, y, width, height, format, source, out])=>{
-                const image = get(source);
-                const rect = [x, y, width, height].map(v=>v | 0);
-                if (!image || !out || rect[0] < 0 || rect[1] < 0 || rect[2] <= 0
-                || rect[3] <= 0 || rect[0] + rect[2] > image.width
-                || rect[1] + rect[3] > image.height || !WIC_NAME.has(format >>> 0))
-                {
-                    return InvalidParameter;
-                }
-                const copy = copyArea(image, rect[0], rect[1], rect[2], rect[3], format >>> 0);
-                return copy ? publish(copy, out) : OutOfMemory;
             })),
-        /** Status GdipDisposeImage(GpImage *image) */
-        GdipDisposeImage: signed(
-            'Status GdipDisposeImage(GpImage *image)',
-            fn(4, ([at])=>{
-                const image = get(at);
-                if (!image)
-                {
-                    return InvalidParameter;
-                }
-                dispose(image);
-                kit.remove(at, 'image');
-                return Ok;
-            })),
-        /** Status GdipGetImageWidth(GpImage *image, UINT *width) */
-        GdipGetImageWidth: signed(
-            'Status GdipGetImageWidth(GpImage *image, UINT *width)',
-            fn(8, onImage((image, [out])=>{
+        GdipCloneBitmapArea: fn('Status GdipCloneBitmapArea(REAL x, REAL y, REAL width, '
+            + 'REAL height, PixelFormat format, GpBitmap *source, GpBitmap **bitmap)',
+        ([x, y, width, height, format, source, out])=>
+            functions.GdipCloneBitmapAreaI.handler([kit.real(x), kit.real(y), kit.real(width),
+                kit.real(height)].map(v=>Math.round(v)).concat([format, source, out]))),
+        GdipCloneBitmapAreaI: fn('Status GdipCloneBitmapAreaI(INT x, INT y, INT width, '
+            + 'INT height, PixelFormat format, GpBitmap *source, GpBitmap **bitmap)',
+        ([x, y, width, height, format, source, out])=>{
+            const image = get(source);
+            const rect = [x, y, width, height].map(v=>v | 0);
+            if (!image || !out || rect[0] < 0 || rect[1] < 0 || rect[2] <= 0
+            || rect[3] <= 0 || rect[0] + rect[2] > image.width
+            || rect[1] + rect[3] > image.height || !WIC_NAME.has(format >>> 0))
+            {
+                return InvalidParameter;
+            }
+            const copy = copyArea(image, rect[0], rect[1], rect[2], rect[3], format >>> 0);
+            return copy ? publish(copy, out) : OutOfMemory;
+        }),
+        GdipDisposeImage: fn('Status GdipDisposeImage(GpImage *image)', ([at])=>{
+            const image = get(at);
+            if (!image)
+            {
+                return InvalidParameter;
+            }
+            dispose(image);
+            kit.remove(at, 'image');
+            return Ok;
+        }),
+        GdipGetImageWidth: fn('Status GdipGetImageWidth(GpImage *image, UINT *width)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, image.width);
                 return Ok;
-            }))),
-        /** Status GdipGetImageHeight(GpImage *image, UINT *height) */
-        GdipGetImageHeight: signed(
-            'Status GdipGetImageHeight(GpImage *image, UINT *height)',
-            fn(8, onImage((image, [out])=>{
+            })),
+        GdipGetImageHeight: fn('Status GdipGetImageHeight(GpImage *image, UINT *height)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, image.height);
                 return Ok;
-            }))),
-        /** Status GdipGetImageDimension(GpImage *image, REAL *width, REAL *height) */
-        GdipGetImageDimension: signed(
-            'Status GdipGetImageDimension(GpImage *image, '
-                + 'REAL *width, REAL *height)',
-            fn(12, onImage((image, [width, height])=>{
-                if (!width || !height)
-                {
-                    return InvalidParameter;
-                }
-                guest.setF32(width, image.width);
-                guest.setF32(height, image.height);
-                return Ok;
-            }))),
-        /** Status GdipGetImageBounds(GpImage *image, GpRectF *rect, GpUnit *unit): in pixels. */
-        GdipGetImageBounds: signed(
-            'Status GdipGetImageBounds(GpImage *image, '
-                + 'GpRectF *rect, GpUnit *unit)',
-            fn(12, onImage((image, [rect, unit])=>{
-                if (!rect || !unit)
-                {
-                    return InvalidParameter;
-                }
-                kit.putF32s(rect, [0, 0, image.width, image.height]);
-                guest.set32(unit, UnitPixel);
-                return Ok;
-            }))),
-        /** Status GdipGetImageType(GpImage *image, ImageType *type): a bitmap. */
-        GdipGetImageType: signed(
-            'Status GdipGetImageType(GpImage *image, ImageType *type)',
-            fn(8, onImage((_image, [out])=>{
+            })),
+        GdipGetImageDimension: fn('Status GdipGetImageDimension(GpImage *image, REAL *width, '
+            + 'REAL *height)', onImage((image, [width, height])=>{
+            if (!width || !height)
+            {
+                return InvalidParameter;
+            }
+            guest.setF32(width, image.width);
+            guest.setF32(height, image.height);
+            return Ok;
+        })),
+        /** in pixels. */
+        GdipGetImageBounds: fn('Status GdipGetImageBounds(GpImage *image, GpRectF *rect, '
+            + 'GpUnit *unit)', onImage((image, [rect, unit])=>{
+            if (!rect || !unit)
+            {
+                return InvalidParameter;
+            }
+            kit.putF32s(rect, [0, 0, image.width, image.height]);
+            guest.set32(unit, UnitPixel);
+            return Ok;
+        })),
+        /** a bitmap. */
+        GdipGetImageType: fn('Status GdipGetImageType(GpImage *image, ImageType *type)',
+            onImage((_image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, 1);
                 return Ok;
-            }))),
-        /** Status GdipGetImagePixelFormat(GpImage *image, PixelFormat *format) */
-        GdipGetImagePixelFormat: signed(
-            'Status GdipGetImagePixelFormat(GpImage *image, '
-                + 'PixelFormat *format)',
-            fn(8, onImage((image, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, image.format);
-                return Ok;
-            }))),
-        /** Status GdipGetImageRawFormat(GpImage *image, GUID *format) */
-        GdipGetImageRawFormat: signed(
-            'Status GdipGetImageRawFormat(GpImage *image, '
-                + 'GUID *format)',
-            fn(8, onImage((image, [out])=>{
+            })),
+        GdipGetImagePixelFormat: fn('Status GdipGetImagePixelFormat(GpImage *image, '
+            + 'PixelFormat *format)', onImage((image, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, image.format);
+            return Ok;
+        })),
+        GdipGetImageRawFormat: fn('Status GdipGetImageRawFormat(GpImage *image, GUID *format)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.setGuid(out, image.raw);
                 return Ok;
-            }))),
-        /** Status GdipGetImageFlags(GpImage *image, UINT *flags) */
-        GdipGetImageFlags: signed(
-            'Status GdipGetImageFlags(GpImage *image, UINT *flags)',
-            fn(8, onImage((image, [out])=>{
+            })),
+        GdipGetImageFlags: fn('Status GdipGetImageFlags(GpImage *image, UINT *flags)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, image.flags | (hasAlpha(image.format) ? ImageFlagsHasAlpha : 0));
                 return Ok;
-            }))),
-        /** Status GdipGetImageHorizontalResolution(GpImage *image, REAL *resolution) */
-        GdipGetImageHorizontalResolution: signed(
-            'Status GdipGetImageHorizontalResolution(GpImage *image, '
-                + 'REAL *resolution)',
-            fn(8, onImage((image, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.setF32(out, image.dpiX);
-                return Ok;
-            }))),
-        /** Status GdipGetImageVerticalResolution(GpImage *image, REAL *resolution) */
-        GdipGetImageVerticalResolution: signed(
-            'Status GdipGetImageVerticalResolution(GpImage *image, '
-                + 'REAL *resolution)',
-            fn(8, onImage((image, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.setF32(out, image.dpiY);
-                return Ok;
-            }))),
-        /** Status GdipBitmapSetResolution(GpBitmap *bitmap, REAL x, REAL y) */
-        GdipBitmapSetResolution: signed(
-            'Status GdipBitmapSetResolution(GpBitmap *bitmap, '
-                + 'REAL x, REAL y)',
-            fn(12, onImage((image, [x, y])=>{
-                const [dpiX, dpiY] = [kit.real(x), kit.real(y)];
-                if (!(dpiX > 0) || !(dpiY > 0))
-                {
-                    return InvalidParameter;
-                }
-                image.dpiX = dpiX;
-                image.dpiY = dpiY;
-                return Ok;
-            }), { floats: { 1: 'f32', 2: 'f32' } })),
+            })),
+        GdipGetImageHorizontalResolution: fn('Status GdipGetImageHorizontalResolution('
+            + 'GpImage *image, REAL *resolution)', onImage((image, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.setF32(out, image.dpiX);
+            return Ok;
+        })),
+        GdipGetImageVerticalResolution: fn('Status GdipGetImageVerticalResolution(GpImage *image, '
+            + 'REAL *resolution)', onImage((image, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.setF32(out, image.dpiY);
+            return Ok;
+        })),
+        GdipBitmapSetResolution: fn('Status GdipBitmapSetResolution(GpBitmap *bitmap, REAL x, '
+            + 'REAL y)', onImage((image, [x, y])=>{
+            const [dpiX, dpiY] = [kit.real(x), kit.real(y)];
+            if (!(dpiX > 0) || !(dpiY > 0))
+            {
+                return InvalidParameter;
+            }
+            image.dpiX = dpiX;
+            image.dpiY = dpiY;
+            return Ok;
+        })),
         /**
-         * Status GdipGetImagePaletteSize(GpImage *image, INT *size)
-         *
          * A ColorPalette's bytes: its header and its entries, room for one
          * at least, as GDI+ answers for an image with none.
          */
-        GdipGetImagePaletteSize: signed(
-            'Status GdipGetImagePaletteSize(GpImage *image, '
-                + 'INT *size)',
-            fn(8, onImage((image, [out])=>{
+        GdipGetImagePaletteSize: fn('Status GdipGetImagePaletteSize(GpImage *image, INT *size)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, 8 + 4 * Math.max(1, image.palette.entries.length));
                 return Ok;
-            }))),
-        /** Status GdipGetImagePalette(GpImage *image, ColorPalette *palette, INT size) */
-        GdipGetImagePalette: signed(
-            'Status GdipGetImagePalette(GpImage *image, '
-                + 'ColorPalette *palette, INT size)',
-            fn(12, onImage((image, [out, size])=>{
-                const { flags, entries } = image.palette;
-                if (!out || (size | 0) < 8 + 4 * entries.length)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, flags);
-                guest.set32(out + 4, entries.length);
-                guest.set32s(out + 8, entries);
-                return Ok;
-            }))),
-        /** Status GdipSetImagePalette(GpImage *image, const ColorPalette *palette) */
-        GdipSetImagePalette: signed(
-            'Status GdipSetImagePalette(GpImage *image, '
-                + 'const ColorPalette *palette)',
-            fn(8, onImage((image, [palette])=>{
-                if (!palette)
-                {
-                    return InvalidParameter;
-                }
-                const count = guest.u32(palette + 4);
-                if (count > 256)
-                {
-                    return InvalidParameter;
-                }
-                image.palette = { flags: guest.u32(palette),
-                    entries: paletteEntries(palette, count) };
-                return Ok;
-            }))),
+            })),
+        GdipGetImagePalette: fn('Status GdipGetImagePalette(GpImage *image, '
+            + 'ColorPalette *palette, INT size)', onImage((image, [out, size])=>{
+            const { flags, entries } = image.palette;
+            if (!out || (size | 0) < 8 + 4 * entries.length)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, flags);
+            guest.set32(out + 4, entries.length);
+            guest.set32s(out + 8, entries);
+            return Ok;
+        })),
+        GdipSetImagePalette: fn('Status GdipSetImagePalette(GpImage *image, '
+            + 'const ColorPalette *palette)', onImage((image, [palette])=>{
+            if (!palette)
+            {
+                return InvalidParameter;
+            }
+            const count = guest.u32(palette + 4);
+            if (count > 256)
+            {
+                return InvalidParameter;
+            }
+            image.palette = { flags: guest.u32(palette),
+                entries: paletteEntries(palette, count) };
+            return Ok;
+        })),
         /**
-         * Status GdipInitializePalette(ColorPalette *palette, PaletteType type,
-         *   INT optimalColors, BOOL useTransparentColor, GpBitmap *bitmap)
-         *
          * A fixed palette is WIC's of the same type, its flags the type in the
          * second byte; an optimal one the bitmap's median cut, in a palette
          * with room for it.
          */
-        GdipInitializePalette: signed(
-            'Status GdipInitializePalette(ColorPalette *palette, PaletteType type, '
-                + 'INT optimalColors, BOOL useTransparentColor, GpBitmap *bitmap)',
-            fn(20, ([palette, type, optimal, transparent, bitmap])=>{
-                if (!palette)
+        GdipInitializePalette: fn('Status GdipInitializePalette(ColorPalette *palette, '
+            + 'PaletteType type, INT optimalColors, BOOL useTransparentColor, GpBitmap *bitmap)',
+        ([palette, type, optimal, transparent, bitmap])=>{
+            if (!palette)
+            {
+                return InvalidParameter;
+            }
+            if ((type | 0) === 0)
+            {
+                return Ok;
+            }
+            if ((type | 0) === 1)
+            {
+                const image = get(bitmap);
+                if (!image)
                 {
                     return InvalidParameter;
                 }
-                if ((type | 0) === 0)
+                if (guest.u32(palette + 4) < (optimal >>> 0) || (optimal | 0) <= 0)
                 {
-                    return Ok;
+                    return GenericError;
                 }
-                if ((type | 0) === 1)
-                {
-                    const image = get(bitmap);
-                    if (!image)
-                    {
-                        return InvalidParameter;
-                    }
-                    if (guest.u32(palette + 4) < (optimal >>> 0) || (optimal | 0) <= 0)
-                    {
-                        return GenericError;
-                    }
-                    const colours = medianCut(readBgra(image, 0, 0, image.width, image.height),
-                        optimal | 0, transparent !== 0, true);
-                    guest.set32(palette, 0);
-                    guest.set32(palette + 4, colours.length);
-                    guest.set32s(palette + 8, colours);
-                    return Ok;
-                }
-                const colours = predefinedPalette(type | 0, transparent !== 0);
-                if (!colours || (type | 0) > 9)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(palette, (type | 0) << 8);
+                const colours = medianCut(readBgra(image, 0, 0, image.width, image.height),
+                    optimal | 0, transparent !== 0, true);
+                guest.set32(palette, 0);
                 guest.set32(palette + 4, colours.length);
                 guest.set32s(palette + 8, colours);
                 return Ok;
-            })),
-        /** Status GdipBitmapGetPixel(GpBitmap *bitmap, INT x, INT y, ARGB *color) */
-        GdipBitmapGetPixel: signed(
-            'Status GdipBitmapGetPixel(GpBitmap *bitmap, INT x, '
-                + 'INT y, ARGB *color)',
-            fn(16, onImage((image, [x, y, out])=>{
-                if (!out || !inside(image, x | 0, y | 0))
-                {
-                    return InvalidParameter;
-                }
-                if (image.lock)
-                {
-                    return WrongState;
-                }
-                if (image.format === PixelFormat.ARGB32)
-                {
-                    guest.set32(out, guest.u32(rowAt(image, y | 0) + (x | 0) * 4));
-                    return Ok;
-                }
-                const row = bgraRows(image, x | 0, 1)(y | 0);
-                guest.set32(out, rowFields(row).getUint32(0, true));
+            }
+            const colours = predefinedPalette(type | 0, transparent !== 0);
+            if (!colours || (type | 0) > 9)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(palette, (type | 0) << 8);
+            guest.set32(palette + 4, colours.length);
+            guest.set32s(palette + 8, colours);
+            return Ok;
+        }),
+        GdipBitmapGetPixel: fn('Status GdipBitmapGetPixel(GpBitmap *bitmap, INT x, INT y, '
+            + 'ARGB *color)', onImage((image, [x, y, out])=>{
+            if (!out || !inside(image, x | 0, y | 0))
+            {
+                return InvalidParameter;
+            }
+            if (image.lock)
+            {
+                return WrongState;
+            }
+            if (image.format === PixelFormat.ARGB32)
+            {
+                guest.set32(out, guest.u32(rowAt(image, y | 0) + (x | 0) * 4));
                 return Ok;
-            }))),
-        /**
-         * Status GdipBitmapSetPixel(GpBitmap *bitmap, INT x, INT y, ARGB color)
-         *
-         * An indexed bitmap takes its palette's nearest colour.
-         */
-        GdipBitmapSetPixel: signed(
-            'Status GdipBitmapSetPixel(GpBitmap *bitmap, INT x, '
-                + 'INT y, ARGB color)',
-            fn(16, onImage((image, [x, y, colour])=>{
-                if (!inside(image, x | 0, y | 0))
-                {
-                    return InvalidParameter;
-                }
-                if (image.lock)
-                {
-                    return WrongState;
-                }
-                if (image.format === PixelFormat.ARGB32)
-                {
-                    guest.set32(rowAt(image, y | 0) + (x | 0) * 4, colour);
-                    return Ok;
-                }
-                writeBgra(image, x | 0, y | 0, 1, 1, Uint8Array.of(colour & 0xff,
-                    colour >>> 8 & 0xff,
-                    colour >>> 16 & 0xff, colour >>> 24));
+            }
+            const row = bgraRows(image, x | 0, 1)(y | 0);
+            guest.set32(out, rowFields(row).getUint32(0, true));
+            return Ok;
+        })),
+        /** An indexed bitmap takes its palette's nearest colour. */
+        GdipBitmapSetPixel: fn('Status GdipBitmapSetPixel(GpBitmap *bitmap, INT x, INT y, '
+            + 'ARGB color)', onImage((image, [x, y, colour])=>{
+            if (!inside(image, x | 0, y | 0))
+            {
+                return InvalidParameter;
+            }
+            if (image.lock)
+            {
+                return WrongState;
+            }
+            if (image.format === PixelFormat.ARGB32)
+            {
+                guest.set32(rowAt(image, y | 0) + (x | 0) * 4, colour);
                 return Ok;
-            }))),
+            }
+            writeBgra(image, x | 0, y | 0, 1, 1, Uint8Array.of(colour & 0xff,
+                colour >>> 8 & 0xff,
+                colour >>> 16 & 0xff, colour >>> 24));
+            return Ok;
+        })),
         /**
-         * Status GdipBitmapLockBits(GpBitmap *bitmap, const GpRect *rect, UINT flags,
-         *   PixelFormat format, BitmapData *data)
-         *
          * A rectangle (all of it with none): the bitmap's own pixels in place
          * when the format is its own, else converted into a buffer - the
          * caller's with ImageLockModeUserInputBuf - read in when the lock
          * reads, written back on unlock when it writes.
          */
-        GdipBitmapLockBits: signed(
-            'Status GdipBitmapLockBits(GpBitmap *bitmap, '
-                + 'const GpRect *rect, UINT flags, PixelFormat format, BitmapData *data)',
-            fn(20, onImage((image, [rect, flags, format, data])=>{
-                if (!data || !WIC_NAME.has(format >>> 0)
-                || (flags & (ImageLockModeRead | ImageLockModeWrite)) === 0)
+        GdipBitmapLockBits: fn('Status GdipBitmapLockBits(GpBitmap *bitmap, const GpRect *rect, '
+            + 'UINT flags, PixelFormat format, BitmapData *data)',
+        onImage((image, [rect, flags, format, data])=>{
+            if (!data || !WIC_NAME.has(format >>> 0)
+            || (flags & (ImageLockModeRead | ImageLockModeWrite)) === 0)
+            {
+                return InvalidParameter;
+            }
+            if (image.lock)
+            {
+                return WrongState;
+            }
+            let [x, y, width, height] = [0, 0, image.width, image.height];
+            if (rect !== 0)
+            {
+                [x, y, width, height] = kit.i32s(rect, 4);
+            }
+            if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > image.width
+            || y + height > image.height)
+            {
+                return InvalidParameter;
+            }
+            // A conversion into an indexed format from one that is not has no palette to reach.
+            if (isIndexed(format >>> 0) && format >>> 0 !== image.format)
+            {
+                return InvalidParameter;
+            }
+            const bits = bitsOf(format >>> 0);
+            const user = (flags & ImageLockModeUserInputBuf) !== 0;
+            const inPlace = !user && (format >>> 0) === image.format && (x * bits) % 8 === 0;
+            let buffer = rowAt(image, y) + x * bits / 8;
+            let stride = image.stride;
+            if (user)
+            {
+                stride = guest.i32(data + 8);
+                buffer = guest.ptr(data + 16);
+            }
+            else if (!inPlace)
+            {
+                stride = Math.ceil(width * bits / 32) * 4;
+                buffer = allocate(stride * height);
+                if (buffer === 0)
                 {
-                    return InvalidParameter;
+                    return OutOfMemory;
                 }
-                if (image.lock)
+            }
+            const owned = !inPlace && !user;
+            try
+            {
+                if (!inPlace && (flags & ImageLockModeRead) !== 0)
                 {
-                    return WrongState;
-                }
-                let [x, y, width, height] = [0, 0, image.width, image.height];
-                if (rect !== 0)
-                {
-                    [x, y, width, height] = kit.i32s(rect, 4);
-                }
-                if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > image.width
-                || y + height > image.height)
-                {
-                    return InvalidParameter;
-                }
-                // A conversion into an indexed format from one that is not has no palette to reach.
-                if (isIndexed(format >>> 0) && format >>> 0 !== image.format)
-                {
-                    return InvalidParameter;
-                }
-                const bits = bitsOf(format >>> 0);
-                const user = (flags & ImageLockModeUserInputBuf) !== 0;
-                const inPlace = !user && (format >>> 0) === image.format && (x * bits) % 8 === 0;
-                let buffer = rowAt(image, y) + x * bits / 8;
-                let stride = image.stride;
-                if (user)
-                {
-                    stride = guest.i32(data + 8);
-                    buffer = guest.ptr(data + 16);
-                }
-                else if (!inPlace)
-                {
-                    stride = Math.ceil(width * bits / 32) * 4;
-                    buffer = allocate(stride * height);
-                    if (buffer === 0)
+                    const dest = { format: format >>> 0, stride, scan0: buffer,
+                        palette: image.palette };
+                    if (!copyPixels(image, x, y, dest, 0, 0, width, height))
                     {
                         return OutOfMemory;
                     }
                 }
-                const owned = !inPlace && !user;
-                try
+                guest.set32s(data, [width, height, stride, format]);
+                guest.setPtr(data + 16, buffer);
+                guest.setPtr(data + 16 + pointer, 0);
+                image.lock = { x, y, width, height, flags, format: format >>> 0, buffer, stride,
+                    inPlace, owned };
+            }
+            finally
+            {
+                if (owned && !image.lock)
                 {
-                    if (!inPlace && (flags & ImageLockModeRead) !== 0)
-                    {
-                        const dest = { format: format >>> 0, stride, scan0: buffer,
-                            palette: image.palette };
-                        if (!copyPixels(image, x, y, dest, 0, 0, width, height))
-                        {
-                            return OutOfMemory;
-                        }
-                    }
-                    guest.set32s(data, [width, height, stride, format]);
-                    guest.setPtr(data + 16, buffer);
-                    guest.setPtr(data + 16 + pointer, 0);
-                    image.lock = { x, y, width, height, flags, format: format >>> 0, buffer, stride,
-                        inPlace, owned };
+                    host.free(buffer);
                 }
-                finally
-                {
-                    if (owned && !image.lock)
-                    {
-                        host.free(buffer);
-                    }
-                }
-                return Ok;
-            }))),
-        /** Status GdipBitmapUnlockBits(GpBitmap *bitmap, BitmapData *data) */
-        GdipBitmapUnlockBits: signed(
-            'Status GdipBitmapUnlockBits(GpBitmap *bitmap, '
-                + 'BitmapData *data)',
-            fn(8, onImage((image, [data])=>{
+            }
+            return Ok;
+        })),
+        GdipBitmapUnlockBits: fn('Status GdipBitmapUnlockBits(GpBitmap *bitmap, BitmapData *data)',
+            onImage((image, [data])=>{
                 const lock = image.lock;
                 if (!data)
                 {
@@ -2149,12 +2015,9 @@ export function createImageFunctions(kit, host){
                 }
                 image.lock = null;
                 return Ok;
-            }))),
-        /** Status GdipImageRotateFlip(GpImage *image, RotateFlipType type) */
-        GdipImageRotateFlip: signed(
-            'Status GdipImageRotateFlip(GpImage *image, '
-                + 'RotateFlipType type)',
-            fn(8, onImage((image, [type])=>{
+            })),
+        GdipImageRotateFlip: fn('Status GdipImageRotateFlip(GpImage *image, RotateFlipType type)',
+            onImage((image, [type])=>{
                 if ((type >>> 0) > 7)
                 {
                     return InvalidParameter;
@@ -2164,280 +2027,231 @@ export function createImageFunctions(kit, host){
                     return WrongState;
                 }
                 return rotateFlip(image, type >>> 0);
-            }))),
+            })),
         /**
-         * Status GdipGetImageThumbnail(GpImage *image, UINT width, UINT height,
-         *   GpImage **thumb, GetThumbnailImageAbort callback, void *data)
-         *
          * The image scaled to the size (120 by 120 for none), nearest pixel,
          * as 32bpp PARGB.
          */
-        GdipGetImageThumbnail: signed(
-            'Status GdipGetImageThumbnail(GpImage *image, '
-                + 'UINT width, UINT height, GpImage **thumb, GetThumbnailImageAbort callback, '
-                + 'void *data)',
-            fn(24, onImage((image, [width, height, out])=>{
-                if (!out)
+        GdipGetImageThumbnail: fn('Status GdipGetImageThumbnail(GpImage *image, UINT width, '
+            + 'UINT height, GpImage **thumb, GetThumbnailImageAbort callback, void *data)',
+        onImage((image, [width, height, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            const w = (width >>> 0) || 120;
+            const h = (height >>> 0) || 120;
+            const thumb = makeBitmap(w, h, PixelFormat.PARGB32);
+            if (!thumb)
+            {
+                return OutOfMemory;
+            }
+            const work = new ByteRange(guest.run);
+            try
+            {
+                const sample = sampler(image, undefined, 0, 0,
+                    image.width, image.height, work);
+                for (let y = 0; y < h; y++)
                 {
-                    return InvalidParameter;
-                }
-                const w = (width >>> 0) || 120;
-                const h = (height >>> 0) || 120;
-                const thumb = makeBitmap(w, h, PixelFormat.PARGB32);
-                if (!thumb)
-                {
-                    return OutOfMemory;
-                }
-                const work = new ByteRange(guest.run);
-                try
-                {
-                    const sample = sampler(image, undefined, 0, 0,
-                        image.width, image.height, work);
-                    for (let y = 0; y < h; y++)
+                    const sy = Math.min(image.height - 1,
+                        Math.floor((y + 0.5) * image.height / h));
+                    for (let x = 0; x < w; x++)
                     {
-                        const sy = Math.min(image.height - 1,
-                            Math.floor((y + 0.5) * image.height / h));
-                        for (let x = 0; x < w; x++)
-                        {
-                            const sx = Math.min(image.width - 1,
-                                Math.floor((x + 0.5) * image.width / w));
-                            guest.set32(thumb.scan0 + (y * w + x) * 4,
-                                premultiplyBgra(sample(sx, sy)));
-                        }
+                        const sx = Math.min(image.width - 1,
+                            Math.floor((x + 0.5) * image.width / w));
+                        guest.set32(thumb.scan0 + (y * w + x) * 4,
+                            premultiplyBgra(sample(sx, sy)));
                     }
                 }
-                catch (e){
-                    dispose(thumb);
-                    throw e;
-                }
-                finally
-                {
-                    work.dispose();
-                }
-                return publish(thumb, out);
-            }))),
-        /** Status GdipImageGetFrameDimensionsCount(GpImage *image, UINT *count): one. */
-        GdipImageGetFrameDimensionsCount: signed(
-            'Status GdipImageGetFrameDimensionsCount(GpImage *image, '
-                + 'UINT *count)',
-            fn(8, onImage((_image, [out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, 1);
-                return Ok;
-            }))),
-        /**
-         * Status GdipImageGetFrameDimensionsList(GpImage *image, GUID *dimensions, UINT count)
-         *
-         * Time for a GIF, Page for any other image.
-         */
-        GdipImageGetFrameDimensionsList: signed(
-            'Status GdipImageGetFrameDimensionsList(GpImage *image, '
-                + 'GUID *dimensions, UINT count)',
-            fn(12, onImage((image, [out, count])=>{
-                if (!out || (count >>> 0) !== 1)
-                {
-                    return InvalidParameter;
-                }
-                guest.setGuid(out, image.decoded?.dimension ?? FrameDimensionPage);
-                return Ok;
-            }))),
-        /** Status GdipImageGetFrameCount(GpImage *image, const GUID *dimension, UINT *count) */
-        GdipImageGetFrameCount: signed(
-            'Status GdipImageGetFrameCount(GpImage *image, '
-                + 'const GUID *dimension, UINT *count)',
-            fn(12, onImage((image, [dimension, out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                const own = image.decoded?.dimension ?? FrameDimensionPage;
-                if (dimension !== 0 && clsidAt(dimension) !== own)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, image.decoded?.frames.length ?? 1);
-                return Ok;
-            }))),
-        /**
-         * Status GdipImageSelectActiveFrame(GpImage *image, const GUID *dimension, UINT index)
-         *
-         * The frame's pixels into the image, its size and format kept.
-         */
-        GdipImageSelectActiveFrame: signed(
-            'Status GdipImageSelectActiveFrame(GpImage *image, '
-                + 'const GUID *dimension, UINT index)',
-            fn(12, onImage((image, [dimension, index])=>{
-                const own = image.decoded?.dimension ?? FrameDimensionPage;
-                if (dimension !== 0 && clsidAt(dimension) !== own)
-                {
-                    return InvalidParameter;
-                }
-                const frames = image.decoded?.frames;
-                if (!frames)
-                {
-                    return !index ? Ok : InvalidParameter;
-                }
-                const frame = frames[index >>> 0];
-                if (!frame)
-                {
-                    return Win32Error;
-                }
-                if (image.lock)
-                {
-                    return WrongState;
-                }
-                try
-                {
-                    fillFromFrame(image, frame);
-                }
-                catch (e){
-                    return imageFailure(e);
-                }
-                /** @type {NonNullable<Bitmap['decoded']>} */ (image.decoded).active = index >>> 0;
-                return Ok;
-            }))),
-        /** Status GdipGetPropertyCount(GpImage *image, UINT *count) */
-        GdipGetPropertyCount: signed(
-            'Status GdipGetPropertyCount(GpImage *image, '
-                + 'UINT *count)',
-            fn(8, onImage((image, [out])=>{
+            }
+            catch (e){
+                dispose(thumb);
+                throw e;
+            }
+            finally
+            {
+                work.dispose();
+            }
+            return publish(thumb, out);
+        })),
+        /** one. */
+        GdipImageGetFrameDimensionsCount: fn('Status GdipImageGetFrameDimensionsCount('
+            + 'GpImage *image, UINT *count)', onImage((_image, [out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, 1);
+            return Ok;
+        })),
+        /** Time for a GIF, Page for any other image. */
+        GdipImageGetFrameDimensionsList: fn('Status GdipImageGetFrameDimensionsList('
+            + 'GpImage *image, GUID *dimensions, UINT count)', onImage((image, [out, count])=>{
+            if (!out || (count >>> 0) !== 1)
+            {
+                return InvalidParameter;
+            }
+            guest.setGuid(out, image.decoded?.dimension ?? FrameDimensionPage);
+            return Ok;
+        })),
+        GdipImageGetFrameCount: fn('Status GdipImageGetFrameCount(GpImage *image, '
+            + 'const GUID *dimension, UINT *count)', onImage((image, [dimension, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            const own = image.decoded?.dimension ?? FrameDimensionPage;
+            if (dimension !== 0 && clsidAt(dimension) !== own)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, image.decoded?.frames.length ?? 1);
+            return Ok;
+        })),
+        /** The frame's pixels into the image, its size and format kept. */
+        GdipImageSelectActiveFrame: fn('Status GdipImageSelectActiveFrame(GpImage *image, '
+            + 'const GUID *dimension, UINT index)', onImage((image, [dimension, index])=>{
+            const own = image.decoded?.dimension ?? FrameDimensionPage;
+            if (dimension !== 0 && clsidAt(dimension) !== own)
+            {
+                return InvalidParameter;
+            }
+            const frames = image.decoded?.frames;
+            if (!frames)
+            {
+                return !index ? Ok : InvalidParameter;
+            }
+            const frame = frames[index >>> 0];
+            if (!frame)
+            {
+                return Win32Error;
+            }
+            if (image.lock)
+            {
+                return WrongState;
+            }
+            try
+            {
+                fillFromFrame(image, frame);
+            }
+            catch (e){
+                return imageFailure(e);
+            }
+            /** @type {NonNullable<Bitmap['decoded']>} */ (image.decoded).active = index >>> 0;
+            return Ok;
+        })),
+        GdipGetPropertyCount: fn('Status GdipGetPropertyCount(GpImage *image, UINT *count)',
+            onImage((image, [out])=>{
                 if (!out)
                 {
                     return InvalidParameter;
                 }
                 guest.set32(out, image.properties?.size ?? 0);
                 return Ok;
-            }))),
-        /** Status GdipGetPropertyIdList(GpImage *image, UINT count, PROPID *list) */
-        GdipGetPropertyIdList: signed(
-            'Status GdipGetPropertyIdList(GpImage *image, '
-                + 'UINT count, PROPID *list)',
-            fn(12, onImage((image, [count, out])=>{
-                if (!out)
+            })),
+        GdipGetPropertyIdList: fn('Status GdipGetPropertyIdList(GpImage *image, UINT count, '
+            + 'PROPID *list)', onImage((image, [count, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            if ((count >>> 0) !== (image.properties?.size ?? 0))
+            {
+                return InvalidParameter;
+            }
+            if (image.properties)
+            {
+                for (const id of image.properties.keys())
                 {
-                    return InvalidParameter;
+                    guest.set32(out, id);
+                    out += 4;
                 }
-                if ((count >>> 0) !== (image.properties?.size ?? 0))
+            }
+            return Ok;
+        })),
+        GdipGetPropertyItemSize: fn('Status GdipGetPropertyItemSize(GpImage *image, PROPID id, '
+            + 'UINT *size)', onImage((image, [id, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            const item = image.properties?.get(id >>> 0);
+            if (!item)
+            {
+                return PropertyNotFound;
+            }
+            guest.set32(out, propertyHeader + item.value.length);
+            return Ok;
+        })),
+        GdipGetPropertyItem: fn('Status GdipGetPropertyItem(GpImage *image, PROPID id, UINT size, '
+            + 'PropertyItem *item)', onImage((image, [id, size, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            const item = image.properties?.get(id >>> 0);
+            if (!item)
+            {
+                return PropertyNotFound;
+            }
+            if ((size >>> 0) !== propertyHeader + item.value.length)
+            {
+                return InvalidParameter;
+            }
+            putProperty(out, id >>> 0, item, out + propertyHeader);
+            return Ok;
+        })),
+        GdipGetPropertySize: fn('Status GdipGetPropertySize(GpImage *image, UINT *totalSize, '
+            + 'UINT *count)', onImage((image, [total, count])=>{
+            if (!total || !count)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(total, propertySize(image.properties));
+            guest.set32(count, image.properties?.size ?? 0);
+            return Ok;
+        })),
+        /** The items, then their values after the last of them. */
+        GdipGetAllPropertyItems: fn('Status GdipGetAllPropertyItems(GpImage *image, '
+            + 'UINT totalSize, UINT count, PropertyItem *items)',
+        onImage((image, [total, count, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            const items = image.properties;
+            if ((count >>> 0) !== (items?.size ?? 0) || (total >>> 0) !== propertySize(items))
+            {
+                return InvalidParameter;
+            }
+            if (items)
+            {
+                let valueAt = out + propertyHeader * items.size;
+                for (const [id, item] of items)
                 {
-                    return InvalidParameter;
+                    putProperty(out, id, item, valueAt);
+                    out += propertyHeader;
+                    valueAt += item.value.length;
                 }
-                if (image.properties)
-                {
-                    for (const id of image.properties.keys())
-                    {
-                        guest.set32(out, id);
-                        out += 4;
-                    }
-                }
-                return Ok;
-            }))),
-        /** Status GdipGetPropertyItemSize(GpImage *image, PROPID id, UINT *size) */
-        GdipGetPropertyItemSize: signed(
-            'Status GdipGetPropertyItemSize(GpImage *image, '
-                + 'PROPID id, UINT *size)',
-            fn(12, onImage((image, [id, out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                const item = image.properties?.get(id >>> 0);
-                if (!item)
-                {
-                    return PropertyNotFound;
-                }
-                guest.set32(out, propertyHeader + item.value.length);
-                return Ok;
-            }))),
-        /** Status GdipGetPropertyItem(GpImage *image, PROPID id, UINT size, PropertyItem *item) */
-        GdipGetPropertyItem: signed(
-            'Status GdipGetPropertyItem(GpImage *image, PROPID id, '
-                + 'UINT size, PropertyItem *item)',
-            fn(16, onImage((image, [id, size, out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                const item = image.properties?.get(id >>> 0);
-                if (!item)
-                {
-                    return PropertyNotFound;
-                }
-                if ((size >>> 0) !== propertyHeader + item.value.length)
-                {
-                    return InvalidParameter;
-                }
-                putProperty(out, id >>> 0, item, out + propertyHeader);
-                return Ok;
-            }))),
-        /** Status GdipGetPropertySize(GpImage *image, UINT *totalSize, UINT *count) */
-        GdipGetPropertySize: signed(
-            'Status GdipGetPropertySize(GpImage *image, '
-                + 'UINT *totalSize, UINT *count)',
-            fn(12, onImage((image, [total, count])=>{
-                if (!total || !count)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(total, propertySize(image.properties));
-                guest.set32(count, image.properties?.size ?? 0);
-                return Ok;
-            }))),
-        /**
-         * Status GdipGetAllPropertyItems(GpImage *image, UINT totalSize, UINT count,
-         *   PropertyItem *items)
-         *
-         * The items, then their values after the last of them.
-         */
-        GdipGetAllPropertyItems: signed(
-            'Status GdipGetAllPropertyItems(GpImage *image, '
-                + 'UINT totalSize, UINT count, PropertyItem *items)',
-            fn(16, onImage((image, [total, count, out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                const items = image.properties;
-                if ((count >>> 0) !== (items?.size ?? 0) || (total >>> 0) !== propertySize(items))
-                {
-                    return InvalidParameter;
-                }
-                if (items)
-                {
-                    let valueAt = out + propertyHeader * items.size;
-                    for (const [id, item] of items)
-                    {
-                        putProperty(out, id, item, valueAt);
-                        out += propertyHeader;
-                        valueAt += item.value.length;
-                    }
-                }
-                return Ok;
-            }))),
-        /** Status GdipSetPropertyItem(GpImage *image, const PropertyItem *item) */
-        GdipSetPropertyItem: signed(
-            'Status GdipSetPropertyItem(GpImage *image, '
-                + 'const PropertyItem *item)',
-            fn(8, onImage((image, [item])=>{
-                if (!item)
-                {
-                    return InvalidParameter;
-                }
-                const length = guest.u32(item + 4);
-                const value = guest.ptr(item + (pointer === 8 ? 16 : 12));
-                // A copy: the image keeps its property past the call.
-                const properties = image.properties ??= new Map();
-                properties.set(guest.u32(item), { type: guest.u16(item + 8),
-                    value: length === 0 ? new Uint8Array(0) : guest.snapshot(value, length) });
-                return Ok;
-            }))),
-        /** Status GdipRemovePropertyItem(GpImage *image, PROPID id) */
-        GdipRemovePropertyItem: signed(
-            'Status GdipRemovePropertyItem(GpImage *image, '
-                + 'PROPID id)',
-            fn(8, onImage((image, [id])=>{
+            }
+            return Ok;
+        })),
+        GdipSetPropertyItem: fn('Status GdipSetPropertyItem(GpImage *image, '
+            + 'const PropertyItem *item)', onImage((image, [item])=>{
+            if (!item)
+            {
+                return InvalidParameter;
+            }
+            const length = guest.u32(item + 4);
+            const value = guest.ptr(item + (pointer === 8 ? 16 : 12));
+            // A copy: the image keeps its property past the call.
+            const properties = image.properties ??= new Map();
+            properties.set(guest.u32(item), { type: guest.u16(item + 8),
+                value: length === 0 ? new Uint8Array(0) : guest.snapshot(value, length) });
+            return Ok;
+        })),
+        GdipRemovePropertyItem: fn('Status GdipRemovePropertyItem(GpImage *image, PROPID id)',
+            onImage((image, [id])=>{
                 if (!image.properties?.delete(id >>> 0))
                 {
                     return PropertyNotFound;
@@ -2447,12 +2261,9 @@ export function createImageFunctions(kit, host){
                     image.properties = null;
                 }
                 return Ok;
-            }))),
-        /** Status GdipGetImageDecodersSize(UINT *count, UINT *size) */
-        GdipGetImageDecodersSize: signed(
-            'Status GdipGetImageDecodersSize(UINT *count, '
-                + 'UINT *size)',
-            fn(8, ([count, size])=>{
+            })),
+        GdipGetImageDecodersSize: fn('Status GdipGetImageDecodersSize(UINT *count, UINT *size)',
+            ([count, size])=>{
                 if (!count || !size)
                 {
                     return InvalidParameter;
@@ -2460,18 +2271,12 @@ export function createImageFunctions(kit, host){
                 guest.set32(count, decoders().length);
                 guest.set32(size, codecInfoBytes(decoders(), pointer));
                 return Ok;
-            })),
-        /** Status GdipGetImageDecoders(UINT count, UINT size, ImageCodecInfo *codecs) */
-        GdipGetImageDecoders: signed(
-            'Status GdipGetImageDecoders(UINT count, UINT size, '
-                + 'ImageCodecInfo *codecs)',
-            fn(12, ([count, size, out])=>listCodecs(decoders(), count, size,
-                out))),
-        /** Status GdipGetImageEncodersSize(UINT *count, UINT *size) */
-        GdipGetImageEncodersSize: signed(
-            'Status GdipGetImageEncodersSize(UINT *count, '
-                + 'UINT *size)',
-            fn(8, ([count, size])=>{
+            }),
+        GdipGetImageDecoders: fn('Status GdipGetImageDecoders(UINT count, UINT size, '
+            + 'ImageCodecInfo *codecs)', ([count, size, out])=>listCodecs(decoders(), count, size,
+            out)),
+        GdipGetImageEncodersSize: fn('Status GdipGetImageEncodersSize(UINT *count, UINT *size)',
+            ([count, size])=>{
                 if (!count || !size)
                 {
                     return InvalidParameter;
@@ -2479,212 +2284,173 @@ export function createImageFunctions(kit, host){
                 guest.set32(count, encoders().length);
                 guest.set32(size, codecInfoBytes(encoders(), pointer));
                 return Ok;
-            })),
-        /** Status GdipGetImageEncoders(UINT count, UINT size, ImageCodecInfo *codecs) */
-        GdipGetImageEncoders: signed(
-            'Status GdipGetImageEncoders(UINT count, UINT size, '
-                + 'ImageCodecInfo *codecs)',
-            fn(12, ([count, size, out])=>listCodecs(encoders(), count, size,
-                out))),
+            }),
+        GdipGetImageEncoders: fn('Status GdipGetImageEncoders(UINT count, UINT size, '
+            + 'ImageCodecInfo *codecs)', ([count, size, out])=>listCodecs(encoders(), count, size,
+            out)),
+        /** BMP and PNG take no parameters: GDI+ has no list for them. */
+        GdipGetEncoderParameterListSize: fn('Status GdipGetEncoderParameterListSize('
+            + 'GpImage *image, const CLSID *encoder, UINT *size)', ([at, encoder, out])=>{
+            if (!get(at) || !encoder || !out)
+            {
+                return InvalidParameter;
+            }
+            return encoders().some(c=>c.clsid === clsidAt(encoder)) ? NotImplemented
+                : FileNotFound;
+        }),
+        GdipSaveImageToFile: fn('Status GdipSaveImageToFile(GpImage *image, '
+            + 'const WCHAR *filename, const CLSID *encoder, const EncoderParameters *params)',
+        onImage((image, [name, encoder])=>{
+            if (!name || !encoder || !host.writeFile)
+            {
+                return InvalidParameter;
+            }
+            const file = encode(image, clsidAt(encoder));
+            if (!file)
+            {
+                return UnknownImageFormat;
+            }
+            return host.writeFile(guest.wstr(name, NAME_BYTES), encodedFile(file))
+                ? Ok : Win32Error;
+        })),
+        GdipSaveImageToStream: fn('Status GdipSaveImageToStream(GpImage *image, IStream *stream, '
+            + 'const CLSID *encoder, const EncoderParameters *params)',
+        onImage(async(image, [stream, encoder])=>{
+            if (!stream || !encoder || !host.streams)
+            {
+                return InvalidParameter;
+            }
+            const file = encode(image, clsidAt(encoder));
+            if (!file)
+            {
+                return UnknownImageFormat;
+            }
+            return await host.streams.write(stream, file) < 0 ? Win32Error : Ok;
+        })),
+        /** decoded already. */
+        GdipImageForceValidation: fn('Status GdipImageForceValidation(GpImage *image)',
+            onImage(()=>Ok)),
+        /** nothing runs long. */
+        GdipImageSetAbort: fn('Status GdipImageSetAbort(GpImage *image, GdiplusAbort *abort)',
+            onImage(()=>Ok)),
         /**
-         * Status GdipGetEncoderParameterListSize(GpImage *image, const CLSID *encoder,
-         *   UINT *size)
-         *
-         * BMP and PNG take no parameters: GDI+ has no list for them.
-         */
-        GdipGetEncoderParameterListSize: signed(
-            'Status GdipGetEncoderParameterListSize(GpImage *image, '
-                + 'const CLSID *encoder, UINT *size)',
-            fn(12, ([at, encoder, out])=>{
-                if (!get(at) || !encoder || !out)
-                {
-                    return InvalidParameter;
-                }
-                return encoders().some(c=>c.clsid === clsidAt(encoder)) ? NotImplemented
-                    : FileNotFound;
-            })),
-        /**
-         * Status GdipSaveImageToFile(GpImage *image, const WCHAR *filename,
-         *   const CLSID *encoder, const EncoderParameters *params)
-         */
-        GdipSaveImageToFile: signed(
-            'Status GdipSaveImageToFile(GpImage *image, '
-                + 'const WCHAR *filename, const CLSID *encoder, const EncoderParameters *params)',
-            fn(16, onImage((image, [name, encoder])=>{
-                if (!name || !encoder || !host.writeFile)
-                {
-                    return InvalidParameter;
-                }
-                const file = encode(image, clsidAt(encoder));
-                if (!file)
-                {
-                    return UnknownImageFormat;
-                }
-                return host.writeFile(guest.wstr(name, NAME_BYTES), encodedFile(file))
-                    ? Ok : Win32Error;
-            }))),
-        /**
-         * Status GdipSaveImageToStream(GpImage *image, IStream *stream,
-         *   const CLSID *encoder, const EncoderParameters *params)
-         */
-        GdipSaveImageToStream: signed(
-            'Status GdipSaveImageToStream(GpImage *image, '
-                + 'IStream *stream, const CLSID *encoder, const EncoderParameters *params)',
-            fn(16, onImage(async(image, [stream, encoder])=>{
-                if (!stream || !encoder || !host.streams)
-                {
-                    return InvalidParameter;
-                }
-                const file = encode(image, clsidAt(encoder));
-                if (!file)
-                {
-                    return UnknownImageFormat;
-                }
-                return await host.streams.write(stream, file) < 0 ? Win32Error : Ok;
-            }))),
-        /** Status GdipImageForceValidation(GpImage *image): decoded already. */
-        GdipImageForceValidation: signed(
-            'Status GdipImageForceValidation(GpImage *image)',
-            fn(4, onImage(()=>Ok))),
-        /** Status GdipImageSetAbort(GpImage *image, GdiplusAbort *abort): nothing runs long. */
-        GdipImageSetAbort: signed(
-            'Status GdipImageSetAbort(GpImage *image, '
-                + 'GdiplusAbort *abort)',
-            fn(8, onImage(()=>Ok))),
-        /**
-         * Status GdipBitmapConvertFormat(GpBitmap *bitmap, PixelFormat format,
-         *   DitherType dither, PaletteType paletteType, ColorPalette *palette,
-         *   REAL alphaThreshold)
-         *
          * The pixels in another format, in memory of their own; an indexed
          * one takes the palette given, else the predefined palette of its type.
          */
-        GdipBitmapConvertFormat: signed(
-            'Status GdipBitmapConvertFormat(GpBitmap *bitmap, '
-                + 'PixelFormat format, DitherType dither, PaletteType paletteType, '
-                + 'ColorPalette *palette, REAL alphaThreshold)',
-            fn(24, onImage((image, [format, , paletteType, palette])=>{
-                if (!WIC_NAME.has(format >>> 0))
+        GdipBitmapConvertFormat: fn('Status GdipBitmapConvertFormat(GpBitmap *bitmap, '
+            + 'PixelFormat format, DitherType dither, PaletteType paletteType, '
+            + 'ColorPalette *palette, REAL alphaThreshold)',
+        onImage((image, [format, , paletteType, palette])=>{
+            if (!WIC_NAME.has(format >>> 0))
+            {
+                return InvalidParameter;
+            }
+            if (image.lock)
+            {
+                return WrongState;
+            }
+            let target;
+            if (isIndexed(format >>> 0))
+            {
+                const count = palette ? guest.u32(palette + 4) : 0;
+                if (count > 1 << bitsOf(format))
                 {
                     return InvalidParameter;
                 }
-                if (image.lock)
-                {
-                    return WrongState;
-                }
-                let target;
-                if (isIndexed(format >>> 0))
-                {
-                    const count = palette ? guest.u32(palette + 4) : 0;
-                    if (count > 1 << bitsOf(format))
-                    {
-                        return InvalidParameter;
-                    }
-                    const entries = palette ? paletteEntries(palette, count)
-                        : predefinedPalette(paletteType | 0, false)
-                            ?? defaultPalette(format >>> 0).entries;
-                    target = { flags: 0, entries };
-                }
-                const copy = copyArea(image, 0, 0, image.width, image.height, format >>> 0, target);
-                if (!copy)
-                {
-                    return OutOfMemory;
-                }
-                if (image.owned)
-                {
-                    host.free(image.scan0);
-                }
-                Object.assign(image, { format: copy.format, scan0: copy.scan0, stride: copy.stride,
-                    owned: true, palette: copy.palette });
-                return Ok;
-            }))),
+                const entries = palette ? paletteEntries(palette, count)
+                    : predefinedPalette(paletteType | 0, false)
+                        ?? defaultPalette(format >>> 0).entries;
+                target = { flags: 0, entries };
+            }
+            const copy = copyArea(image, 0, 0, image.width, image.height, format >>> 0, target);
+            if (!copy)
+            {
+                return OutOfMemory;
+            }
+            if (image.owned)
+            {
+                host.free(image.scan0);
+            }
+            Object.assign(image, { format: copy.format, scan0: copy.scan0, stride: copy.stride,
+                owned: true, palette: copy.palette });
+            return Ok;
+        })),
+        /** the module's bitmap resource, through LoadBitmap. */
+        GdipCreateBitmapFromResource: fn('Status GdipCreateBitmapFromResource(HINSTANCE instance, '
+            + 'const WCHAR *name, GpBitmap **bitmap)', ([instance, name, out])=>{
+            if (!name || !out || !host.user32 || !host.gdi32)
+            {
+                return InvalidParameter;
+            }
+            const hbm = host.user32('LoadBitmapW', [instance, name]) >>> 0;
+            if (hbm === 0)
+            {
+                return InvalidParameter;
+            }
+            const image = fromHbitmap(hbm);
+            host.gdi32('DeleteObject', [hbm]);
+            return image ? publish(image, out) : InvalidParameter;
+        }),
+        /** 256. */
+        GdipBitmapGetHistogramSize: fn('Status GdipBitmapGetHistogramSize(HistogramFormat format, '
+            + 'UINT *entries)', ([, out])=>{
+            if (!out)
+            {
+                return InvalidParameter;
+            }
+            guest.set32(out, 256);
+            return Ok;
+        }),
         /**
-         * Status GdipCreateBitmapFromResource(HINSTANCE instance, const WCHAR *name,
-         *   GpBitmap **bitmap): the module's bitmap resource, through LoadBitmap.
-         */
-        GdipCreateBitmapFromResource: signed(
-            'Status GdipCreateBitmapFromResource(HINSTANCE instance, '
-                + 'const WCHAR *name, GpBitmap **bitmap)',
-            fn(12, ([instance, name, out])=>{
-                if (!name || !out || !host.user32 || !host.gdi32)
-                {
-                    return InvalidParameter;
-                }
-                const hbm = host.user32('LoadBitmapW', [instance, name]) >>> 0;
-                if (hbm === 0)
-                {
-                    return InvalidParameter;
-                }
-                const image = fromHbitmap(hbm);
-                host.gdi32('DeleteObject', [hbm]);
-                return image ? publish(image, out) : InvalidParameter;
-            })),
-        /** Status GdipBitmapGetHistogramSize(HistogramFormat format, UINT *entries): 256. */
-        GdipBitmapGetHistogramSize: signed(
-            'Status GdipBitmapGetHistogramSize(HistogramFormat format, '
-                + 'UINT *entries)',
-            fn(8, ([, out])=>{
-                if (!out)
-                {
-                    return InvalidParameter;
-                }
-                guest.set32(out, 256);
-                return Ok;
-            })),
-        /**
-         * Status GdipBitmapGetHistogram(GpBitmap *bitmap, HistogramFormat format,
-         *   UINT entries, UINT *ch0, UINT *ch1, UINT *ch2, UINT *ch3)
-         *
          * A count of each value of each channel the format names: A, R, G, B
          * (premultiplied for PARGB), R, G, B, grey, or one of them alone.
          */
-        GdipBitmapGetHistogram: signed(
-            'Status GdipBitmapGetHistogram(GpBitmap *bitmap, HistogramFormat format, '
-                + 'UINT entries, UINT *ch0, UINT *ch1, UINT *ch2, UINT *ch3)',
-            fn(28, onImage((image, [format, entries, ...channels])=>{
-                const kind = format >>> 0;
-                const needs = [4, 4, 3, 1, 1, 1, 1, 1][kind];
-                if (needs === undefined || (entries >>> 0) !== 256
-                || channels.slice(0, needs).some(c=>!c)
-                || channels.slice(needs).some(c=>c !== 0))
+        GdipBitmapGetHistogram: fn('Status GdipBitmapGetHistogram(GpBitmap *bitmap, '
+            + 'HistogramFormat format, UINT entries, UINT *ch0, UINT *ch1, UINT *ch2, UINT *ch3)',
+        onImage((image, [format, entries, ...channels])=>{
+            const kind = format >>> 0;
+            const needs = [4, 4, 3, 1, 1, 1, 1, 1][kind];
+            if (needs === undefined || (entries >>> 0) !== 256
+            || channels.slice(0, needs).some(c=>!c)
+            || channels.slice(needs).some(c=>c !== 0))
+            {
+                return InvalidParameter;
+            }
+            const counts = Array.from({ length: needs }, ()=>new Uint32Array(256));
+            const read = bgraRows(image, 0, image.width);
+            for (let y = 0; y < image.height; y++)
+            {
+                const row = rowFields(read(y));
+                for (let i = 0; i < row.byteLength; i += 4)
                 {
-                    return InvalidParameter;
-                }
-                const counts = Array.from({ length: needs }, ()=>new Uint32Array(256));
-                const read = bgraRows(image, 0, image.width);
-                for (let y = 0; y < image.height; y++)
-                {
-                    const row = rowFields(read(y));
-                    for (let i = 0; i < row.byteLength; i += 4)
+                    if (kind >= 4)
                     {
-                        if (kind >= 4)
-                        {
-                            counts[0][row.getUint8(i + kind - 4)]++;
-                            continue;
-                        }
-                        const b = row.getUint8(i);
-                        const g = row.getUint8(i + 1);
-                        const r = row.getUint8(i + 2);
-                        const a = row.getUint8(i + 3);
-                        if (kind === 3)
-                        {
-                            counts[0][Math.round(0.299 * r + 0.587 * g + 0.114 * b)]++;
-                            continue;
-                        }
-                        const first = kind === 2 ? 0 : 1;
-                        if (first)
-                        {
-                            counts[0][a]++;
-                        }
-                        counts[first][kind === 1 ? Math.round(r * a / 255) : r]++;
-                        counts[first + 1][kind === 1 ? Math.round(g * a / 255) : g]++;
-                        counts[first + 2][kind === 1 ? Math.round(b * a / 255) : b]++;
+                        counts[0][row.getUint8(i + kind - 4)]++;
+                        continue;
                     }
+                    const b = row.getUint8(i);
+                    const g = row.getUint8(i + 1);
+                    const r = row.getUint8(i + 2);
+                    const a = row.getUint8(i + 3);
+                    if (kind === 3)
+                    {
+                        counts[0][Math.round(0.299 * r + 0.587 * g + 0.114 * b)]++;
+                        continue;
+                    }
+                    const first = kind === 2 ? 0 : 1;
+                    if (first)
+                    {
+                        counts[0][a]++;
+                    }
+                    counts[first][kind === 1 ? Math.round(r * a / 255) : r]++;
+                    counts[first + 1][kind === 1 ? Math.round(g * a / 255) : g]++;
+                    counts[first + 2][kind === 1 ? Math.round(b * a / 255) : b]++;
                 }
-                counts.forEach((count, c)=>guest.setBytes(channels[c],
-                    new Uint8Array(count.buffer)));
-                return Ok;
-            }))),
+            }
+            counts.forEach((count, c)=>guest.setBytes(channels[c],
+                new Uint8Array(count.buffer)));
+            return Ok;
+        })),
     };
 
     /**

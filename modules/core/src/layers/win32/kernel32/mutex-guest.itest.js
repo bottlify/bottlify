@@ -5,7 +5,7 @@
  */
 
 /**
- * Mutexes taken and released in the guest (`wait-one.js`, the kernel's
+ * Mutexes taken and released in the guest (`sync-guest.js`, the kernel's
  * `sync-words.js`) against the host's own, on one executor and on three.
  *
  * Three threads add to a count that is no atomic word -- a load, a pause, a
@@ -114,7 +114,7 @@ async function run(executable, cores){
     try
     {
         const code = await app.run({ timeoutMs: 120_000 });
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const bridge = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'bridge');
         /** @param {string} name */
         const crossings = name=>Number((bridge?.metrics?.byFunction ?? [])

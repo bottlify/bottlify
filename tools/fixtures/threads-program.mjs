@@ -6,7 +6,7 @@
 
 /**
  * A program of several threads shaped like a game's loading: `threads`
- * workers, each `rounds` times running 4096 turns of a kernel of its own (a
+ * workers, each `rounds` times running 4096 turns (`turns`) of a kernel of its own (a
  * generator step and a read-modify-write into a private 4 KiB) and a call into
  * the host (GetACP, which only the host answers), while the main thread waits
  * on the first worker a millisecond at a time, as a loading screen polls, then
@@ -33,10 +33,12 @@ const WORKER = 0x200;
 const TURNS = 4096;
 
 /**
- * @param {{ rounds?: number, threads?: number }} [shape]
+ * @param {{ rounds?: number, threads?: number, turns?: number }} [shape]  `turns`: 4096 is a call
+ *     into the host each 28 700 instructions, just past the line where a thread is kept on the
+ *     process's own executor (`HOST_BOUND`): which run where is then for the load to say
  * @returns {Uint8Array}
  */
-export function threadsProgram({ rounds = 1000, threads = 2 } = {}){
+export function threadsProgram({ rounds = 1000, threads = 2, turns = TURNS } = {}){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'GetACP',
             'ExitProcess'] },
@@ -77,7 +79,7 @@ export function threadsProgram({ rounds = 1000, threads = 2 } = {}){
                 0x49, //                                            dec ecx
             ];
             const round = [
-                0xb9, ...u32(TURNS), //                          R: mov ecx, TURNS
+                0xb9, ...u32(turns), //                          R: mov ecx, turns
                 ...kernel, 0x0f, 0x85, ...u32(-(kernel.length + 6)), // jnz L
                 0x50, 0xff, 0x15, ...u32(iat('GetACP')), 0x58, // push eax; GetACP; pop eax
                 0x4f, //                                            dec edi

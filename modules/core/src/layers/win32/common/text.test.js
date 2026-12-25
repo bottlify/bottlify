@@ -154,3 +154,12 @@ test('an export declared once is its A and its W, each given its text', ()=>{
     assert.throws(()=>paired({ A, W }, { F: { text: true, sig: 'void F(void)',
         handler: ()=>0, W: /** @type {any} */ ({ handler: ()=>1 }) } }), /FW parts from its twin/);
 });
+
+test('what a library hands another beside its exports, under a symbol, stays in its table', ()=>{
+    const { A, W } = createGuest(accessorsOver(new Uint8Array(SIZE)));
+    const BESIDE = Symbol('beside');
+    const table = /** @type {any} */ (paired({ A, W }, {
+        F: { text: true, sig: 'void F(void)', handler: ()=>0 }, [BESIDE]: { item: 7 } }));
+    assert.deepEqual(table[BESIDE], { item: 7 });
+    assert.deepEqual(Object.keys(table), ['FA', 'FW'], 'and is no export');
+});

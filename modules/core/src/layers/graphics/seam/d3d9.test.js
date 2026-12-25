@@ -31,7 +31,7 @@ import {
 import * as guestCode from './inguest.js';
 import { FPU_SETUP } from './fpu.js';
 import { commandSlot } from '../d3d9/commands.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { ADAPTER_GUID } from './adapter.js';
 import {
     D3DDISPLAYMODE, D3DLOCKED_BOX, D3DLOCKED_RECT, D3DPRESENT_PARAMETERS9, createFields,
 } from './structs.js';
@@ -59,6 +59,7 @@ import { createSystemFunctions } from '../../win32/user32/system.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -279,7 +280,7 @@ function seamed(options = {}){
         resolution: (w, h, where)=>resolutions.push(where?.announce
             ? [w, h, where?.window, where?.fullscreen, 'announced']
             : [w, h, where?.window, where?.fullscreen]),
-        identity: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+        card: videoCard({ vendor: 'nvidia' }),
         allocate: options.shadow ? box.allocate : undefined,
         traps: options.traps,
     });
@@ -756,7 +757,8 @@ test('the adapter lists its modes per format, bounded by the display and not the
     // goes straight into GetMonitorInfo (Wine's d3d9 device.c requires
     // !!monitor); an adapter that does not exist has none.
     const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
-        live: ()=>null, windows: new Map() });
+        live: ()=>null, windows: new Map(),
+        names: { register: ()=>0, registeredName: ()=>null } });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);
@@ -2041,9 +2043,6 @@ test('the adapter a Direct3D 9 program is told about is the one every generation
         const end = bytes.indexOf(0);
         return String.fromCharCode(...bytes.subarray(0, end < 0 ? 512 : end));
     };
-    const shared = describeAdapter({ vendor: 'nvidia', architecture: 'ampere' });
-    assert.equal(text(D3DADAPTER_IDENTIFIER9.Description), shared.description);
-    assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER9.VendorId), shared.vendorId);
     assert.deepEqual([...h.box.services.readMemory(out + D3DADAPTER_IDENTIFIER9.DeviceIdentifier,
         16)], [...ADAPTER_GUID]);
     assert.equal(text(D3DADAPTER_IDENTIFIER9.Driver), 'bottlifyumd.dll');
@@ -2161,8 +2160,8 @@ test('a texture level lock that reaches the host is counted by what sent it ther
         assert.deepEqual(h.seam.shadow()?.hostLevelLocks, { unplaced: 2, slow: 0, busy: 0,
             held: 1, pending: 1, other: 1 });
         assert.deepEqual(h.seam.shadow()?.hostLevelKinds,
-            { [`8x4 ${D3DFMT.A8R8G8B8} u0 p${D3DPOOL.MANAGED}`]: 4, unreached: 1 },
-            'a level the host has not reached yet is not reached for the count');
+            { [`8x4 ${D3DFMT.A8R8G8B8} u0 p${D3DPOOL.MANAGED}`]: 3, unreached: 2 },
+            'a level locked once is not reached for it, nor for the count');
         assert.equal(h.release(texture), 0);
     });
 
@@ -2481,6 +2480,47 @@ test('an Ex device keeps a system-memory surface in the program\'s own memory', 
         assert.equal(h.box.call(surface, slot(IDIRECT3DSURFACE9_SLOTS, 'UnlockRect'), []), D3D_OK);
         assert.equal(h.release(surface), 0);
     }
+});
+
+test('an Ex device makes what is asked to be shared, and writes its handle', ()=>{
+    // Wine's d3d9ex test_shared_handle, whose handles start at null.
+    const h = seamed();
+    assert.equal(h.seam.publishRootEx(h.root, 0x2200), D3D_OK);
+    const { device } = h.createDevice(h.box.memory.readU32(0x2200));
+    const [out, handle] = [0x3000, 0x3100];
+    const { DEFAULT } = D3DPOOL;
+    const handles = new Set();
+    for (const [name, args] of /** @type {[string, number[]][]} */ ([
+        ['CreateTexture', [128, 128, 1, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateOffscreenPlainSurface', [128, 128, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateVertexBuffer', [16, 0, 0, DEFAULT, out, handle]],
+        ['CreateCubeTexture', [8, 0, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateVolumeTexture', [4, 4, 4, 0, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle]],
+        ['CreateRenderTarget', [128, 128, D3DFMT.A8R8G8B8, 0, 0, 1, out, handle]],
+        ['CreateDepthStencilSurface', [128, 128, D3DFMT.D24X8, 0, 0, 1, out, handle]],
+    ]))
+    {
+        h.box.memory.writeU32(handle, 0);
+        assert.equal(h.device(device, name, args), D3D_OK, name);
+        handles.add(h.box.memory.readU32(handle));
+        assert.equal(h.release(h.box.memory.readU32(out)), 0);
+    }
+    assert.equal(handles.size, 7, 'each its own');
+    assert.ok([...handles].every(one=>one >>> 30 === 3));
+    h.box.memory.writeU32(handle, 0);
+    assert.equal(h.device(device, 'CreateIndexBuffer', [16, 0, 101, DEFAULT, out, handle]),
+        D3DERR_INVALIDCALL, 'but an index buffer');
+    // The handle of a texture there is opens it; one that is gone, or was never, does not.
+    h.box.memory.writeU32(handle, 0);
+    const texture = [128, 128, 1, 0, D3DFMT.A8R8G8B8, DEFAULT, out, handle];
+    assert.equal(h.device(device, 'CreateTexture', texture), D3D_OK);
+    const first = h.box.memory.readU32(out);
+    assert.equal(h.device(device, 'CreateTexture', texture), D3D_OK);
+    assert.notEqual(h.box.memory.readU32(out), first);
+    assert.equal(h.release(h.box.memory.readU32(out)), 0);
+    assert.equal(h.release(first), 0);
+    assert.equal(h.device(device, 'CreateTexture', texture), D3DERR_INVALIDCALL);
+    assert.equal(h.box.memory.readU32(out), 0);
 });
 
 test('a device of the plain interface answers any shared handle with E_NOTIMPL', ()=>{

@@ -231,7 +231,8 @@ function fakeHost(base = 0, pointerSize = 4){
     const host = {
         // Made from the kernel as win32 makes them: a test that changes the
         // kernel's count is answered with it.
-        processors: createProcessors(kernel),
+        processors: createProcessors(/** @type {any} */ (Object.assign(kernel,
+            { currentThread: ()=>current })), ()=>PARKED),
         bytes,
         kernel,
         threads,
@@ -942,6 +943,15 @@ test('SetThreadIdealProcessor refuses a processor the machine does not have', ()
     assert.deepEqual(host.errors, [87, 87, 6]);
 });
 
+test('MAXIMUM_PROCESSORS is the bits of a mask: 64 in a 64-bit process', ()=>{
+    const host = fakeHost(0, 8);
+    const fns = createSyncFunctions(host);
+    assert.equal(fns.SetThreadIdealProcessor.handler([0xfffffffe, 64]), 0);
+    assert.equal(fns.SetThreadIdealProcessor.handler([0xfffffffe, 65]), 0xffffffff);
+    assert.equal(fns.SetThreadIdealProcessor.handler([0xfffffffe, 32]), 0xffffffff, 'the 33rd');
+    assert.deepEqual(host.errors, [87, 87]);
+});
+
 test('a thread resumed while queued behind a released section takes it', ()=>{
     // Suspended behind a section, a thread is passed over by the release that
     // nobody else could take; resuming it wakes it then.
@@ -1158,12 +1168,9 @@ test('a count of nothing or of too much is ERROR_INVALID_PARAMETER', ()=>{
     assert.deepEqual(host.errors, [87, 87]);
 });
 
-test('GetThreadContext fills the groups asked for, and SetThreadContext of the calling'
-    + ' thread is refused', ()=>{
+test('GetThreadContext fills the groups asked for, of the calling thread and another', ()=>{
     const host = /** @type {any} */ (fakeHost());
     host.guest.snapshot = ()=>assert.fail('local context read made a snapshot');
-    const said = /** @type {string[]} */ ([]);
-    host.divergence = (/** @type {string} */ api)=>said.push(api);
     host.registers = ()=>({ eax: 1, ecx: 2, edx: 3, ebx: 4, esp: 0x5000, ebp: 6, esi: 7, edi: 8,
         eip: 0x401000, eflags: 0x246 });
     const fns = createSyncFunctions(host);
@@ -1188,10 +1195,44 @@ test('GetThreadContext fills the groups asked for, and SetThreadContext of the c
     assert.equal(view.getUint32(at + 0xc4, true), 0x6000);
     assert.equal(view.getUint32(at + 0xb0, true), 0xcccccccc, 'integer registers not asked for');
 
-    assert.equal(fns.SetThreadContext.handler([0xfffffffe, at]), 0);
-    assert.deepEqual(said, ['SetThreadContext']);
     assert.equal(fns.GetThreadContext.handler([0x99, at]), 0, 'no such thread');
 });
+
+test('the calling thread goes on with the groups a record names, each call with its answer',
+    async()=>{
+        const host = /** @type {any} */ (fakeHost());
+        const own = { eax: 1, ecx: 2, edx: 3, ebx: 4, esp: 0x5000, ebp: 6, esi: 7, edi: 8,
+            eip: 0x401000, eflags: 0x246 };
+        host.registers = ()=>own;
+        host.continueAt = (/** @type {any} */ registers, /** @type {any} */ { below })=>(
+            { registers, below });
+        const fns = createSyncFunctions(host);
+        const goOn = /** @type {any} */ (fns.SetThreadContext).natives.NtContinue.handler;
+        const at = 0x400;
+        const view = new DataView(host.bytes.buffer);
+        [[0xb0, 0x77], [0xa4, 0x99], [0xb4, 0x10], [0xb8, 0x402000], [0xc0, 0x202], [0xc4, 0x6000]]
+            .forEach(([offset, value])=>view.setUint32(at + offset, value, true));
+        /** @param {number} flags @param {() => any} call */
+        const after = async(flags, call)=>{
+            view.setUint32(at, flags, true);
+            return await call();
+        };
+        const set = ()=>fns.SetThreadContext.handler([0xfffffffe, at]);
+        assert.deepEqual(await after(0x10002, set), { below: 0x5000,
+            registers: { ...own, edi: 0, esi: 0, ebx: 0x99, edx: 0, ecx: 0, eax: 1 } },
+        'the integer group: where it stands, with SetThreadContext\'s answer');
+        const control = { ebp: 0x10, eip: 0x402000, eflags: 0x202, esp: 0x6000 };
+        assert.deepEqual(await after(0x10001, set),
+            { below: 0x6000, registers: { ...own, ...control, eax: 1 } }, 'the control group');
+        assert.deepEqual(await after(0x10001, ()=>fns.SetThreadContext.handler(
+            [0xfffffffe, at, 0])), { below: 0x6000, registers: { ...own, ...control, eax: 0 } },
+        'a status, where ntdll asks');
+        assert.equal((await after(0x10003, ()=>goOn([at, 0]))).registers.eax, 0x77,
+            'NtContinue: the record\'s own');
+        assert.equal((await after(0x10001, ()=>goOn([at, 0]))).registers.eax, 1,
+            'which stays where the record does not name it');
+        assert.equal(goOn([0, 0]), 0xc0000005, 'no record');
+    });
 
 test('SetThreadContext puts its groups where the thread next runs: a stopped one from them,'
     + ' a waiting one after its wait', ()=>{
@@ -1367,10 +1408,26 @@ test('the debug registers a thread is given are the ones it reads back, its own 
     lay([0, 0, 0, 0, 0, 0]);
     assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
     assert.deepEqual(said, []);
+});
 
-    view.setUint32(at, CONTEXT_DEBUG_REGISTERS | 0x10001, true);
-    assert.equal(fns.SetThreadContext.handler([0x20, at]), 0,
-        'with the control registers, refused where nothing resumes it');
+test('a 64-bit record\'s debug registers are quadwords, set beside other groups too', async()=>{
+    const host = /** @type {any} */ (fakeHost(0, 8));
+    host.pointerSize = 8;
+    host.longRegisters = ()=>({ gpr: new Array(16).fill(0n), xmm: new Uint8Array(256),
+        mxcsr: 0x1f80, eflags: 0x202, rip: 0x401000 });
+    host.continueAt = (/** @type {any} */ registers)=>registers;
+    const fns = createSyncFunctions(host);
+    const at = 0x400;
+    const view = new DataView(host.bytes.buffer);
+    view.setUint32(at + 0x30, 0x100012, true);
+    view.setBigUint64(at + 0x48, 0x1_00001000n, true);
+    view.setBigUint64(at + 0x90, 0x5_00000005n, true);
+    const { long, eip } = await fns.SetThreadContext.handler([0xfffffffe, at]);
+    assert.deepEqual([long.gpr[3], long.gpr[0], eip], [0x5_00000005n, 1n, 0x401000]);
+    view.setUint32(at + 0x30, 0x100010, true);
+    view.setBigUint64(at + 0x48, 0n, true);
+    assert.equal(fns.GetThreadContext.handler([0xfffffffe, at]), 1);
+    assert.equal(view.getBigUint64(at + 0x48, true), 0x1_00001000n);
 });
 
 test('GetThreadSelectorEntry describes the flat selectors and the thread block behind FS', ()=>{
@@ -1422,6 +1479,36 @@ test('GetSystemTimes: the processors\' time since boot, user what this process r
     assert.equal(fns.GetSystemTimes.handler([0, 0, 0]), 1, 'every pointer may be null');
 });
 
+test('GetSystemTimes: neither share of the processors\' time ever goes back, and they add up to the'
+    + ' clock\'s', ()=>{
+    const host = fakeHost();
+    let [now, busy] = [1000, 0];
+    /** @type {any} */ (host.kernel).processCpuMs = ()=>busy;
+    /** @type {any} */ (host.kernel).clock.virtualTime = ()=>now;
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const read = ()=>{
+        fns.GetSystemTimes.handler([0x300, 0x308, 0x310]);
+        return [0x300, 0x308, 0x310].map(at=>Number(view.getBigUint64(at, true)) / 10000);
+    };
+    const [idle, , user] = read();
+    const processors = (idle + user) / now;
+    let last = [idle, idle, user];
+    // The clock's milliseconds and the threads', which run ahead of it: inside a slice, as
+    // another executor's is booked, over a stall the clock is not credited with whole.
+    for (const [clock, run] of [[0, 3], [0, 5], [10, 0], [2, 400], [0, 1], [500, 0], [1, 1]])
+    {
+        now += clock;
+        busy += run;
+        const times = read();
+        times.forEach((ms, at)=>assert.ok(ms >= last[at], `${last} then ${times}`));
+        assert.equal(times[0] + times[2], now * processors);
+        assert.equal(times[1], times[0], 'kernel time has the idle time in it');
+        last = times;
+    }
+    assert.equal(last[2], busy, 'the clock come up to them, every one of theirs is in it');
+});
+
 
 test('64-bit local contexts read in place and keep only the state needed on resume', ()=>{
     const host = /** @type {any} */ (fakeHost(0, 8));
@@ -1445,6 +1532,8 @@ test('64-bit local contexts read in place and keep only the state needed on resu
     block[layout.xmm] = 0x42;
     host.register(0x20, 'thread', other);
     host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        thread.parkedReturn = where.eip;
+        thread.resumeStack = where.esp ?? null;
         thread.resumeRegisters = where.registers;
     };
     const fns = createSyncFunctions(host);
@@ -1554,4 +1643,64 @@ test('x64 control addresses survive a wait, a partial edit and a new continuatio
     assert.equal(fns.SetThreadContext.handler([0x20, at]), 1);
     assert.equal(other.resumeStack, 0x5_00007000);
     assert.deepEqual(control(), [0x5_00007000n, 0x6_00403000n]);
+});
+
+test('a 32-bit thread in a wait stands where its call returns to, not in our stub', ()=>{
+    // The stub's address, put back by a program that restores the context it read, sent the
+    // thread to the place our own waits park at, for good.
+    const host = /** @type {any} */ (fakeHost());
+    const other = host.threads.second;
+    other.context = { ...other.context, reg32: new Int32Array(8), eip: 0x10051a };
+    other.context.reg32[4] = 0x5000;
+    other.parkedReturn = 0x401551;
+    other.resumeStack = 0x500c;
+    host.register(0x20, 'thread', other);
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const at = 0x400;
+    view.setUint32(at, 0x10001, true);
+    assert.equal(fns.GetThreadContext.handler([0x20, at]), 1);
+    assert.deepEqual([view.getUint32(at + 0xb8, true), view.getUint32(at + 0xc4, true)],
+        [0x401551, 0x500c]);
+});
+
+test('a context read and put back in a call keeps the call\'s answer, one way or another', ()=>{
+    // In a wait, and in a call the host has yet to answer: EAX in the record is what the
+    // thread held as it called, and the call has not said its own yet.
+    const host = /** @type {any} */ (fakeHost());
+    /** @type {any[]} */
+    const scheduled = [];
+    /** @type {any[]} */
+    const sent = [];
+    host.kernel.scheduleResume = (/** @type {any} */ _thread, /** @type {any} */ where)=>
+        scheduled.push(where);
+    const context = { reg32: Int32Array.of(0x51, 0, 0, 0x77, 0x5d00, 0, 0, 0), eip: 0x10051a,
+        flags: 0x202 };
+    const waiting = { id: 1, parkedReturn: 0x404000, resumeStack: 0x5e00, waitResult: 0xc0,
+        context };
+    const calling = { id: 2, context };
+    host.goesOnAt = (/** @type {any} */ thread)=>(thread === calling
+        ? { eip: 0x405000, esp: 0x5e10, registers: null } : null);
+    host.sendOn = (/** @type {any} */ thread, /** @type {any} */ where)=>sent.push([thread, where]);
+    host.register(0x20, 'thread', waiting);
+    host.register(0x24, 'thread', calling);
+    const fns = createSyncFunctions(host);
+    const view = new DataView(host.bytes.buffer);
+    const at = 0x400;
+    for (const handle of [0x20, 0x24])
+    {
+        view.setUint32(at, 0x10003, true);
+        assert.equal(fns.GetThreadContext.handler([handle, at]), 1);
+        assert.equal(fns.SetThreadContext.handler([handle, at]), 1);
+    }
+    assert.equal(scheduled.length, 1, 'the thread in the host\'s call is not moved');
+    assert.deepEqual([scheduled[0].eip, scheduled[0].esp, scheduled[0].returnValue],
+        [0x404000, 0x5e00, 0xc0]);
+    assert.equal(sent[0][0], calling);
+    assert.deepEqual([sent[0][1].eip, sent[0][1].esp], [0x405000, 0x5e10]);
+    for (const { registers } of [scheduled[0], sent[0][1]])
+    {
+        assert.equal(registers.ebx, 0x77);
+        assert.equal(registers.eax, undefined, 'the answer is the call\'s');
+    }
 });

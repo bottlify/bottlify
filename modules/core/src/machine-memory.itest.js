@@ -217,14 +217,15 @@ test('a run made with machineMemory reports it, and a block past it is refused, 
 
 // A Windows commits no more than its RAM and page file hold. A bottle of 512 MiB with no disk
 // for a page file promised a machine of 1.25 GiB the pages its RAM did not have.
+// Five blocks of 100 MiB at once have no room there, whatever a process takes beside its own.
 test('a machine\'s memory past the RAM and page file is the commit limit, said; the children'
     + ' past it are refused their block', { timeout: 300_000 }, async()=>{
     const { codes, said, cpu } = /** @type {any} */ (await runParentOnItsOwnThread(
-        { machineMemory: 1280 * MiB }, 120_000));
+        { machineMemory: 1280 * MiB }, 120_000, { parent: parentOf(5, 1), child }));
     assert.equal(cpu.machineMemory.limit, MEMORY_SIZE, 'no page file: the RAM alone');
     assert.ok(said.some((/** @type {string} */ line)=>/^machineMemory: machineMemory of 1280 MiB is past the commit limit, the RAM and page file of 512 MiB/
         .test(line)), `said: ${said}`);
-    assert.equal(codes.length, 8, 'every child ran');
+    assert.equal(codes.length, 5, 'every child ran');
     assert.ok(codes.every(told), `codes ${codes}`);
     assert.ok(codes.includes(0), `a child had its block: ${codes}`);
     assert.ok(codes.some((/** @type {number} */ code)=>code !== 0), `a child was refused: ${codes}`);
@@ -241,10 +242,10 @@ test('an account of the caller\'s that promises more than the RAM and page file 
     });
 
 // The program, its process's range and the run's cache beside them, in 240 MiB: no room
-// for a 300 MiB library's span. An image's frames are its file's until written, charged
-// to the commit limit, not the RAM: a smaller one loads in a space.
+// for a 300 MiB library, refused as it is mapped and by its name. An image's frames are its
+// file's until written, charged to the commit limit, not the RAM: a smaller one loads.
 for (const { megabytes, refused } of [
-    { megabytes: 300, refused: /no room/ },
+    { megabytes: 300, refused: /cannot hold C:\\App\\big\.dll/ },
 ])
 {
     test(`a library of ${megabytes} MiB the machine's memory has no room for fails to load,`

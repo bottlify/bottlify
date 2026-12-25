@@ -16,7 +16,8 @@ import { createMsiFunctions } from './functions.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { databaseBytes } from './database-writer.js';
 import {
-    EXECUTE_SEQUENCE, MACHINE, machine, packageDatabase, run, typed,
+    EXECUTE_SEQUENCE, MACHINE, machine, openPaths, packageDatabase, run,
+    typed,
 } from './install.fixture.js';
 import { readFile } from './actions.js';
 import { generateTransform, writeSummaryStream } from './transform.js';
@@ -152,6 +153,7 @@ async function patchedAndRemoved(delta, added = false){
         memory.set(encodeAnsi(`${text}\0`), at);
         return at;
     };
+    const standing = openPaths(files);
     const text = async()=>{
         const bytes = await readFile(files, 'C:\\Program Files\\Game\\game.exe');
         return bytes ? decodeAnsi(bytes) : null;
@@ -159,6 +161,7 @@ async function patchedAndRemoved(delta, added = false){
     assert.equal(await fns.MsiInstallProductA.handler([put(0x100, 'C:\\src\\game.msi'),
         put(0x200, '')]), 0);
     assert.equal(await text(), 'MZ..');
+    assert.deepEqual(standing(), [], 'the package closed with its installation');
 
     assert.equal(await fns.MsiApplyPatchA.handler([put(0x300, 'C:\\src\\fix.msp'), 0, 0,
         put(0x400, '')]), 0);
@@ -183,6 +186,7 @@ async function patchedAndRemoved(delta, added = false){
     assert.equal(files.stat(info.localPackage), null);
     assert.equal(await fns.MsiApplyPatchA.handler([put(0x300, 'C:\\src\\game.msi'), 0, 0, 0]),
         1636, 'a package that is not a patch');
+    assert.deepEqual(standing(), [], 'no package and no patch left open');
 }
 
 test('a patch is applied to the installed product, listed, and removed again', async()=>{

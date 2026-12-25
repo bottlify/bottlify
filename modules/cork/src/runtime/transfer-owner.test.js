@@ -22,7 +22,8 @@ const TARGET = 0x2100;
 const SLOT = 0x3000;
 const STACK = 0x80000;
 const JUMP = [0xff, 0xe1]; // jmp ecx
-const placed = { dispatch: true, relinkQuiet: 0, relinkRegions: 1 };
+// Its code is relinked as it is translated, before any of it ran.
+const placed = { dispatch: true, relinkQuiet: 0, relinkUnrun: true, relinkRegions: 1 };
 const requiresTable = { skip: !features().tailCalls && 'no wasm function table' };
 
 /** @param {number} n */
@@ -210,7 +211,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
                 { ...placed, relinkAfter: 3 })[0];
-            const target = 112044;
+            const target = 4181;
             assert.equal(slotOf(target), slotOf(0));
             await translate(0, [0xb8, ...le(1), 0xf4]);
             await translate(target, [0xb8, ...le(2), 0xf4]);
@@ -275,8 +276,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
     test(`moving one top leaves the same stored export callable at another, ${bits}-bit`,
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
-                { ...placed, relinkAfter: 2, store: memoryTranslationStore(),
-                    bundleId: 'test' })[0];
+                { ...placed, relinkAfter: 3, store: memoryTranslationStore(),
+                    // The second top asked for at its first arrival.
+                    bundleId: 'test', missThreshold: 1 })[0];
             // The out block has no entry. The runtime keys this integer code by top.
             const code = [0x85, 0xc0, 0x74, 1, 0xf4, 0xe6, 0x10, 0xc3];
             await translate(TARGET, code);
@@ -303,7 +305,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
 async function rewritten(bits, count, evict, config, seed){
     const next = random(seed);
     const group = machines(bits, { volatileAfter: 100, cacheBytes: evict ? 1 : 0,
-        relinkAfter: evict ? 0 : 1, relinkQuiet: 0, relinkRegions: 1, ...config }, count);
+        relinkAfter: evict ? 0 : 1, relinkQuiet: 0, relinkUnrun: true, relinkRegions: 1,
+        ...config }, count);
     const answers = [];
     const { bytes } = group[0];
     const caller = [0xff, 0xd1, 0x89, 7, 0xf4]; // call ecx; mov [edi], eax; hlt
@@ -382,15 +385,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const seed = bits * 100 + count * 10 + Number(evict);
             test(`rewritten callees after ${evict ? 'eviction' : 'relink'}, ${bits}-bit, `
                 + `${count} executor(s), seed ${seed}`, requiresTable, async()=>{
-                const reference = await rewritten(bits, count, evict, { linkedCalls: false,
+                const reference = await rewritten(bits, count, evict, { callReturn: false,
                     crossTailCalls: false, callTargets: false, emptyCalls: false }, seed);
                 for (const dispatch of [false, true])
                 {
-                    for (const checkTransfers of [false, true])
+                    for (const mode of [{}, { checkTransfers: true }, { crossTailCalls: false }])
                     {
-                        const options = { dispatch, checkTransfers };
+                        const options = { dispatch, ...mode };
                         assert.deepEqual(await rewritten(bits, count, evict, options, seed),
-                            reference);
+                            reference, JSON.stringify(options));
                     }
                 }
             });
@@ -466,7 +469,7 @@ test('a forged empty mark and unannounced patch are visible before the return', 
         assert.equal(one.pages.written, true);
     });
 
-test('a top-specific call checks the slow helper and keeps the unchecked path clean',
+test('a call linked for the machine\'s top is checked, and the unchecked path clean',
     requiresTable, async()=>{
         for (const checkTransfers of [false, true])
         {
@@ -479,7 +482,7 @@ test('a top-specific call checks the slow helper and keeps the unchecked path cl
             assert.equal(runtime.run(runtime.entryOf(CALLER), 100).kind, 'halt');
             if (checkTransfers)
             {
-                clean(runtime, 'slow');
+                clean(runtime, 'linked');
             }
             else
             {

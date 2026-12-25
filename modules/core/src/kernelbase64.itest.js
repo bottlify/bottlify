@@ -141,7 +141,8 @@ test('a 64-bit program finds VirtualAlloc2 in kernelbase.dll and NtAllocateVirtu
             return bytes;
         },
     });
-    const app = await createApp({ executable: program });
+    // VirtualAlloc2 came with Windows 10.
+    const app = await createApp({ executable: program, windows: 'win10' });
     t.after(()=>app.dispose());
     assert.equal(await app.run({ timeoutMs: 30000 }), 0);
     /** @param {string} name @param {number} [offset] */

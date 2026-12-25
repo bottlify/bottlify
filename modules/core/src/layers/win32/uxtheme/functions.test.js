@@ -20,6 +20,7 @@ import { createMessageQueue } from '../user32/messages.js';
 import { createWindowFunctions } from '../user32/windows.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from '../user32/directory.fixture.js';
 
 const S_OK = 0;
 const E_HANDLE = 0x80070006;
@@ -644,7 +645,7 @@ function overUser32(){
         },
     };
     const user32 = /** @type {Record<string, Entry>} */ (/** @type {unknown} */ (
-        createWindowFunctions({
+        createWindowFunctions({ directory: testDirectory(),
             guest: memory.guest,
             handles,
             queue: createMessageQueue(),

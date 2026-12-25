@@ -40,7 +40,8 @@ export const INVALID_CRUNTIME_PARAMETER = 0xc0000417;
  * in msvcrt.dll's table under `INVALID_PARAMETERS`.
  *
  * @typedef {Object} InvalidParameterWatch
- * @property {(code: number) => void} note  An errno the runtime set.
+ * @property {(code: number, refused?: boolean) => void} note  An errno the runtime set;
+ *     `refused` where it is an argument's fault though not EINVAL, a buffer too small.
  * @property {(runtime: InvalidParameterRuntime, name: string, run: Function)
  *     => (args: number[]) => any} within
  *     `run` as a call through `runtime`'s export `name`: an EINVAL it sets
@@ -74,8 +75,8 @@ export function createInvalidParameterWatch(){
     let current = null;
     return {
         runtime: ()=>current?.runtime.library ?? null,
-        note: code=>{
-            if (code === EINVAL && current)
+        note: (code, refused = code === EINVAL)=>{
+            if (refused && current)
             {
                 current.pending = true;
             }
@@ -174,7 +175,9 @@ export function createInvalidParameterRuntime(host){
 
 /**
  * What a wrapped export was made from: a runtime over another wraps the
- * original, and a sweep over every library meets the same function once.
+ * original, and a sweep over every library meets the same function once. Not
+ * enumerable: an export made of a wrapped one (`{ ...crt.exit, handler }`) is
+ * a function of its own, not that original.
  */
 export const ORIGINAL_EXPORT = Symbol('original export');
 const ORIGINAL = ORIGINAL_EXPORT;
@@ -220,7 +223,6 @@ export function watchedExports(table, watch, runtime){
         };
         const wrapped = {
             ...original,
-            [ORIGINAL]: original,
             ...typeof original.handler === 'function'
                 ? { handler: watch.within(runtime, name, original.handler) } : {},
             ...typeof original.code === 'function'
@@ -228,6 +230,7 @@ export function watchedExports(table, watch, runtime){
             ...typeof original.long === 'function'
                 ? { long: (/** @type {any} */ builder)=>original.long(placing(builder)) } : {},
         };
+        Object.defineProperty(wrapped, ORIGINAL, { value: original });
         made.set(original, wrapped);
         return wrapped;
     };

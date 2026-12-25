@@ -26,7 +26,7 @@ import { DESCRIPTOR_PREFIX, FADF_HAVEVARTYPE } from '../oleaut32/vartypes.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
 import { CPUID, PROCESSOR, PROCESSOR_IDENTIFIER } from '../kernel32/processor.js';
-import { SOUND_ADAPTER_NAME, VIDEO_ADAPTER_NAME, VIDEO_DEVICE_ID } from '../devices.js';
+import { SOUND_ADAPTER_NAME, VIDEO_ADAPTER_NAME, videoCard, videoDeviceId } from '../devices.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { VARIANT } from '../common/variant.js';
 import { partsOf } from '../../../system/signature.js';
@@ -63,10 +63,6 @@ const CIM_FLAG_ARRAY = 0x2000;
 
 /** How far a namespace, class name or query is read. */
 const MAX_WBEM_STRING = 1024;
-
-/** The video memory reported, the figure GetAvailableTextureMem also gives. */
-export const ADAPTER_RAM = 256 << 20;
-export const ADAPTER_NAME = VIDEO_ADAPTER_NAME;
 
 /**
  * A property: its CIM type and its value. WMI hands every integer of 32 bits
@@ -183,7 +179,8 @@ export const WBEM_SCHEMAS = Object.fromEntries(Object.entries({
  * case, as WMI matches names without regard to it.
  *
  * @param {{ physicalMemory?: number, processors?: number, processorMhz?: number,
- *     windows?: import('../kernel32/versions.js').WindowsVersion }} machine
+ *     windows?: import('../kernel32/versions.js').WindowsVersion,
+ *     card?: import('../devices.js').VideoCard }} machine
  *     `processors`: how many the machine has, all of them cores of the one
  *     package Win32_Processor describes; absent, one. `processorMhz` the rate
  *     the time-stamp counter runs at, as the registry's `~MHz` says it: a
@@ -191,7 +188,8 @@ export const WBEM_SCHEMAS = Object.fromEntries(Object.entries({
  * @returns {Record<string, Record<string, WbemProperty>[]>}
  */
 export function machineClasses(
-    { physicalMemory = 0, processors = 1, processorMhz = PROCESSOR.mhz, windows },
+    { physicalMemory = 0, processors = 1, processorMhz = PROCESSOR.mhz, windows,
+        card = videoCard() },
 )
 {
     const hex = (/** @type {number} */ value)=>(value >>> 0).toString(16).toUpperCase()
@@ -264,13 +262,16 @@ export function machineClasses(
             status: [CIM_STRING, 'OK'],
         }],
         win32_videocontroller: [{
-            adapterram: [CIM_UINT32, ADAPTER_RAM],
+            adapterram: [CIM_UINT32, card.memory],
             deviceid: [CIM_STRING, 'VideoController1'],
-            pnpdeviceid: [CIM_STRING, VIDEO_DEVICE_ID],
-            name: [CIM_STRING, ADAPTER_NAME],
-            caption: [CIM_STRING, ADAPTER_NAME],
-            description: [CIM_STRING, ADAPTER_NAME],
-            videoprocessor: [CIM_STRING, ADAPTER_NAME],
+            pnpdeviceid: [CIM_STRING, videoDeviceId(card)],
+            driverversion: [CIM_STRING, card.driverVersion],
+            driverdate: [CIM_DATETIME, `${card.driverDate
+                .map(part=>String(part).padStart(2, '0')).join('')}000000.000000-000`],
+            name: [CIM_STRING, VIDEO_ADAPTER_NAME],
+            caption: [CIM_STRING, VIDEO_ADAPTER_NAME],
+            description: [CIM_STRING, VIDEO_ADAPTER_NAME],
+            videoprocessor: [CIM_STRING, VIDEO_ADAPTER_NAME],
         }],
         win32_sounddevice: [{
             deviceid: [CIM_STRING, 'BOTTLIFY\\SOUND\\0000'],
@@ -502,6 +503,7 @@ const LOCATOR = Object.freeze([
  * @property {number} [processorMhz]  The time-stamp counter's rate, as the registry's `~MHz`.
  * @property {import('../kernel32/versions.js').WindowsVersion} [windows]
  *           The Windows the process is told it runs on.
+ * @property {import('../devices.js').VideoCard} [card]  The machine's; absent, one not known.
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -515,7 +517,8 @@ export function registerWbemClasses(host){
     const PV = VARIANT.at(guest.pointerSize);
     const SAFEARRAY = safeArrayLayout(guest.pointerSize);
     const CLASSES = machineClasses({ physicalMemory: host.physicalMemory,
-        processors: host.processors, processorMhz: host.processorMhz, windows: host.windows });
+        processors: host.processors, processorMhz: host.processorMhz, windows: host.windows,
+        card: host.card });
     const diverge = (/** @type {string} */ api, /** @type {string} */ detail)=>
         host.divergence?.(api, detail);
     const oleText = (/** @type {number} */ address)=>

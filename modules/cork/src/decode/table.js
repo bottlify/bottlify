@@ -32,8 +32,18 @@ export const AF = 1 << 4;
 export const ZF = 1 << 6;
 export const SF = 1 << 7;
 export const DF = 1 << 10;
+/** The trap flag: one instruction runs, then a debug exception. No tier but the host steps by it. */
+export const TF = 1 << 8;
 export const OF = 1 << 11;
+/** What `popf` and `iret` change in user mode: the status flags, TF, DF, NT, AC and ID. */
+export const USER_FLAGS = CF | PF | AF | ZF | SF | TF | DF | OF | 1 << 14 | 1 << 18 | 1 << 21;
 export const ARITH_FLAGS = CF | PF | AF | ZF | SF | OF;
+
+/** The code and the stack segment's index. */
+export const CS = 1;
+export const SS = 2;
+/** The selector values the flat segments carry, by segment index. */
+export const SELECTORS = [0x10, 0x08, 0x10, 0x10, 0x18, 0x10];
 
 /**
  * @typedef {Object} Flags
@@ -340,7 +350,7 @@ ONE_BYTE[0xcb] = SYS; // retf
 ONE_BYTE[0xcc] = I('int3', '', 'none', 'trap');
 ONE_BYTE[0xcd] = I('int', 'Ib', 'none', 'trap');
 ONE_BYTE[0xce] = I('into', '', 'into', 'trap');
-ONE_BYTE[0xcf] = SYS; // iret
+ONE_BYTE[0xcf] = I('iret', '', 'popf');
 ONE_BYTE[0xd0] = group2('Eb,1');
 ONE_BYTE[0xd1] = group2('Ev,1');
 ONE_BYTE[0xd2] = group2('Eb,CL');
@@ -489,7 +499,8 @@ function addConditional(){
     }
 }
 addConditional();
-TWO_BYTE[0x50] = S({ '': I('movmskps', 'Gy,Ups'), 66: I('movmskpd', 'Gy,Upd') });
+// The masks and pextrw write the dword register, REX.W or not: the high half is zero anyway.
+TWO_BYTE[0x50] = S({ '': I('movmskps', 'Gd,Ups'), 66: I('movmskpd', 'Gd,Upd') });
 TWO_BYTE[0x51] = S({
     '': I('sqrtps', 'Vps,Wps'), 66: I('sqrtpd', 'Vpd,Wpd'), f3: I('sqrtss', 'Vss,Wss'),
     f2: I('sqrtsd', 'Vsd,Wsd'),
@@ -636,7 +647,7 @@ TWO_BYTE[0xc2] = S({
 });
 TWO_BYTE[0xc3] = I('movnti', 'My,Gy');
 TWO_BYTE[0xc4] = S({ '': I('pinsrw', 'Pq,Ew,Ib'), 66: I('pinsrw', 'Vdq,Ew,Ib') });
-TWO_BYTE[0xc5] = S({ '': I('pextrw', 'Gy,Nq,Ib'), 66: I('pextrw', 'Gy,Udq,Ib') });
+TWO_BYTE[0xc5] = S({ '': I('pextrw', 'Gd,Nq,Ib'), 66: I('pextrw', 'Gd,Udq,Ib') });
 TWO_BYTE[0xc6] = S({ '': I('shufps', 'Vps,Wps,Ib'), 66: I('shufpd', 'Vpd,Wpd,Ib') });
 // rdrand: CPUID leaf 1 advertises it (`cpuid.js`), so it is decoded;
 // a memory operand is #UD, and it leaves CF set and the other five clear.
@@ -655,7 +666,7 @@ TWO_BYTE[0xd0] = S({ 66: I('addsubpd', 'Vpd,Wpd'), f2: I('addsubps', 'Vps,Wps') 
 TWO_BYTE[0xd6] = S({
     66: I('movq', 'Wq,Vq'), f3: I('movq2dq', 'Vdq,Nq'), f2: I('movdq2q', 'Pq,Uq'),
 });
-TWO_BYTE[0xd7] = S({ '': I('pmovmskb', 'Gy,Nq'), 66: I('pmovmskb', 'Gy,Udq') });
+TWO_BYTE[0xd7] = S({ '': I('pmovmskb', 'Gd,Nq'), 66: I('pmovmskb', 'Gd,Udq') });
 TWO_BYTE[0xe6] = S({
     66: I('cvttpd2dq', 'Vdq,Wpd'), f3: I('cvtdq2pd', 'Vpd,Wq'), f2: I('cvtpd2dq', 'Vdq,Wpd'),
 });
@@ -871,14 +882,15 @@ THREE_BYTE_3A[0x0f] = S({ '': I('palignr', 'Pq,Qq,Ib'), 66: I('palignr', 'Vdq,Wd
 // The extracts write a general register whole, zero-extended, or as much
 // memory as the element; the inserts read a register's low element or as much.
 // A register operand of pextrb, pextrw and pinsrb is a dword one (its low
-// element), not the byte or word register its number would name.
+// element), not the byte or word register its number would name. With REX.W
+// pextrd and pinsrd are pextrq and pinsrq.
 THREE_BYTE_3A[0x14] = S({ 66: new ByMod(I('pextrb', 'Eb,Vdq,Ib'), I('pextrb', 'Ed,Vdq,Ib')) });
 THREE_BYTE_3A[0x15] = S({ 66: new ByMod(I('pextrw', 'Ew,Vdq,Ib'), I('pextrw', 'Ed,Vdq,Ib')) });
-THREE_BYTE_3A[0x16] = S({ 66: I('pextrd', 'Ed,Vdq,Ib') });
+THREE_BYTE_3A[0x16] = S({ 66: I('pextrd', 'Ey,Vdq,Ib') });
 THREE_BYTE_3A[0x17] = S({ 66: I('extractps', 'Ed,Vdq,Ib') });
 THREE_BYTE_3A[0x20] = S({ 66: new ByMod(I('pinsrb', 'Vdq,Eb,Ib'), I('pinsrb', 'Vdq,Ed,Ib')) });
 THREE_BYTE_3A[0x21] = S({ 66: I('insertps', 'Vdq,Wd,Ib') });
-THREE_BYTE_3A[0x22] = S({ 66: I('pinsrd', 'Vdq,Ed,Ib') });
+THREE_BYTE_3A[0x22] = S({ 66: I('pinsrd', 'Vdq,Ey,Ib') });
 // The string compares: every arithmetic flag written, AF and PF cleared.
 THREE_BYTE_3A[0x60] = S({ 66: I('pcmpestrm', 'Vdq,Wdq,Ib,EAX,EDX,XMM0',
     { r: 0, w: ARITH_FLAGS, u: 0 }) });

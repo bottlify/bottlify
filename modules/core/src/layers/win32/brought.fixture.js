@@ -10,13 +10,14 @@
  */
 
 import { win32Module } from './module.js';
+import { testRun } from '../log/testing.fixture.js';
 
 /**
  * @param {Parameters<typeof win32Module.create>[0]} config
  * @param {Parameters<typeof win32Module.create>[1]} host
  */
 export async function createBrought(config, host){
-    const api = await win32Module.create(config, host);
+    const api = await win32Module.create({ run: testRun, ...config }, host);
     await Promise.all(Object.keys(api.libraries()).map(name=>api.bring(name)));
     return api;
 }

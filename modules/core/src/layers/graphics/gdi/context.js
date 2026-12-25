@@ -31,25 +31,29 @@
  * goes.
  */
 
+import { unsmoothed } from '../../win32/gdi32/faces.js';
 import { BS_SOLID, OPAQUE, createPattern, solidPattern } from './brush.js';
 import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
     stretchBlt, transparentBlt,
 } from './blit.js';
 import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
-import { drawPixel } from './words.js';
+import { NOTHING, drawPixel } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
 } from './shapes.js';
-import { MONOCHROME, colorToPixel, intersectRect, isEmptyRect, pixelToColor, surfaceBounds }
-    from './surface.js';
+import {
+    INDEXED, MONOCHROME, colorToPixel, intersectRect,
+    isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
+} from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
+import { DEFAULT_FONT } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
 import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
-import { nibOf } from '../../win32/gdi32/wide.js';
+import { nibOf, penWidth, unitOf } from '../../win32/gdi32/wide.js';
 
 /** SetBoundsRect's flag for a DC that accumulates what it draws. */
 const DCB_ENABLE = 4;
@@ -106,10 +110,14 @@ function defaultState(){
  *           the pen the program created rather than to a second copy of it.
  * @property {(font: number) => import("./contract.js").TextMetrics} [metrics]
  *           What the bookkeeping half reports for the selected font.
+ * @property {(api: string, detail: string) => void} [divergence]
  * @property {import("./fonts.js").FontEngine} [fonts]
  *           Where glyphs come from. Without one, or with one that has no
  *           canvas, text is drawn from the built-in pixel face.
  */
+
+/** @param {import("./contract.js").Rect} rect @param {number} x @param {number} y */
+const holds = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 
 /**
  * @param {DrawingOptions} [options]
@@ -198,6 +206,18 @@ export function createGdiDrawing(options = {}){
     const painterOf = context=>createPainter(context.surface, context.clip, context.state.rop2);
 
     /**
+     * Bounds from the shape, within the rectangle that holds the clip and not the clip itself:
+     * a line the clip hides altogether still widens them if it crosses that rectangle (Wine's
+     * dib.c "clipped solid hlines").
+     *
+     * @param {any} context @param {any[]} shapes
+     */
+    const widenByShapes = (context, shapes)=>{
+        const within = context.clip ?? surfaceBounds(context.surface);
+        shapes.forEach(shape=>widenBounds(context, intersectRect(shape, within)));
+    };
+
+    /**
      * Makes a draw under a context's clip: once, or once inside each piece of
      * a clip that is a region, `context.clip` that piece meanwhile. The answer
      * is the largest any piece gave -- a draw that landed in one piece landed.
@@ -220,12 +240,7 @@ export function createGdiDrawing(options = {}){
         }
         if (shapes)
         {
-            // Bounds from the shape, within the rectangle that holds the
-            // clip and not the clip itself: a line the clip hides altogether
-            // still widens them if it crosses that rectangle (Wine's dib.c
-            // "clipped solid hlines").
-            const within = context.clip ?? surfaceBounds(context.surface);
-            shapes.forEach(shape=>widenBounds(context, intersectRect(shape, within)));
+            widenByShapes(context, shapes);
             return clippedPieces(context, draw, moving);
         }
         // SetBoundsRect's DCB_ENABLE: every pixel a draw changes widens the
@@ -240,6 +255,22 @@ export function createGdiDrawing(options = {}){
         {
             context.surface = surface;
         }
+    };
+
+    /** Whether a clip lets a pixel through. @param {any} context @param {number} x @param {number} y */
+    const paints = ({ clip, clipRects }, x, y)=>{
+        if (clipRects === null)
+        {
+            return holds(clip, x, y);
+        }
+        for (let at = 0; at < clipRects.length; at++)
+        {
+            if (holds(clipRects[at], x, y))
+            {
+                return true;
+            }
+        }
+        return false;
     };
 
     /**
@@ -297,12 +328,20 @@ export function createGdiDrawing(options = {}){
      * @param {{ x: number, y: number }} [moving]
      * @returns {T}
      */
-    const clippedPieces = (context, draw, moving)=>{
+    const clippedPieces = (context, draw, moving)=>(context.clipRects === null
+        ? draw() : eachPiece(context, draw, moving));
+
+    /**
+     * `clippedPieces` where there are several: apart, since what the walk keeps is made on
+     * entry, and a clip is one rectangle most often.
+     *
+     * @template T
+     * @param {any} context @param {() => T} draw
+     * @param {{ x: number, y: number }} [moving]
+     * @returns {T}
+     */
+    const eachPiece = (context, draw, moving)=>{
         const pieces = context.clipRects;
-        if (pieces === null)
-        {
-            return draw();
-        }
         const ordered = moving && (moving.x > 0 || moving.y > 0)
             ? [...pieces].sort((a, b)=>(moving.y > 0 ? b.top - a.top : a.top - b.top)
                 || (moving.x > 0 ? b.left - a.left : a.left - b.left))
@@ -357,44 +396,66 @@ export function createGdiDrawing(options = {}){
         return value & 0x00ffffff;
     };
 
+    /**
+     * `resolveColor`, but a DIBINDEX on a bitmap that has a table is the index itself, and one
+     * the bitmap's depth cannot say is the first (Wine's bitmap.c test_dibsections).
+     *
+     * @param {any} context @param {number} color
+     */
+    const exactColor = (context, color)=>{
+        const { palette, mono, bitCount } = context.surface;
+        const index = color & 0xffff;
+        return (color & 0xffff0000) >>> 0 === 0x10ff0000 && palette && !mono
+            ? INDEXED + (index < 2 ** bitCount ? index : 0) : resolveColor(context, color);
+    };
+
+    /**
+     * The colour a pen or a section's brush draws a COLORREF in. On one bit, a section's or a
+     * monochrome bitmap's, a colour it does not have is the entry the background is not nearest
+     * to, unless it is the background, the same COLORREF with its flags (Wine's dib.c "h and v
+     * solid lines" and "Colors" on "1" and "1 ddb", and bitmap.c test_mono_bitmap).
+     *
+     * @param {any} context @param {number} color
+     */
+    const inkColor = (context, color)=>{
+        const named = exactColor(context, color);
+        const { bitCount, mono } = context.surface;
+        const palette = mono ? MONOCHROME : context.surface.palette;
+        const pixel = colorToPixel(named);
+        if (bitCount !== 1 || !palette || named >= INDEXED || nearestEntry(palette, pixel).exact)
+        {
+            return named;
+        }
+        const background = resolveColor(context, context.state.bkColor);
+        const { index } = nearestEntry(palette, colorToPixel(background));
+        const entry = palette[color === context.state.bkColor ? index : 1 - index];
+        return pixelToColor(entry & 0xffffff);
+    };
+
     /** @param {any} context @returns {import("./shapes.js").Pen} */
     const penOf = context=>{
         const record = objects.get(context.state.pen);
-        const pen = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        const given = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        const unit = unitOf(context.state);
+        const pen = unit.x === 1 ? given : { ...given, width: penWidth(given, unit.x) };
         // Dashes are a one-pixel pen's: CreatePen's wider ones are whole.
         const dashes = (pen.width | 0) <= 1
             && ((pen.extended ?? 0) & PS_TYPE_MASK) !== PS_GEOMETRIC
             ? PEN_DASHES[pen.style] : undefined;
-        const nib = pen.style === PS_NULL ? null : nibOf(pen, context.state.miterLimit);
+        const nib = pen.style === PS_NULL ? null : nibOf(given, context.state.miterLimit, unit.x);
+        if (nib && Math.abs(unit.x - unit.y) > unit.x / 64)
+        {
+            options.divergence?.('LineTo', 'a wide pen is as wide down as it is across, though'
+                + ' the mapping is not the same both ways');
+        }
         // A geometric pen paints with a brush, hatched or patterned from the brush origin.
         const ink = nib && (pen.brushStyle ?? BS_SOLID) !== BS_SOLID
             ? patternBy(context, objects.get(pen.ink)?.attributes
                 ?? { style: pen.brushStyle, color: pen.color, hatch: pen.hatch }) : undefined;
-        return { ...pen, nib, ink, color: context.surface.mono === true
-            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color),
+        return { ...pen, nib, ink, color: inkColor(context, pen.color),
         // Between them the background as itself, on a monochrome bitmap the nearer of its two.
-        ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
-            ? resolveColor(context, context.state.bkColor) : null } : {} };
-    };
-
-    /**
-     * A pen's colour on a monochrome device bitmap is not its nearest one.
-     * With the DC's text colour black or its background white, the pen is
-     * black unless it is exactly white or exactly the background; with
-     * both the other way, it is black only when it is black or the
-     * background (Wine's bitmap.c test_mono_bitmap, is_black_pen). The
-     * COLORREFs are compared as they were given: PALETTEINDEX(0) is not
-     * black here.
-     *
-     * @param {any} context @param {number} color  The pen's COLORREF.
-     */
-    const monoPenColor = (context, color)=>{
-        const text = context.state.textColor >>> 0;
-        const background = context.state.bkColor >>> 0;
-        const black = text === 0 || background === WHITE
-            ? color !== WHITE && color !== background
-            : color === 0 || color === background;
-        return black ? 0 : WHITE;
+            ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
+                ? inkColor(context, context.state.bkColor) : null } : {} };
     };
 
     /**
@@ -414,11 +475,17 @@ export function createGdiDrawing(options = {}){
      */
     const patternBy = (context, attributes)=>createPattern({
         attributes: attributes.color === undefined ? attributes
-            : { ...attributes, color: resolveColor(context, attributes.color) },
+            : { ...attributes, color: context.surface.mono === true
+                && (attributes.style ?? BS_SOLID) === BS_SOLID
+                ? exactColor(context, attributes.color) : inkColor(context, attributes.color) },
         bkMode: context.state.bkMode,
-        bkColor: resolveColor(context, context.state.bkColor),
-        textColor: resolveColor(context, context.state.textColor),
+        bkColor: inkColor(context, context.state.bkColor),
+        textColor: inkColor(context, context.state.textColor),
         mono: context.surface.mono === true,
+        dest: context.surface,
+        oneBit: context.surface.bitCount !== 1 ? undefined : context.surface.mono === true
+            ? MONOCHROME : [context.state.textColor, context.state.bkColor].map(color=>
+                colorToPixel(inkColor(context, color))),
         origin: context.brushOrigin,
         paletteColors: ()=>{
             const palette = objects.get(context.state.palette ?? 0);
@@ -435,8 +502,8 @@ export function createGdiDrawing(options = {}){
     const conversionOf = (context, from)=>sourceConversion({
         src: from.surface,
         dest: context.surface,
-        textColor: resolveColor(context, context.state.textColor),
-        bkColor: resolveColor(context, context.state.bkColor),
+        textColor: exactColor(context, context.state.textColor),
+        bkColor: exactColor(context, context.state.bkColor),
         srcBkColor: resolveColor(from, from.state.bkColor),
     });
 
@@ -459,8 +526,9 @@ export function createGdiDrawing(options = {}){
         // The engine is asked for the font the program selected; a context
         // with no font record -- one bound outside win32 -- gets its default.
         const record = objects.get(context.state.font);
-        const font = record && record.type === 'font' ? record.attributes : null;
-        return { ...cell, glyphs: (code, read, arg)=>fonts.glyph(code, font, read, arg) };
+        const given = record && record.type === 'font' ? record.attributes : DEFAULT_FONT;
+        const font = context.surface.bitCount <= 8 ? unsmoothed(given) : given;
+        return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
     };
 
     return {
@@ -611,26 +679,33 @@ export function createGdiDrawing(options = {}){
          */
         setPixel(hdc, x, y, color){
             const context = contextOf(hdc);
-            const point = { left: x | 0, top: y | 0, right: (x | 0) + 1, bottom: (y | 0) + 1 };
-            if (!context || (context.clipRects ?? [context.clip])
-                .every((/** @type {any} */ piece)=>isEmptyRect(intersectRect(piece, point))))
+            const left = x | 0;
+            const top = y | 0;
+            if (!context || !paints(context, left, top))
             {
                 return CLR_INVALID;
             }
-            const pixel = colorToPixel(resolveColor(context, color));
+            const pixel = colorToPixel(exactColor(context, color));
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
-            clipped(context, ()=>{
-                const { surface, state } = context;
-                if (state.rop2 === R2_COPYPEN)
-                {
-                    surface.write(x | 0, y | 0, pixel);
-                    return;
-                }
-                drawPixel(surface, surface.toWord, rop2Table(state.rop2), x | 0, y | 0, pixel, 0);
-            });
-            return pixelToColor(context.surface.nearest?.(pixel) ?? pixel);
+            const { surface, state } = context;
+            const table = rop2Table(state.rop2);
+            // Once, whichever piece of the clip it is in: an operation done again for each
+            // piece undid itself. By the hundred thousand, so with no closure and no rectangle.
+            if (state.rop2 === R2_COPYPEN)
+            {
+                surface.write(left, top, pixel);
+            }
+            else
+            {
+                drawPixel(surface, surface.toWord, table, left, top, pixel, 0);
+            }
+            if (state.boundsState === DCB_ENABLE && table !== NOTHING)
+            {
+                widenBounds(context, { left, top, right: left + 1, bottom: top + 1 });
+            }
+            return pixelToColor(surface.nearest?.(pixel) ?? pixel);
         },
 
         /**
@@ -984,8 +1059,11 @@ export function createGdiDrawing(options = {}){
             {
                 return false;
             }
-            clipped(context, ()=>gradientFill(createPainter(context.surface, context.clip),
-                vertices, mesh, mode), undefined, meshBounds(vertices, mesh));
+            // On a monochrome bitmap Windows shades nothing, though the DC's bounds count the
+            // shapes (Wine's dib.c "GdiGradientFill").
+            clipped(context, ()=>context.surface.mono === true || gradientFill(createPainter(
+                context.surface, context.clip), vertices, mesh, mode), undefined,
+            meshBounds(vertices, mesh));
             return true;
         },
 
@@ -1477,7 +1555,7 @@ export function createGdiDrawing(options = {}){
                 width: context.surface.width,
                 height: context.surface.height,
                 rop: PATCOPY,
-                pattern: solidPattern(resolveColor(context, color)),
+                pattern: solidPattern(inkColor(context, color)),
             }));
         },
     };

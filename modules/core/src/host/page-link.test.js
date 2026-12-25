@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { linkable, openEngineEnd, openPageEnd, placePageLink } from './page-link.js';
+import { liesIn } from '../system/buffer-now.js';
 
 test('making a reply plain visits each nested field once and only replaces changed branches', ()=>{
     let reads = 0;
@@ -44,8 +45,8 @@ test('what the engine tells reaches the page in order on the run\'s link, a valu
     + ' refuses made plain as a clone\'s refusal was', async()=>{
     const run = await createMemory({ memory: { hot: 4 << 20 } });
     const memory = placePageLink(run);
-    const inRun = memory.a.words.buffer === run.memory.buffer
-        && memory.a.out.data.buffer === run.memory.buffer;
+    const inRun = liesIn(memory.a.words, run.memory)
+        && liesIn(memory.a.out.data, run.memory);
     assert.ok(inRun, 'the link lies in the run\'s memory');
     const engine = openEngineEnd(memory.a, {});
     // Told before the page opened its end: kept in the ring until it does.

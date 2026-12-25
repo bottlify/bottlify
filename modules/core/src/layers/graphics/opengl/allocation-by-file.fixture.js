@@ -39,19 +39,29 @@ for (let k = 0; k < 50; k++)
 }
 
 /**
+ * How many windows are measured unless told otherwise, up to the first with nothing made: on a
+ * loaded machine code is compiled late, and makes in the first what it never makes again.
+ */
+const WINDOWS = 12;
+
+/**
  * The bytes made in the functions of the files whose URL holds one of `files`, the least of
- * `windows` measures. Throws where the control's garbage was not booked on its own file, or
- * where `work` calls nothing of one of `files`.
+ * `windows` measures (`WINDOWS`). Throws where the control's garbage was not booked on its own
+ * file, or where `work` calls nothing of one of `files`.
  *
  * @param {string | readonly string[]} files  such as `opengl/matrix.js`, or
  *     `/opengl/` for a folder
  * @param {() => unknown} work  awaited where it answers a promise
- * @param {{ windows?: number, interval?: number, idle?: readonly string[] }} [options]
- *     `idle`: those of `files` that `work` is to call nothing of
+ * @param {{ windows?: number, interval?: number, idle?: readonly string[],
+ *     named?: readonly string[] }} [options]
+ *     `idle`: those of `files` that `work` is to call nothing of; `named`: the functions to
+ *     count, in place of all of them
  * @returns {Promise<number>}
  */
 export async function bytesMadeIn(files, work, options = {}){
-    const { idle = [], ...profiled } = options;
+    const { idle = [], named = null, windows = WINDOWS,
+        ...others } = options;
+    const profiled = { ...others, windows };
     const wanted = [files].flat();
     let least = Infinity;
     await profiledWindows(async()=>{
@@ -61,15 +71,21 @@ export async function bytesMadeIn(files, work, options = {}){
         let bytes = 0;
         let controlled = 0;
         let strayed = 0;
-        /** @param {any} node @param {string} url  of the nearest function that has one */
-        const walk = (node, url)=>{
-            const at = node.callFrame.url || url;
-            bytes += isOf(at, wanted) ? node.selfSize : 0;
+        /**
+         * @param {any} node @param {string} url  of the nearest function that has one: what
+         *     V8's own make for it, as `Float64Array` in code not optimised yet, is its
+         * @param {string} by  that function's name
+         */
+        const walk = (node, url, by)=>{
+            const { url: own, functionName } = node.callFrame;
+            const at = own || url;
+            const name = own ? functionName : by;
+            bytes += isOf(at, wanted) && (named?.includes(name) ?? true) ? node.selfSize : 0;
             controlled += at.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
-            strayed += node.callFrame.functionName === 'control' ? node.selfSize : 0;
-            node.children.forEach((/** @type {any} */ child)=>walk(child, at));
+            strayed += functionName === 'control' ? node.selfSize : 0;
+            node.children.forEach((/** @type {any} */ child)=>walk(child, at, name));
         };
-        walk(head, '');
+        walk(head, '', '');
         if (controlled < CONTROLS * 16 || strayed > controlled / 2)
         {
             throw new Error(`the measure cannot tell files apart: of garbage made on purpose it`
@@ -82,10 +98,17 @@ export async function bytesMadeIn(files, work, options = {}){
     const ran = await ranBy(work);
     for (const file of wanted)
     {
-        if (!idle.includes(file) && !ran.some(url=>isOf(url, [file])))
+        if (!idle.includes(file) && !ran.some(({ url })=>isOf(url, [file])))
         {
             throw new Error(`nothing of ${file} ran: its garbage was not measured`
                 + ' (`idle` names a file the path no longer calls)');
+        }
+    }
+    for (const name of named ?? [])
+    {
+        if (!ran.some(one=>one.name === name && isOf(one.url, wanted)))
+        {
+            throw new Error(`${name} did not run: its garbage was not measured`);
         }
     }
     return least;
@@ -99,7 +122,7 @@ export async function bytesMadeIn(files, work, options = {}){
 const isOf = (url, files)=>!/\.(i?test|fixture)\.js$/.test(url)
     && files.some(file=>url.includes(file));
 
-/** The files whose functions `work` calls. @param {() => unknown} work */
+/** The functions `work` calls, each with its file. @param {() => unknown} work */
 async function ranBy(work){
     const session = new Session();
     session.connect();
@@ -109,9 +132,10 @@ async function ranBy(work){
         await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
         await work();
         const { result } = await session.post('Profiler.takePreciseCoverage');
-        return result.filter((/** @type {any} */ { functions })=>functions.some(
-            (/** @type {any} */ one)=>one.functionName !== '' && one.ranges[0].count > 0))
-            .map((/** @type {any} */ { url })=>url);
+        return result.flatMap((/** @type {any} */ { url, functions })=>functions.filter(
+            (/** @type {any} */ one)=>one.functionName !== '' && one.ranges[0].count > 0)
+            .map((/** @type {any} */ one)=>({ url: /** @type {string} */ (url),
+                name: /** @type {string} */ (one.functionName) })));
     }
     finally
     {

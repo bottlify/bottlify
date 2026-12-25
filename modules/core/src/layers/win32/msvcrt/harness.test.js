@@ -330,6 +330,10 @@ export function doubleSlots(value){
     return [view.getInt32(0, true), view.getInt32(4, true)];
 }
 
+/** @param {number} value @returns {[number, number]} */
+const wordsOf = value=>/** @type {[number, number]} */ (
+    [...new Uint32Array(Float64Array.of(value).buffer)]);
+
 /** An FPU seam that records what was left in ST(0). */
 export function fakeFpu(){
     /** @type {number[]} */
@@ -337,13 +341,23 @@ export function fakeFpu(){
     return {
         stack,
         result: NaN,
+        /** The result by its words, and each of the stack's: a number keeps no NaN's bits. */
+        words: /** @type {[number, number]} */ ([0, 0]),
+        /** @param {number} low @param {number} high */
+        setWords(low, high){
+            this.setResult(NaN);
+            this.words = [low >>> 0, high >>> 0];
+        },
         /** @param {number} value */
         setResult(value){
             this.result = value;
+            this.words = wordsOf(value);
             stack.unshift(value);
         },
         /** @param {number} index */
         get: index=>stack[index],
+        /** @param {number} index */
+        getWords: index=>wordsOf(stack[index]),
         pop: ()=>{
             stack.shift();
         },

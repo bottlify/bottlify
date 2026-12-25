@@ -29,10 +29,9 @@
 - A program is told it has one processor for each of its executors
   ([`cpu.cores`](../configuration.md#cpu)), and a thread's affinity mask keeps it to those executors.
   Not done: a child process does not inherit its parent's narrowed process mask; a process handle
-  other than the caller's own reads and sets the caller's mask;
-  `NtSetInformationProcess(ProcessAffinityMask)` is accepted and ignored;
-  `NtQueryInformationThread`/`NtSetInformationThread` know no affinity; GetActiveProcessorCount,
-  GetLogicalProcessorInformationEx and the processor-group calls are not exported.
+  other than the caller's own reads and sets the caller's mask, and a thread made in another
+  process by `CreateRemoteThreadEx` starts on that process's processors whatever the attribute list
+  names.
 - The instructions a thread retired (the kernel's `byThread`) are the same on any number of
   executors for the same path through the program, and the cpu's `instructions` are every
   executor's together. A call that blocks retires its stub up to the call into the host; its
@@ -46,6 +45,10 @@
   executor and of several (on several the locked instructions are atomic). Changing `cpu.cores`
   starts cold once, and a thread that ran on the process's own executor in one run and on another
   in the next warms up there again.
+- A 64-bit program in a bottle of less than 192 MB may be refused a 64-bit child (`CreateProcess`
+  fails for want of memory, told as a divergence): a 64-bit process's tables are one run of 35 MB,
+  and a thread's stack, which does not move, can lie in the midst of the RAM left for it. With
+  `concurrency` 1 and one child, 128 MB refused it at 40 to 100 MB written, and 160 MB at 90.
 - With `concurrency` 1 a child started with `CreateProcess` takes turns with its parent on one
   thread; with 2 or 4 they run at once (`concurrency` in [api.md](../api.md)). Either way a parent
   reaches into its child: its memory (`VirtualAllocEx`, `VirtualFreeEx`, `VirtualProtectEx`,
@@ -57,14 +60,16 @@
   then. `NtQueryInformationProcess` on a child's handle is answered by the child; once it has
   ended, its id, parent and exit status remain and its PEB address does not. `SetThreadContext` replaces
   another thread's registers where it next runs, after the wait it may be in, as Windows does at its
-  return to user mode; the calling thread's own and the x87 state of a 32-bit context are not
-  replaced. `NtUnmapViewOfSection` on a child's handle unmaps the view there, named by any address
+  return to user mode; of the calling thread it goes on at once with the groups the record names, as
+  `NtContinue` does. Its segment registers are read and not replaced, and an enabled hardware
+  breakpoint is kept and not raised. `NtUnmapViewOfSection` on a child's handle unmaps the view there, named by any address
   inside it. Not yet: `OpenThread` of a child's thread the parent was not told of, mapping a view
   into a child (`NtMapViewOfSection` on its handle is refused, said once), and unmapping a child's
   image. Any process of the
   run opens another by its id (`OpenProcess`) wherever each of them runs: a wait on that handle
   ends with the other's exit and `GetExitCodeProcess` reads its code; nothing else of it is asked
-  across a link. A call made in a
+  across a link. A snapshot (`CreateToolhelp32Snapshot`) lists every process of the run, each with
+  its parent, and of another one its first thread alone. A call made in a
   child in a worker of its own takes about 1.4 ms when the child is busy or suspended and about
   15 ms when every thread of the child waits, measured in Node.
 - A mutex, event, semaphore or waitable timer opened by name carries the rights it was granted: no
@@ -100,7 +105,7 @@
   enforced, and this
   process's own exit is told to no port. Not exported, as on Windows 7: the
   synchronization barrier, `GetProcessInformation` and job objects.
-- With `concurrency` 2 or 4 a process's own journal (its calls, phase profile and frames) stays in
+- With `concurrency` 2 or 4 a child's own journal (its calls, phase profile and frames) stays in
   its worker: the run's log holds the events every process reports and what the engine's thread
   writes. Where the run traces calls (a `trace` level in `log.categories`), a process in a worker
   hands its journal back as it ends, as the run's `process-journal` event (`{ image, id, entries }`). A process in a worker takes its translations from the run's one store, which the
@@ -120,14 +125,13 @@
 - With `concurrency` 1 the process of an out-of-process COM server runs beside the program that
   uses it, on the engine thread, not counted in `concurrency`. With 2 or 4 the class table is the
   run's, kept on the engine thread: a server COM starts runs in a worker of its own while the run
-  has room for one, and otherwise beside the process that asked, in its worker; a call from one
+  has room for one, and otherwise beside the process that asked, on its thread; a call from one
   worker to another goes through the engine thread and back.
 - Every process is a space of the run's one memory, on the engine's thread or in a worker of its
   own: what a process held comes back to the run when it is gone, and what the next one is given
   there reads as zero, a frame given zeroed.
-- With `concurrency` 2 or 4 a child of a process in a worker runs in a worker of its own while
-  the run has room, and otherwise beside its parent in the parent's worker, sharing its link to
-  the engine thread: each process there waits on the run's named objects, answers for its own
+- With `concurrency` 2 or 4 a child runs in a worker of its own while the run has room, and
+  otherwise beside its parent, in a worker sharing the parent's link to the engine thread: each process there waits on the run's named objects, answers for its own
   windows and is lent translation workers by the run's pool as one in a worker of its own does.
 - Views of one page-file section (a named or inherited `CreateFileMapping` of no file) agree
   across the processes on the engine's thread at the edges of their turns: what one writes the
@@ -199,8 +203,7 @@
   concurrency 1: it is told the process, ntdll, its threads and its libraries, the child stopped
   until each is continued, then breaks in on a thread of its own running `DbgUiRemoteBreakin`,
   as `DebugBreakProcess` breaks into a debuggee: its `DbgBreakPoint` is what the debugger hears,
-  and a breakpoint the debugger declines ends that thread, not the process (a 64-bit process's
-  thread runs `DbgBreakPoint` alone, with no such frame). A debuggee belongs to a debug object - the
+  and a breakpoint the debugger declines ends that thread, not the process. A debuggee belongs to a debug object - the
   debugging thread's, made at its first `DEBUG_PROCESS` or attach (`DbgUiConnectToDbg`), or one
   made by `NtCreateDebugObject` and attached through (`NtDebugActiveProcess`); when its last
   handle closes, or its process ends, the debuggees end (`STATUS_DEBUGGER_INACTIVE`) where it
@@ -212,5 +215,5 @@
   named - and hands out the state change `DbgUiConvertStateChangeStructure` converts. Not done:
   an alertable native wait is not ended by an APC; a debuggee's own children are not debugged
   under `DEBUG_PROCESS`;
-  hardware breakpoints and the trap flag raise nothing; a 64-bit debuggee reports neither its
-  start nor its exceptions; `hFile` and `lpImageName` are always null.
+  hardware breakpoints raise nothing, and a debugger's step by the trap flag is not tested;
+  `hFile` and `lpImageName` are always null.

@@ -15,6 +15,7 @@
  * (`readOnAWay`): the first pass takes a dispatch to go anywhere, whatever label it was given.
  */
 
+import { CallStack } from './calls.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -154,8 +155,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 const functions = decodeFunctions(marked({ name: 'loop', code, at: CODE,
                     entry: CODE }, bits, variant));
                 const { ops } = functions[functions.length - 1];
-                const call = ops.findIndex(({ op })=>op === 0x11);
-                assert.ok(call > 0, 'the callee is called through the table');
+                const left = variant.layout.regs + CallStack.BUDGET;
+                const call = ops.findIndex(({ op, value })=>op === 0x28 && value === left);
+                assert.ok(call > 0, 'the budget the callee left is loaded back');
                 return ops.slice(call).filter(({ op, value = 0 })=>(op === 0x28 || op === 0x29)
                     && value >= at && value < at + 32).length;
             };

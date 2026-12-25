@@ -4,9 +4,12 @@
  * See LICENSE for details
  */
 
+import { halvesOf, wordsOf } from '../../internal/buffer-words.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
+
+/** @typedef {import('../../../../system/port.js').FoldRuns} FoldRuns */
 
 /**
  * A surface in guest memory, put on the screen: the presenter's half beside the processes. The
@@ -87,20 +90,6 @@ const six = value=>(value << 2) | (value >>> 4);
  *     composed once a frame, not at every draw of the burst.
  */
 
-/**
- * Whole-buffer views, kept while the buffer they view is the one asked of:
- * a surface is expanded a row at a time out of one memory into one target,
- * and a view made for every row would cost what it saves.
- */
-const views = {
-    /** @type {ArrayBufferLike | null} */ in16Of: null,
-    /** @type {Uint16Array<ArrayBufferLike>} */ in16: new Uint16Array(0),
-    /** @type {ArrayBufferLike | null} */ in32Of: null,
-    /** @type {Uint32Array<ArrayBufferLike>} */ in32: new Uint32Array(0),
-    /** @type {ArrayBufferLike | null} */ outOf: null,
-    /** @type {Uint32Array<ArrayBufferLike>} */ out: new Uint32Array(0),
-};
-
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
 
@@ -147,20 +136,10 @@ const paletteWords = palette=>{
  * @param {number} toAt  the target's first word, in its buffer
  */
 function expandWords(row, width, bitCount, palette, out, inAt, toAt){
-    if (views.outOf !== out.buffer)
-    {
-        views.outOf = out.buffer;
-        views.out = new Uint32Array(out.buffer, 0, Math.floor(out.buffer.byteLength / 4));
-    }
-    const target = views.out;
+    const target = wordsOf(out.buffer);
     if (bitCount === 32)
     {
-        if (views.in32Of !== row.buffer)
-        {
-            views.in32Of = row.buffer;
-            views.in32 = new Uint32Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 4));
-        }
-        const source = views.in32;
+        const source = wordsOf(row.buffer);
         const from = inAt >>> 2;
         for (let x = 0; x < width; x++)
         {
@@ -179,12 +158,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
                     | (six((word >>> 5) & 0x3f) << 8) | five(word & 0x1f)) >>> 0;
             }
         }
-        if (views.in16Of !== row.buffer)
-        {
-            views.in16Of = row.buffer;
-            views.in16 = new Uint16Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 2));
-        }
-        const source = views.in16;
+        const source = halvesOf(row.buffer);
         const from = inAt >>> 1;
         for (let x = 0; x < width; x++)
         {
@@ -193,10 +167,10 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         return;
     }
     const words = paletteWords(palette);
-    const bytes = new Uint8Array(row.buffer, inAt, width);
+    const from = inAt - row.byteOffset;
     for (let x = 0; x < width; x++)
     {
-        target[toAt + x] = words[bytes[x]];
+        target[toAt + x] = words[row[from + x]];
     }
 }
 
@@ -280,10 +254,8 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The process's backend, or `attach` supplies it later. Reached on the
  *        first present rather than at construction, so a build that never
  *        shows a DirectDraw surface never builds a GPU.
- * @param {(address: number, length: number) => Uint8Array} [options.readMemory]
- * @param {(address: number, length: number) => Uint8Array} [options.windowMemory]
- *        The bytes themselves rather than a copy, which a present reads the
- *        surface through at once where it is given.
+ * @param {FoldRuns} [options.foldRuns]
+ *        The process's memory where it lies, in pieces, which a present reads its surface by.
  * @param {(flush: () => void) => void} [options.schedule]
  *        When to flush a burst. A microtask by default; a test passes its own.
  * @param {() => number} [options.now]  Monotonic milliseconds, for the pacer and
@@ -303,6 +275,7 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The frames the device may still be working on when a presenting call
  *        answers; three by default, zero for no bound (see `latency.js`). One
  *        count for the run, as there is one queue.
+ * @param {() => import('./device-answers.js').Asks | null} [options.frameEnds]  counts them owed
  * @param {() => import('./compose.js').WindowOrder} [options.windows]
  *        The run's top-level windows, the topmost first, each with its process
  *        (`user32/manager.js`): with them, the newest frame of each process is
@@ -312,13 +285,17 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The process of the run's foreground window, whose picture is the screen
  *        under the windows.
  * @param {{ send: (frame: { pixels: Uint8Array, width: number, height: number,
- *     bytesPerRow: number, format: string }) => void,
+ *     bytesPerRow: number, format: string, source?: number }) => void,
  *     bytes: (length: number) => Uint8Array | null,
- *     figures?: () => Record<string, number> }} [options.display]
+ *     figures?: () => Record<string, number>, screen?: any,
+ *     veil?: ReturnType<typeof createRunScreen>['veil'], unveil?: (source: number) => void }}
+ *     [options.display]
  *        Where a process in a worker of its own sends a surface's picture, in
  *        the bytes an upload would carry, written into memory held in the
  *        run's cache (`bytes`; null for no room, the frame counted `unsent`;
- *        `host/process.worker.js` `sendFrames`).
+ *        `sendFrames`); `screen`, the run's where another thread has it
+ *        (`remote/screen-there.js`), as `createRunScreen` answers it; `veil` and `unveil`,
+ *        its windows over its GPU's picture handed on to that screen.
  * @param {(name: string) => import('../../../cache/scratch.js').Scratch} [options.scratches]
  *        Memory the presenter keeps between frames, held in the run's cache:
  *        where a surface in guest memory is converted on its way up. Required unless
@@ -328,7 +305,9 @@ export function createPresenter(options = {}){
     const gpu = options.device ?? null;
     const queue = options.queue ?? null;
     const now = options.now ?? (()=>performance.now());
-    const screen = createRunScreen(options);
+    const { display } = options;
+    /** @type {ReturnType<typeof createRunScreen>} */
+    const screen = display?.screen ?? createRunScreen(options);
     // The cap belongs here rather than anywhere further in: this is the one
     // place that decides when a frame is delivered, and a frame delivered
     // faster than a display can show it is work nobody sees. A caller without
@@ -346,7 +325,8 @@ export function createPresenter(options = {}){
     // Every presenting call of every machine counts against one bound: the
     // frames are all on the one queue.
     const latency = createFrameLatency({
-        queue, limit: options.maxFrameLatency, lost: gpu?.lost ?? null, now,
+        queue, limit: options.maxFrameLatency, device: gpu, now,
+        ends: options.frameEnds,
     });
     // The presenter still coalesces a burst of blits onto one flush; the pacer
     // only decides when that flush happens.
@@ -365,8 +345,7 @@ export function createPresenter(options = {}){
      * that has gone is never reached again.
      *
      * @typedef {{ backend: (() => any) | null,
-     *     readMemory: (address: number, length: number) => Uint8Array,
-     *     windowMemory?: (address: number, length: number) => Uint8Array,
+     *     foldRuns: FoldRuns,
      *     claims: Map<number, () => unknown>, live: boolean, source?: number,
      *     texture?: any }} Attachment  `texture`: what its guest surfaces are uploaded into,
      *     its own backend's and gone with it
@@ -374,8 +353,7 @@ export function createPresenter(options = {}){
     /** @type {Attachment[]} the construction's own first, the newest last */
     const attachments = [{
         backend: options.backend ?? null,
-        readMemory: options.readMemory ?? (()=>new Uint8Array(0)),
-        windowMemory: options.windowMemory,
+        foldRuns: options.foldRuns ?? ((_address, _length, _take, seed)=>seed),
         claims: new Map(),
         live: true,
     }];
@@ -398,7 +376,7 @@ export function createPresenter(options = {}){
      */
     // A presenter that sends bytes to the thread with the GPU (`options.display`) converts nothing.
     const { scratches } = options;
-    if (!options.display && !scratches)
+    if (!display && !scratches)
     {
         throw new TypeError('a presenter is handed its scratches in the run cache');
     }
@@ -448,35 +426,64 @@ export function createPresenter(options = {}){
         return from.texture;
     };
 
+    /** The surface being converted, what its rows go into, and their lengths. */
+    const converting = { surface: /** @type {PresentableSurface | null} */ (null),
+        out: /** @type {Uint8Array} */ (new Uint8Array(0)), rowBytes: 0, guestRow: 0 };
     /**
-     * A surface's picture as an upload carries it, into `out`. Read a row at a
-     * time by the pitch, which may be wider than the pixels: the padding is
-     * not part of the picture. Through one window over the rows where the
-     * machine offers one, which is read here and not kept; a copy of each row
-     * otherwise.
+     * The rows of a piece of it. One that lies in the piece whole is read there; one cut
+     * between pieces is gathered at the end of its own row of `out`, where expanding it from
+     * the left never reaches a pixel not read yet.
+     *
+     * @type {(state: typeof converting, offset: number, bytes: Uint8Array, from?: number,
+     *     length?: number) => typeof converting}
+     */
+    const convertPiece = (state, offset, bytes, from = 0, length = bytes.length)=>{
+        const { out, rowBytes, guestRow } = state;
+        const { width, height, pitch, bitCount, palette }
+            = /** @type {PresentableSurface} */ (state.surface);
+        const end = offset + length;
+        for (let y = Math.floor(offset / pitch); y < height && y * pitch < end; y++)
+        {
+            const begins = y * pitch;
+            const low = Math.max(begins, offset), high = Math.min(begins + guestRow, end);
+            if (high - low === guestRow)
+            {
+                expandRow(bytes, width, bitCount, palette, out, from + begins - offset,
+                    y * rowBytes);
+            }
+            else if (high > low)
+            {
+                const gathered = (y + 1) * rowBytes - guestRow;
+                for (let at = low; at < high; at++)
+                {
+                    out[gathered + at - begins] = bytes[from + at - offset];
+                }
+                if (high === begins + guestRow)
+                {
+                    expandRow(out, width, bitCount, palette, out, gathered, y * rowBytes);
+                }
+            }
+        }
+        return state;
+    };
+    /**
+     * A surface's picture as an upload carries it, into `out`: its rows by the pitch, which may
+     * be wider than the pixels, read where they lie, piece by piece, as frames apart in the
+     * RAM would make one view of the whole a copy of it at every present.
      *
      * @param {Attachment} from @param {PresentableSurface} surface @param {Uint8Array} out
      */
     const convert = (from, surface, out)=>{
-        const rowBytes = surface.width * 4;
-        const guestRow = surface.width * (surface.bitCount >>> 3);
-        if (from.windowMemory && surface.height > 0)
+        if (surface.height <= 0)
         {
-            const rows = from.windowMemory(surface.buffer,
-                (surface.height - 1) * surface.pitch + guestRow);
-            for (let y = 0; y < surface.height; y++)
-            {
-                expandRow(rows, surface.width, surface.bitCount, surface.palette, out,
-                    y * surface.pitch, y * rowBytes);
-            }
             return;
         }
-        for (let y = 0; y < surface.height; y++)
-        {
-            const row = from.readMemory(surface.buffer + y * surface.pitch, guestRow);
-            expandRow(row, surface.width, surface.bitCount, surface.palette, out, 0,
-                y * rowBytes);
-        }
+        converting.surface = surface;
+        converting.out = out;
+        converting.rowBytes = surface.width * 4;
+        converting.guestRow = surface.width * (surface.bitCount >>> 3);
+        from.foldRuns(surface.buffer, (surface.height - 1) * surface.pitch
+            + converting.guestRow, convertPiece, converting);
     };
 
     const flush = ()=>{
@@ -526,7 +533,6 @@ export function createPresenter(options = {}){
             counters.shownByOwner++;
             return owner();
         }
-        const { display } = options;
         if (display)
         {
             const pixels = display.bytes(surface.width * 4 * surface.height);
@@ -539,7 +545,7 @@ export function createPresenter(options = {}){
             counters.uploads++;
             counters.bytes += pixels.byteLength;
             display.send({ pixels, width: surface.width, height: surface.height,
-                bytesPerRow: surface.width * 4, format: FORMAT });
+                bytesPerRow: surface.width * 4, format: FORMAT, source: from.source });
             return undefined;
         }
         let using;
@@ -679,19 +685,28 @@ export function createPresenter(options = {}){
          */
         overlay(desktop, rects){
             const from = machine ?? newest();
-            if (from.source === undefined || !screen.keeps)
+            // A process in a worker of its own hands them on with its pictures.
+            const lays = display?.veil ? /** @type {Pick<typeof screen, 'veil' | 'unveil'>} */ (
+                display) : screen;
+            if (from.source === undefined || lays === screen && !screen.keeps)
             {
                 return;
             }
             const source = from.source >>> 0;
             if (!desktop || !rects?.length)
             {
-                screen.unveil(source);
+                lays.unveil(source);
                 return;
             }
             const { width, height, pitch, bitCount } = desktop;
-            const bytes = /** @type {NonNullable<typeof converted>} */ (converted).bytes(
-                rects.reduce((sum, rect)=>sum + rectBytes(rect), 0));
+            const needed = rects.reduce((sum, rect)=>sum + rectBytes(rect), 0);
+            const bytes = display ? display.bytes(needed)
+                : /** @type {NonNullable<typeof converted>} */ (converted).bytes(needed);
+            if (bytes === null)
+            {
+                counters.unsent++;
+                return;
+            }
             let at = 0;
             for (const rect of rects)
             {
@@ -703,7 +718,7 @@ export function createPresenter(options = {}){
                 bytes.subarray(at, at + length));
                 at += length;
             }
-            screen.veil(source, { width, height }, rects, bytes);
+            lays.veil(source, { width, height }, rects, bytes);
         },
     });
 
@@ -718,16 +733,12 @@ export function createPresenter(options = {}){
          * shown yet is dropped then rather than read, and the addresses it
          * claimed are no longer its GPU's.
          *
-         * @param {{ backend: () => any, readMemory: (address: number, length: number)
-         *     => Uint8Array, windowMemory?: (address: number, length: number) => Uint8Array,
-         *     source?: number }} deps  `source`, the machine's process, counts its uploads
-         *     `windowMemory`, where the machine has one, is the bytes themselves
-         *     rather than a copy: a present reads the surface through it at once.
+         * @param {{ backend: () => any, foldRuns: FoldRuns, source?: number }} deps
+         *     `source`, the machine's process, counts its uploads
          */
-        attach({ backend: accessor, readMemory: reader, windowMemory, source }){
+        attach({ backend: accessor, foldRuns, source }){
             /** @type {Attachment} */
-            const own = { backend: accessor, readMemory: reader, windowMemory, claims: new Map(),
-                live: true, source };
+            const own = { backend: accessor, foldRuns, claims: new Map(), live: true, source };
             attachments.push(own);
             return {
                 ...machineView(own),
@@ -749,6 +760,12 @@ export function createPresenter(options = {}){
         show: screen.show,
 
         forget: screen.forget,
+
+        uploadLayer: screen.uploadLayer,
+
+        veil: screen.veil,
+
+        unveil: screen.unveil,
 
         /**
          * The gamma ramp frames are shown through, set by `owner`: the

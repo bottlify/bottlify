@@ -4,9 +4,10 @@
  * See LICENSE for details
  */
 
+import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
-import { EVENT_TAG, MIRROR, MUTEX_TAG, SEMAPHORE_TAG, createEventMirror }
-    from './internal/event-mirror.js';
+import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
+    from './internal/handle-words.js';
 import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
@@ -21,6 +22,8 @@ import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
 
+/** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
+const NEED_LOOK_MS = 5000;
 /** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
 
@@ -29,13 +32,43 @@ const TURN_MS = 0.25;
  * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
  * long, a renderer beside a thread that computes misses frames.
  */
-const QUANTUM_MS = 5;
+const QUANTUM_MS = 3;
+
+/**
+ * Host ms a thread may have had more than the one that had the least and still go before its
+ * equals when its wait ends (`leadMs`, A311). As short as the quantum, two to four times as many
+ * waits ended late.
+ */
+const LEAD_MS = 5;
 
 /**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
  * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
  */
 const BOOST_MS = 62.5;
+
+/** What a thread asleep is said to wait on, each length a program sleeps made once.
+ * @type {Map<number, string>} */
+const sleepNames = new Map();
+/** Past this many lengths the text is made each time. */
+const SLEEP_NAMES_KEPT = 256;
+
+/** @param {number} ms */
+const sleepName = ms=>{
+    let name = sleepNames.get(ms);
+    if (name === undefined)
+    {
+        name = `${ms} ms`;
+        if (sleepNames.size < SLEEP_NAMES_KEPT)
+        {
+            sleepNames.set(ms, name);
+        }
+    }
+    return name;
+};
+
+/** What the scheduler is told of a sleep, which it reads at once. */
+const slept = { deadline: 0.5, result: 0 };
 
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
@@ -167,14 +200,15 @@ function describeEvents(instance){
         }
         const word = typeof object.word === 'number'
             ? `${hex(object.word)}=${read(object.word)}` : 'none';
-        text += `${text ? '; ' : ''}#${hex(handle)} table ${read(instance.mirror?.wordOf(handle))}`
+        text += `${text ? '; ' : ''}#${hex(handle)}`
+            + ` table ${read(instance.handleWords?.wordOf(handle))}`
             + ` word ${word} host ${object.hostKeeps ? 'keeps' : 'gave'}`
             + ` local ${object.word === undefined ? object.signalled : '-'}`
             + ` manual ${object.manualReset === true} waiters `;
         let separator = '';
-        for (const waiter of object.waiters ?? [])
+        for (let at = 0; at < (object.waiters?.count ?? 0); at++)
         {
-            text += separator + (waiter.name ?? '');
+            text += separator + (object.waiters.items[at].name ?? '');
             separator = ',';
         }
     };
@@ -244,9 +278,9 @@ export function createKernelModule(){
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
-             *          words: any, mirror: any,
+             *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
-             *          unwake: (() => void) | null }}
+             *          unwake: (() => void) | null, needLook: any }}
              */
             const state = {
                 stacks,
@@ -259,6 +293,7 @@ export function createKernelModule(){
                 disposed: false,
                 // Stops this machine hearing the link's wakes (`onWake`).
                 unwake: null,
+                needLook: null,
                 refreshClock: undefined,
                 othersRunning: undefined,
                 hostAnswering: undefined,
@@ -266,7 +301,7 @@ export function createKernelModule(){
                 readyWord: 0,
                 // The words of the process's events, mutexes and semaphores (`sync-words.js`).
                 words: null,
-                mirror: null,
+                handleWords: null,
                 readWord: null,
                 // The last parks, holds and scheduled resumes: what a thread that sits
                 // in the park loop is read by.
@@ -299,7 +334,7 @@ export function createKernelModule(){
                 const detail = `${thread.name} parked in a call made with the registers of`
                     + ` ${owner?.name ?? `the thread whose TEB is 0x${teb.toString(16)}`}`
                     + ` (eip 0x${(cpu.eip() >>> 0).toString(16)},`
-                    + ` esp 0x${(cpu.readReg32('esp') >>> 0).toString(16)});`
+                    + ` esp 0x${(cpu.stackPointer()).toString(16)});`
                     + ` ${thread.name}: ${state.scheduler.whereNow?.(thread)}`
                     + (owner ? `, ${owner.name}: ${state.scheduler.whereNow?.(owner)}` : '');
                 state.mixedParks.push(detail);
@@ -360,7 +395,9 @@ export function createKernelModule(){
                 // The guest's clock, which is what a timed wait is timed against
                 // and what the scheduler moves when every thread is waiting on one.
                 now: ()=>state.clock.virtualTime(),
+                guestTimes: state.clock.reading(),
                 ...hostClock.virtual ? { wall: hostClock.now } : {},
+                runsAgain: thread=>state.sync?.runsAgain(thread),
                 // Moved *to* the deadline rather than *by* an interval, because
                 // the clock is the one that knows the host's, and a wait nobody has
                 // to sit through must never carry the guest past real time.
@@ -370,7 +407,7 @@ export function createKernelModule(){
                 // past that time in one step - a parent's timed wait on a child
                 // ending before the child had the wall time to start.
                 /** @param {number} deadline */
-                skipTo: deadline=>(state.othersRunning?.() ? 0 : state.clock.skipTo(deadline)),
+                skipTo: deadline=>!state.othersRunning?.() && state.clock.skipTo(deadline),
                 // A slice that calls the host in a loop moves the clock as it
                 // goes, as between slices (`refreshClockWith`).
                 refreshClock: ()=>state.refreshClock?.(),
@@ -390,10 +427,13 @@ export function createKernelModule(){
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
                 quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                leadMs: config?.quantum === undefined ? LEAD_MS : undefined,
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
+                needRule: { ...NEED_RULE, ...config?.needRule },
+                fillerBeside: config?.fillerBeside,
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
@@ -405,31 +445,36 @@ export function createKernelModule(){
                 // Where a stack pointer that left its stack lies: an overflow
                 // stops the process before it reaches the engine's tables.
                 regionAt: (/** @type {number} */ address)=>memory.find(address),
+                backed: (/** @type {number} */ address)=>cpu.backed(address),
                 hostAnswering: ()=>state.hostAnswering?.() === true,
                 ...published(cpu, log),
             });
             log.metrics.onFrame(()=>state.scheduler.publish());
-            // The words the guest reads its events by, once kernel32 places
-            // the table (`mirrorEvents`); until then nothing is written.
-            const mirror = createEventMirror((address, value)=>memory.writeU32(address, value),
+            // The turns look too; a process whose every thread waits has none.
+            state.needLook = setInterval(()=>state.scheduler.lookAtNeed(), NEED_LOOK_MS);
+            state.needLook.unref?.();
+            // Where the guest finds each handle's object, once kernel32 places
+            // the table (`placeWords`); until then nothing is written.
+            const handleWords = createHandleWords(
+                (address, value)=>memory.writeU32(address, value),
                 object=>state.sync?.owns(object) === true);
             // The words the guest answers events, mutexes and semaphores by, once
-            // kernel32 places them (`mirrorEvents`): a mutex's owner is the id
+            // kernel32 places them (`placeWords`): a mutex's owner is the id
             // FS:[0x24] holds.
             const words = createSyncWords(/** @type {any} */ (memory),
                 state.scheduler.liveThread, config?.run);
             state.words = words;
             state.sync = createSyncObjects({ scheduler: state.scheduler,
-                remote: config?.remoteObjects ?? null,
-                eventChanged: event=>mirror.changed(event), words });
+                ...hostClock.virtual ? { wall: hostClock.now } : {},
+                remote: config?.remoteObjects ?? null, words });
             // A wait of this process on another's object, across a link,
             // ends there; the word comes back here. Every machine of a
             // worker hears every word on the link and takes its own: a child
             // started beside its parent there shares the link.
-            state.unwake = config?.remoteObjects?.onWake?.((/** @type {number} */ token,
-                /** @type {number} */ result)=>state.sync?.wakeRemote(token, result)) ?? null;
-            state.handles = createHandleTable({ watch: mirror, run: config?.run });
-            state.mirror = mirror;
+            state.unwake = config?.remoteObjects?.onWake?.((/** @type {number} */ threadId,
+                /** @type {number} */ token)=>state.sync?.wakeRemote(threadId, token)) ?? null;
+            state.handles = createHandleTable({ watch: handleWords, run: config?.run });
+            state.handleWords = handleWords;
             state.readWord = (/** @type {number} */ address)=>memory.readU32(address);
             state.processes = createProcessTable(config?.ids, config?.run,
                 config?.processDirectory);
@@ -439,12 +484,12 @@ export function createKernelModule(){
             let observed;
             /** @param {number} id */
             const acrossProcess = id=>{
-                const remote = config?.remoteObjects;
-                if (typeof remote?.process !== 'function')
+                const listed = config?.remoteObjects?.listed;
+                if (!listed)
                 {
                     return null;
                 }
-                observed ??= observedProcesses(remote, state.sync);
+                observed ??= observedProcesses(listed, state.sync);
                 return observed(id);
             };
 
@@ -455,6 +500,14 @@ export function createKernelModule(){
              * rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+            /**
+             * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
+             * thread that has ended, whose last call another executor may still be answering. None
+             * is a poll of the host's own, of handles that answer any thread alike.
+             *
+             * @param {any} thread
+             */
+            const waits = thread=>live() && thread?.state !== ThreadState.TERMINATED;
             // Per-consumer notifications, not a new waiter for each thread.
             /** @type {((thread: any) => void)[]} */
             const endListeners = [];
@@ -474,8 +527,8 @@ export function createKernelModule(){
             return {
                 ThreadState,
                 WaitResult,
-                // What a handle's word says (`mirrorEvents`).
-                EventMirror: MIRROR,
+                // What a handle's word says (`placeWords`).
+                HANDLE_WORD,
                 MUTEX_TAG,
                 EVENT_TAG,
                 SEMAPHORE_TAG,
@@ -586,8 +639,8 @@ export function createKernelModule(){
                     {
                         // The x64 frame: the return address alone, with the 32
                         // bytes of home space a caller leaves above it, and RSP
-                        // eight past a multiple of sixteen, as after a call. The
-                        // parameter goes in RCX (below), the start in RDX.
+                        // eight past a multiple of sixteen, as after a call; what it
+                        // begins with goes in RCX and RDX (below).
                         top = (top & ~15) - 0x28;
                         memory.fillBytes(top, 0, 0x28);
                         memory.writeU32(top, returnTo ?? cpu.parkAddress());
@@ -616,16 +669,23 @@ export function createKernelModule(){
                     cpu.setContextStack(thread.context, base, region);
                     if (long)
                     {
-                        thread.context.reg32[1] = parameter | 0;
-                        thread.context.reg32[2] = (start ?? 0) | 0;
-                        const routine = start ?? 0;
-                        if (parameter >= 2 ** 32 || routine >= 2 ** 32)
+                        // RCX the start routine and RDX its parameter, as Windows leaves
+                        // them for RtlUserThreadStart (a first thread's: the image's entry
+                        // point and its process block); entered at once, a routine finds
+                        // its parameter in RCX.
+                        const routine = first?.entry ?? start;
+                        const given = first?.block ?? parameter;
+                        const [rcx, rdx] = routine === undefined ? [given, 0] : [routine, given];
+                        thread.context.reg32[1] = rcx | 0;
+                        thread.context.reg32[2] = rdx | 0;
+                        thread.context.reg32[5] = 0;
+                        if (rcx >= 2 ** 32 || rdx >= 2 ** 32)
                         {
                             // Whole: a parameter or a start routine a 64-bit
                             // program keeps past 4 GiB is not its low dword.
                             const gpr = /** @type {bigint[]} */ ([]);
-                            gpr[1] = BigInt(wholeAddress(parameter));
-                            gpr[2] = BigInt(wholeAddress(routine));
+                            gpr[1] = BigInt(wholeAddress(rcx));
+                            gpr[2] = BigInt(wholeAddress(rdx));
                             cpu.setContextLong(thread.context, { gpr });
                         }
                     }
@@ -673,6 +733,10 @@ export function createKernelModule(){
                     return { base: slot.base, top: slot.base + slot.size, owner: slot.owner };
                 },
 
+                /** Names the stack the running thread goes on to, a fiber's.
+                 * @param {number} low @param {number} high */
+                nameStack: (low, high)=>cpu.nameStack(low, high),
+
                 /** @param {{ owner: { released: boolean } }} stack */
                 releaseStack(stack){
                     stack.owner.released = true;
@@ -700,7 +764,7 @@ export function createKernelModule(){
                  * @returns {number} the address the stub was going to return to
                  */
                 holdThread(){
-                    const esp = cpu.readReg32('esp');
+                    const esp = cpu.stackPointer();
                     const returnAddress = readReturn(esp);
                     writeReturn(esp, cpu.parkAddress());
                     state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
@@ -722,7 +786,7 @@ export function createKernelModule(){
                  */
                 parkThread(thread, restingStack){
                     checkRegistersOwner(thread);
-                    const esp = cpu.readReg32('esp');
+                    const esp = cpu.stackPointer();
                     thread.parkedReturn = readReturn(esp);
                     state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;
@@ -791,6 +855,13 @@ export function createKernelModule(){
                     }
                 },
                 /**
+                 * Whether the thread of a TEB runs nowhere and stands inside no `atomicCode`
+                 * routine (the scheduler's `standsOutside`).
+                 *
+                 * @param {number} teb
+                 */
+                standsOutside: teb=>live() && state.scheduler.standsOutside(teb),
+                /**
                  * How the guest's clock is brought up to the host's between turns,
                  * so a wait can come due inside a slice of many crossings.
                  *
@@ -854,9 +925,25 @@ export function createKernelModule(){
                 processorOf: thread=>(live() ? state.scheduler.processorOf(thread) : 0),
                 /** The processor time the process's threads have taken, in milliseconds. */
                 processCpuMs: ()=>(live() ? state.scheduler.cpuMs() : 0),
+                /** One thread's. @param {any} thread */
+                threadCpuMs: thread=>(live() ? state.scheduler.cpuMs(thread) : 0),
 
                 /** @param {number} address @param {number} id */
                 writeThreadId: (address, id)=>memory.writeU32(address, id),
+
+                /**
+                 * Who runs the answers to the other executors' threads, each as its thread's:
+                 * one is answered inside a call of another's, and whether a trap or a fault,
+                 * its caller is its own.
+                 *
+                 * @param {(thread: any, reply: () => void) => void} run
+                 */
+                answerCrossingsBy: run=>{
+                    if (live())
+                    {
+                        state.scheduler.answerCrossingsBy(run);
+                    }
+                },
 
                 /**
                  * Runs one turn. Returns what happened rather than a count, so a
@@ -880,6 +967,13 @@ export function createKernelModule(){
                     if (live())
                     {
                         state.scheduler.noteHostAnswer(ticks, answered);
+                    }
+                },
+                /** @param {number} ms */
+                noteHostTime: ms=>{
+                    if (live())
+                    {
+                        state.scheduler.noteHostTime(ms);
                     }
                 },
                 runOnce: ()=>live()
@@ -920,6 +1014,8 @@ export function createKernelModule(){
                  * run until this thread's event loop brings what a thread waits for.
                  */
                 framesComing: ()=>live() ? state.scheduler.framesComing() : null,
+                /** Whether a thread no executor runs can run now. */
+                threadReady: ()=>live() && state.scheduler.threadReady(),
 
                 /** What the soonest deadline is a wait on, or null. */
                 nextDeadlineOn: ()=>live() ? state.scheduler.nextDeadlineOn() : null,
@@ -1145,7 +1241,7 @@ export function createKernelModule(){
                  *   to expire in guest time like any other.
                  */
                 block: (thread, reason, timed)=>{
-                    if (live())
+                    if (waits(thread))
                     {
                         state.scheduler.block(thread, reason, timed);
                     }
@@ -1275,9 +1371,9 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 wait: (object, thread, timed)=>
-                    live() ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
                 /** @param {any} object @param {any} thread */
-                poll: (object, thread)=>(live()
+                poll: (object, thread)=>(waits(thread)
                     ? state.sync.poll(object, thread) : WaitResult.FAILED),
 
                 /**
@@ -1290,33 +1386,31 @@ export function createKernelModule(){
                  * @param {any} thread @param {number} milliseconds
                  */
                 sleep(thread, milliseconds){
-                    if (!live())
+                    if (!waits(thread))
                     {
                         return;
                     }
                     // From now: from the clock as last credited, a sleep ended early by
                     // what ran since, on the clock the program reads.
                     state.refreshClock?.();
-                    state.scheduler.block(thread, `${milliseconds} ms`, {
-                        deadline: state.clock.virtualTime() + milliseconds,
-                        result: 0,
-                    });
+                    slept.deadline = state.clock.virtualTime() + milliseconds;
+                    state.scheduler.block(thread, sleepName(milliseconds), slept);
                 },
                 /**
                  * @param {any[]} objects @param {any} thread
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 waitAll: (objects, thread, timed)=>
-                    live() ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
                 /**
                  * @param {any[]} objects @param {any} thread
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
-                waitAny: (objects, thread, timed)=>live()
+                waitAny: (objects, thread, timed)=>waits(thread)
                     ? state.sync.waitAny(objects, thread, timed)
                     : { index: -1, result: WaitResult.FAILED },
                 /** @param {any[]} objects @param {any} thread */
-                pollAny: (objects, thread)=>(live()
+                pollAny: (objects, thread)=>(waits(thread)
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
                 setEvent: (/** @type {any} */ object)=>{
@@ -1338,20 +1432,18 @@ export function createKernelModule(){
 
                 /**
                  * Keeps a word for each handle below `count` at `table` in guest
-                 * memory saying whether the event it names is signalled
-                 * (`event-mirror.js`), from the events already open on; and,
-                 * with room for them, each mutex's own word, `mutexCount` of
-                 * them at `mutexTable`, its handles' words pointing there
-                 * (`sync-words.js`), and each event's, `eventCount` of them at
-                 * `eventTable`, and each semaphore's two, `semaphoreCount` of
-                 * them at `semaphoreTable`.
+                 * memory saying where its object's own word is
+                 * (`handle-words.js`), from the handles already open on; and
+                 * the objects' words (`sync-words.js`): `mutexCount` mutexes'
+                 * at `mutexTable`, `eventCount` events' at `eventTable`, and
+                 * `semaphoreCount` semaphores', two each, at `semaphoreTable`.
                  *
                  * @param {number} table @param {number} count
                  * @param {number} [mutexTable] @param {number} [mutexCount]
                  * @param {number} [eventTable] @param {number} [eventCount]
                  * @param {number} [semaphoreTable] @param {number} [semaphoreCount]
                  */
-                mirrorEvents: (table, count, mutexTable = 0, mutexCount = 0, eventTable = 0,
+                placeWords: (table, count, mutexTable = 0, mutexCount = 0, eventTable = 0,
                     eventCount = 0, semaphoreTable = 0, semaphoreCount = 0)=>
                 {
                     if (live())
@@ -1364,19 +1456,19 @@ export function createKernelModule(){
                         {
                             state.words.attach(SyncKind.SEMAPHORE, semaphoreTable, semaphoreCount);
                         }
-                        // Before the handles' words: an event open already
+                        // Before the handles' words: an object open already
                         // gets its word, and its handles point there.
                         if (eventTable !== 0 && eventCount > 0)
                         {
                             state.words.attach(SyncKind.EVENT, eventTable, eventCount);
                         }
-                        mirror.attach(table, count, state.handles.visit);
+                        handleWords.attach(table, count, state.handles.visit);
                     }
                 },
 
                 /**
                  * Whether the guest answers its events, mutexes and semaphores
-                 * by itself (`mirrorEvents`), switched as the program runs: off,
+                 * by itself (`placeWords`), switched as the program runs: off,
                  * every word of the table says nothing and the host keeps every
                  * object's word, so each wait, SetEvent, ResetEvent, ReleaseMutex
                  * and ReleaseSemaphore crosses into the host, as with
@@ -1395,14 +1487,14 @@ export function createKernelModule(){
                     if (on)
                     {
                         words.reattach();
-                        mirror.reattach(state.handles.visit);
+                        handleWords.reattach(state.handles.visit);
                     }
                     else
                     {
-                        mirror.detach(state.handles.visit);
+                        handleWords.detach(state.handles.visit);
                         words.detach();
                     }
-                    return mirror.attached();
+                    return handleWords.attached();
                 },
 
                 /** How many ready threads a Sleep(0) could give its turn to. */
@@ -1432,6 +1524,8 @@ export function createKernelModule(){
                      */
                     open: (type, object, access, flags)=>live()
                         ? state.handles.open(type, object, access, flags) : 0,
+                    /** Room for one more handle, or the refusal (`createHandleTable`). */
+                    room: ()=>live() && state.handles.room(),
                     /** @param {number} handle @param {number | null} access @param {number} flags */
                     replace: (handle, access, flags)=>live()
                         && state.handles.replace(handle, access, flags),
@@ -1485,7 +1579,6 @@ export function createKernelModule(){
                             state.handles.visit(each);
                         }
                     },
-                    list: ()=>(live() ? state.handles.list() : []),
                 },
 
                 /**
@@ -1533,14 +1626,18 @@ export function createKernelModule(){
                      * Every process of the run this thread's directory holds,
                      * whoever started it: a grandchild a child made is listed
                      * where a snapshot of the run is taken, as on Windows,
-                     * where every process sees every other. Empty without a
-                     * directory.
+                     * where every process sees every other. A process in a worker of
+                     * its own reads them of the run's table, as they stand now
+                     * (`find` makes one a record). Empty without either.
                      *
                      * @param {'walk'} [mode]  synchronous read without a snapshot
                      */
-                    run: mode=>live() && config?.processDirectory
-                        ? mode === 'walk' ? config.processDirectory.values()
-                            : [...config.processDirectory.values()] : [],
+                    run: mode=>{
+                        const listed = !live() ? []
+                            : config?.processDirectory?.values()
+                                ?? config?.remoteObjects?.listed?.walk() ?? [];
+                        return mode === 'walk' ? listed : [...listed];
+                    },
                     pending: ()=>live() ? state.processes.pending() : null,
                     count: ()=>live() ? state.processes.count() : 0,
                     /** @param {'walk'} [mode]  synchronous read without a snapshot */
@@ -1604,19 +1701,23 @@ export function createKernelModule(){
                         /** @type {string} */ name, /** @type {number} */ at)=>
                         `${what} ${name}@0x${(at >= 0 ? at : at >>> 0).toString(16)}`),
                     mixedParks: instance.mixedParks.slice(),
-                    handles: instance.handles.diagnostics(),
+                    handles: instance.handles.figures(),
                     sync: instance.sync.summary(),
+                    contended: instance.sync.contended(),
                     // The events the guest sets, resets and takes by itself:
                     // words given out, kept by the host now, and the hand-overs.
                     // A string: a report keeps the flat metrics only.
                     eventWords: JSON.stringify(instance.words?.diagnostics().event ?? {}),
                     semaphoreWords: JSON.stringify(instance.words?.diagnostics().semaphore ?? {}),
-                    // Each event as the guest and the host see it: the handle's word in
-                    // the table, the event's own word and any unplaced state.
-                    events: describeEvents(instance),
                     processes: instance.processes.diagnostics(),
                     time: instance.clock.diagnostics(),
                 },
+                whole: ()=>({
+                    handles: instance.handles.diagnostics(),
+                    // Each event as the guest and the host see it: the handle's word in
+                    // the table, the event's own word and any unplaced state.
+                    events: describeEvents(instance),
+                }),
             };
         },
 
@@ -1630,6 +1731,7 @@ export function createKernelModule(){
                 // Its waiters from other machines stay on it.
                 current.sync?.settleAll(ourThread(current), current.scheduler?.all() ?? []);
                 current.unwake?.();
+                clearInterval(current.needLook);
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();

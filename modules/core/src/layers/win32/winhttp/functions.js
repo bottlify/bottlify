@@ -24,7 +24,6 @@
 
 import { struct } from '../../../system/layout.js';
 import { URL_COMPONENTS, crackUrl } from '../wininet/url.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -127,8 +126,8 @@ export function createWinhttpFunctions(host){
     };
 
     /** A call on a request that has not been sent, which none here ever is. */
-    const notSent = (/** @type {number} */ argBytes)=>({
-        argBytes,
+    const notSent = (/** @type {string} */ sig)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([handle])=>{
             const { error } = handleOf(handle, ['request']);
@@ -244,15 +243,11 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        WinHttpQueryDataAvailable: signed(
-            'BOOL WinHttpQueryDataAvailable(HINTERNET hRequest, '
-                + 'LPDWORD lpdwNumberOfBytesAvailable)',
-            notSent(8)),
+        WinHttpQueryDataAvailable: notSent('BOOL WinHttpQueryDataAvailable(HINTERNET hRequest, '
+            + 'LPDWORD lpdwNumberOfBytesAvailable)'),
 
-        WinHttpQueryAuthSchemes: signed(
-            'BOOL WinHttpQueryAuthSchemes(HINTERNET hRequest, '
-                + 'LPDWORD lpdwSupportedSchemes, LPDWORD lpdwFirstScheme, LPDWORD pdwAuthTarget)',
-            notSent(16)),
+        WinHttpQueryAuthSchemes: notSent('BOOL WinHttpQueryAuthSchemes(HINTERNET hRequest, '
+            + 'LPDWORD lpdwSupportedSchemes, LPDWORD lpdwFirstScheme, LPDWORD pdwAuthTarget)'),
 
         /** No network announces a configuration script: detection fails. */
         WinHttpDetectAutoProxyConfigUrl: {
@@ -443,23 +438,15 @@ export function createWinhttpFunctions(host){
             },
         },
 
-        WinHttpReceiveResponse: signed(
-            'BOOL WinHttpReceiveResponse(HINTERNET hRequest, '
-                + 'LPVOID lpReserved)',
-            notSent(8)),
-        WinHttpQueryHeaders: signed(
-            'BOOL WinHttpQueryHeaders(HINTERNET hRequest, '
-                + 'DWORD dwInfoLevel, LPCWSTR pwszName, LPVOID lpBuffer, LPDWORD lpdwBufferLength, '
-                + 'LPDWORD lpdwIndex)',
-            notSent(24)),
-        WinHttpReadData: signed(
-            'BOOL WinHttpReadData(HINTERNET hRequest, LPVOID lpBuffer, '
-                + 'DWORD dwNumberOfBytesToRead, LPDWORD lpdwNumberOfBytesRead)',
-            notSent(16)),
-        WinHttpWriteData: signed(
-            'BOOL WinHttpWriteData(HINTERNET hRequest, LPCVOID lpBuffer, '
-                + 'DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)',
-            notSent(16)),
+        WinHttpReceiveResponse: notSent('BOOL WinHttpReceiveResponse(HINTERNET hRequest, '
+            + 'LPVOID lpReserved)'),
+        WinHttpQueryHeaders: notSent('BOOL WinHttpQueryHeaders(HINTERNET hRequest, '
+            + 'DWORD dwInfoLevel, LPCWSTR pwszName, LPVOID lpBuffer, LPDWORD lpdwBufferLength, '
+            + 'LPDWORD lpdwIndex)'),
+        WinHttpReadData: notSent('BOOL WinHttpReadData(HINTERNET hRequest, LPVOID lpBuffer, '
+            + 'DWORD dwNumberOfBytesToRead, LPDWORD lpdwNumberOfBytesRead)'),
+        WinHttpWriteData: notSent('BOOL WinHttpWriteData(HINTERNET hRequest, LPCVOID lpBuffer, '
+            + 'DWORD dwNumberOfBytesToWrite, LPDWORD lpdwNumberOfBytesWritten)'),
 
         /** Detection finds no WPAD server; a script by URL cannot be fetched. */
         WinHttpGetProxyForUrl: {
@@ -489,6 +476,7 @@ export function createWinhttpFunctions(host){
 
         WinHttpCreateProxyResolver: {
             sig: 'DWORD WinHttpCreateProxyResolver(HINTERNET hSession, HINTERNET *phResolver)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([session, out])=>{
                 const { error } = handleOf(session, ['session']);
@@ -512,6 +500,7 @@ export function createWinhttpFunctions(host){
         WinHttpGetProxyForUrlEx: {
             sig: 'DWORD WinHttpGetProxyForUrlEx(HINTERNET hResolver, PCWSTR pcwszUrl, '
                 + 'WINHTTP_AUTOPROXY_OPTIONS *pAutoProxyOptions, DWORD_PTR pContext)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([resolver, url, options])=>{
                 const { error } = handleOf(resolver, ['resolver']);
@@ -531,6 +520,7 @@ export function createWinhttpFunctions(host){
         WinHttpGetProxyResult: {
             sig: 'DWORD WinHttpGetProxyResult(HINTERNET hResolver, '
                 + 'WINHTTP_PROXY_RESULT *pProxyResult)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([resolver])=>handleOf(resolver, ['resolver']).error
                 ?? ERROR_WINHTTP_INCORRECT_HANDLE_STATE,

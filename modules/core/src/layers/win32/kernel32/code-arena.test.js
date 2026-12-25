@@ -81,3 +81,14 @@ test('code placed in another part starts a span of its own there', ()=>{
     assert.equal(two % PAGE, 0);
     assert.ok(two >= one + PAGE, 'a new span, though the old one had room');
 });
+
+test('the arena says which routine an address lies in, and nothing of what is not one', ()=>{
+    const memory = heap();
+    const placeCode = createCodeArena(bytes=>memory.allocate(bytes));
+    const first = placeCode(20);
+    const other = placeCode(20, false);
+    assert.deepEqual(placeCode.placeOf(first), { from: first, to: first + 20 });
+    assert.deepEqual(placeCode.placeOf(first + 19), { from: first, to: first + 20 });
+    assert.equal(placeCode.placeOf(first + 20), null, 'the room to the next is no routine\'s');
+    assert.equal(placeCode.placeOf(other), null, 'code that is not called and does not return');
+});

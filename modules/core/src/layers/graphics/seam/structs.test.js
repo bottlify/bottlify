@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import {
     D3DCAPS8, D3DDEVICEDESC7, D3DLIGHT7, D3DLOCKED_BOX64, D3DLOCKED_RECT64,
     D3DPRESENT_PARAMETERS8, D3DPRESENT_PARAMETERS9, D3DPRESENT_PARAMETERS9_64, DDBLTFX, DDCAPS,
@@ -22,6 +23,7 @@ import { D3DDEVICE_CREATION_PARAMETERS64 } from '../d3d8/structs.js';
 import { struct } from '../../../system/layout.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 /**
  * What the readers answered before the staging buffer: a fresh array, its
@@ -375,7 +377,7 @@ test('a block is put together in a place of the run\'s memory, and written as on
     assert.equal(bytes.buffer, stagingRun.memory.buffer,
         'in the run\'s memory, no buffer of its own');
     const grown = fields.staged(600);
-    assert.equal(grown.dwords.buffer, stagingRun.memory.buffer, 'placed anew where it outgrew');
+    assert.ok(liesIn(grown.dwords, stagingRun.memory), 'placed anew where it outgrew');
     assert.ok(grown.dwords.length >= 600);
     fields.writeFloats(8, Float32Array.from({ length: 600 }, (_, at)=>at / 4));
     assert.deepEqual(target.writes, [[8, 2400]], 'one write');
@@ -431,4 +433,19 @@ test('a transform goes from the device directly into its destination with the or
     assert.equal(transformInto(guest, 8, failed, 0, true), -1);
     assert.deepEqual([...new Set(memory.subarray(8, 72))], [0]);
     assert.deepEqual([memory[7], memory[72]], [0x90, 0x90]);
+});
+
+test('values read of two buffers of a memory by turns cost their own arrays alone', async()=>{
+    const [a, b] = [4096, 8192].map(size=>new Uint8Array(new SharedArrayBuffer(size), 16, 16));
+    b.set([1, 0, 0, 0, 2]);
+    assert.deepEqual([...intsOf(b, 4)], [1, 2, 0, 0]);
+    const one = await bytesPerCall(()=>{
+        intsOf(a, 4);
+        intsOf(a, 4);
+    });
+    const turns = await bytesPerCall(()=>{
+        intsOf(a, 4);
+        intsOf(b, 4);
+    });
+    assert.ok(turns < one + 16, `${turns} bytes by turns, ${one} of one buffer`);
 });

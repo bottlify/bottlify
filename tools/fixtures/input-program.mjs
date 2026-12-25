@@ -7,7 +7,8 @@
 /**
  * A program that reads its input as a DirectInput game does each frame, without a frame:
  * a buffered keyboard and mouse made and acquired once, then for ever GetDeviceState and
- * GetDeviceData of each, PeekMessage on a posted message and both clocks.
+ * GetDeviceData of each, PeekMessage on a posted message, a few keys by GetKeyState and both
+ * clocks. Its thread takes no input message, so its keys are the keyboard's as it is now.
  * Each round reads the same message without removing it. Dev tooling,
  * like `make-pe.mjs`, never imported by a package.
  */
@@ -16,8 +17,10 @@ import { buildExe } from './make-pe.mjs';
 import { call, push, pushArgs, u32 } from './gl-program.mjs';
 import { guid } from './tone-program.mjs';
 
-/** Four device calls, a message and two clocks. */
-export const INPUT_CALLS = 7;
+/** The keys asked for by name each round: the arrows, Shift, Control and the left button. */
+const KEYS = [0x25, 0x26, 0x27, 0x28, 0x10, 0x11, 0x01];
+/** Four device calls, a message, the keys and two clocks. */
+export const INPUT_CALLS = 7 + KEYS.length;
 
 const WM_USER = 0x0400;
 
@@ -44,7 +47,7 @@ export function inputProgram({ reserve = 0 } = {}){
         reserve,
         imports: {
             'DINPUT8.dll': ['DirectInput8Create'],
-            'USER32.dll': ['PostMessageA', 'PeekMessageA'],
+            'USER32.dll': ['PostMessageA', 'PeekMessageA', 'GetKeyState'],
             'KERNEL32.dll': ['ExitProcess', 'QueryPerformanceCounter', 'GetTickCount'],
         },
         codeSize: 0x600,
@@ -111,6 +114,10 @@ export function inputProgram({ reserve = 0 } = {}){
                 com(name, GET_STATE, [size, at('state')]);
                 bytes.push(0xc7, 0x05, ...u32(at('count')), ...u32(32));
                 com(name, GET_DATA, [20, at('events'), at('count'), 0]);
+            }
+            for (const key of KEYS)
+            {
+                bytes.push(...call(iat, 'GetKeyState', [key]));
             }
             bytes.push(...call(iat, 'QueryPerformanceCounter', [at('counter')]),
                 ...call(iat, 'GetTickCount'), 0xe9);

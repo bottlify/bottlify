@@ -17,15 +17,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    ARGUMENT_WORDS, byteRunNames, byteRunWidth, argumentShape, createOpengl,
+    ARGUMENT_WORDS, byteRunNames, byteRunWidth, createOpengl, declarationOf,
 } from './exports.js';
+import { RoomRefused } from '@bottlify/cellar';
 import { GL, PFD, WGL } from './constants.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { NAN_BITS, portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { settledBytes } from './allocation.fixture.js';
+
+/** The stack an export takes. @param {string} name */
+const bytesOf = name=>argBytesOf({ sig: declarationOf(name) });
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -126,7 +130,7 @@ test('no export is declared twice, and every one takes a whole number of words',
     const { table } = library();
     for (const [name, entry] of Object.entries(table))
     {
-        assert.equal(argBytesOf(entry) % 4, 0, `${name} takes a fraction of a word`);
+        assert.equal(bytesOf(name) % 4, 0, `${name} takes a fraction of a word`);
         assert.equal(typeof entry.handler, 'function', `${name} has no handler`);
     }
 });
@@ -135,29 +139,25 @@ test('a double-precision entry point takes twice the stack of its float twin', (
     // The whole reason the sizes are written out rather than derived: a
     // GLdouble is two words, and every derivation from a JavaScript parameter
     // list says one.
-    const { table } = library();
-
-    assert.equal(argBytesOf(table.glVertex3f), 12);
-    assert.equal(argBytesOf(table.glVertex3d), 24);
-    assert.equal(argBytesOf(table.glTranslatef), 12);
-    assert.equal(argBytesOf(table.glTranslated), 24);
-    assert.equal(argBytesOf(table.glClearDepth), 8, 'its one argument is a GLclampd');
-    assert.equal(argBytesOf(table.glDepthRange), 16, 'and its two are as well, so four words');
-    assert.equal(argBytesOf(table.glOrtho), 48);
-    assert.equal(argBytesOf(table.glMap2d), 56, 'the largest of them');
+    assert.equal(bytesOf('glVertex3f'), 12);
+    assert.equal(bytesOf('glVertex3d'), 24);
+    assert.equal(bytesOf('glTranslatef'), 12);
+    assert.equal(bytesOf('glTranslated'), 24);
+    assert.equal(bytesOf('glClearDepth'), 8, 'its one argument is a GLclampd');
+    assert.equal(bytesOf('glDepthRange'), 16, 'and its two are as well, so four words');
+    assert.equal(bytesOf('glOrtho'), 48);
+    assert.equal(bytesOf('glMap2d'), 56, 'the largest of them');
 });
 
 test('an argument list is the C one, not the implementation\'s', ()=>{
-    const { table } = library();
-
     // glGenTextures answers with an array here and takes an out-pointer there.
-    assert.equal(argBytesOf(table.glGenTextures), 8);
+    assert.equal(bytesOf('glGenTextures'), 8);
     // The descriptor SetPixelFormat never reads is still on the stack.
-    assert.equal(argBytesOf(table.wglSetPixelFormat), 12);
+    assert.equal(bytesOf('wglSetPixelFormat'), 12);
     // Nine arguments, the last of them the pixels.
-    assert.equal(argBytesOf(table.glTexImage2D), 36);
-    assert.equal(argBytesOf(table.glReadPixels), 28);
-    assert.equal(argBytesOf(table.wglUseFontOutlinesA), 32);
+    assert.equal(bytesOf('glTexImage2D'), 36);
+    assert.equal(bytesOf('glReadPixels'), 28);
+    assert.equal(bytesOf('wglUseFontOutlinesA'), 32);
 });
 
 test('a float argument is the bits of one, not the word', ()=>{
@@ -252,7 +252,7 @@ test('an unimplemented export cleans its stack, answers zero, and is a loss each
     startDrawing(table);
 
     // Selection is a part of GL 1.1 nothing here implements.
-    assert.equal(argBytesOf(table.glPushName), 4);
+    assert.equal(bytesOf('glPushName'), 4);
     assert.equal(table.glPushName.handler([7]), 0);
     table.glPushName.handler([7]);
     table.glLoadName.handler([8]);
@@ -298,6 +298,22 @@ test('wglGetProcAddress reads a name that ends just short of the end of its memo
     const at = end - 8 - name.length;
     box.writeMemory(at, name);
     assert.equal(table.wglGetProcAddress.handler([at]), 0x7000_0000);
+});
+
+test('a context there is no memory for does not become current', t=>{
+    const { table, box } = library();
+    const request = 0x1000;
+    box.writeMemory(request, encodePixelFormat(PIXEL_FORMATS[0]));
+    assert.equal(table.wglSetPixelFormat.handler([0x900d, 1, request]), 1);
+    const context = table.wglCreateContext.handler([0x900d]);
+    const none = t.mock.method(glRun, 'place', ()=>{
+        throw new RoomRefused('no page', 'none');
+    });
+    assert.throws(()=>table.wglMakeCurrent.handler([0x900d, context]), RoomRefused);
+    assert.equal(table.wglGetCurrentContext.handler([]), 0);
+    none.mock.restore();
+    assert.equal(table.wglMakeCurrent.handler([0x900d, context]), 1);
+    assert.equal(table.wglGetCurrentContext.handler([]), context);
 });
 
 test('the whole path: choose a format, make a context, clear, swap', ()=>{
@@ -706,14 +722,14 @@ test('a vector argument is decoded where it lies in guest memory, not from a cop
                 copies++;
                 return box.bytes.slice(at, at + length);
             },
-            // The memory layer's floats, read where they lie.
-            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                /** @type {Float32Array | number[]} */ into)=>
+            // The memory layer's words, read where they lie.
+            readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Int32Array | number[]} */ into)=>
             {
                 windows++;
                 for (let i = 0; i < count; i++)
                 {
-                    into[i] = view.getFloat32(at + i * 4, true);
+                    into[i] = view.getInt32(at + i * 4, true);
                 }
             },
         }),
@@ -797,6 +813,25 @@ test('list names in byte runs, an edge flag and glDrawPixels\' image are read th
         assert.deepEqual(matrix.map((_, i)=>view.getFloat32(0x5200 + i * 4, true)), matrix);
     });
 
+test('a program parameter set and read back keeps a NaN\'s bits', ()=>{
+    const box = machine();
+    const view = new DataView(box.bytes.buffer);
+    const table = /** @type {Table} */ (createOpengl({ run: glRun, guest: portOver(box.bytes),
+        screen: ()=>({ width: 4, height: 4 }), scratch: box.scratch }).table);
+    startDrawing(table);
+    NAN_BITS.forEach((bits, i)=>view.setUint32(0x3000 + i * 4, bits, true));
+    for (const [set, get] of [
+        ['glProgramEnvParameter4fvARB', 'glGetProgramEnvParameterfvARB'],
+        ['glProgramLocalParameter4fvARB', 'glGetProgramLocalParameterfvARB']])
+    {
+        box.bytes.fill(0, 0x4000, 0x4010);
+        table[set].handler([GL.VERTEX_PROGRAM_ARB, 1, 0x3000]);
+        table[get].handler([GL.VERTEX_PROGRAM_ARB, 1, 0x4000]);
+        assert.equal(table.glGetError.handler([]), GL.NO_ERROR);
+        assert.deepEqual(NAN_BITS.map((_, i)=>view.getUint32(0x4000 + i * 4, true)), NAN_BITS, set);
+    }
+});
+
 test('two consecutive glProgramEnvParameter4fvARB calls hand the context the same array '
     + 'object, with the second call\'s values, and construct zero DataViews', ()=>{
     // The env-parameter and matrix readers decode into one reused Float32Array
@@ -811,12 +846,12 @@ test('two consecutive glProgramEnvParameter4fvARB calls hand the context the sam
         // view above: no window, no per-call `DataView`, the shape the real
         // accessor takes.
         guest: portOver(box.bytes, {
-            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                /** @type {Float32Array | number[]} */ into)=>
+            readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Int32Array | number[]} */ into)=>
             {
                 for (let i = 0; i < count; i++)
                 {
-                    into[i] = view.getFloat32(at + i * 4, true);
+                    into[i] = view.getInt32(at + i * 4, true);
                 }
             },
         }),
@@ -983,9 +1018,9 @@ test('raster: false reaches the library\'s contexts: a triangle over a clear pai
 test('every typed form hands the context what its type decodes to, through the memory layer\'s '
     + 'scalar or float readers without an intermediate window', ()=>{
     // The immediate and `*v` forms of each family decode their components in
-    // a handler bound once per name; the float vectors go through the port's
-    // `f32s` (the memory layer's reader where there is one) and every other
-    // vector through scalar reads. Each form is checked against the specification's
+    // a handler bound once per name; the float vectors are read as words (by
+    // the memory layer's reader where there is one) and every other vector
+    // through scalar reads. Each form is checked against the specification's
     // decoding -- the integer types normalised where the family is a colour
     // or a normal, a form short of four components filled with (0, 0, 1) --
     // in a library with the reader and in one without.
@@ -1033,12 +1068,12 @@ test('every typed form hands the context what its type decodes to, through the m
                     return box.bytes.subarray(at, at + length);
                 },
                 ...(withReader ? {
-                    readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                        /** @type {Float32Array | number[]} */ into)=>
+                    readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                        /** @type {Int32Array | number[]} */ into)=>
                     {
                         for (let i = 0; i < count; i++)
                         {
-                            into[i] = view.getFloat32(at + i * 4, true);
+                            into[i] = view.getInt32(at + i * 4, true);
                         }
                     },
                 } : {}),
@@ -1164,12 +1199,12 @@ test('a typed vector form makes no DataView of its own on a call', ()=>{
     const { table } = createOpengl({
         run: glRun,
         guest: portOver(box.bytes, {
-            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                /** @type {Float32Array | number[]} */ into)=>
+            readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Int32Array | number[]} */ into)=>
             {
                 for (let i = 0; i < count; i++)
                 {
-                    into[i] = view.getFloat32(at + i * 4, true);
+                    into[i] = view.getInt32(at + i * 4, true);
                 }
             },
         }),
@@ -1246,20 +1281,14 @@ test('a context handle deleted or never made is ERROR_INVALID_HANDLE to delete o
 });
 
 test('every export has a signature, of as many words as it pops', ()=>{
-    for (const name of Object.values(ARGUMENT_WORDS).flat())
+    for (const [words, names] of Object.entries(ARGUMENT_WORDS))
     {
-        // Held to its words as it is read.
-        assert.doesNotThrow(()=>argumentShape(name));
+        for (const name of names)
+        {
+            assert.equal(bytesOf(name), Number(words) * 4, name);
+        }
     }
-    assert.deepEqual(argumentShape('glOrtho').floats,
-        { 0: 'f64', 2: 'f64', 4: 'f64', 6: 'f64', 8: 'f64', 10: 'f64' });
-    assert.deepEqual(argumentShape('glMultiTexCoord2dARB').floats, { 1: 'f64', 3: 'f64' });
-    assert.deepEqual(argumentShape('glBitmap').floats,
-        { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' });
-    assert.deepEqual(argumentShape('glUniform3f'), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } });
-    assert.deepEqual(argumentShape('glVertex3i'), {});
-    assert.deepEqual(argumentShape('glLoadMatrixf'), { addresses: [0] },
-        'a pointer to floats is a pointer');
+    assert.throws(()=>declarationOf('glNoSuch'), /no signature/);
 });
 
 test('glCallLists reads GL_2_BYTES, GL_3_BYTES and GL_4_BYTES names two to four bytes wide,'

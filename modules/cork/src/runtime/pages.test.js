@@ -194,3 +194,68 @@ test('two threads changing one page at once lose neither\'s flag nor its granule
     // Granules of 32 bytes: 0x100 is the 9th, 0xf00 the 121st.
     assert.deepEqual(pages.codeRange(PAGE), [0x100 >>> 5, (0xf00 >>> 5) + 1]);
 });
+
+test('no page\'s mark is lost once its loop is hot, on Safari\'s engine too', async()=>{
+    // The tables of one process after another, each beside the last, with time between for the
+    // engine to compile the loop for good; a space's addresses, whose page may be a fraction to it.
+    const frames = 16384;
+    const memory = new WebAssembly.Memory({ initial: 512, maximum: 65536, shared: true });
+    /** Pages of a table that `change` left without `bit` as `want` has it.
+     * @param {number} was @param {number} bit @param {number} want
+     * @param {(pages: ReturnType<typeof createPageTable>) => void} change */
+    const wrong = async(was, bit, want, change)=>{
+        const lost = [];
+        for (let round = 0; round < 16; round++)
+        {
+            const layout = ownLayout({ ramSize: 0x40000000, ramBase: 0, bits: 64, space: 2 ** 33,
+                stateAt: 0x200000 + 0x20000 * (round % 6) });
+            const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), frames * 16);
+            const pages = createPageTable(memory, layout);
+            flags.fill(was);
+            change(pages);
+            lost.push(flags.reduce((count, flag)=>count + ((flag & bit) === want ? 0 : 1), 0));
+            await new Promise(next=>setTimeout(next, 20));
+        }
+        return lost;
+    };
+    const none = new Array(16).fill(0);
+    const { INACCESSIBLE, WATCH } = PageFlag;
+    assert.deepEqual(await wrong(0, INACCESSIBLE, INACCESSIBLE, pages=>{
+        for (let frame = 0; frame < frames; frame++)
+        {
+            pages.markRange(frame * 0x10000, 0x10000, INACCESSIBLE);
+        }
+    }), none, 'marked');
+    assert.deepEqual(await wrong(0xff, INACCESSIBLE, 0, pages=>{
+        for (let frame = 0; frame < frames; frame++)
+        {
+            pages.clearRange(frame * 0x10000, 0x10000, INACCESSIBLE);
+        }
+    }), none, 'cleared');
+    assert.deepEqual(await wrong(0, WATCH, WATCH, pages=>{
+        for (let page = 0; page < frames * 16; page++)
+        {
+            pages.set(page, WATCH);
+        }
+    }), none, 'set alone');
+});
+
+test('a range of pages is marked and cleared whole, and nothing beside it', ()=>{
+    const { memory, layout, pages } = machine();
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), 64);
+    for (let first = 0; first < 12; first++)
+    {
+        for (let count = 1; count < 14; count++)
+        {
+            const inside = (/** @type {number} */ page)=>page >= first && page < first + count;
+            flags.fill(PageFlag.WATCH);
+            pages.markRange(first * 4096, count * 4096, PageFlag.INACCESSIBLE);
+            flags.forEach((flag, page)=>assert.equal(flag, PageFlag.WATCH
+                | (inside(page) ? PageFlag.INACCESSIBLE : 0), `${first}+${count}: ${page}`));
+            flags.fill(0xff);
+            pages.clearRange(first * 4096, count * 4096, PageFlag.WATCH);
+            flags.forEach((flag, page)=>assert.equal(flag, inside(page) ? 0xff & ~PageFlag.WATCH
+                : 0xff, `${first}+${count}: ${page}`));
+        }
+    }
+});

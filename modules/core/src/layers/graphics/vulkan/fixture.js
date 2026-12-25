@@ -17,7 +17,7 @@
  */
 
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createVulkan } from './runtime.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -35,7 +35,10 @@ export const single = value=>({ f32: value });
 
 /**
  * @param {{ screen?: { width: number, height: number },
- *           compressedTextures?: boolean }} [options]
+ *           compressedTextures?: boolean,
+ *           openDevice?: () => Promise<void> | null,
+ *           make?: typeof createVulkan }} [options]  `make`: what builds the root, for one
+ *     a machine's own graphics builds.
  */
 export function createFixture(options = {}){
     const ram = new Uint8Array(RAM_SIZE);
@@ -52,14 +55,22 @@ export function createFixture(options = {}){
     /** @type {[number, number][]} */
     const resolutions = [];
 
-    const vulkan = createVulkan({
+    /** @type {[number, boolean][]} */
+    const shownIn = [];
+    /** @type {any[]} */
+    const makers = [];
+    const vulkan = (options.make ?? createVulkan)({
         guest,
+        shownIn: (window, fullscreen, maker)=>{
+            shownIn.push([window, fullscreen]);
+            makers.push(maker);
+        },
         backend: ()=>{
             backend ??= createBackend({
                 scratches: testScratch,
                 device: gpu.device,
                 queue: gpu.queue,
-                presentTo: frame=>presented.push(frame),
+                presentTo: frame=>presented.push({ ...frame }),
                 now: ()=>0,
             });
             return backend;
@@ -68,6 +79,7 @@ export function createFixture(options = {}){
         resolution: (width, height)=>resolutions.push([width, height]),
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         compressedTextures: options.compressedTextures,
+        openDevice: options.openDevice,
         adapter: ()=>({ vendor: 'test', description: 'the recording device' }),
     });
 
@@ -150,7 +162,7 @@ export function createFixture(options = {}){
      *
      * @param {string} name
      * @param {...(number | { u64: number })} args
-     * @returns {number}
+     * @returns {any}  a number, or its promise where the call waits
      */
     const call = (name, ...args)=>{
         /** @type {number[]} */
@@ -173,6 +185,8 @@ export function createFixture(options = {}){
         vulkan,
         gpu,
         presented,
+        shownIn,
+        makers,
         divergences,
         resolutions,
         guest,

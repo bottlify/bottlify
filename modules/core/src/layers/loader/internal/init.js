@@ -266,9 +266,10 @@ function longProcessInit({ libraries, entryPoint, loaderLock, prelude = 0 }){
 
 /**
  * The start of a process the loader refuses: one of its static imports is a
- * library found nowhere. Windows' loader ends such a process in its first
- * thread, before any DllMain or TLS callback, with STATUS_DLL_NOT_FOUND as its
- * exit code; this is that thread's only work.
+ * library found nowhere, or a function its library has not. Windows' loader ends
+ * such a process in its first thread, before any DllMain or TLS callback, with
+ * STATUS_DLL_NOT_FOUND or STATUS_ENTRYPOINT_NOT_FOUND as its exit code; this is
+ * that thread's only work.
  *
  * @param {Object} options
  * @param {number} options.exitProcess  The guest address of ExitProcess: nothing

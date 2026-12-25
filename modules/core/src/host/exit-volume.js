@@ -6,14 +6,16 @@
 
 import { PIECE_SIZE } from '../layers/filesystem/internal/memory-store.js';
 
+/** @typedef {import('../layers/filesystem/internal/memory-store.js').FileContents} FileContents */
+
 /**
  * An extent groups equal slices of consecutive backings. Holes take no space.
  * @typedef {{path: string, size: number, pieceSize?: number, count: number,
  *     extents: number[]}} Layout
  * @typedef {Map<ArrayBufferLike, number>} Backings
- * @typedef {{ path: string, bytes: Uint8Array,
- *     contents?: import('../layers/filesystem/internal/memory-store.js').FileContents }} VolumeFile
- * @typedef {{ path: string, size: number,
+ * @typedef {{ path: string, bytes: Uint8Array, contents?: FileContents,
+ *     read?: undefined }} VolumeFile
+ * @typedef {{ path: string, size: number, contents?: FileContents,
  *     read: (offset?: number, length?: number) => Promise<Uint8Array> }} StoredFile
  */
 const WIDTH = 5;
@@ -68,10 +70,9 @@ function describe(backings, file){
 }
 
 /**
- * A page-file read yields the export's own storage, which must outlive the
- * run. Release every snapshot before the first await, including on failure.
- * Read stored pieces one at a time so a large directory cannot launch a
- * concurrent read and another promise for every file.
+ * A page-file read yields the export's own storage, which must outlive the run: every
+ * snapshot is released, on a failure too, one read at once before the first await. What has
+ * `read` (a session's own, or partly the bundle's still) is read last, a piece at a time.
  *
  * @param {(VolumeFile | StoredFile)[]} entries
  */
@@ -87,7 +88,7 @@ export async function exitVolume(entries){
         for (let i = 0; i < entries.length; i++)
         {
             const file = entries[i];
-            if ('bytes' in file)
+            if (!file.read)
             {
                 files[i] = describe(backings, file);
             }
@@ -100,7 +101,7 @@ export async function exitVolume(entries){
     {
         try
         {
-            if ('bytes' in entry)
+            if (!entry.read || failures.length)
             {
                 entry.contents?.paged?.release();
             }
@@ -115,23 +116,37 @@ export async function exitVolume(entries){
             : new AggregateError(failures, failures.map(e=>e instanceof Error
                 ? e.message : String(e)).join(', '));
     }
-    for (let i = 0; i < entries.length; i++)
+    try
     {
-        const file = entries[i];
-        if ('bytes' in file)
+        for (let i = 0; i < entries.length; i++)
         {
-            continue;
+            const file = entries[i];
+            if (!file.read)
+            {
+                continue;
+            }
+            const { path, size } = file;
+            /** @type {number[]} */
+            const extents = [];
+            const count = Math.ceil(size / PIECE_SIZE);
+            for (let index = 0; index < count; index++)
+            {
+                const at = index * PIECE_SIZE;
+                record(backings, extents, index,
+                    await file.read(at, Math.min(PIECE_SIZE, size - at)));
+            }
+            files[i] = { path, size, pieceSize: PIECE_SIZE, count, extents };
         }
-        const { path, size } = file;
-        /** @type {number[]} */
-        const extents = [];
-        const count = Math.ceil(size / PIECE_SIZE);
-        for (let index = 0; index < count; index++)
+    }
+    finally
+    {
+        for (const file of entries)
         {
-            const at = index * PIECE_SIZE;
-            record(backings, extents, index, await file.read(at, Math.min(PIECE_SIZE, size - at)));
+            if (file.read)
+            {
+                file.contents?.paged?.release();
+            }
         }
-        files[i] = { path, size, pieceSize: PIECE_SIZE, count, extents };
     }
     return { files, buffers: [...backings.keys()] };
 }

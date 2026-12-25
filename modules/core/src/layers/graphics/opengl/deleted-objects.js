@@ -32,9 +32,48 @@ export function collectDeleted(kernel, object){
     }
     if (texture)
     {
-        kernel.textureGone?.(texture);
-        texture.levels.clear();
+        giveBackTexture(kernel, texture);
         return;
     }
     kernel.renderbufferGone?.(/** @type {import('./objects.js').RenderbufferObject} */ (object));
+}
+
+/**
+ * A texture's copy on the device and its levels' bytes.
+ *
+ * @param {import('./kernel.js').ContextKernel} kernel
+ * @param {import('./objects.js').TextureObject} texture
+ */
+export function giveBackTexture(kernel, texture){
+    kernel.textureGone?.(texture);
+    texture.levels.clear();
+}
+
+/**
+ * The bytes a display list keeps of its calls.
+ *
+ * @param {{ held: { release: () => void }[] } | undefined} list
+ */
+export function giveBackList(list){
+    list?.held.forEach(held=>held.release());
+}
+
+/**
+ * Every object of a group whose last context is deleted: no name of it can be asked for
+ * again, so what they hold goes now. A context sharing the group later finds it empty.
+ *
+ * @param {import('./kernel.js').ContextKernel} kernel
+ */
+export function giveBackGroup(kernel){
+    const group = kernel.shareGroup();
+    group.textures.objects.forEach(texture=>giveBackTexture(kernel, texture));
+    group.renderbuffers.objects.forEach(object=>kernel.renderbufferGone?.(object));
+    group.buffers.objects.forEach(buffer=>kernel.side.giveBackBuffer?.(buffer));
+    group.lists.objects.forEach(giveBackList);
+    group.framebuffers.clear();
+    for (const names of [group.textures, group.renderbuffers, group.buffers, group.lists,
+        group.programs, group.glsl])
+    {
+        names.clear();
+    }
 }

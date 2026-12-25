@@ -23,6 +23,7 @@ import { crc32 } from '../../../system/hash.js';
 import { parseGuid } from '../../../system/guid.js';
 import { fontWithNames } from '../gdi32/faces.test.js';
 import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const Ok = 0;
 const InvalidParameter = 2;
@@ -530,6 +531,25 @@ test('RotateFlip covers all turns, negative stride, packed indices and native co
     }
 });
 
+test('a turn there is no memory for leaves the picture as it was, not half turned', ()=>{
+    const { guest, memory, view, fns } = machine();
+    const [address, stride, height] = [0x300000, 8, 4];
+    for (let i = 0; i < height * stride; i++)
+    {
+        memory[address + i] = i;
+    }
+    assert.equal(fns.GdipCreateBitmapFromScan0.handler([7, height, stride,
+        PixelFormat8bppIndexed, address, 0x300]), Ok);
+    const before = memory.slice(address, address + height * stride);
+    const { run } = guest;
+    guest.run = /** @type {any} */ ({ ...run, place(){
+        throw new NoRoom('a row', stride, 'nothing');
+    } });
+    assert.throws(()=>fns.GdipImageRotateFlip.handler([view.getUint32(0x300, true), 2]), NoRoom);
+    assert.deepEqual(memory.slice(address, address + height * stride), before);
+    guest.run = run;
+});
+
 test('RotateFlip works across bands and rows wider than 64 KiB', ()=>{
     const { guest, memory, view, fns } = machine();
     const address = 0x300000;
@@ -556,7 +576,7 @@ test('RotateFlip works across bands and rows wider than 64 KiB', ()=>{
     const put = guest.setBytes;
     let published = 0;
     guest.setBytes = (at, data)=>{
-        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(liesIn(data, guest.run?.memory));
         assert.ok(data.length <= 65536 && data.length % 4 === 0);
         published += data.length;
         put(at, data);
@@ -1200,7 +1220,7 @@ test('thumbnail output crosses a band inside a row without expanding a wide sour
     };
     guest.setBytes = (address, data)=>{
         assert.ok(data.length <= 65536, 'bounded output');
-        assert.equal(data.buffer, guest.run?.memory.buffer);
+        assert.ok(liesIn(data, guest.run?.memory));
         setBytes(address, data);
     };
     const fns = createGdiplusFunctions({ guest, allocate: ()=>0x10000, free: ()=>{} });

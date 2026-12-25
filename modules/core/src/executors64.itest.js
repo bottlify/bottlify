@@ -30,6 +30,7 @@ const FIXTURES = /** @type {[string, string][]} */ ([['win64', ' one two'], ['se
  */
 async function run(name, args, cores){
     const app = await createApp({
+        windows: 'auto',
         executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
             import.meta.url))),
         commandLine: `"C:\\${name}.exe"${args}`, cpu: { cores },

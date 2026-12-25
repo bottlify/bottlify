@@ -45,8 +45,8 @@
     "@bottlify/cellar": "~2.0.0"
   },
   "scripts": {
-    "test": "node --import ./src/testing/workspace.preload.js --test --test-timeout=1200000 \"src/**/*.test.js\"",
-    "test:integration": "node --import ./src/testing/workspace.preload.js --test --test-timeout=1800000 \"src/**/*.itest.js\"",
+    "test": "node ../../tools/run/test-stages.mjs unit cork",
+    "test:integration": "node ../../tools/run/test-stages.mjs integration cork",
     "typecheck": "tsc -p jsconfig.json",
     "version": "node scripts/stamp-version.mjs && git add src/version.js",
     "prepack": "node -e \"require('node:fs').copyFileSync('../../LICENSE', 'LICENSE')\""

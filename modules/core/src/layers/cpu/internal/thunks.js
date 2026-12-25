@@ -164,6 +164,10 @@ function putStub(out, at, id, port, long, options){
     out.fill(0xcc, at, end);
 }
 
+/** What a stub of a table is made of, its place apart (`buildStub`).
+ * @typedef {{ popBytes: number, preserveResult?: boolean, forwardTo?: number,
+ *     saveRegisters?: boolean, pushEdx?: boolean, holdEip?: boolean }} StubShape */
+
 /**
  * A table of stubs in guest memory from `base`, `capacity` bytes, x86-64 ones where `long`.
  * The `librarySlots` after the park loop are the engine's libraries', each its own (`within`),
@@ -177,13 +181,19 @@ export function createThunkTable(options){
         long = false } = options;
     const slots = Math.floor(capacity / STUB_SIZE);
     /**
-     * @type {{
-     *   id: number, name: string, popBytes: number,
-     *   address: number, preserveResult?: boolean, forwardTo?: number,
-     *   saveRegisters?: boolean, pushEdx?: boolean, holdEip?: boolean,
-     * }[]}
+     * By id, what a stub is made of: of a plain one, as nearly all are, the bytes it pops
+     * alone. A process takes thousands at its start.
+     *
+     * @type {(number | StubShape)[]}
      */
     const entries = [];
+    /** @param {number} id @returns {StubShape} */
+    const shapeOf = id=>{
+        const entry = entries[id];
+        return typeof entry === 'number' ? { popBytes: entry } : entry;
+    };
+    /** @param {number} id */
+    const addressOf = id=>base + id * STUB_SIZE;
 
     // Slot 0 is never dispatched: it holds the park loop. A handler that ends the
     // process cannot stop the machine from inside its own trap callback - the
@@ -191,7 +201,7 @@ export function createThunkTable(options){
     // stack happened to hold. Instead the return address is redirected here, and
     // the machine is stopped from outside the callback. `hlt` rather than a tight
     // jump so a parked guest costs nothing while it waits.
-    entries.push({ id: 0, name: '<park>', popBytes: 0, address: base });
+    entries.push(0);
     let next = 1 + librarySlots;
     let taken = 1;
     /** A library's own slots while its exports are made: [next, end). */
@@ -199,10 +209,9 @@ export function createThunkTable(options){
 
     /** @param {Uint8Array} out @param {number} at @param {number} id */
     const putSlot = (out, at, id)=>{
-        const entry = entries[id];
-        if (id && entry)
+        if (id && entries[id] !== undefined)
         {
-            putStub(out, at, id, port, long, entry);
+            putStub(out, at, id, port, long, { ...shapeOf(id), address: addressOf(id) });
             return;
         }
         // Padding and unused slots must be zero even on a recycled page.
@@ -293,10 +302,10 @@ export function createThunkTable(options){
                 next++;
             }
             taken++;
-            const address = base + id * STUB_SIZE;
-            entries[id] = { id, name, popBytes, address, preserveResult, forwardTo,
-                saveRegisters, pushEdx, holdEip };
-            return { id, address };
+            entries[id] = preserveResult || forwardTo !== 0 || saveRegisters || pushEdx || holdEip
+                ? { popBytes, preserveResult, forwardTo, saveRegisters, pushEdx, holdEip }
+                : popBytes;
+            return { id, address: addressOf(id) };
         },
 
         /**
@@ -334,8 +343,7 @@ export function createThunkTable(options){
          * @returns {Uint8Array}
          */
         stub(id){
-            const entry = entries[id];
-            if (!entry || id === 0)
+            if (entries[id] === undefined || id === 0)
             {
                 throw new Error(`cpu: trap ${id} has no stub`);
             }
@@ -356,7 +364,7 @@ export function createThunkTable(options){
         stubAt(address){
             const id = ((address >>> 0) - base) / STUB_SIZE;
             return Number.isInteger(id) && id > 0 && entries[id] !== undefined
-                && !entries[id].forwardTo ? this.stub(id) : null;
+                && !shapeOf(id).forwardTo ? this.stub(id) : null;
         },
 
         /** How many slots have been taken, park loop included. */
@@ -383,12 +391,11 @@ export function createThunkTable(options){
 
         /** @param {number} id @param {import('../../../system/port.js').WriteInto} write */
         writeSlot(id, write){
-            const entry = entries[id];
-            if (!entry || !id)
+            if (entries[id] === undefined || !id)
             {
                 throw new Error(`cpu: trap ${id} has no stub`);
             }
-            write(entry.address, STUB_SIZE, (part, offset)=>
+            write(addressOf(id), STUB_SIZE, (part, offset)=>
                 fillSlots(part, id * STUB_SIZE + offset));
         },
 
@@ -397,11 +404,6 @@ export function createThunkTable(options){
             const bytes = new Uint8Array(entries.length * STUB_SIZE);
             fillSlots(bytes, 0);
             return bytes;
-        },
-
-        /** @param {number} id */
-        lookup(id){
-            return entries[id];
         },
 
         /** Slots taken, as `count`: a library's own slots may lie unused. */

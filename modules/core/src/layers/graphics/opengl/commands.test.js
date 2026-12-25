@@ -14,14 +14,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createOpengl } from './exports.js';
-import { GL_COMMANDS, RING_HANDED, playRing } from './commands.js';
+import { createOpengl, declarationOf } from './exports.js';
+import { GL_COMMANDS, PASSED, RING_HANDED, RING_KEPT, playPieces, playRing } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { createGlContext } from './context.js';
+import { createModelRenderer } from './gpu-model.js';
+import { createPort, observed } from '../../../system/port.js';
 import { settledBytes } from './allocation.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 
@@ -133,7 +135,8 @@ function compared({ bytes, log, table, context }, named, wordAt){
         .filter(([call])=>named(call)))
     {
         assert.ok(table[name], `${name} is an export`);
-        assert.equal(argBytesOf(table[name]), entry.args * 4, `${name} pops what its record holds`);
+        assert.equal(argBytesOf({ sig: declarationOf(name) }), entry.args * 4,
+            `${name} pops what its record holds`);
         // A parameter vector is tried with a parameter of each size it takes,
         // and data counted in bytes with a count that is not whole dwords --
         // and, where the pointer may be null, with none.
@@ -146,10 +149,13 @@ function compared({ bytes, log, table, context }, named, wordAt){
             const args = Array.from({ length: entry.args }, (unused, i)=>(i === entry.pointer
                 ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
                 : choose && i === choose.arg ? /** @type {number} */ (choice)
-                    : count && i === count.arg ? 10 : wordAt(i)));
+                    : count && i === count.arg ? 10
+                        : count && i === entry.second ? DATA + (10 << count.shift - 1)
+                            : wordAt(i)));
             const copied = choose
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
-                : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] << count.shift)
+                : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] * (count.times ?? 1)
+                    << count.shift)
                     : entry.bytes ?? 0;
             log.length = 0;
             table[name].handler(args);
@@ -314,7 +320,8 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
         const played = [];
         let inner = /** @type {GuestSpan | null} */ (null);
         const context = {
-            ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0 }),
+            ringMarks: ()=>({ draws: [6, RING_HANDED], count: 2, written: 0, writes: 0 }),
+            leaves: ()=>{},
             /** @param {import('../internal/guest-span.js').BytePieces} pieces */
             commands(pieces){
                 const before = read(pieces);
@@ -342,6 +349,46 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
         assert.deepEqual(played, [cut(second), cut(first), cut(third)],
             'each run played its own records, in the order they ran');
     });
+
+test('a call is left out for what the block keeps only where its routine keeps it', ()=>{
+    const known = Object.entries(GL_COMMANDS.COMMANDS).filter(([, entry])=>entry.knownFrom);
+    assert.deepEqual(known.filter(([, entry])=>entry.knownFrom !== 'twin' && !entry.mirror)
+        .map(([name])=>name), []);
+    // A name the table gained since says nothing, and is made.
+    const silent = Object.entries(GL_COMMANDS.COMMANDS).filter(([, entry])=>!entry.knownFrom);
+    for (const passed of [PASSED.unread, ...PASSED.bound])
+    {
+        assert.deepEqual(silent.filter(([name])=>passed[GL_COMMANDS.commandSlot(name)] !== 0), []);
+    }
+    // A run that writes into the buffer bound makes the binds of buffers, and of textures likewise.
+    const bind = GL_COMMANDS.commandSlot('glBindBuffer');
+    assert.deepEqual(PASSED.bound.map(passed=>passed[bind]), [1, 0, 1, 0]);
+    assert.deepEqual(PASSED.bound.map(passed=>passed[GL_COMMANDS.commandSlot('glBindTexture')]),
+        [1, 1, 0, 0]);
+});
+
+test('of the calls that choose a unit a run makes the last before each call that is made', ()=>{
+    /** @param {string} name @param {number[]} args */
+    const record = (name, ...args)=>[GL_COMMANDS.commandSlot(name), 8 + args.length * 4, ...args];
+    const run = Uint32Array.from([
+        ...record('glActiveTexture', 1), ...record('glDisable', 10),
+        ...record('glActiveTexture', 2), ...record('glBindTexture', 20, 21),
+        ...record('glActiveTexture', 3), ...record('glBindTexture', 20, 22),
+        ...record('glDisable', 11), ...record('glDisable', 12),
+        ...record('glActiveTexture', 4), ...record('glBindTexture', 20, 23),
+    ]);
+    /** @type {string[]} */
+    const made = [];
+    const context = {
+        /** @param {number} unit */
+        glActiveTextureARB: unit=>void made.push(`unit ${unit}`),
+        /** @param {number} what */
+        glDisable: what=>void made.push(`disable ${what}`),
+    };
+    assert.equal(GL_COMMANDS.runCommands(context, new Uint8Array(run.buffer), [],
+        name=>assert.fail(name), 0, run.byteLength, PASSED.bound[0]), 10, 'each call counted once');
+    assert.deepEqual(made, ['unit 1', 'disable 10', 'unit 3', 'disable 11', 'disable 12']);
+});
 
 /** The records a garbage test plays a run, and the runs it measures. */
 const RECORDS = 64;
@@ -420,7 +467,8 @@ test('no call the ring carries leaves anything for the collector on its way to t
         const heads = new Map(names.map(name=>{
             const { count, elements } = GL_COMMANDS.COMMANDS[name];
             // As many elements as the copy above holds.
-            return [name, count ? Array.from({ length: count.arg + 1 }, ()=>64 >> count.shift)
+            return [name, count ? Array.from({ length: count.arg + 1 },
+                ()=>64 / (count.times ?? 1) >> count.shift)
                 : elements ? Array.from({ length: elements.count + 1 }, ()=>8) : []];
         }));
         // Every call first, so its sites have met every method, as a game's have.
@@ -532,4 +580,279 @@ test('a call of fractions in a display list, between glBegin and glEnd and in a 
     const inCore = state(()=>{}, ()=>{}, true);
     assert.equal(inCore[forms.indexOf('glRotatefv')][0], GL.INVALID_OPERATION);
     assert.equal(inCore[forms.indexOf('glClearColorv')][0], GL.NO_ERROR);
+});
+
+test('a draw of the ring passed on to a twin leaves what one made here would: seeded state, errors,'
+    + ' selection, lists, maps and what is read of the program\'s memory', ()=>{
+    let seed = 0x51f0;
+    const random = (/** @type {number} */ below)=>{
+        seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0;
+        return ((seed ^ seed >>> 14) >>> 0) % below;
+    };
+    const slotOf = (/** @type {string} */ name)=>GL_COMMANDS.commandSlot(name);
+    /** @param {string} name @param {number[]} args @param {number[]} [copied] */
+    const record = (name, args, copied = [])=>Uint8Array.from(new Uint8Array(Uint32Array.of(
+        slotOf(name), (2 + args.length + copied.length) * 4, ...args, ...copied).buffer));
+    let passed = 0;
+    const errors = new Set();
+    for (let program = 0; program < 150; program++)
+    {
+        /** A side that draws elsewhere, and what it reads. @param {boolean} passes */
+        const side = passes=>{
+            const bytes = new Uint8Array(0x20000);
+            /** @type {string[]} */
+            const reads = [];
+            const guest = createPort(observed(portOver(bytes), {
+                read: (address, length)=>void reads.push(`${address}+${length}`) }));
+            let next = 0x10000;
+            const context = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
+                gpu: /** @type {any} */ (createModelRenderer()), memory: { guest,
+                    allocate: (/** @type {number} */ size)=>(next += size + 64) - size,
+                    free: ()=>{} } }));
+            context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+            const { passedOn } = context;
+            context.passedOn = (/** @type {any[]} */ ...args)=>{
+                const elsewhere = passes && passedOn(...args);
+                passed += elsewhere ? 1 : 0;
+                return elsewhere;
+            };
+            const [vertices, indices, mapped, colours] = context.glGenBuffersARB(4);
+            context.glBindBufferARB(GL.ARRAY_BUFFER, vertices);
+            context.glBufferDataARB(GL.ARRAY_BUFFER, 4096, new Uint8Array(4096), GL.STATIC_DRAW);
+            context.glVertexPointer(3, GL.FLOAT, 12, 0);
+            context.glEnableClientState(GL.VERTEX_ARRAY);
+            context.glBindBufferARB(GL.ELEMENT_ARRAY_BUFFER, indices);
+            context.glBufferDataARB(GL.ELEMENT_ARRAY_BUFFER, 64, new Uint8Array(64),
+                GL.STATIC_DRAW);
+            context.glBindBufferARB(GL.ELEMENT_ARRAY_BUFFER, 0);
+            const [framebuffer] = context.glGenFramebuffers(1);
+            return { context, reads, bytes, mapped, indices, colours, framebuffer };
+        };
+        const sides = [side(true), side(false)];
+        /** @param {(one: ReturnType<typeof side>) => any} does */
+        const both = does=>{
+            const [here, there] = sides.map(does);
+            assert.deepEqual(here, there, `program ${program}`);
+            return here;
+        };
+        let bound = false;
+        for (let step = 0; step < 40; step++)
+        {
+            const roll = random(22);
+            const mode = random(8) ? GL.TRIANGLES : 0x7777;
+            const count = random(8) ? 3 : -1;
+            /** @type {Uint8Array | null} */
+            let made = null;
+            if (roll < 5)
+            {
+                made = record('glDrawArrays', [mode, random(10) ? 0 : -1 >>> 0, count >>> 0]);
+            }
+            else if (roll < 12)
+            {
+                const type = random(8) ? GL.UNSIGNED_INT : GL.FLOAT;
+                const copied = bound || count < 0 ? [] : [0, 1, 2];
+                made = random(3) ? record('glDrawElements', [mode, count >>> 0, type,
+                    bound ? 0 : 0x4000], copied)
+                    : record('glDrawRangeElementsEXT', [mode, random(6) ? 0 : 9, 5, count >>> 0,
+                        type, bound ? 0 : 0x4000], copied);
+            }
+            else if (roll === 12)
+            {
+                // Refused between glBegin and glEnd: the routines go by what is bound.
+                bound = both(({ context, indices })=>{
+                    context.glBindBufferARB(GL.ELEMENT_ARRAY_BUFFER, bound ? 0 : indices);
+                    return context.drawSources[1] !== 0;
+                });
+            }
+            else if (roll === 13)
+            {
+                made = random(2) ? record('glBegin', [GL.TRIANGLES]) : record('glEnd', []);
+            }
+            else if (roll === 14)
+            {
+                const selecting = random(2) === 1;
+                both(({ context })=>context.glRenderMode(selecting ? GL.SELECT : GL.RENDER));
+            }
+            else if (roll === 15)
+            {
+                const list = random(2) === 1;
+                both(({ context })=>(list ? context.glNewList(1, GL.COMPILE)
+                    : context.glEndList()));
+            }
+            else if (roll === 16)
+            {
+                const map = random(2) === 1;
+                both(({ context, mapped })=>{
+                    context.glBindBufferARB(GL.ARRAY_BUFFER, mapped);
+                    if (map)
+                    {
+                        context.glBufferStorage(GL.ARRAY_BUFFER, 64, null, GL.MAP_WRITE_BIT
+                            | GL.MAP_PERSISTENT_BIT);
+                        context.glMapBufferRange(GL.ARRAY_BUFFER, 0, 64, GL.MAP_WRITE_BIT
+                            | GL.MAP_PERSISTENT_BIT);
+                    }
+                    else
+                    {
+                        context.glUnmapBufferARB(GL.ARRAY_BUFFER);
+                    }
+                });
+            }
+            else if (roll === 17)
+            {
+                // One with nothing attached is incomplete, and a draw into it an error.
+                const incomplete = random(2) === 1;
+                both(({ context, framebuffer })=>context.bindFramebuffer(GL.FRAMEBUFFER,
+                    incomplete ? framebuffer : 0, false));
+            }
+            else if (roll === 18)
+            {
+                // Six bytes apart, a colour array is one no renderer can bind.
+                const stride = random(2) ? 6 : 4;
+                both(({ context, colours })=>{
+                    context.glBindBufferARB(GL.ARRAY_BUFFER, colours);
+                    context.glBufferDataARB(GL.ARRAY_BUFFER, 4096, new Uint8Array(4096),
+                        GL.STATIC_DRAW);
+                    context.glColorPointer(4, GL.UNSIGNED_BYTE, stride, 0);
+                    context.glEnableClientState(GL.COLOR_ARRAY);
+                });
+            }
+            else
+            {
+                errors.add(both(({ context })=>context.glGetError()));
+            }
+            if (made)
+            {
+                const run = made;
+                both(({ context })=>GL_COMMANDS.runCommands(context, run, [], ()=>{}));
+            }
+        }
+        both(({ context })=>context.glGetError());
+        both(({ context })=>context.glRenderMode(GL.RENDER));
+        both(({ reads })=>reads);
+        both(({ bytes })=>Buffer.from(bytes).toString('base64'));
+        const asked = [GL.ARRAY_BUFFER_BINDING, GL.ELEMENT_ARRAY_BUFFER_BINDING,
+            GL.CURRENT_COLOR, GL.LIST_INDEX, GL.RENDER_MODE];
+        both(({ context })=>asked.map(name=>context.glGetIntegerv(name)));
+    }
+    assert.ok(passed > 300, `${passed} passed on`);
+    assert.deepEqual([...errors].sort(), [GL.NO_ERROR, GL.INVALID_ENUM, GL.INVALID_VALUE,
+        GL.INVALID_OPERATION, GL.INVALID_FRAMEBUFFER_OPERATION].sort());
+});
+
+/** A context that draws elsewhere, with a triangle's buffer bound and enabled. @param {any} [gpu] */
+function drawingContext(gpu = createModelRenderer()){
+    let next = 0x10000;
+    const context = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, gpu,
+        memory: { guest: portOver(new Uint8Array(0x20000)),
+            allocate: (/** @type {number} */ size)=>(next += size + 64) - size, free: ()=>{} } }));
+    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    context.glBindBufferARB(GL.ARRAY_BUFFER, context.glGenBuffersARB(1)[0]);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, 64, new Uint8Array(64), GL.STATIC_DRAW);
+    context.glVertexPointer(3, GL.FLOAT, 12, 0);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    return context;
+}
+
+/** @type {[string, (context: any)=>void, (context: any)=>void][]} */
+const MADE_HERE = [
+    ['while a display list is compiled', context=>context.glNewList(1, GL.COMPILE),
+        context=>context.glEndList()],
+    ['between glBegin and glEnd', context=>context.glBegin(GL.TRIANGLES),
+        context=>context.glEnd()],
+    ['while a buffer is mapped persistently', context=>{
+        const bits = GL.MAP_WRITE_BIT | GL.MAP_PERSISTENT_BIT;
+        context.glBindBufferARB(GL.ARRAY_BUFFER, context.glGenBuffersARB(1)[0]);
+        context.glBufferStorage(GL.ARRAY_BUFFER, 64, null, bits);
+        context.glMapBufferRange(GL.ARRAY_BUFFER, 0, 64, bits);
+    }, context=>context.glUnmapBufferARB(GL.ARRAY_BUFFER)],
+    ['into an incomplete framebuffer', context=>context.bindFramebuffer(GL.FRAMEBUFFER,
+        context.glGenFramebuffers(1)[0], false),
+    context=>context.bindFramebuffer(GL.FRAMEBUFFER, 0, false)],
+];
+
+for (const [when, enters, leaves] of MADE_HERE)
+{
+    test(`a draw of the ring is made on the engine's context ${when}, and passed on after`, ()=>{
+        const context = drawingContext();
+        assert.equal(context.passedOn(GL.TRIANGLES, 3), true);
+        enters(context);
+        assert.equal(context.passedOn(GL.TRIANGLES, 3), false);
+        leaves(context);
+        assert.equal(context.passedOn(GL.TRIANGLES, 3), true);
+    });
+}
+
+test('a draw of the ring is made on the context of a run with no graphics worker', ()=>{
+    assert.equal(drawingContext(null).passedOn(GL.TRIANGLES, 3), false);
+});
+
+test('selection and feedback record nothing, so a draw under them is passed on as any', ()=>{
+    const context = drawingContext();
+    for (const mode of [GL.SELECT, GL.FEEDBACK, GL.RENDER])
+    {
+        assert.equal(context.glRenderMode(mode), 0);
+        assert.equal(context.passedOn(GL.TRIANGLES, 3), true);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    }
+    assert.equal(context.glRenderMode(GL.RENDER), 0, 'no hit was recorded');
+});
+
+test('a run with a long draw named by its address makes every call after it, however its records'
+    + ' are lent: a view of them, a span of the program\'s memory, and one read by its place in the'
+    + ' ring\'s', ()=>{
+    const bytes = new Uint8Array(0x8000);
+    const guest = portOver(bytes);
+    const RING_AT = 0x1000;
+    // Read before what the span has: a run is seldom the ring's first.
+    const PLACE = 0x340;
+    const indices = Array.from({ length: 600 }, (_, k)=>k % 7);
+    /** @param {string} name @param {number[]} args @param {number[]} [copied] */
+    const record = (name, args, copied = [])=>[GL_COMMANDS.commandSlot(name),
+        (2 + args.length + copied.length) * 4, ...args, ...copied];
+    const before = record('glBindBufferARB', [GL.ARRAY_BUFFER, 3]);
+    const draw = record('glDrawElements', [GL.TRIANGLES, 600, GL.UNSIGNED_INT, 0x4000], indices);
+    const words = [...before, ...draw, ...record('glBindBufferARB', [GL.ARRAY_BUFFER, 4]),
+        ...record('glDrawElements', [GL.TRIANGLES, 600, GL.UNSIGNED_INT, 0x5000], indices),
+        ...record('glBindBufferARB', [GL.ARRAY_BUFFER, 5])];
+    new Uint32Array(bytes.buffer, RING_AT + PLACE, words.length).set(words);
+    const second = before.length + draw.length + before.length;
+    const ring = bytes.subarray(RING_AT);
+    const lent = {
+        'a view': ()=>ring.subarray(PLACE, PLACE + words.length * 4),
+        'a span': ()=>new GuestSpan(guest, RING_AT + PLACE, words.length * 4),
+        'a span by its place': ()=>new GuestSpan(guest, RING_AT + PLACE, words.length * 4, ring,
+            PLACE),
+    };
+    for (const how of [RING_KEPT, RING_HANDED])
+    {
+        for (const byAddress of [true, false])
+        {
+            for (const [name, records] of Object.entries(lent))
+            {
+                /** @type {any[]} */
+                const log = [];
+                /** @type {string[]} */
+                const refused = [];
+                const context = /** @type {any} */ ({
+                    ringMarks: ()=>({ draws: [before.length, how, second, how], count: 4,
+                        written: 0, writes: 0 }),
+                    leaves: ()=>{},
+                    passedOn: ()=>false,
+                    ringIndices: ()=>0,
+                    ringByAddress: ()=>byAddress,
+                    keepRing: ()=>null,
+                    glBindBufferARB: (/** @type {number[]} */ ...args)=>void log.push(args),
+                    glDrawElements: (/** @type {number[]} */ ...args)=>void log.push(
+                        ['draw', ...args.slice(0, 3)]),
+                    commands: (/** @type {any} */ pieces, /** @type {any} */ copies)=>playPieces(
+                        context, pieces, copies, call=>void refused.push(call)),
+                });
+                const made = playRing(context, records(), 0, { kept: 0, handed: 0, written: 0 });
+                const drawn = ['draw', GL.TRIANGLES, 600, GL.UNSIGNED_INT];
+                assert.deepEqual([made, refused, log], [5, [], [[GL.ARRAY_BUFFER, 3],
+                    drawn, [GL.ARRAY_BUFFER, 4], drawn,
+                    [GL.ARRAY_BUFFER, 5]]], `${name}, ${how === RING_KEPT ? 'kept' : 'handed'}`);
+            }
+        }
+    }
 });

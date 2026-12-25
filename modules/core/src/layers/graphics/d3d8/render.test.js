@@ -16,7 +16,7 @@
  *
  * **Recorded commands.** What a GPU would do is checked by what it was asked to
  * do -- which draw, with which pipeline, in which pass, reading which buffer
- * generation -- through the recording device in `webgpu/internal/fake-device.js`.
+ * generation -- through the recording device in `webgpu/internal/fake-device.fixture.js`.
  * A real GPU cannot be held to a stored image: drivers differ in their
  * rasterisation rules, filtering and rounding. Nothing here judges a frame by
  * looking at it.
@@ -49,7 +49,8 @@ import {
 import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { BLOCK_BYTES, blocksToAstc } from '../webgpu/internal/astc.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { viewportState } from '../webgpu/internal/viewport.js';
 import { pipelineDescriptor, pipelineKey } from '../webgpu/internal/pipeline.js';
@@ -98,7 +99,7 @@ const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
  *           probeTexture?: string,
  *           holds?: typeof testHold,
  *           divergence?: (api: string, detail: string, severity?: 'loss')=>void,
- *           skipTexture?: string, compressedTextures?: boolean,
+ *           skipTexture?: string, compressedTextures?: boolean, astcTextures?: boolean,
  *           driverRules?: 'legacy' | 'current',
  *           gpu?: Parameters<typeof createFakeDevice>[0] }} [options]
  */
@@ -110,7 +111,7 @@ function harness(options = {}){
         scratches: testScratch,
         device: gpu.device,
         queue: gpu.queue,
-        presentTo: frame=>presented.push(frame),
+        presentTo: frame=>presented.push({ ...frame }),
         now: ()=>0,
     });
     const ram = new Uint8Array(RAM_SIZE);
@@ -146,6 +147,7 @@ function harness(options = {}){
         mips: options.mips,
         driverRules: options.driverRules,
         compressedTextures: options.compressedTextures,
+        astcTextures: options.astcTextures,
     });
     /** @type {{ device?: any }} */
     const out = {};
@@ -167,6 +169,7 @@ function harness(options = {}){
         samplers,
         windows,
         device,
+        guest,
         /** @param {number} address @param {Uint8Array} bytes */
         write(address, bytes){
             ram.set(bytes, address - RAM_BASE);
@@ -311,8 +314,8 @@ function rasterise(h, width, height){
             blend: blendOf(state),
             alphaTest: state.alphaTest,
             alphaFunc: state.alphaFunc,
-            alphaRef: Math.round(command.uniforms[UNIFORM_AT.alphaRef] * 255),
-            textureTransform: planarTransform(command.uniforms, 0),
+            alphaRef: Math.round(command.uniforms.floats[UNIFORM_AT.alphaRef] * 255),
+            textureTransform: planarTransform(command.uniforms.floats, 0),
         });
     }
     return surface;
@@ -650,13 +653,13 @@ test('byte-exact: known matrices in, known transformed positions out', async()=>
     await h.present();
 
     const draw = h.device.diagnostics().lastFrame.find((/** @type {any} */ c)=>c.kind === 'draw');
-    assert.deepEqual([...draw.uniforms.subarray(0, 16)], [...combined]);
+    assert.deepEqual([...draw.uniforms.floats.subarray(0, 16)], [...combined]);
     assert.ok(!Object.keys(h.device.diagnostics()).includes('lastFrame'),
         'the last frame, which holds live resources, is not walked when the table is posted');
-    assert.deepEqual([...draw.uniforms.subarray(UNIFORM_AT.world, UNIFORM_AT.world + 16)],
+    assert.deepEqual([...draw.uniforms.floats.subarray(UNIFORM_AT.world, UNIFORM_AT.world + 16)],
         [...world], 'and the world matrix on its own, which is what lighting needs');
     assert.deepEqual(
-        [...draw.uniforms.subarray(UNIFORM_AT.viewportOffset, UNIFORM_AT.viewportScale + 2)],
+        [...draw.uniforms.floats.subarray(UNIFORM_AT.viewportOffset, UNIFORM_AT.viewportScale + 2)],
         [-1, -2, 2 / 2, -2 / 1],
         'the inverse offset and extent, so that a pixel-space vertex lands where it says');
     const block = h.gpu.of('writeBuffer').find((/** @type {any} */ call)=>
@@ -928,15 +931,25 @@ test('recorded: an unlocked buffer is read through a window, not a copy', async(
 
 test('a watched unlock fills GPU staging from individual guest pages at a lock offset', async()=>{
     const h = harness({ watchWrites: ()=>({ take: ()=>[] }) });
+    const read = h.guest.snapshot;
+    let offset = -1;
+    h.guest.snapshot = (address, length, into, at)=>{
+        if (length === 0x10000)
+        {
+            offset = at ?? 0;
+        }
+        return read(address, length, into, at);
+    };
     /** @type {{ buffer?: any }} */
     const out = {};
-    assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
+    assert.equal(h.device.CreateVertexBuffer(0x12000, 0x200, FVF_QUAD, D3DPOOL.DEFAULT, out),
         D3D_OK);
     /** @type {{ pBits?: number }} */
     const locked = {};
     assert.equal(out.buffer.Lock(0x1000, 0x10000, locked, 0), D3D_OK);
     h.write(/** @type {number} */ (locked.pBits) + 0xffe, Uint8Array.of(1, 2, 3, 4));
     assert.equal(out.buffer.Unlock(), D3D_OK);
+    assert.equal(offset, 0x1000, 'read into the backing at the locked offset');
     assert.ok(h.windows.length && h.windows.every(length=>length <= 0x1000));
     await h.present();
     const upload = h.gpu.of('writeBuffer').find((/** @type {any} */ call)=>
@@ -1345,6 +1358,9 @@ test('recorded: a lock with neither flag sends only the locked range when no dra
         assert.equal(out.buffer.Lock(200, 20, locked, D3DLOCK.NOOVERWRITE), D3D_OK);
         assert.equal(out.buffer.Unlock(), D3D_OK);
         await h.present();
+        assert.deepEqual(device.diagnostics().shapes.locks, {
+            '1024:none': 1, '1024:nooverwrite': 1,
+        });
 
         const writes = gpu.of('writeBuffer').filter((/** @type {any} */ call)=>
             call.buffer.descriptor.label.startsWith('vertices'));
@@ -1636,10 +1652,10 @@ test('recorded: a stage generating its coordinates is not cut for the set the ve
         assert.match(code, /let generated0 = vec4f\(cameraPosition, 0\.0\);/);
         assert.match(code, /uniforms\.worldView \* vec4f\(vertex\.position, 1\.0\)/);
         const draw = diagnostics.lastFrame.find((/** @type {any} */ c)=>c.kind === 'draw');
-        assert.deepEqual([...draw.uniforms.subarray(
+        assert.deepEqual([...draw.uniforms.floats.subarray(
             UNIFORM_AT.textureTransforms, UNIFORM_AT.textureTransforms + 16)],
         [0.5, 0, 0, 0.25, 0, -0.5, 0, 0.75, 0, 0, 1, 0, 0, 0, 0, 1]);
-        assert.deepEqual([...draw.uniforms.subarray(
+        assert.deepEqual([...draw.uniforms.floats.subarray(
             UNIFORM_AT.worldView + 12, UNIFORM_AT.worldView + 16)], [0, 0, 5, 1],
         'the view\'s translation is in the world-view the coordinate is taken in');
     });
@@ -1837,6 +1853,7 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         // The next frame is recorded before this one reaches the queue.
         draw();
         assert.equal(device.Present(), D3D_OK);
+        assert.equal(gpu.count('submit'), 1);
         write(2);
         draw();
         await h.present();
@@ -1849,6 +1866,15 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         draw();
         await h.present();
         assert.deepEqual(order().slice(10), ['writeTexture', 'draw', 'submit']);
+
+        draw();
+        assert.equal(device.Present(), D3D_OK);
+        await Promise.resolve();
+        write(4);
+        draw();
+        await h.present();
+        assert.deepEqual(order().slice(13), ['draw', 'submit', 'writeTexture', 'draw', 'submit'],
+            'the previous draw was submitted before the direct write');
     });
 
 test('a lock of a rectangle takes up that rectangle alone', async()=>{
@@ -2489,6 +2515,18 @@ test('states without number in a frame that never ends are let go of at a bound'
     assert.equal(device.diagnostics().preparedDropped, MOST);
 });
 
+test('the last uniform block can go without a draw from another run', async()=>{
+    const held = new WeakRef(uniformBlock({
+        worldViewProjection: IDENTITY,
+        viewport: viewportState({ x: 0, y: 0, width: 1, height: 1 }),
+        textureFactor: 0, fogColor: 0, alphaRef: 0,
+    }).buffer);
+    v8.setFlagsFromString('--expose-gc');
+    await new Promise(resolve=>setImmediate(resolve));
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.ok(held.deref() === undefined, 'the view of the stage words kept the storage');
+});
+
 test('a frame replayed holds nothing its commands named once its list is taken again', async()=>{
     const { device } = harness({ gpu: { quiet: true } });
     assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
@@ -2612,6 +2650,19 @@ test('recorded: a stride past the format\'s steps over the rest, and one short o
         assert.ok(strides.includes(32), `pipelines read at ${strides}`);
     });
 
+test('present reads the counters the device draws into', async()=>{
+    const h = harness();
+    const figures = h.device.figures();
+    assert.equal(figures.last, null);
+    await twoDraws(h);
+    assert.equal(figures.draws, 2);
+    assert.equal(figures.last.draws, 2);
+    const snapshot = h.device.diagnostics();
+    await twoDraws(h);
+    assert.equal(figures.draws, 4);
+    assert.equal(snapshot.draws, 2);
+});
+
 test('recorded: a frame with nothing drawn still presents the back buffer', async()=>{
     const h = harness();
     await h.present();
@@ -2619,6 +2670,28 @@ test('recorded: a frame with nothing drawn still presents the back buffer', asyn
     assert.equal(h.presented.length, 2);
     assert.equal(h.gpu.count('submit'), 2, 'one submit per frame, drawn or not');
     assert.equal(h.presented[0].surface, h.presented[1].surface, 'the same back buffer');
+});
+
+test('a ready frame needs only its queued turn, behind any frame still building', async()=>{
+    const { gpu, device } = harness({ gpu: { pipelineDelayMs: 20 } });
+    const draw = ()=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+    };
+    draw();
+    assert.equal(device.Present(), D3D_OK);
+    assert.equal(gpu.count('submit'), 0, 'the blank frame must not pass the draw');
+    await device.idle();
+    assert.equal(gpu.count('submit'), 2);
+    draw();
+    assert.equal(gpu.count('submit'), 2, 'the batch can return before encoding');
+    await Promise.resolve();
+    assert.equal(gpu.count('submit'), 3, 'no pipeline or earlier frame left to wait for');
+    await device.idle();
+    assert.equal(gpu.count('submit'), 3);
 });
 
 test('recorded: frames replay in order, one at a time, however fast Present is called', async()=>{
@@ -2850,6 +2923,112 @@ const drawTextured = (device, texture)=>{
     assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2,
         quad([0, 0, 2, 2], argb(255, 255, 255), true), 28), D3D_OK);
 };
+
+/** What a device with ASTC and no BC is asked to make for a texture, once a frame drew with it.
+ * @param {any} h @param {any} texture */
+const astcDrawn = async(h, texture)=>{
+    h.gpu.clear?.();
+    selectTexture(h.device);
+    assert.equal(h.device.BeginScene(), D3D_OK);
+    assert.equal(h.device.SetVertexShader(FVF_TEXTURED_QUAD), D3D_OK);
+    drawTextured(h.device, texture);
+    assert.equal(h.device.EndScene(), D3D_OK);
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    return h.gpu.of('createTexture').filter((/** @type {any} */ call)=>
+        call.descriptor.label === 'texture').at(-1);
+};
+
+test('on a device with ASTC and no BC, DXT1 to DXT5 are of ASTC blocks, made of the program\'s',
+    async()=>{
+        for (const [format, kind] of
+            /** @type {[number, import('../webgpu/internal/astc.js').BlockKind][]} */ ([
+                [D3DFMT.DXT1, 'dxt1'], [D3DFMT.DXT2, 'dxt3'], [D3DFMT.DXT3, 'dxt3'],
+                [D3DFMT.DXT4, 'dxt5'], [D3DFMT.DXT5, 'dxt5']]))
+        {
+            const h = harness({ astcTextures: true });
+            const blocks = Uint8Array.from({ length: 4 * BLOCK_BYTES[kind] }, (_, at)=>
+                0xe1 - at * 3 & 0xff);
+            const made = await astcDrawn(h, textureFrom(h, 8, 8, format, blocks));
+            assert.equal(made.descriptor.format, 'astc-4x4-unorm');
+            assert.deepEqual(made.descriptor.viewFormats, ['astc-4x4-unorm-srgb']);
+            const words = new Uint32Array(16);
+            blocksToAstc(kind, blocks, 0, words, 0, 4);
+            const copy = h.gpu.of('copyBufferToTexture').find((/** @type {any} */ call)=>
+                call.destination.texture === made.texture);
+            const staged = h.gpu.of('unmap').find((/** @type {any} */ call)=>
+                call.buffer === copy.source.buffer).bytes;
+            // Two rows of two blocks, a copy's pitch apart.
+            for (const row of [0, 1])
+            {
+                const at = copy.source.offset + row * copy.source.bytesPerRow;
+                assert.deepEqual([...staged.subarray(at, at + 32)],
+                    [...new Uint8Array(words.buffer, row * 32, 32)], `${kind}, row ${row}`);
+            }
+        }
+    });
+
+test('DXT1\'s fourth colour has no place in ASTC: such a texture is decoded, and one given it after'
+    + ' a draw is made anew of texels, all it held with it', async()=>{
+    // Three stops, the last texel of the fourth.
+    const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
+    const h = harness({ astcTextures: true });
+    const made = await astcDrawn(h, textureFrom(h, 4, 4, D3DFMT.DXT1, fourth));
+    assert.equal(made.descriptor.format, 'bgra8unorm');
+
+    const texture = textureFrom(h, 4, 4, D3DFMT.DXT1, solidDxt1(0xf800));
+    assert.equal((await astcDrawn(h, texture)).descriptor.format, 'astc-4x4-unorm');
+    /** @type {{ pBits?: number }} */
+    const locked = {};
+    assert.equal(texture.LockRect(0, locked, null, 0), D3D_OK);
+    h.write(/** @type {number} */ (locked.pBits), fourth);
+    assert.equal(texture.UnlockRect(0), D3D_OK);
+    const again = await astcDrawn(h, texture);
+    assert.equal(again.descriptor.format, 'bgra8unorm');
+    const upload = h.gpu.of('writeTexture').find((/** @type {any} */ call)=>
+        call.destination.texture === again.texture);
+    assert.deepEqual([...upload.bytes.subarray(60, 64)], [0, 0, 0, 0], 'the fourth, as it is');
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    // And stays of texels, whatever comes.
+    assert.equal(texture.LockRect(0, locked, null, 0), D3D_OK);
+    h.write(/** @type {number} */ (locked.pBits), solidDxt1(0x07e0));
+    assert.equal(texture.UnlockRect(0), D3D_OK);
+    assert.equal(await astcDrawn(h, texture), again);
+});
+
+test('a DXT1 texture copied on a device with ASTC is of texels from then on, on both sides, so'
+    + ' that the device copies between any two', async()=>{
+    const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
+    const h = harness({ astcTextures: true });
+    const { device } = h;
+    /** @param {Uint8Array} blocks  given by UpdateTexture @returns {any} of the default pool */
+    const made = blocks=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(device.CreateTexture(4, 4, 1, 0, D3DFMT.DXT1, D3DPOOL.DEFAULT, out), D3D_OK);
+        h.write(out.texture.levelBase(0, 0), blocks);
+        return out.texture;
+    };
+    const top = (/** @type {any} */ texture)=>{
+        /** @type {{ surface?: any }} */
+        const out = {};
+        assert.equal(texture.GetSurfaceLevel(0, out), D3D_OK);
+        return out.surface;
+    };
+    // One of each form: apart, the device could not copy between them.
+    const from = made(solidDxt1(0xf800));
+    const into = made(fourth);
+    assert.equal((await astcDrawn(h, from)).descriptor.format, 'astc-4x4-unorm');
+    assert.equal((await astcDrawn(h, into)).descriptor.format, 'bgra8unorm');
+    assert.equal(device.CopyRects(top(from), null, 0, top(into), null), D3D_OK);
+    await astcDrawn(h, into);
+    const [copy] = h.gpu.of('copyTextureToTexture');
+    assert.ok(copy, 'the device\'s copy');
+    assert.equal(copy.source.texture.format, 'bgra8unorm');
+    assert.equal(copy.destination.texture.format, 'bgra8unorm');
+    assert.deepEqual(h.gpu.errors, []);
+});
 
 test('compressed textures decoded one after another in a frame each go up as their own texels',
     async()=>{
@@ -3091,8 +3270,8 @@ test('recorded: each lit draw carries the normal matrix of its own world', async
     const draws = h.device.diagnostics().lastFrame
         .filter((/** @type {any} */ command)=>command.kind === 'draw');
     const at = UNIFORM_AT.normalMatrix;
-    assert.deepEqual([...draws[0].uniforms.subarray(at, at + 16)], [...IDENTITY]);
-    assert.equal(draws[1].uniforms[at], 0.5, 'x scaled by two carries a normal by a half');
+    assert.deepEqual([...draws[0].uniforms.floats.subarray(at, at + 16)], [...IDENTITY]);
+    assert.equal(draws[1].uniforms.floats[at], 0.5, 'x scaled by two carries a normal by a half');
 });
 
 test('recorded: a coordinate generated from the normal carries it as a normal into camera space',
@@ -3124,9 +3303,10 @@ test('recorded: a coordinate generated from the normal carries it as a normal in
         const draws = h.device.diagnostics().lastFrame
             .filter((/** @type {any} */ command)=>command.kind === 'draw');
         const at = UNIFORM_AT.cameraNormalMatrix;
-        assert.deepEqual([...draws[0].uniforms.subarray(at, at + 16)], [...IDENTITY]);
-        assert.equal(draws[1].uniforms[at], 0.5);
-        assert.equal(draws[1].uniforms[UNIFORM_AT.worldView], 2, 'world-view itself doubles');
+        assert.deepEqual([...draws[0].uniforms.floats.subarray(at, at + 16)], [...IDENTITY]);
+        assert.equal(draws[1].uniforms.floats[at], 0.5);
+        assert.equal(draws[1].uniforms.floats[UNIFORM_AT.worldView], 2,
+            'world-view itself doubles');
         assert.equal(device.SetTexture(0, null), D3D_OK);
         made.texture.release();
     });
@@ -3168,19 +3348,20 @@ test('recorded: a lit draw carries its lights, its material and the scene ambien
         localViewer: true,
     }, 'the enabled lights in index order, the default material sources, a local viewer');
 
-    assert.equal(draw.uniforms.length, UNIFORM_FLOATS + 2 * LIGHT_FLOATS,
+    assert.equal(draw.uniforms.floats.length, UNIFORM_FLOATS + 2 * LIGHT_FLOATS,
         'the block is exactly as long as the shader\'s array declaration');
-    assert.deepEqual([...draw.uniforms.subarray(
+    assert.deepEqual([...draw.uniforms.floats.subarray(
         UNIFORM_AT.materialDiffuse, UNIFORM_AT.materialDiffuse + 4)], [1, 0.5, 0.25, 0.125]);
-    assert.deepEqual([...draw.uniforms.subarray(
+    assert.deepEqual([...draw.uniforms.floats.subarray(
         UNIFORM_AT.materialEmissive, UNIFORM_AT.materialEmissive + 4)], [0.5, 0.25, 0.75, 0]);
-    assert.deepEqual([...draw.uniforms.subarray(UNIFORM_AT.ambient, UNIFORM_AT.ambient + 3)],
+    assert.deepEqual([...draw.uniforms.floats.subarray(UNIFORM_AT.ambient, UNIFORM_AT.ambient + 3)],
         [0x20 / 255, 0x40 / 255, 0x60 / 255].map(Math.fround),
         'D3DRS_AMBIENT is a D3DCOLOR, red first, in the block\'s own precision');
-    assert.equal(draw.uniforms[UNIFORM_AT.eye + 3], 16, 'the specular power rides with the eye');
+    assert.equal(draw.uniforms.floats[UNIFORM_AT.eye + 3], 16,
+        'the specular power rides with the eye');
     // The second light is the point light, which is where its position matters.
     const second = UNIFORM_AT.lights + LIGHT_FLOATS;
-    assert.deepEqual([...draw.uniforms.subarray(second + 12, second + 16)], [1, 2, 3, 50]);
+    assert.deepEqual([...draw.uniforms.floats.subarray(second + 12, second + 16)], [1, 2, 3, 50]);
 });
 
 test('recorded: lighting off leaves the colour alone, and no normal still lights', async()=>{
@@ -3208,7 +3389,7 @@ test('recorded: lighting off leaves the colour alone, and no normal still lights
 
     const off = await drawWith(FVF.XYZ | FVF.NORMAL | FVF.DIFFUSE, 0);
     assert.equal(off.state.lighting, null);
-    assert.equal(off.uniforms.length, UNIFORM_FLOATS,
+    assert.equal(off.uniforms.floats.length, UNIFORM_FLOATS,
         'and no light is carried for a shader that declares none');
 
     // A vertex with no normal is still lit, with a zero one: its ambient and
@@ -3822,10 +4003,10 @@ test('byte-exact: a two-coordinate texture transform moves the sample by its thi
     const draws = h.device.diagnostics().lastFrame.filter(
         (/** @type {any} */ command)=>command.kind === 'draw');
     assert.equal(draws.length, 4);
-    assert.deepEqual([...draws[1].uniforms.subarray(
+    assert.deepEqual([...draws[1].uniforms.floats.subarray(
         UNIFORM_AT.textureTransforms, UNIFORM_AT.textureTransforms + 8)],
     [1, 0, -0.5, 0, 0, 1, -0.5, 0]);
-    assert.deepEqual([...draws[2].uniforms.subarray(
+    assert.deepEqual([...draws[2].uniforms.floats.subarray(
         UNIFORM_AT.textureTransforms, UNIFORM_AT.textureTransforms + 8)],
     [1, 0, 0, -0.5, 0, 1, 0, -0.5]);
 });
@@ -4163,9 +4344,11 @@ test('recorded: a draw that changes no state reuses the preparation before it', 
     assert.equal(lookups, 1, 'the pipeline was looked up once, not once a draw');
     assert.equal(draws[0].state, draws[1].state, 'one state object, not two alike');
     assert.equal(draws[0].stageBindings, draws[1].stageBindings);
-    assert.equal(draws[0].pipeline, draws[1].pipeline, 'and one entry in the frame pipeline list');
-    assert.notEqual(draws[0].uniforms, draws[1].uniforms,
-        'each draw still owns its own block in the arena');
+    assert.equal(draws[0].pipeline, draws[1].pipeline);
+    assert.equal(draws[0].build, null, 'the arena lets go of the build after replay');
+    assert.equal(draws[1].build, null);
+    assert.equal(draws[0].uniforms, draws[1].uniforms,
+        'a draw of the same bits reads the block of the one before');
 });
 
 test('recorded: a preparation asks for its pipeline by key at each recording, and holds none',
@@ -4207,26 +4390,27 @@ test('recorded: the world transform reaches each draw of one prepared state', as
     assert.deepEqual(prepared, { built: 1, reused: 1 },
         'the world transform alone does not build a preparation again');
     const at = UNIFORM_AT;
-    assert.equal(draws[0].uniforms[at.world + 12], 0);
-    assert.equal(draws[1].uniforms[at.world + 12], 7, 'the second draw carries the new world');
-    assert.equal(draws[0].uniforms[at.worldViewProjection + 12], 0);
-    assert.equal(draws[1].uniforms[at.worldViewProjection + 12], 7,
+    assert.equal(draws[0].uniforms.floats[at.world + 12], 0);
+    assert.equal(draws[1].uniforms.floats[at.world + 12], 7,
+        'the second draw carries the new world');
+    assert.equal(draws[0].uniforms.floats[at.worldViewProjection + 12], 0);
+    assert.equal(draws[1].uniforms.floats[at.worldViewProjection + 12], 7,
         'and its product with the view and the projection');
     // And its product with the view alone, which vertex fog takes its depth
     // from and a generated coordinate its camera space: a draw that read the
     // preparation's fogged and textured by where the first draw's model was.
-    assert.equal(draws[0].uniforms[at.worldView + 12], 0);
-    assert.equal(draws[1].uniforms[at.worldView + 12], 7);
+    assert.equal(draws[0].uniforms.floats[at.worldView + 12], 0);
+    assert.equal(draws[1].uniforms.floats[at.worldView + 12], 7);
     // Everything else past the world fields is what the preparation carries,
     // and a draw that rewrote any of it would be a draw served from a stale
     // block.
     assert.deepEqual(
-        [...draws[0].uniforms.subarray(at.viewportOffset, at.worldView)],
-        [...draws[1].uniforms.subarray(at.viewportOffset, at.worldView)],
+        [...draws[0].uniforms.floats.subarray(at.viewportOffset, at.worldView)],
+        [...draws[1].uniforms.floats.subarray(at.viewportOffset, at.worldView)],
         'and nothing else');
     assert.deepEqual(
-        [...draws[0].uniforms.subarray(at.worldView + 16)],
-        [...draws[1].uniforms.subarray(at.worldView + 16)]);
+        [...draws[0].uniforms.floats.subarray(at.worldView + 16)],
+        [...draws[1].uniforms.floats.subarray(at.worldView + 16)]);
 });
 
 test('recorded: every state group the device publishes ends the reuse', async()=>{
@@ -4469,7 +4653,7 @@ test('recorded: a frame whose state never changes prepares once and binds one pi
     assert.equal(new Set(draws.map((/** @type {any} */ command)=>command.stageBindings)).size, 1);
     // And each still drew where its own transform put it.
     assert.deepEqual(draws.map((/** @type {any} */ command)=>
-        command.uniforms[UNIFORM_AT.world + 12]), [...Array(DRAWS).keys()]);
+        command.uniforms.floats[UNIFORM_AT.world + 12]), [...Array(DRAWS).keys()]);
 });
 
 test('recorded: two draws alternating between two states prepare once each', async()=>{
@@ -4504,7 +4688,7 @@ test('recorded: two draws alternating between two states prepare once each', asy
     // And each draw still carries its own alpha reference, whichever
     // preparation it was served from.
     assert.deepEqual(draws.map((/** @type {any} */ command)=>
-        command.uniforms[UNIFORM_AT.alphaRef]),
+        command.uniforms.floats[UNIFORM_AT.alphaRef]),
     [...Array(DRAWS).keys()].map(index=>Math.fround((index % 2) / 255)));
 });
 
@@ -4596,7 +4780,7 @@ test('recorded: a view transform changed and set back is two preparations, not t
     assert.deepEqual(device.diagnostics().prepared, { built: 2, reused: 2 });
     const translations = device.diagnostics().lastFrame
         .filter((/** @type {any} */ command)=>command.kind === 'draw')
-        .map((/** @type {any} */ command)=>command.uniforms[UNIFORM_AT.worldViewProjection + 13]);
+        .map((/** @type {any} */ command)=>command.uniforms.floats[UNIFORM_AT.worldViewProjection + 13]);
     assert.deepEqual(translations, [0, 2, 0, 2]);
 });
 
@@ -4675,7 +4859,7 @@ test('fog: range fog is vertex fog over the distance from the eye, and table fog
         const ranged = await draw(D3DFOG.NONE);
         assert.equal(ranged.state.fogSource, FOG_SOURCE.VERTEX);
         assert.equal(ranged.state.rangeFog, true);
-        const worldView = ranged.uniforms.subarray(UNIFORM_AT.worldView,
+        const worldView = ranged.uniforms.floats.subarray(UNIFORM_AT.worldView,
             UNIFORM_AT.worldView + 16);
         const range = { start: 0.75, end: 0.75001, density: 1 };
         for (const corner of [[-1, -1, 0.5], [1, 1, 0.5]])
@@ -4784,10 +4968,11 @@ test('recorded: the fog interpolation scene fogs as Windows does in every mode',
         const draw = h.device.diagnostics().lastFrame
             .find((/** @type {any} */ c)=>c.kind === 'draw');
         const state = draw.state;
-        const fog = draw.uniforms.subarray(UNIFORM_AT.fogFactors, UNIFORM_AT.fogFactors + 4);
+        const fog = draw.uniforms.floats.subarray(UNIFORM_AT.fogFactors, UNIFORM_AT.fogFactors + 4);
         const range = { start: fog[0], end: fog[1], density: fog[2] };
         const code = generateFixedFunction(state, decodeFvf(state.fvf)).code;
-        const worldView = draw.uniforms.subarray(UNIFORM_AT.worldView, UNIFORM_AT.worldView + 16);
+        const worldView = draw.uniforms.floats.subarray(UNIFORM_AT.worldView,
+            UNIFORM_AT.worldView + 16);
         const cameraZ = (/** @type {number[]} */ at)=>transformPosition(worldView, at)[2];
 
         /** @param {number} t  from the left edge to the right, as the pixel centre lies */
@@ -5037,12 +5222,13 @@ test('a blend by D3DRS_BLENDFACTOR sets that colour on the pass, out of the pipe
         stages: [],
     };
     const state = pipelineStateOf(model, shape);
-    assert.equal(state.blendConstant, 0x80402010);
-    assert.equal(pipelineKey(state), pipelineKey({ ...state, blendConstant: 0 }));
+    assert.deepEqual(state.blendConstant,
+        { r: 0x40 / 255, g: 0x20 / 255, b: 0x10 / 255, a: 0x80 / 255 });
+    assert.equal(pipelineKey(state), pipelineKey({ ...state, blendConstant: undefined }));
     // Unset, it reads as its default, opaque white; a blend that reads no
     // constant carries none.
     model.renderStates.delete(193);
-    assert.equal(pipelineStateOf(model, shape).blendConstant, 0xffffffff);
+    assert.deepEqual(pipelineStateOf(model, shape).blendConstant, { r: 1, g: 1, b: 1, a: 1 });
     model.renderStates.set(19, 5);
     model.renderStates.set(20, 6);
     assert.equal(pipelineStateOf(model, shape).blendConstant, undefined);
@@ -5123,6 +5309,45 @@ test('a frozen frame is played again only once the GPU has drawn its last playin
     await new Promise(done=>setTimeout(done, 0));
     assert.equal(liveDump.replayLast(), true, 'and again once it has');
 });
+
+for (const [again, how] of /** @type {[string, (dump: any) => any][]} */ ([
+    ['played again', dump=>dump.replayLast()],
+    ['searched for the draw of a pixel', dump=>dump.pick(4, 4)]]))
+{
+    test(`a frame ${again} keeps its draws until then, whatever is shown meanwhile`, async()=>{
+        /** The draws of what was asked, with two more frames shown before its turn, or none. */
+        const played = async(/** @type {boolean} */ shownMeanwhile)=>{
+            /** @type {any} */
+            const liveDump = { dumpFrames: 0 };
+            const { device, gpu } = harness({ width: 64, height: 64, liveDump });
+            const show = (/** @type {number[]} */ ...lefts)=>{
+                assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+                assert.equal(device.BeginScene(), D3D_OK);
+                for (const left of lefts)
+                {
+                    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2,
+                        quad([left, 0, left + 8, 8], argb(255, 255, 0, 0)), 20), D3D_OK);
+                }
+                assert.equal(device.EndScene(), D3D_OK);
+                assert.equal(device.Present(), D3D_OK);
+            };
+            show(0, 16);
+            await device.idle();
+            const before = gpu.count('draw');
+            const asked = how(liveDump);
+            // The second would record into the first one's room, let go of too early.
+            shownMeanwhile && show(32);
+            shownMeanwhile && show(40);
+            await asked;
+            await device.idle();
+            assert.deepEqual(device.diagnostics().failures ?? [], []);
+            return gpu.count('draw') - before - (shownMeanwhile ? 2 : 0);
+        };
+        const alone = await played(false);
+        assert.ok(alone >= 2);
+        assert.equal(await played(true), alone);
+    });
+}
 
 test('a frame submitted early for a read-back keeps the lines of its draws', async()=>{
     const h = harness({ width: 64, height: 64, dumpDraws: true });
@@ -5628,4 +5853,48 @@ test('a report says what the textures take of the program\'s memory, by pool and
     plain.release();
     assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
         { count: 0, bytes: 0 });
+});
+
+test('the report counts a managed texture\'s bytes apart from a default one\'s, till it goes', ()=>{
+    const h = harness();
+    const said = ()=>h.device.diagnostics().held;
+    /** @param {number} pool */
+    const texture = pool=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture(512, 512, 1, 0, D3DFMT.A8R8G8B8, pool, out), 0);
+        return out.texture;
+    };
+    const managed = texture(1);
+    texture(0);
+    assert.match(said(), /texture-managed 1: 1\.00 MiB/);
+    assert.match(said(), /texture-default 1: 1\.00 MiB/);
+    managed.release();
+    assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
+});
+
+test('the report counts a default buffer by its being dynamic, and the copy kept beside it', ()=>{
+    const h = harness();
+    /** @param {number} usage @param {number} pool */
+    const buffer = (usage, pool)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(h.device.CreateVertexBuffer(1 << 20, usage, 0, pool, out), 0);
+        const made = out.buffer ?? out.vertexBuffer;
+        /** @type {any} */
+        const lock = {};
+        assert.equal(made.Lock(0, 0, lock, 0), 0);
+        made.Unlock();
+        return made;
+    };
+    const [fixed] = [buffer(0, 0), buffer(0x200, 0), buffer(0, 1)];
+    const { held, shadows } = h.device.diagnostics();
+    for (const kind of ['buffer-default-static', 'buffer-default-dynamic', 'buffer-managed'])
+    {
+        assert.match(held, new RegExp(`${kind} 1: 1\\.00 MiB`));
+    }
+    assert.match(shadows, /buffer-default-static 1: 1\.00 MiB/);
+    assert.match(shadows, /buffer-default-dynamic 1: 1\.00 MiB/);
+    fixed.release();
+    assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
 });

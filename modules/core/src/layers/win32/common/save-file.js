@@ -106,7 +106,7 @@ export function saveFile(files, path, bytes, mode = {}){
         saved = overwrite(files, node, bytes, previous?.size ?? 0);
     }
     catch (e){
-        // A file not fetched yet is copied before it is written over, and the
+        // What of a file is not fetched yet is brought in before it is written over, and the
         // copy would wait for its bytes, which a save has no use for.
         absent = /** @type {any} */ (e)?.code === 'BLOCK_MISS';
         if (!absent)

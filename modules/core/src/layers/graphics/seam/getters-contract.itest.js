@@ -35,6 +35,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
+import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createGraphicsLibraries } from './exports.js';
@@ -58,6 +59,10 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const ENTRY = 0x7000;
 const PROGRAM = 0x8000;
@@ -269,11 +274,13 @@ function machine(version, options){
         graphics: {
             create: ()=>(space
                 ? loopbackDirect3D(version.factory,
-                    { ...deviceRooms(), divergence, guest: services.guest },
+                    { ...deviceRooms(), divergence, guest: services.guest,
+                        watchWrites: createWriteClock({ take: host.takeWrites,
+                            epochs: ()=>[] }, space).watch },
                     spaceLending(space, host.framesAt(), services.writeMemory))
                 : version.factory({ divergence })),
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         only: [version.dll],
         memory: services,

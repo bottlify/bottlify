@@ -34,9 +34,9 @@
  */
 
 import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
-import { NDR_LOCAL_DATA_REPRESENTATION, RPC_MESSAGE, STUB_DESC, STUB_MESSAGE } from './ndr.js';
-import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
+import * as layouts from './layouts.js';
+import { createMessages } from './messages.js';
+import { callArgument, wholeAddress } from '../common/pointers.js';
 
 const RPC_S_OK = 0;
 const RPC_S_OUT_OF_MEMORY = 14;
@@ -60,14 +60,6 @@ const ERROR_ACCESS_DENIED = 5;
 
 /** What a server's routine answers when it raised an exception the stub did not take. */
 const SERVER_FAULT = 0x80010105 | 0;
-
-/** RPC_SERVER_INTERFACE and RPC_CLIENT_INTERFACE: the fields both have, from the front. */
-const INTERFACE = Object.freeze({
-    ID: 4, TRANSFER_SYNTAX: 24, DISPATCH_TABLE: 44, DEFAULT_MANAGER_EPV: 56,
-});
-
-/** The field of an RPC_MESSAGE `ndr.js` leaves unnamed: the manager a call is for. */
-const MESSAGE_MANAGER_EPV = 32;
 
 /** The protocol sequences that stay on this machine, which is all this one is. */
 const PROTSEQS = new Set(['ncalrpc', 'ncacn_np', 'ncacn_ip_tcp', 'ncadg_ip_udp']);
@@ -228,9 +220,10 @@ const keyOf = (protseq, endpoint)=>`${protseq.toLowerCase()}:${endpoint.toLowerC
  * @property {(bytes: number) => number} allocate  Memory the guest frees through RpcStringFree
  *           or the stub through NdrFreeBuffer; 0 when nothing fits.
  * @property {(address: number) => void} free
- * @property {(entry: number, args: number[], thread: unknown) => Promise<number>} call
+ * @property {(entry: number, args: (number | bigint)[], thread: unknown) => Promise<number>} call
  *           A stdcall into guest code on `thread`.
- * @property {(entry: number, args: number[], thread: unknown) => Promise<number>} [guardedCall]
+ * @property {(entry: number, args: (number | bigint)[], thread: unknown) => Promise<number>}
+ *     [guardedCall]
  *           The same, answering `RPC_E_SERVERFAULT` when the routine raises.
  * @property {() => unknown} callerThread
  * @property {(code: number) => any} raise
@@ -263,7 +256,11 @@ export function createMidl(host){
     const report = (/** @type {string} */ detail)=>host.divergence?.(detail);
 
     const { guest } = host;
-    const { u32, u16, set32: w32, guid: guidAt } = guest;
+    const { u16, ptr, setPtr, guid: guidAt } = guest;
+    const messages = createMessages(guest);
+    const INTERFACE = layouts.INTERFACE.at(guest.pointerSize);
+    const DISPATCH_TABLE = layouts.DISPATCH_TABLE.at(guest.pointerSize);
+    const RPC_BYTES = layouts.RPC_MESSAGE.sizeOf(guest.pointerSize);
 
     /** Buffers the runtime made, which are its to free. @type {Set<number>} */
     const owned = new Set();
@@ -396,15 +393,16 @@ export function createMidl(host){
             answer(job, { status: RPC_S_UNKNOWN_IF });
             return;
         }
-        const table = u32(entry.spec + INTERFACE.DISPATCH_TABLE);
-        const count = table === 0 ? 0 : u32(table);
+        const table = ptr(entry.spec + INTERFACE.DISPATCH_TABLE);
+        const count = table === 0 ? 0 : guest.u32(table + DISPATCH_TABLE.COUNT);
         if (job.procedure >= count)
         {
             answer(job, { status: RPC_S_PROCNUM_OUT_OF_RANGE });
             return;
         }
-        const routine = u32(u32(table + 4) + job.procedure * 4);
-        const message = host.allocate(RPC_MESSAGE.SIZE);
+        const routine = ptr(ptr(table + DISPATCH_TABLE.ROUTINES)
+            + job.procedure * guest.pointerSize);
+        const message = host.allocate(RPC_BYTES);
         const buffer = allocateBuffer(job.request.length);
         if (message === 0 || buffer === 0)
         {
@@ -413,18 +411,16 @@ export function createMidl(host){
             answer(job, { status: RPC_S_OUT_OF_MEMORY });
             return;
         }
-        guest.fill(message, 0, RPC_MESSAGE.SIZE);
+        guest.fill(message, 0, RPC_BYTES);
         guest.setBytes(buffer, job.request);
-        w32(message + RPC_MESSAGE.DATA_REPRESENTATION, NDR_LOCAL_DATA_REPRESENTATION);
-        w32(message + RPC_MESSAGE.BUFFER, buffer);
-        w32(message + RPC_MESSAGE.BUFFER_LENGTH, job.request.length);
-        w32(message + RPC_MESSAGE.PROC_NUM, job.procedure);
-        w32(message + RPC_MESSAGE.TRANSFER_SYNTAX, entry.spec + INTERFACE.TRANSFER_SYNTAX);
-        w32(message + RPC_MESSAGE.INTERFACE_INFORMATION, entry.spec);
-        w32(message + MESSAGE_MANAGER_EPV, entry.managerEpv);
+        messages.setRpc(message, { DATA_REPRESENTATION: layouts.NDR_LOCAL_DATA_REPRESENTATION,
+            BUFFER: buffer, BUFFER_LENGTH: job.request.length, PROC_NUM: job.procedure,
+            TRANSFER_SYNTAX: entry.spec + INTERFACE.TRANSFER_SYNTAX,
+            INTERFACE_INFORMATION: entry.spec, MANAGER_EPV: entry.managerEpv });
         running = job;
         /** What the stub's routine answered, or that it raised: `null` for the second. */
-        const ended = await (host.guardedCall ?? host.call)(routine, [message], thread)
+        const ended = await (host.guardedCall ?? host.call)(routine,
+            [callArgument(message)], thread)
             .catch(e=>{
                 report(`a stub raised in a call: ${e instanceof Error ? e.message : e}`);
                 return null;
@@ -434,8 +430,8 @@ export function createMidl(host){
         // caller that guards the call has an answer that means a raise.
         const faulted = ended === null
             || (host.guardedCall !== undefined && (ended | 0) === SERVER_FAULT);
-        const reply = u32(message + RPC_MESSAGE.BUFFER);
-        const length = u32(message + RPC_MESSAGE.BUFFER_LENGTH);
+        const reply = messages.rpc(message, 'BUFFER');
+        const length = messages.rpc(message, 'BUFFER_LENGTH');
         const result = faulted
             ? { status: RPC_S_CALL_FAILED }
             : { status: RPC_S_OK, reply: guest.snapshot(reply, length) };
@@ -530,7 +526,7 @@ export function createMidl(host){
             return RPC_S_TYPE_ALREADY_REGISTERED;
         }
         served.push({ uuid, major, minor, spec, managerType: type,
-            managerEpv: epv !== 0 ? epv : u32(spec + INTERFACE.DEFAULT_MANAGER_EPV) });
+            managerEpv: epv !== 0 ? epv : ptr(spec + INTERFACE.DEFAULT_MANAGER_EPV) });
         return RPC_S_OK;
     };
 
@@ -559,7 +555,7 @@ export function createMidl(host){
      * @returns {Promise<number>} an RPC status
      */
     const sendReceive = async message=>{
-        const binding = bindings.get(u32(message + RPC_MESSAGE.HANDLE));
+        const binding = bindings.get(messages.rpc(message, 'HANDLE'));
         if (!binding)
         {
             return RPC_S_INVALID_BINDING;
@@ -574,7 +570,7 @@ export function createMidl(host){
             // The mapper that would have found it does not exist here.
             return RPC_S_NO_ENDPOINT_FOUND;
         }
-        const information = u32(message + RPC_MESSAGE.INTERFACE_INFORMATION);
+        const information = messages.rpc(message, 'INTERFACE_INFORMATION');
         if (information === 0)
         {
             return RPC_S_UNKNOWN_IF;
@@ -586,12 +582,12 @@ export function createMidl(host){
         {
             return RPC_S_SERVER_UNAVAILABLE;
         }
-        const length = u32(message + RPC_MESSAGE.BUFFER_LENGTH);
-        const request = guest.snapshot(u32(message + RPC_MESSAGE.BUFFER), length);
+        const request = guest.snapshot(messages.rpc(message, 'BUFFER'),
+            messages.rpc(message, 'BUFFER_LENGTH'));
         /** @type {{ status?: number, reply?: Uint8Array, hr?: number }} */
         const answered = await target.deliver({ kind: 'rpc', uuid: guidAt(id),
             major: u16(id + GUID_SIZE), minor: u16(id + GUID_SIZE + 2), object: binding.object,
-            proc: u32(message + RPC_MESSAGE.PROC_NUM), request });
+            proc: messages.rpc(message, 'PROC_NUM'), request });
         if (answered.hr !== undefined)
         {
             // The server ended in the middle of it.
@@ -607,37 +603,9 @@ export function createMidl(host){
             return RPC_S_OUT_OF_MEMORY;
         }
         guest.setBytes(reply, answered.reply);
-        freeBuffer(u32(message + RPC_MESSAGE.BUFFER));
-        w32(message + RPC_MESSAGE.BUFFER, reply);
-        w32(message + RPC_MESSAGE.BUFFER_LENGTH, answered.reply.length);
+        freeBuffer(messages.rpc(message, 'BUFFER'));
+        messages.setRpc(message, { BUFFER: reply, BUFFER_LENGTH: answered.reply.length });
         return RPC_S_OK;
-    };
-
-    /** @param {number} message  A stub message, whose buffer is the RPC message's. */
-    const takeBuffer = message=>{
-        const rpc = u32(message + STUB_MESSAGE.RPC_MESSAGE);
-        const buffer = u32(rpc + RPC_MESSAGE.BUFFER);
-        const length = u32(rpc + RPC_MESSAGE.BUFFER_LENGTH);
-        w32(message + STUB_MESSAGE.BUFFER, buffer);
-        w32(message + STUB_MESSAGE.BUFFER_START, buffer);
-        w32(message + STUB_MESSAGE.BUFFER_END, buffer + length);
-        w32(message + STUB_MESSAGE.BUFFER_LENGTH, length);
-        return buffer;
-    };
-
-    /**
-     * An RPC_MESSAGE and a stub message made ready for a call, client or server.
-     *
-     * @param {number} rpc @param {number} message @param {number} descriptor
-     * @param {boolean} client
-     */
-    const initialize = (rpc, message, descriptor, client)=>{
-        guest.fill(message, 0, STUB_MESSAGE.SIZE);
-        w32(message + STUB_MESSAGE.RPC_MESSAGE, rpc);
-        w32(message + STUB_MESSAGE.IS_CLIENT, client ? 1 : 0);
-        w32(message + STUB_MESSAGE.STUB_DESC, descriptor);
-        w32(message + STUB_MESSAGE.ALLOCATE, u32(descriptor + STUB_DESC.ALLOCATE));
-        w32(message + STUB_MESSAGE.FREE, u32(descriptor + STUB_DESC.FREE));
     };
 
     /**
@@ -668,9 +636,9 @@ export function createMidl(host){
         return address;
     };
 
-    /** @param {boolean} wide */
-    const compose = wide=>({
-        argBytes: 24,
+    /** @param {string} sig @param {boolean} wide */
+    const compose = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([object, protseq, address, endpointText, options, out])=>{
             let objectText = textAt(object, wide);
@@ -687,7 +655,7 @@ export function createMidl(host){
             const text = composeStringBinding({ object: objectText, protseq: sequence,
                 address: textAt(address, wide) ?? '', endpoint: textAt(endpointText, wide) ?? '',
                 options: textAt(options, wide) ?? '' });
-            if ((out >>> 0) === 0)
+            if (wholeAddress(out) === 0)
             {
                 return RPC_S_OK;
             }
@@ -696,14 +664,14 @@ export function createMidl(host){
             {
                 return RPC_S_OUT_OF_MEMORY;
             }
-            w32(wholeAddress(out), made);
+            setPtr(wholeAddress(out), made);
             return RPC_S_OK;
         },
     });
 
-    /** @param {boolean} wide */
-    const fromString = wide=>({
-        argBytes: 8,
+    /** @param {string} sig @param {boolean} wide */
+    const fromString = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([text, out])=>{
             const parts = parseStringBinding(textAt(text, wide) ?? '');
@@ -725,67 +693,63 @@ export function createMidl(host){
             const handle = nextBinding++;
             bindings.set(handle, { object: uuid === null ? null : formatGuid(uuid),
                 protseq: parts.protseq, address: parts.address, endpoint: parts.endpoint });
-            w32(wholeAddress(out), handle);
+            setPtr(wholeAddress(out), handle);
             return RPC_S_OK;
         },
     });
 
-    /** @param {boolean} wide */
-    const useEndpoint = wide=>({
-        argBytes: 16,
+    /** @param {string} sig @param {boolean} wide */
+    const useEndpoint = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([protseq, calls, endpointText])=>
             useProtseqEndpoint(protseq, calls, endpointText, wide),
     });
 
-    const registerIf = {
-        argBytes: 12,
+    /**
+     * RpcServerRegisterIf and its longer forms. Of the options those also take, a
+     * server that listens on its own account is not served here.
+     *
+     * @param {string} sig
+     */
+    const registerIf = sig=>({
+        sig,
         /** @param {number[]} args */
-        handler: ([spec, managerType, epv])=>registerInterface(spec >>> 0,
-            wholeAddress(managerType),
-            wholeAddress(epv)),
-    };
-    // The same registration with the options it also takes, which a server that
-    // listens on its own account does not use here.
-    const registerIfEx = {
-        argBytes: 24,
-        /** @param {number[]} args */
-        handler: ([spec, managerType, epv, flags])=>{
+        handler: ([spec, managerType, epv, flags = 0])=>{
             if ((flags & 1) !== 0)
             {
                 report('RPC_IF_AUTOLISTEN: the server listens only when RpcServerListen is called');
             }
-            return registerInterface(spec >>> 0, managerType >>> 0, epv >>> 0);
+            return registerInterface(wholeAddress(spec), wholeAddress(managerType),
+                wholeAddress(epv));
         },
-    };
+    });
 
     return {
-        RpcServerUseProtseqEpA: signed(
-            'RPC_STATUS RpcServerUseProtseqEpA(RPC_CSTR Protseq, '
-                + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)',
-            useEndpoint(false)),
-        RpcServerUseProtseqEpW: signed(
-            'RPC_STATUS RpcServerUseProtseqEpW(RPC_CSTR Protseq, '
-                + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)',
-            useEndpoint(true)),
+        RpcServerUseProtseqEpA: useEndpoint('RPC_STATUS RpcServerUseProtseqEpA(RPC_CSTR Protseq, '
+            + 'unsigned int MaxCalls, RPC_CSTR Endpoint, void *SecurityDescriptor)', false),
+        RpcServerUseProtseqEpW: useEndpoint('RPC_STATUS RpcServerUseProtseqEpW(RPC_WSTR Protseq, '
+            + 'unsigned int MaxCalls, RPC_WSTR Endpoint, void *SecurityDescriptor)', true),
 
         /**
          * With no manager type UUID, the interface's own manager is the one
          * its stubs call.
          */
-        RpcServerRegisterIf: signed(
-            'RPC_STATUS RpcServerRegisterIf(RPC_IF_HANDLE IfSpec, '
-                + 'UUID *MgrTypeUuid, void *MgrEpv)',
-            registerIf),
-        RpcServerRegisterIfEx: registerIfEx,
-        RpcServerRegisterIf2: { ...registerIfEx, argBytes: 28 },
+        RpcServerRegisterIf: registerIf('RPC_STATUS RpcServerRegisterIf(RPC_IF_HANDLE IfSpec, '
+            + 'UUID *MgrTypeUuid, RPC_MGR_EPV *MgrEpv)'),
+        RpcServerRegisterIfEx: registerIf('RPC_STATUS RpcServerRegisterIfEx(RPC_IF_HANDLE IfSpec, '
+            + 'UUID *MgrTypeUuid, RPC_MGR_EPV *MgrEpv, unsigned int Flags, unsigned int MaxCalls, '
+            + 'RPC_IF_CALLBACK_FN *IfCallback)'),
+        RpcServerRegisterIf2: registerIf('RPC_STATUS RpcServerRegisterIf2(RPC_IF_HANDLE IfSpec, '
+            + 'UUID *MgrTypeUuid, RPC_MGR_EPV *MgrEpv, unsigned int Flags, unsigned int MaxCalls, '
+            + 'unsigned int MaxRpcSize, RPC_IF_CALLBACK_FN *IfCallbackFn)'),
 
         RpcServerUnregisterIf: {
             sig: 'RPC_STATUS RpcServerUnregisterIf(RPC_IF_HANDLE IfSpec, UUID *MgrTypeUuid, '
                 + 'unsigned int WaitForCallsToComplete)',
             /** @param {number[]} args */
             handler: ([spec, managerType])=>{
-                if ((spec >>> 0) === 0)
+                if (wholeAddress(spec) === 0)
                 {
                     const had = served.length > 0;
                     served = [];
@@ -848,7 +812,7 @@ export function createMidl(host){
             sig: 'RPC_STATUS RpcMgmtStopServerListening(RPC_BINDING_HANDLE Binding)',
             /** @param {number[]} args */
             handler: ([binding])=>{
-                if ((binding >>> 0) !== 0)
+                if (wholeAddress(binding) !== 0)
                 {
                     report('RpcMgmtStopServerListening on a binding: only the server of this'
                         + ' process is stopped');
@@ -882,9 +846,9 @@ export function createMidl(host){
                 + 'PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor])=>{
-                initialize(wholeAddress(rpc), wholeAddress(message), wholeAddress(descriptor),
-                    false);
-                takeBuffer(wholeAddress(message));
+                messages.initialize(wholeAddress(message), wholeAddress(rpc),
+                    wholeAddress(descriptor), false);
+                messages.takeBuffer(wholeAddress(message));
                 return 0;
             },
         },
@@ -897,13 +861,13 @@ export function createMidl(host){
             sig: 'RPC_STATUS I_RpcGetBuffer(RPC_MESSAGE *Message)',
             /** @param {number[]} args */
             handler: ([message])=>{
-                const buffer = allocateBuffer(u32(wholeAddress(message)
-                    + RPC_MESSAGE.BUFFER_LENGTH));
+                const buffer = allocateBuffer(messages.rpc(wholeAddress(message),
+                    'BUFFER_LENGTH'));
                 if (buffer === 0)
                 {
                     return RPC_S_OUT_OF_MEMORY;
                 }
-                w32(wholeAddress(message) + RPC_MESSAGE.BUFFER, buffer);
+                messages.setRpc(wholeAddress(message), { BUFFER: buffer });
                 return RPC_S_OK;
             },
         },
@@ -912,31 +876,23 @@ export function createMidl(host){
             sig: 'RPC_STATUS I_RpcFreeBuffer(RPC_MESSAGE *Message)',
             /** @param {number[]} args */
             handler: ([message])=>{
-                freeBuffer(u32(wholeAddress(message) + RPC_MESSAGE.BUFFER));
-                w32(wholeAddress(message) + RPC_MESSAGE.BUFFER, 0);
+                freeBuffer(messages.rpc(wholeAddress(message), 'BUFFER'));
+                messages.setRpc(wholeAddress(message), { BUFFER: 0 });
                 return RPC_S_OK;
             },
         },
 
-        RpcStringBindingComposeA: signed(
-            'RPC_STATUS RpcStringBindingComposeA(RPC_CSTR ObjUuid, '
-                + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
-                + 'RPC_CSTR *StringBinding)',
-            compose(false)),
-        RpcStringBindingComposeW: signed(
-            'RPC_STATUS RpcStringBindingComposeW(RPC_CSTR ObjUuid, '
-                + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
-                + 'RPC_CSTR *StringBinding)',
-            compose(true)),
+        RpcStringBindingComposeA: compose('RPC_STATUS RpcStringBindingComposeA(RPC_CSTR ObjUuid, '
+            + 'RPC_CSTR ProtSeq, RPC_CSTR NetworkAddr, RPC_CSTR Endpoint, RPC_CSTR Options, '
+            + 'RPC_CSTR *StringBinding)', false),
+        RpcStringBindingComposeW: compose('RPC_STATUS RpcStringBindingComposeW(RPC_WSTR ObjUuid, '
+            + 'RPC_WSTR ProtSeq, RPC_WSTR NetworkAddr, RPC_WSTR Endpoint, RPC_WSTR Options, '
+            + 'RPC_WSTR *StringBinding)', true),
 
-        RpcBindingFromStringBindingA: signed(
-            'RPC_STATUS RpcBindingFromStringBindingA(RPC_CSTR StringBinding, '
-                + 'RPC_BINDING_HANDLE *Binding)',
-            fromString(false)),
-        RpcBindingFromStringBindingW: signed(
-            'RPC_STATUS RpcBindingFromStringBindingW(RPC_CSTR StringBinding, '
-                + 'RPC_BINDING_HANDLE *Binding)',
-            fromString(true)),
+        RpcBindingFromStringBindingA: fromString('RPC_STATUS RpcBindingFromStringBindingA('
+            + 'RPC_CSTR StringBinding, RPC_BINDING_HANDLE *Binding)', false),
+        RpcBindingFromStringBindingW: fromString('RPC_STATUS RpcBindingFromStringBindingW('
+            + 'RPC_WSTR StringBinding, RPC_BINDING_HANDLE *Binding)', true),
 
         /** Freed, and the handle cleared. */
         RpcBindingFree: {
@@ -947,12 +903,12 @@ export function createMidl(host){
                 {
                     return RPC_S_INVALID_BINDING;
                 }
-                const handle = u32(wholeAddress(slot));
+                const handle = ptr(wholeAddress(slot));
                 if (!bindings.delete(handle))
                 {
                     return RPC_S_INVALID_BINDING;
                 }
-                w32(wholeAddress(slot), 0);
+                setPtr(wholeAddress(slot), 0);
                 return RPC_S_OK;
             },
         },
@@ -963,14 +919,9 @@ export function createMidl(host){
                 + 'unsigned int ProcNum)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor, procedure])=>{
-                guest.fill(rpc, 0, RPC_MESSAGE.SIZE);
-                w32(wholeAddress(rpc) + RPC_MESSAGE.DATA_REPRESENTATION,
-                    NDR_LOCAL_DATA_REPRESENTATION);
-                w32(wholeAddress(rpc) + RPC_MESSAGE.PROC_NUM, procedure);
-                w32(wholeAddress(rpc) + RPC_MESSAGE.INTERFACE_INFORMATION,
-                    u32(wholeAddress(descriptor) + STUB_DESC.INTERFACE_INFORMATION));
-                initialize(wholeAddress(rpc), wholeAddress(message), wholeAddress(descriptor),
-                    true);
+                messages.request(wholeAddress(rpc), wholeAddress(descriptor), procedure);
+                messages.initialize(wholeAddress(message), wholeAddress(rpc),
+                    wholeAddress(descriptor), true);
                 return 0;
             },
         },
@@ -980,16 +931,15 @@ export function createMidl(host){
                 + 'unsigned long BufferLength, RPC_BINDING_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([message, length, handle])=>{
-                const rpc = u32(wholeAddress(message) + STUB_MESSAGE.RPC_MESSAGE);
+                const rpc = messages.stub(wholeAddress(message), 'RPC_MESSAGE');
                 const buffer = allocateBuffer(length >>> 0);
                 if (buffer === 0)
                 {
                     return host.raise(RPC_S_OUT_OF_MEMORY);
                 }
-                w32(rpc + RPC_MESSAGE.HANDLE, handle);
-                w32(rpc + RPC_MESSAGE.BUFFER, buffer);
-                w32(rpc + RPC_MESSAGE.BUFFER_LENGTH, length);
-                return takeBuffer(wholeAddress(message));
+                messages.setRpc(rpc, { HANDLE: wholeAddress(handle), BUFFER: buffer,
+                    BUFFER_LENGTH: length });
+                return messages.takeBuffer(wholeAddress(message));
             },
         },
 
@@ -1003,17 +953,16 @@ export function createMidl(host){
             /** @param {number[]} args */
             handler: ([message, end])=>{
                 const thread = host.callerThread();
-                const rpc = u32(wholeAddress(message) + STUB_MESSAGE.RPC_MESSAGE);
-                w32(rpc + RPC_MESSAGE.BUFFER_LENGTH,
-                    (wholeAddress(end) - u32(rpc + RPC_MESSAGE.BUFFER))
-                    >>> 0);
+                const rpc = messages.stub(wholeAddress(message), 'RPC_MESSAGE');
+                messages.setRpc(rpc, { BUFFER_LENGTH:
+                    wholeAddress(end) - messages.rpc(rpc, 'BUFFER') });
                 return sendReceive(rpc).then(status=>{
                     if (status !== RPC_S_OK)
                     {
                         report(`a call failed with RPC status ${status}`);
                         return host.raiseLater(status, thread);
                     }
-                    return takeBuffer(wholeAddress(message));
+                    return messages.takeBuffer(wholeAddress(message));
                 });
             },
         },
@@ -1022,11 +971,11 @@ export function createMidl(host){
             sig: 'void NdrFreeBuffer(PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([message])=>{
-                const rpc = u32(wholeAddress(message) + STUB_MESSAGE.RPC_MESSAGE);
+                const rpc = messages.stub(wholeAddress(message), 'RPC_MESSAGE');
                 if (rpc !== 0)
                 {
-                    freeBuffer(u32(rpc + RPC_MESSAGE.BUFFER));
-                    w32(rpc + RPC_MESSAGE.BUFFER, 0);
+                    freeBuffer(messages.rpc(rpc, 'BUFFER'));
+                    messages.setRpc(rpc, { BUFFER: 0 });
                 }
                 return 0;
             },

@@ -9,7 +9,7 @@ import { createDirectSound } from './dsound/seam.js';
 import { registerStandardEffects } from './dsound/effects.js';
 import { registerDirectMusic } from './dmusic/classes.js';
 import { createGuest } from '../win32/common/guest.js';
-import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
+import { DSBSTATUS_LOOPING, DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
 
@@ -121,8 +121,13 @@ export function createAudioModule(){
 
             // Guest memory a sound buffer or a codec's state lives in: the process's
             // heap, win32's, where the program's own allocations are.
-            /** @param {number} bytes */
-            const allocate = bytes=>win32.heap().allocate(bytes);
+            /**
+             * @param {number} bytes
+             * @param {number} [alignment]  a codec's region is aligned to its size, so it lies
+             *     in one frame and what is written through its window stays
+             */
+            const allocate = (bytes, alignment)=>win32.heap().allocate(bytes,
+                alignment === undefined ? undefined : { alignment });
             /** @param {number} address */
             const free = address=>win32.heap().free(address);
             /** @param {string} api */
@@ -155,6 +160,10 @@ export function createAudioModule(){
                     run: config?.run,
                     // A process beside another on the same output, not in its place.
                     beside: config?.beside === true,
+                    now: config?.now,
+                    deviceNow: config?.deviceNow,
+                    divergence: (detail, severity)=>
+                        config?.divergence?.('audio', detail, severity),
                 });
                 // What this process held on an output another stands on too goes
                 // with it; one replaced leaves its slots to its successor's sweep,
@@ -207,6 +216,8 @@ export function createAudioModule(){
                 guest,
                 allocate,
                 free,
+                // The counter the guest carries a cursor on by, where it answers for itself.
+                ...config?.readTimeStamp ? { readClock: config.readTimeStamp } : {},
                 now: config?.now ?? (()=>Date.now()),
                 publishInterface: config?.publishInterface ?? (()=>0),
                 signal: config?.signal,
@@ -229,6 +240,13 @@ export function createAudioModule(){
                 // make them, so its own registered effect is found too.
                 createInstance: config?.createInstance ?? win32.createInstance,
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
+                clockRow: config?.soundRows === false ? {} : {
+                    ticksPerMs: (config?.timeStampMhz ?? 0) * 1000,
+                    allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
+                    ...memory.compareExchangeU32
+                        ? { compareExchangeU32: memory.compareExchangeU32 } : {},
+                    currentThread: config?.currentThread,
+                },
                 soundDevice: ()=>openOutput() !== null,
             });
             // The standard effects SetFX names, for COM to find.
@@ -433,7 +451,14 @@ export function createAudioModule(){
                 {
                     buffer.detachDevice()?.close();
                 }
-                if (sounding && !buffer.device)
+                // A device that stands still plays no voice: the program's clock does.
+                const still = mixer && ((buffer.status() & DSBSTATUS_LOOPING) !== 0
+                    ? mixer.holdsStreams() : mixer.standing());
+                if (buffer.device && still)
+                {
+                    buffer.detachDevice()?.close();
+                }
+                if (sounding && !buffer.device && !still)
                 {
                     attachVoice(buffer);
                 }
@@ -461,6 +486,7 @@ export function createAudioModule(){
                 if (drained)
                 {
                     awake.forEach(feedBuffer);
+                    awake.forEach(dsound.pumped);
                 }
                 else
                 {

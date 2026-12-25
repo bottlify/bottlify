@@ -16,14 +16,15 @@ import { Level } from './layers/log/internal/journal.js';
 import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
-    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, virtualPacing, napOn,
+    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId, runMemoryOf, flatBytesOf,
+    runProcessId, runMemoryOf, flatBytesOf, cacheFloorOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
+import { defaultMemorySize } from './layers/cpu/machine.js';
 import {
     createGuestView, createKernelGl, resolveOpenglEntry,
 } from './process/sidecar.js';
@@ -36,7 +37,7 @@ import {
 import { journalEvents } from './process/system-host.js';
 import { liveDumpOf } from './process/live-dump.js';
 import {
-    groupBlocks, inParallel, withReadAhead, withWindow, refetchedIn, windowFor,
+    groupBlocks, inParallel, withWindow, refetchedIn, windowFor,
     NEAR_ROUND_TRIP_MS, READ_AHEAD_BYTES, retryingFetch,
 } from './process/bundle-mount.js';
 import {
@@ -232,23 +233,6 @@ test('the turn after a wait on the event loop goes there again for nothing the w
         assert.ok(paced.yield(nothing), 'and the interval holds, however many the waits');
     });
 
-test('on the virtual clock a due deadline no thread takes holds back no fetch', async()=>{
-    let at = 0;
-    const pacing = virtualPacing({ macrotask: async()=>{},
-        clock: { now: ()=>at, leap: ms=>{ at += ms; } } });
-    const landed = [];
-    pacing.fetch(async()=>landed.push(at));
-    const due = { timer: true, sleep: true, deadlineMs: 0, wakes: [] };
-    await pacing.wait(due);
-    assert.equal(at, 0, 'a thread it wakes takes it on the next turn, no later');
-    // Its thread waits for the fetch: a window's timer while its program reads a file.
-    for (let turn = 0; turn < 3; turn++)
-    {
-        await pacing.wait(due);
-    }
-    assert.equal(landed.length, 1);
-});
-
 test('a small gap is downloaded again rather than paid for in a round trip', ()=>{
     const near = [
         { index: 0, offset: 0, packed: 1000 },
@@ -261,23 +245,6 @@ test('a small gap is downloaded again rather than paid for in a round trip', ()=
         { index: 9, offset: 1000 + (512 << 10), packed: 1000 },
     ];
     assert.equal(groupBlocks(far).length, 2, 'half a mebibyte is not');
-});
-
-test('a miss reaches ahead through the blocks that follow it', ()=>{
-    // A program reading an archive forward misses one block at a time, and each
-    // miss was one round trip. Reaching past the last wanted block turns the
-    // run into a few requests; what is already here is stepped over, not asked
-    // for again.
-    const layout = run(0, 40, 256 << 10);
-    const bundle = { block: (/** @type {number} */ index)=>layout[index], blockCount: 40 };
-    const resident = (/** @type {number} */ index)=>index === 6;
-
-    const reached = withReadAhead(layout.slice(3, 5), bundle, resident, [9, 3], 1 << 20);
-
-    assert.deepEqual(reached.map(block=>block.index), [3, 4, 5, 7, 8],
-        'four blocks of reach past the last wanted one, minus the resident one');
-    assert.ok(reached.slice(2).every(block=>block.ahead === true));
-    assert.equal(reached[2].offset, 5 * (256 << 10), 'with the container offsets');
 });
 
 test('a lone miss becomes its aligned window, minus what is already here', ()=>{
@@ -347,19 +314,6 @@ test('a request is charged for every resident block inside its span', ()=>{
     assert.deepEqual(refetchedIn(group, bundle, resident), { blocks: 2, bytes: 2000 },
         'the bridged block and the named one, not the one outside the span');
     assert.deepEqual(refetchedIn({ blocks: [] }, bundle, resident), { blocks: 0, bytes: 0 });
-});
-
-test('read-ahead stops at the end of the bundle and adds nothing to nothing', ()=>{
-    const layout = run(0, 4, 256 << 10);
-    const bundle = { block: (/** @type {number} */ index)=>layout[index], blockCount: 4 };
-
-    assert.deepEqual(withReadAhead([layout[2]], bundle, ()=>false, [2]).map(block=>block.index),
-        [2, 3]);
-    assert.deepEqual(withReadAhead([], bundle, ()=>false, [0]), []);
-    assert.deepEqual(withReadAhead([layout[3]], bundle, ()=>false, [3]), [layout[3]],
-        'the last block has nothing after it');
-    assert.deepEqual(withReadAhead([layout[2]], bundle, ()=>false, [0, 7]), [layout[2]],
-        'a miss that does not continue the last fetch is left alone');
 });
 
 test('requests overlap, but only so many at a time', async()=>{
@@ -720,6 +674,13 @@ test('a bare name is looked for beside the executable, then where the system kee
     // wins, the system's is the engine's.
     assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true }),
         ['C:\\App\\d3dx9_24.dll']);
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, 'C:\\Windows\\System32', { ours: true,
+        path: ['c:/windows/system32/', 'C:\\WINDOWS', 'C:\\windows\\syswow64', 'D:\\Tools'] }),
+    ['C:\\App\\d3dx9_24.dll', 'D:\\Tools\\d3dx9_24.dll'], 'whichever road names its folder');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true,
+        only: ['C:\\App', 'C:\\WINDOWS\\system32\\'] }), ['C:\\App\\d3dx9_24.dll'], 'a flag too');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', 'C:\\WINDOWS\\system32\\tool.exe', undefined,
+        { ours: true }), ['C:\\WINDOWS\\system32\\d3dx9_24.dll'], 'but beside the program');
 });
 
 test('a LOAD_LIBRARY_SEARCH_* search looks in its places alone, in the documented order', ()=>{
@@ -1106,25 +1067,23 @@ test('a machine with nothing outstanding does not wait at all', ()=>{
         'having retired nothing is not on its own a reason to wait');
 });
 
-test('a machine still retiring instructions never waits on a timer', ()=>{
+test('a machine with a thread to run never sleeps on another\'s call', ()=>{
     // The measured cost of getting this wrong: a program in its own message
     // loop takes this branch on most turns while running perfectly well, and a
     // zero timeout is clamped to four milliseconds and more once they nest. It
     // was seventy-seven seconds of an eighty-nine second run -- larger than
     // every host call and all the emulation together.
-    for (const spun of [0, 1, 2, 3])
-    {
-        assert.equal(waitOn({ suspended: 1, spun }).timer, false,
-            `a turn that retired something ${spun} turns ago comes straight back`);
-    }
+    assert.equal(waitOn({ suspended: 1, runnable: true }).timer, false);
 });
 
-test('a machine that has stopped retiring anything backs off to a timer', ()=>{
+test('a machine with nothing to run sleeps at once, and so does one whose turn ran nothing', ()=>{
     // The other half, and it is not optional: spinning on the event loop while
     // only the host can make progress burns a processor to arrive no sooner,
     // and starves the very I/O being waited on. Measured: two million spins in
     // fifteen seconds retired a fifth of the instructions the timer did.
-    assert.equal(waitOn({ suspended: 1, spun: 64 }).timer, true);
+    // Four trips round the event loop before each sleep were four a file read.
+    assert.equal(waitOn({ suspended: 1 }).timer, true);
+    assert.equal(waitOn({ suspended: 1, spun: 1, runnable: true }).timer, true);
 });
 
 test('the wait is named for what is being waited on', ()=>{
@@ -1132,10 +1091,11 @@ test('the wait is named for what is being waited on', ()=>{
     // network, an empty message queue is the program having nothing to do, and
     // anything else is a host call that has not answered -- and a table that
     // calls all three the same thing cannot say which a run went into.
-    assert.equal(waitOn({ fetching: 1, suspended: 1 }).phase, 'idle-fetch');
-    assert.equal(waitOn({ idlers: 1, spun: 1 }).phase, 'idle-message');
-    assert.equal(waitOn({ suspended: 1 }).phase, 'idle-host');
-    assert.equal(waitOn({ fetching: 1, idlers: 3, suspended: 2 }).phase, 'idle-fetch',
+    const runnable = true;
+    assert.equal(waitOn({ fetching: 1, suspended: 1, runnable }).phase, 'idle-fetch');
+    assert.equal(waitOn({ idlers: 1, suspended: 1, runnable }).phase, 'idle-message');
+    assert.equal(waitOn({ suspended: 1, runnable }).phase, 'idle-host');
+    assert.equal(waitOn({ fetching: 1, idlers: 3, suspended: 2, runnable }).phase, 'idle-fetch',
         'a range request outranks the message queue: it is the one with a cost');
     assert.equal(waitOn({ suspended: 1, spun: 64 }).phase, 'idle-host-wait',
         'and the name says which of the two waits it took');
@@ -1160,10 +1120,9 @@ test("a caller parked on the guest's own queue is no wait while the guest still 
     // host, so a trip round the event loop for it every turn -- over a hundred
     // microseconds each on a page -- was paid behind every slice of copying.
     assert.equal(idleWait(busy({ idlers: 1 })), null);
-    assert.deepEqual(waitOn({ idlers: 1, spun: 1 }), { phase: 'idle-message', timer: false },
-        'once nothing ran, the queue is all there is and the loop comes straight back');
-    assert.equal(waitOn({ idlers: 1, spun: 64 }).timer, true, 'and then backs off');
-    assert.equal(waitOn({ idlers: 1, suspended: 1 }).phase, 'idle-message',
+    assert.deepEqual(waitOn({ idlers: 1, spun: 1 }), { phase: 'idle-message-wait', timer: true },
+        'once nothing ran, the queue is all there is');
+    assert.equal(waitOn({ idlers: 1, suspended: 1 }).phase, 'idle-message-wait',
         'a call on the host beside it is still waited for');
 });
 
@@ -1476,10 +1435,10 @@ test('the space above the program moves up past an image too large for the fixed
     // pool and the heap used to be placed, and registering any of them there
     // was refused as an overlap before the first instruction ran.
     assert.deepEqual(spaceAbove(0x400000 + 0x100000),
-        { moduleBase: 0x02000000, stackPoolBase: 0x08000000, heapBase: 0x0c000000 },
+        { moduleBase: 0x02000000, stackPoolBase: 0x04000000, heapBase: 0x08000000 },
         'a small image leaves the layout where it was');
     assert.deepEqual(spaceAbove(0x400000 + 0x159e6000),
-        { moduleBase: 0x15e00000, stackPoolBase: 0x1be00000, heapBase: 0x1fe00000 },
+        { moduleBase: 0x15e00000, stackPoolBase: 0x17e00000, heapBase: 0x1be00000 },
         'a large image pushes the whole layout above its end, on a megabyte');
 });
 
@@ -1513,10 +1472,10 @@ test('the heap reaches the end of RAM, short of the shared page, unless a size w
     // ran into: it reported the machine's memory as exhausted while most of
     // it sat unused above the heap. A RAM short of 0x7FFE0000 keeps the shared
     // page in its last 128 KiB (`sharedPageAt`).
-    assert.equal(heapSizeFor(1024 * 1024 * 1024), 1024 * 1024 * 1024 - 0x20000 - 0x0c000000);
+    assert.equal(heapSizeFor(1024 * 1024 * 1024), 1024 * 1024 * 1024 - 0x20000 - 0x08000000);
     assert.equal(heapSizeFor(1024 * 1024 * 1024, 0x14000000), 0x14000000, 'an asked-for size wins');
     assert.throws(()=>heapSizeFor(64 * 1024 * 1024), /less than the heap's base/);
-    assert.equal(heapSizeFor(0x80000000), 0x7ffe0000 - 0x0c000000,
+    assert.equal(heapSizeFor(0x80000000), 0x7ffe0000 - 0x08000000,
         'two gigabytes end below the shared page, as the memory of a process does');
 });
 
@@ -1539,6 +1498,8 @@ function missingImportsHarness(what = {}){
         written.push(args);
     };
     const journal = { write };
+    /** @type {string[]} */
+    const lost = [];
     /** @type {Map<string, (args: number[], frame: any) => number>} */
     const handlers = new Map();
     let base = 0x1000;
@@ -1550,12 +1511,14 @@ function missingImportsHarness(what = {}){
         },
         events,
         journal,
+        loss: (/** @type {string} */ api, /** @type {string} */ detail)=>
+            lost.push(`${api}: ${detail}`),
         classify: ()=>({ own: what.own ?? false, returns: what.returns ?? true, argBytes: 0 }),
         fault: ()=>{
             throw new Error('the fault branch was taken');
         },
     });
-    return { events, announced, written, handlers, missing };
+    return { events, announced, written, lost, handlers, missing };
 }
 
 test('a missing import called a thousand times is announced once and counted a thousand', ()=>{
@@ -1564,7 +1527,7 @@ test('a missing import called a thousand times is announced once and counted a t
     // each a structured clone and a wake-up through the port to the page, until
     // the page's queue filled and the program froze. The page needs to be told
     // once that the import is missing; every call after that is a number.
-    const { announced, written, handlers, missing } = missingImportsHarness();
+    const { announced, written, lost, handlers, missing } = missingImportsHarness();
     missing.bind('KERNEL32.dll', 'iswspace', null);
     const handler = handlers.get('KERNEL32.dll!iswspace');
     assert.ok(handler, 'the import was bound to a stub');
@@ -1578,6 +1541,8 @@ test('a missing import called a thousand times is announced once and counted a t
     assert.deepEqual(announced, [
         { import: 'KERNEL32.dll!iswspace', origin: 'system', count: 1 },
     ], 'one event, naming the import once');
+    assert.deepEqual(lost, ['KERNEL32.dll!iswspace: not implemented; the call answered 0'],
+        'a hole of this build is a loss, said once');
     assert.equal(missing.calls.get('KERNEL32.dll!iswspace'), 1000,
         'and the count diagnostics reports');
     assert.equal(written.length, 1000,
@@ -1633,6 +1598,13 @@ test('a missing C++ import returns as its name says, and not at all when the nam
         assert.equal(missingImportCall('Thing', system).returns, false);
     });
 
+test('a missing import that cannot return is a loss too, said before the run ends', ()=>{
+    const { lost, handlers, missing } = missingImportsHarness({ returns: false });
+    missing.bind('KERNEL32.dll', 'NoSuchThing', null);
+    assert.throws(()=>handlers.get('KERNEL32.dll!NoSuchThing')?.([], {}), /the fault branch/);
+    assert.deepEqual(lost, ['KERNEL32.dll!NoSuchThing: not implemented; the run ends']);
+});
+
 test('a missing import is bound once, however often it is asked for', ()=>{
     const { handlers, missing } = missingImportsHarness();
     const first = missing.bind('KERNEL32.dll', 'iswspace', null);
@@ -1643,7 +1615,7 @@ test('a missing import is bound once, however often it is asked for', ()=>{
 });
 
 test("a name a library the program brought does not export is the program's own", ()=>{
-    const { announced, handlers, missing } = missingImportsHarness({ own: true });
+    const { announced, lost, handlers, missing } = missingImportsHarness({ own: true });
     missing.bind('Game.dll', 'MissingExport', null);
     const handler = handlers.get('Game.dll!MissingExport');
     assert.ok(handler, 'the import was bound to a stub');
@@ -1652,6 +1624,7 @@ test("a name a library the program brought does not export is the program's own"
     assert.deepEqual(announced, [
         { import: 'Game.dll!MissingExport', origin: 'program', count: 1 },
     ]);
+    assert.deepEqual(lost, [], 'two of its own files that do not agree are no loss of ours');
 });
 
 test('a call area is memoised by name, computed once for every call site', ()=>{
@@ -2104,12 +2077,12 @@ test('cores the caller names open before the program starts, automatic ones as t
     });
 
 test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
-    + ' graphics worker and the browser take, at most eight; in node those BOTTLIFY_CORES names',
+    + ' graphics worker and the browser take, at most two; in node those BOTTLIFY_CORES names',
 ()=>{
     const browser = { node: false, processors: 4 };
     /** @param {number} processors */
     const coresOf = processors=>withCpuSetup({}, { ...browser, processors }).cpu?.cores;
-    assert.deepEqual([1, 2, 3, 4, 8, 10, 32].map(coresOf), [undefined, undefined, 1, 2, 6, 8, 8]);
+    assert.deepEqual([1, 2, 3, 4, 8, 10, 32].map(coresOf), [undefined, undefined, 1, 2, 2, 2, 2]);
     assert.equal(withCpuSetup({}, { ...browser, processors: undefined }).cpu?.cores, undefined,
         'a host that does not say: one');
     assert.equal(withCpuSetup({ cpu: { cores: 1 } }, browser).cpu?.cores, 1, 'named, as named');
@@ -2282,14 +2255,14 @@ test('an iPhone translates without wasm tail calls; phones and Safari run on one
     }
     const off = withoutFaultingTailCalls({ cork: { config: { worker: false } } }, true);
     assert.deepEqual(off.cork.config,
-        { crossTailCalls: false, dispatch: true, callDepth: 64, worker: false });
+        { crossTailCalls: false, callDepth: 64, worker: false });
     assert.equal(withoutFaultingTailCalls({ cork: { config: { crossTailCalls: true } } }, true)
         .cork.config.crossTailCalls, true, 'the caller\'s own setting wins');
     const options = {};
     assert.equal(withoutFaultingTailCalls(options, false), options);
 
     const browser = { node: false, processors: 8 };
-    assert.equal(automaticCores(browser), 6);
+    assert.equal(automaticCores(browser), 2);
     assert.equal(automaticCores({ ...browser, oneCore: true }), undefined, 'one core');
     assert.equal(withCpuSetup({ cpu: { cores: 3 } }, { ...browser, oneCore: true }).cpu?.cores, 3,
         'cores asked for by name are given');
@@ -2413,6 +2386,23 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     assert.deepEqual(asked[0], [Level.INFO, 'shader-compiled',
         'D3DXCompileShader vs_2_0 vsh defines=[EVA_SM_2_0=1 FOG=]']);
     assert.doesNotMatch(asked[0][2], /float4/, 'no source for one that compiled');
+});
+
+test('console output that ends no line is journalled in pieces, not joined at each print', ()=>{
+    /** @type {string[]} */
+    const written = [];
+    /** @type {any} */
+    let watcher = null;
+    journalEvents({ onAny: (/** @type {any} */ w)=>{ watcher = w; } },
+        { write: (_level, _category, _template, text)=>written.push(text) });
+    for (let n = 0; n < 1000; n++)
+    {
+        watcher('output', { handle: 3, text: '.'.repeat(24) });
+    }
+    watcher('exit', {});
+    const dots = written.map(one=>one.replace(/^.*text=/, '')).join('');
+    assert.equal(dots.replace(/[^.]/g, '').length, 24_000, 'every one of them');
+    assert.ok(written.length > 2, 'before the line, and the program, has ended');
 });
 
 test('console output written a character at a time is journalled a line at a time', ()=>{
@@ -2643,10 +2633,18 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
         }
     });
 
+test('a bottle with a disk keeps a 64th of its RAM for the cache, 4 MiB at most', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([64, 256, 512, 2048].map(hot=>cacheFloorOf(hot * MIB, true) / MIB),
+        [1, 4, 4, 4]);
+    assert.equal(cacheFloorOf(96 * MIB + 65536, true) % 65536, 0, 'whole pages');
+    assert.equal(cacheFloorOf(256 * MIB, false), 0, 'it would be taken from the program for good');
+});
+
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
-for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512, null],
-    [639, null], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
+for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[256, null],
+    [511, null], [512, 384], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
 {
     test(`a bottle of ${mebibytes} MiB has places for ${homes ?? 'too little of'} a flat program's`
         + ' memory', async()=>{
@@ -2665,7 +2663,7 @@ for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512
         const app = await createApp(options);
         try
         {
-            assert.equal(await app.run() >>> 20, 0x0c0, 'the MiB where allocations begin');
+            assert.equal(await app.run() >>> 20, 0x080, 'the MiB where allocations begin');
             const { cork } = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'cpu').metrics;
             assert.equal(cork.oneRun, homes !== null);
             assert.equal(cork.noRunFor, homes === null
@@ -2681,6 +2679,31 @@ for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512
 test('the bottles whose places reach all a program addresses are flat up to 4 GiB', ()=>{
     assert.deepEqual([2, 3, 4, 5].map(gibibytes=>flatBytesOf(gibibytes * 2 ** 30)),
         [2 ** 31, 2 ** 31, 2 ** 31, 0]);
+});
+
+test('an engine that pays for a memory\'s length has a small bottle unasked,'
+    + ' and none made whole for speed', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
+    assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
+    assert.deepEqual([512, 640, 1024, 4096].map(hot=>flatBytesOf(hot * MIB, true)), [0, 0, 0, 0]);
+    assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
+});
+
+test('in Safari a bottle of any size has one run where `flatSpace` is named, else none', async t=>{
+    const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    t.after(()=>own ? Object.defineProperty(globalThis, 'navigator', own)
+        : Reflect.deleteProperty(globalThis, 'navigator'));
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+        userAgent: 'Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/26.0 Safari/605.1.15' } });
+    for (const mib of [512, 1024])
+    {
+        const windowOf = async(/** @type {any} */ config)=>(await runMemoryOf({
+            executable: new Uint8Array(0), memorySize: mib * 2 ** 20, cork: { config } })).window;
+        assert.equal(await windowOf({}), null, `${mib} MiB`);
+        assert.equal(await windowOf({ flatSpace: false }), null);
+        assert.notEqual(await windowOf({ flatSpace: true }), null);
+    }
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{

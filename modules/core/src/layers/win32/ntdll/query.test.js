@@ -617,7 +617,7 @@ test('NtQueryObject answers the basic class for a handle that names something', 
     assert.equal(fns.NtQueryObject.handler([0x44, 0, BUFFER, 0x38, RETURN_LENGTH]),
         STATUS.SUCCESS);
     assert.equal(host.view.getUint32(RETURN_LENGTH, true), 0x38);
-    assert.equal(host.view.getUint32(BUFFER + 4, true), 0x001fffff, 'every right');
+    assert.equal(host.view.getUint32(BUFFER + 4, true), 0x001f0003, 'EVENT_ALL_ACCESS');
     assert.equal(host.view.getUint32(BUFFER + 8, true), 1, 'one handle');
     assert.ok(said.some(line=>line.startsWith('NtQueryObject: handle and reference counts')),
         'the untracked counts are reported');
@@ -859,7 +859,7 @@ test('SystemHandleInformation lists the process\'s kernel objects and tells its 
     assert.equal(host.bytes[entry(0) + 4], 10, 'Event is the ninth type, numbered from two');
     assert.equal(view.getUint16(entry(0) + 6, true), 0x40, 'the handle');
     assert.equal(view.getUint32(entry(0) + 12, true), 0x1f0003, 'the access granted');
-    assert.equal(view.getUint32(entry(1) + 12, true), 0x1fffff, 'all of it, none narrowed');
+    assert.equal(view.getUint32(entry(1) + 12, true), 0x1f0003, 'all of it, none narrowed');
     assert.ok(view.getUint32(entry(0) + 8, true) >= 0x80000000, 'an address the system\'s');
     assert.equal(view.getUint32(entry(1) + 8, true), view.getUint32(entry(0) + 8, true),
         'two handles of one object name one address');

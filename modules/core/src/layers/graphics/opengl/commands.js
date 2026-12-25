@@ -41,16 +41,18 @@
  * each of its entries (`drawSources`).
  */
 
+import { loseToRoom } from '../internal/lost-rooms.js';
 import {
-    commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
+    commandSet, commandWord, placedRecords, walkWords, wordBase,
 } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
-import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
+import { BytePieces, ByteWindow } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
+import { OTHER_NAMES, PROOFS, REPEATS } from './proofs.js';
 
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
@@ -234,6 +236,33 @@ const programParameterVector = set=>({
     },
 });
 
+/** The most textures a record names with their priorities, as many words as a run's scratch has:
+ * more are the host's to read. */
+const PRIORITIES = 512;
+/** @typedef {{ names: Uint32Array, priorities: Float32Array, words: Uint32Array }} Prioritized */
+/** What a record of so many is read into, by how many: most name one. @type {Prioritized[]} */
+const PRIORITIZED = [];
+/** @param {number} count @returns {Prioritized} */
+const prioritized = count=>{
+    const priorities = new Float32Array(count);
+    return { names: new Uint32Array(count), priorities, words: new Uint32Array(priorities.buffer) };
+};
+
+/** glPrioritizeTextures: the names, then as many priorities. */
+const PRIORITIZE = /** @type {import('../d3d8/commands.js').CommandEntry} */ ({
+    args: 3, pointer: 1, second: 2, count: { arg: 0, shift: 3, most: PRIORITIES },
+    play: (gl, w, at)=>{
+        const count = w[at];
+        const into = count <= 64 ? PRIORITIZED[count] ??= prioritized(count) : prioritized(count);
+        for (let k = 0; k < count; k++)
+        {
+            into.names[k] = w[at + 3 + k];
+            into.words[k] = w[at + 3 + count + k];
+        }
+        gl.glPrioritizeTextures(into.names, into.priorities);
+    },
+});
+
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const matrix = method=>({
     args: 1, pointer: 0, bytes: 64,
@@ -266,7 +295,7 @@ const HEADER = COMMAND.ARGS >>> 2;
  * @type {import('../d3d8/commands.js').CommandArgs & {
  *     records: import('../internal/guest-span.js').ByteSource, from: number,
  *     all: import('../d3d8/commands.js').CommandWords, at: number, arguments: number,
- *     handed: boolean }}
+ *     handed: boolean, taken: import('./kept-ranges.js').KeptRange | null }}
  */
 const AT_ADDRESS = /** @type {any} */ ({
     records: NO_RECORDS,
@@ -276,6 +305,7 @@ const AT_ADDRESS = /** @type {any} */ ({
     arguments: 0,
     bytes: 0,
     handed: false,
+    taken: null,
     /** @param {number} index */
     arg: index=>commandWord(AT_ADDRESS.all, AT_ADDRESS.at + HEADER + index),
     /** @param {number} bytes */
@@ -316,12 +346,23 @@ const ringed = (context, c, name, count, type, indices)=>{
     AT_INDICES.at = c.arg(indices) >>> 0;
     AT_INDICES.copy = AT_ADDRESS.handed ? AT_ADDRESS.records : undefined;
     AT_INDICES.from = dataOf();
+    AT_INDICES.taken = AT_ADDRESS.taken;
     return AT_INDICES;
 };
 
+/**
+ * Whether an elements draw is a twin's alone (`passedOn`). One that names its indices by
+ * address is made on both sides, which keep the same ranges by it.
+ *
+ * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
+ * @param {number} count @param {number} type
+ */
+const elementsPassedOn = (context, c, count, type)=>c !== AT_ADDRESS
+    && context.passedOn(c.arg(0) >>> 0, count, type);
+
 /** What `ringed` hands a draw by address, filled again by the next. */
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
-    copy: undefined, from: 0 });
+    copy: undefined, from: 0, taken: null });
 
 const VERTEX = [0, 0, 0, 1];
 const COLOUR = [0, 0, 0, 1];
@@ -335,14 +376,17 @@ const TABLE = {
         GL_MIRRORS.enableClientState),
     glDisableClientState: direct(1, (gl, w, at)=>gl.glDisableClientState(w[at] >>> 0),
         GL_MIRRORS.disableClientState),
-    glBindTexture: direct(2, (gl, w, at)=>gl.glBindTexture(w[at] >>> 0, w[at + 1] >>> 0)),
-    glActiveTextureARB: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0)),
+    glBindTexture: direct(2, (gl, w, at)=>gl.glBindTexture(w[at] >>> 0, w[at + 1] >>> 0),
+        GL_MIRRORS.texture),
+    glActiveTextureARB: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0),
+        GL_MIRRORS.activeUnit),
     glClientActiveTextureARB: direct(1, (gl, w, at)=>gl.glClientActiveTextureARB(w[at] >>> 0),
         GL_MIRRORS.clientUnit),
     glBindBufferARB: direct(2, (gl, w, at)=>gl.glBindBufferARB(w[at] >>> 0, w[at + 1] >>> 0),
         GL_MIRRORS.bind),
-    glBindProgramARB: direct(2, (gl, w, at)=>gl.glBindProgramARB(w[at] >>> 0, w[at + 1] >>> 0)),
-    glMatrixMode: direct(1, (gl, w, at)=>gl.glMatrixMode(w[at] >>> 0)),
+    glBindProgramARB: direct(2, (gl, w, at)=>gl.glBindProgramARB(w[at] >>> 0, w[at + 1] >>> 0),
+        GL_MIRRORS.assemblyProgram),
+    glMatrixMode: direct(1, (gl, w, at)=>gl.glMatrixMode(w[at] >>> 0), GL_MIRRORS.matrixMode),
     glEnableVertexAttribArrayARB: direct(1, (gl, w, at)=>gl.glEnableVertexAttribArrayARB(
         w[at] >>> 0), GL_MIRRORS.enableAttrib),
     glDisableVertexAttribArrayARB: direct(1, (gl, w, at)=>gl.glDisableVertexAttribArrayARB(
@@ -372,11 +416,13 @@ const TABLE = {
     glShadeModel: direct(1, (gl, w, at)=>gl.glShadeModel(w[at] >>> 0)),
     glScissor: direct(4, (gl, w, at)=>gl.glScissor(w[at], w[at + 1], w[at + 2], w[at + 3])),
     glViewport: direct(4, (gl, w, at)=>gl.glViewport(w[at], w[at + 1], w[at + 2], w[at + 3])),
-    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0)),
-    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0)),
+    glDrawBuffer: direct(1, (gl, w, at)=>gl.glDrawBuffer(w[at] >>> 0), GL_MIRRORS.buffers),
+    glReadBuffer: direct(1, (gl, w, at)=>gl.glReadBuffer(w[at] >>> 0), GL_MIRRORS.buffers),
     glLineWidth: listed(1, 'glLineWidthv'),
     glPointSize: listed(1, 'glPointSizev'),
     glClear: direct(1, (gl, w, at)=>gl.glClear(w[at] >>> 0)),
+    glCopyTexSubImage2D: direct(8, (gl, w, at)=>gl.glCopyTexSubImage2D(w[at] >>> 0, w[at + 1],
+        w[at + 2], w[at + 3], w[at + 4], w[at + 5], w[at + 6], w[at + 7])),
     // --- where arrays are drawn from: the pointer is kept, not read ---
     glVertexPointer: direct(4, (gl, w, at)=>gl.glVertexPointer(w[at], w[at + 1] >>> 0, w[at + 2],
         w[at + 3] >>> 0), GL_MIRRORS.vertexPointer),
@@ -392,18 +438,35 @@ const TABLE = {
     // --- draws from buffer objects, their indices copied ---
     glDrawArrays: { args: 3, arrays: true,
         make: (context, c)=>{
+            if (context.passedOn(c.arg(0) >>> 0, Math.min(c.arg(1) | 0, c.arg(2) | 0)))
+            {
+                return;
+            }
             context.ringArrays('glDrawArrays');
-            return context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
+            context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
         } },
     glDrawElements: { args: 4, kept: true,
         elements: { count: 1, type: 2, indices: 3, most: ELEMENT_BYTES },
-        make: (context, c)=>context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
-            ringed(context, c, 'glDrawElements', 1, 2, 3)) },
+        make: (context, c)=>{
+            if (elementsPassedOn(context, c, c.arg(1) | 0, c.arg(2) >>> 0))
+            {
+                return;
+            }
+            context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
+                ringed(context, c, 'glDrawElements', 1, 2, 3));
+        } },
     glDrawRangeElementsEXT: { args: 6, kept: true,
         elements: { count: 3, type: 4, indices: 5, most: ELEMENT_BYTES },
-        make: (context, c)=>context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            c.arg(2) >>> 0, c.arg(3) | 0, c.arg(4) >>> 0,
-            ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5)) },
+        make: (context, c)=>{
+            if (c.arg(2) >>> 0 >= c.arg(1) >>> 0
+                && elementsPassedOn(context, c, c.arg(3) | 0, c.arg(4) >>> 0))
+            {
+                return;
+            }
+            context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0,
+                c.arg(3) | 0, c.arg(4) >>> 0,
+                ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5));
+        } },
     // --- buffer data: the bytes copied, up to what a record holds ---
     glBufferDataARB: { args: 4, pointer: 2, nullable: 'any', kept: true,
         count: { arg: 1, shift: 0, most: BUFFER_BYTES },
@@ -425,6 +488,7 @@ const TABLE = {
     glOrtho: listedDoubles(6, 'glOrthov'),
     glFrustum: listedDoubles(6, 'glFrustumv'),
     // --- program parameters ---
+    glPrioritizeTextures: PRIORITIZE,
     glProgramEnvParameter4fvARB: programParameterVector((gl, target, index, values)=>
         gl.glProgramEnvParameter4fARB(target, index, values)),
     glProgramLocalParameter4fvARB: programParameterVector((gl, target, index, values)=>
@@ -447,8 +511,8 @@ const TABLE = {
     glTexParameterf: inlineFloats(2, 'glTexParameterfv'),
     glTexParameteri: integerParameter('glTexParameterfv', GL.TEXTURE_BORDER_COLOR),
     // --- immediate mode: the values themselves, a draw at glEnd ---
-    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0)),
-    glEnd: direct(0, gl=>gl.glEnd()),
+    glBegin: direct(1, (gl, w, at)=>gl.glBegin(w[at] >>> 0), GL_MIRRORS.begin),
+    glEnd: direct(0, gl=>gl.glEnd(), GL_MIRRORS.end),
     glVertex2f: widened(2, 'glVertex4fv', VERTEX),
     glVertex3f: widened(3, 'glVertex4fv', VERTEX),
     glVertex2fv: vectored(2, 'glVertex4fv', VERTEX),
@@ -485,14 +549,6 @@ TABLE.glTexGenfv = {
 
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
 Object.assign(TABLE, {
-    glActiveTexture: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0)),
-    glClientActiveTexture: TABLE.glClientActiveTextureARB,
-    glBindBuffer: TABLE.glBindBufferARB,
-    glBufferData: TABLE.glBufferDataARB,
-    glBufferSubData: TABLE.glBufferSubDataARB,
-    glVertexAttribPointer: TABLE.glVertexAttribPointerARB,
-    glEnableVertexAttribArray: TABLE.glEnableVertexAttribArrayARB,
-    glDisableVertexAttribArray: TABLE.glDisableVertexAttribArrayARB,
     glBlendFuncSeparate: direct(4, (gl, w, at)=>gl.glBlendFuncSeparate(w[at] >>> 0, w[at + 1] >>> 0,
         w[at + 2] >>> 0, w[at + 3] >>> 0)),
     glBlendEquation: direct(1, (gl, w, at)=>gl.glBlendEquation(w[at] >>> 0)),
@@ -504,12 +560,12 @@ Object.assign(TABLE, {
         w[at + 2] >>> 0, w[at + 3] >>> 0)),
     glStencilMaskSeparate: direct(2, (gl, w, at)=>gl.glStencilMaskSeparate(w[at] >>> 0,
         w[at + 1] >>> 0)),
-    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0)),
+    glUseProgram: direct(1, (gl, w, at)=>gl.glUseProgram(w[at] >>> 0), GL_MIRRORS.program),
 });
 TABLE.glBlendColor = listed(4, 'glBlendColorv');
-TABLE.glBindFramebuffer = { args: 2,
+TABLE.glBindFramebuffer = { args: 2, mirror: GL_MIRRORS.framebuffer,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, false) };
-TABLE.glBindFramebufferEXT = { args: 2,
+TABLE.glBindFramebufferEXT = { args: 2, mirror: GL_MIRRORS.framebuffer,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, true) };
 
 /**
@@ -521,6 +577,12 @@ const UNIFORM_ELEMENTS = 256;
 /** And of a matrix form. */
 const UNIFORM_MATRICES = 64;
 
+/** The second argument counts elements of so many words. @param {number} words @param {number} most */
+const countOf = (words, most)=>{
+    const times = words % 9 === 0 ? 9 : words % 3 === 0 ? 3 : 1;
+    return { arg: 1, times, shift: Math.log2(words / times * 4), most };
+};
+
 /** The calls that set a program's uniforms. */
 function addUniforms(){
     for (const n of [1, 2, 3, 4])
@@ -529,53 +591,42 @@ function addUniforms(){
         {
             // The values as the vector form's are given: a view of that many, filled again.
             const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
+            // Filled by its words, of either kind: a NaN's bits do not outlive a number.
+            const words = new Int32Array(values.buffer);
             TABLE[`glUniform${n}${kind}`] = {
                 args: 1 + n,
                 make: (context, c)=>{
-                    const given = kind === 'f' ? c.argFloats : c.argInts;
                     for (let k = 0; k < n; k++)
                     {
-                        values[k] = given[1 + k];
+                        words[k] = c.argInts[1 + k];
                     }
                     return context.uniform(c.arg(0) | 0, 1, values, kind, n);
                 },
             };
-            if (n === 3)
-            {
-                continue;
-            }
             TABLE[`glUniform${n}${kind}v`] = {
                 args: 3, pointer: 2,
-                count: { arg: 1, shift: Math.log2(n * 4), most: UNIFORM_ELEMENTS },
+                count: countOf(n, UNIFORM_ELEMENTS),
                 make: (context, c)=>context.uniform(c.arg(0) | 0, c.arg(1) | 0,
                     kind === 'f' ? c.first('floats', (c.arg(1) | 0) * n)
                         : c.first('ints', (c.arg(1) | 0) * n), kind, n),
             };
         }
     }
-    for (const size of [2, 4])
+    for (const columns of [2, 3, 4])
     {
-        TABLE[`glUniformMatrix${size}fv`] = {
-            args: 4, pointer: 3,
-            count: { arg: 1, shift: Math.log2(size * size * 4), most: UNIFORM_MATRICES },
-            make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
-                c.first('floats', (c.arg(1) | 0) * size * size), size, size),
-        };
+        for (const rows of [2, 3, 4])
+        {
+            const size = columns === rows ? columns : `${columns}x${rows}`;
+            TABLE[`glUniformMatrix${size}fv`] = {
+                args: 4, pointer: 3, count: countOf(columns * rows, UNIFORM_MATRICES),
+                make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0,
+                    c.arg(2) & 0xff, c.first('floats', (c.arg(1) | 0) * columns * rows), columns,
+                    rows),
+            };
+        }
     }
 }
 addUniforms();
-TABLE.glUniformMatrix2x4fv = {
-    args: 4, pointer: 3,
-    count: { arg: 1, shift: 5, most: UNIFORM_MATRICES },
-    make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
-        c.first('floats', (c.arg(1) | 0) * 8), 2, 4),
-};
-TABLE.glUniformMatrix4x2fv = {
-    args: 4, pointer: 3,
-    count: { arg: 1, shift: 5, most: UNIFORM_MATRICES },
-    make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
-        c.first('floats', (c.arg(1) | 0) * 8), 4, 2),
-};
 
 // A unit's texture coordinates in immediate mode, under the extension's names
 // and the core's: a multitextured program makes one a vertex for each unit (a
@@ -602,6 +653,42 @@ function addCoordinates(){
 }
 addCoordinates();
 
+/**
+ * Where the engine's own context knows each call's effect from that it need not make. Uniforms
+ * but a sampler's unit are the worker's, which answers their getters; a bind the block does not
+ * keep is always in doubt (`proofs.js`). The unit chosen is made before a call that may be
+ * about a unit.
+ *
+ * @type {[RegExp, Partial<import('../d3d8/commands.js').CommandEntry>][]}
+ */
+const KNOWN = [
+    [/^glClear$|^glDraw(Arrays|Elements|RangeElementsEXT)$/, { knownFrom: 'twin' }],
+    [/^glProgram(Env|Local)Parameter|^glUniform(?!1iv?$)/, { knownFrom: 'twin' }],
+    [/^glBindBuffer(ARB)?$/, { knownFrom: 'block', binds: 'buffer' }],
+    [/^glBindTexture$/, { knownFrom: 'block', binds: 'texture' }],
+    [/^glBindProgramARB$|^glClientActiveTexture|Pointer(ARB)?$/, { knownFrom: 'block' }],
+    [/^gl(En|Dis)able(ClientState|VertexAttribArray(ARB)?)$/, { knownFrom: 'block' }],
+    [/^glActiveTexture/, { knownFrom: 'next' }],
+    [/^glBuffer(Sub)?Data/, { writes: 'buffer' }],
+    [/^glTexParameter|^glCopyTexSubImage2D$/, { writes: 'texture' }],
+];
+
+/** What an error of each hangs on, for its routine (`proofs.js`), and what is known of it. */
+function addProofs(){
+    for (const [name, call] of Object.entries(OTHER_NAMES))
+    {
+        TABLE[name] = TABLE[call];
+    }
+    for (const [name, entry] of Object.entries(TABLE))
+    {
+        const call = OTHER_NAMES[name] ?? name;
+        // A name of its own though the entry is another's: the proofs are by name.
+        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name], repeats: REPEATS[name] },
+            ...KNOWN.filter(([names])=>names.test(call)).map(([, known])=>known));
+    }
+}
+addProofs();
+
 /** The calls, numbered as the ring records them: their order here. */
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));
 
@@ -619,6 +706,30 @@ function indexElements(){
     }
 }
 indexElements();
+
+/** What a run may write into of what is bound, a bit a kind, and the bits of each call by slot. */
+const WRITES = Object.freeze({ buffer: 1, texture: 2 });
+const WRITING = Uint8Array.from({ length: NAMES.length + 3 });
+function markWriting(){
+    for (const [name, { writes }] of Object.entries(TABLE))
+    {
+        WRITING[GL_COMMANDS.commandSlot(name)] = writes === undefined ? 0
+            : WRITES[/** @type {keyof typeof WRITES} */ (writes)];
+    }
+}
+markWriting();
+
+/**
+ * What the engine's own context leaves to the one that draws of a run its routines had no
+ * doubt of (`proofs.js`, `leftOut`). `unread`: played between turns, when the block may be ahead
+ * of the ring. `bound`: played for its thread's own call, by the kinds the run writes into.
+ */
+export const PASSED = {
+    unread: GL_COMMANDS.leftOut(['twin']),
+    bound: Array.from({ length: 4 }, (unused, bits)=>GL_COMMANDS.leftOut(
+        ['twin', 'block', 'next'],
+        kind=>(bits & WRITES[/** @type {keyof typeof WRITES} */ (kind)]) !== 0)),
+};
 
 /** How a ring's elements draw names its indices by the program's address (`markRing`). */
 export const RING_KEPT = 1;
@@ -644,32 +755,36 @@ const NO_INTS = new Int32Array(0);
  * the address). Only draws that may go as they lie are asked; the play decides by state.
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
  * @param {number} since @param {import('./kept-ranges.js').Keep | null | undefined} keep
- * @returns {{ draws: number[], count: number, written: number }} the first `count` of
- *     `draws`; `written`: draws written since the copy; filled again by the next call
+ * @returns {{ draws: number[], count: number, written: number, writes: number }} the first
+ *     `count` of `draws`; `written`: those written since; `writes`: `WRITES`; filled again
  */
 export function markRing(records, since, keep){
     const draws = MARKED.draws;
     MARKED.count = 0;
     MARKED.written = 0;
+    // Not looked at: any of them.
+    MARKED.writes = keep ? 0 : WRITES.buffer | WRITES.texture;
     if (!keep)
     {
         return MARKED;
     }
-    const near = placedRecords(records, records.length, PLACED) ? null
+    const near = placedRecords(records, records.byteLength, PLACED) ? null
         : WALKED.of(/** @type {import('../internal/guest-span.js').GuestSpan} */ (records));
     const placed = PLACED.words;
     const all = near ?? placed;
     const base = near ? 0 : PLACED.at;
-    const words = Math.floor(records.length / 4);
+    const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
         const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = length < KEPT_RECORD_WORDS ? undefined
-            : ELEMENTS[commandWord(all, base + at)];
+        MARKED.writes |= WRITING[slot];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -700,11 +815,12 @@ export function markRing(records, since, keep){
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
-const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
+const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0,
+    writes: 0 };
 
 /**
  * `playRing`'s own run, filled again by each: its pieces, and each kept draw's whole record
@@ -730,17 +846,17 @@ const RUN = {
  * Plays a run of a context's ring as one `commands` call, which a remote context sends whole.
  * A draw still at the program's address (`markRing`) is a marked piece named by address, its
  * copy left out where both sides keep it; one `ringByAddress` refuses is made from its record.
- * @param {any} context
- * @param {import('../internal/guest-span.js').ByteSource} records  whole records
+ * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records  whole
  * @param {number} since  `keptLooks` before the ring was last read: every record is newer
  * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
- * @returns {number} how many calls were made
+ * @param {Uint8Array | Uint8Array[] | null} [passed]  one of `PASSED`, for the twin alone
+ * @returns {number}  the calls made
  */
-export function playRing(context, records, since, named){
+export function playRing(context, records, since, named, passed = null){
     RUN.playing++;
     try
     {
-        return ringRun(context, records, since, named);
+        return ringRun(context, records, since, named, passed);
     }
     finally
     {
@@ -771,9 +887,11 @@ const copiesOf = (records, whole)=>({
  *
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
  * @param {number} since @param {{ kept: number, handed: number, written: number }} named
+ * @param {Uint8Array | Uint8Array[] | null} passed
  */
-function ringRun(context, records, since, named){
+function ringRun(context, records, since, named, passed){
     const marked = context.ringMarks(records, since);
+    context.leaves(Array.isArray(passed) ? passed[marked.writes] : passed);
     named.written += marked.written;
     const draws = marked.draws;
     const marks = marked.count;
@@ -795,14 +913,14 @@ function ringRun(context, records, since, named){
     if (marks === 0)
     {
         cuts[0] = 0;
-        cuts[1] = records.length;
+        cuts[1] = records.byteLength;
         kinds[0] = 0;
         pieces.count = 1;
         return context.commands(pieces, null);
     }
     const all = walkWords(records, WALKED);
     const base = wordBase(records);
-    const words = records.length >>> 2;
+    const words = records.byteLength >>> 2;
     /** @type {number[]} */
     const whole = nested ? [] : RUN.whole;
     let count = 0;
@@ -842,7 +960,7 @@ function ringRun(context, records, since, named){
     {
         kinds[count] = 0;
         cuts[count * 2] = from * 4;
-        cuts[count * 2 + 1] = records.length;
+        cuts[count * 2 + 1] = records.byteLength;
         count++;
     }
     pieces.count = count;
@@ -861,14 +979,17 @@ function ringRun(context, records, since, named){
  * @param {{ record: (piece: number) => import('../internal/guest-span.js').ByteSource } | null}
  *     copies  a kept draw's whole record
  * @param {(name: string, hr: number) => void} refused
+ * @param {Uint8Array | null} [passed]  by slot, the calls this side leaves to its twin
  * @returns {number} how many calls were made
  */
-export function playPieces(context, pieces, copies, refused){
+export function playPieces(context, pieces, copies, refused, passed = null){
     let made = 0;
     const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
-    // Its own where a run is made inside another, which walks its words on after it.
-    const near = records instanceof GuestSpan
-        ? (RUN.playing > 1 ? new SpanWords() : PIECES).of(records) : null;
+    // The words and where the first lies in them are asked together: a span read by its place
+    // begins past the first of its memory's. A walker of its own where a run is made inside
+    // another, which walks its words on after it.
+    const all = walkWords(records, RUN.playing > 1 ? new SpanWords() : PIECES);
+    const first = wordBase(records);
     for (let piece = 0; piece < pieces.count; piece++)
     {
         const from = base + cuts[cutsAt + piece * 2];
@@ -876,11 +997,11 @@ export function playPieces(context, pieces, copies, refused){
         const how = marks[marksAt + piece];
         if (how !== RING_KEPT && how !== RING_HANDED)
         {
-            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to);
+            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to,
+                passed);
             continue;
         }
-        const all = near ?? recordWords(records);
-        const at = wordBase(records) + (from >>> 2);
+        const at = first + (from >>> 2);
         const entry = ELEMENTS[commandWord(all, at)];
         const elements = entry?.elements;
         if (!entry || !elements || ((to - from) >>> 2) < HEADER + entry.args)
@@ -906,7 +1027,24 @@ export function playPieces(context, pieces, copies, refused){
         AT_ADDRESS.bytes = how === RING_HANDED ? to - from - (HEADER + entry.args) * 4 : 0;
         AT_ADDRESS.arguments = entry.args;
         AT_ADDRESS.handed = how === RING_HANDED;
-        /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+        try
+        {
+            // The list of kept ranges is both sides': what is handed is taken here, whatever
+            // becomes of the draw, which the engine leaves to its twin.
+            AT_ADDRESS.taken = context.keepRing(
+                commandWord(all, at + HEADER + elements.count) | 0,
+                commandWord(all, at + HEADER + elements.type) >>> 0,
+                commandWord(all, at + HEADER + elements.indices) >>> 0,
+                AT_ADDRESS.handed ? records : undefined, dataOf());
+            if (passed === null)
+            {
+                /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+            }
+        }
+        catch (e){
+            loseToRoom(e);
+        }
+        AT_ADDRESS.taken = AT_INDICES.taken = null;
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;

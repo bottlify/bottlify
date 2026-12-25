@@ -272,6 +272,22 @@ test('explicit ordinals keep their numbers, and their gaps', ()=>{
     assert.equal(jumpFrom(decoded, decoded.functionRvas[3]).target, 0x00500000);
 });
 
+test('an unlisted function is placed and reached by its own library alone', ()=>{
+    const [old, later] = [{ name: 'Sleep', ordinal: 1, target: STUBS.ExitProcess },
+        { name: 'WakeConditionVariable', ordinal: 2, target: STUBS.WriteFile }];
+    const make = (/** @type {boolean} */ unlisted)=>synthesiseModule({ name: 'KERNEL32.dll',
+        base: BASE, exports: [old, { ...later, unlisted }] });
+    const module = make(true);
+    const decoded = decodeExports(module.bytes);
+    assert.deepEqual(decoded.names, ['Sleep']);
+    assert.equal(decoded.functionRvas[1], 0, 'its number is an empty slot');
+    assert.equal(module.addressOf('WakeConditionVariable'), null);
+    assert.equal(module.addressOfOrdinal(2), null);
+    const at = /** @type {number} */ (module.ownAddressOf('WakeConditionVariable'));
+    assert.equal(at, make(false).addressOf('WakeConditionVariable'), 'where it lies listed');
+    assert.equal(jumpFrom(decoded, at - BASE).target, STUBS.WriteFile);
+});
+
 test('a module with no exports is still a valid image', ()=>{
     const module = synthesiseModule({ name: 'EMPTY.dll', base: BASE, exports: [] });
     const decoded = decodeExports(module.bytes);
@@ -569,6 +585,22 @@ test('a 64-bit module\'s variable holds another export\'s address whole, past 4 
             { name: 'seed', data: new Uint8Array(4) },
         ],
     }), /disp32/);
+});
+
+test('a pointer from the image\'s base is four bytes at either width', ()=>{
+    for (const [long, base] of /** @type {[boolean, number][]} */ ([[true, 0x1_8000_0000],
+        [false, 0x38000000]]))
+    {
+        const module = synthesiseModule({ name: 'LIB.dll', base, long, exports: [
+            { name: 'thrown', data: new Uint8Array(8).fill(0xff),
+                pointers: [{ at: 0, to: 'type', offset: 2, image: true }] },
+            { name: 'type', data: new Uint8Array(4) }] });
+        const at = /** @type {number} */ (module.addressOf('thrown')) - base;
+        const view = new DataView(module.bytes.buffer);
+        assert.equal(view.getUint32(at, true),
+            /** @type {number} */ (module.addressOf('type')) + 2 - base);
+        assert.equal(view.getUint32(at + 4, true), 0xffffffff, 'the four after it untouched');
+    }
 });
 
 test('a program is an executable whose entry calls one routine and exits with its answer', ()=>{

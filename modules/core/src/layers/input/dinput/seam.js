@@ -1431,7 +1431,9 @@ export function createDirectInput(
          * it set: a program that set a mouse format and asks for 256 bytes has
          * a bug, and filling 256 bytes would hide it behind a smashed stack.
          */
-        GetDeviceState(device, [size, data]){
+        GetDeviceState(device, args){
+            const size = args[0];
+            const data = args[1];
             if (data === 0)
             {
                 return DIERR_INVALIDPARAM;
@@ -2473,7 +2475,7 @@ export function createDirectInput(
                     },
                 },
                 DllGetClassObject: classObject(CLSID_DirectInput, false),
-                DllCanUnloadNow: { argBytes: 0, handler: ()=>DI_OK },
+                DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>DI_OK },
             },
             'DINPUT8.dll': {
                 DirectInput8Create: {
@@ -2485,7 +2487,7 @@ export function createDirectInput(
                     }),
                 },
                 DllGetClassObject: classObject(CLSID_DirectInput8, true),
-                DllCanUnloadNow: { argBytes: 0, handler: ()=>DI_OK },
+                DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>DI_OK },
             },
         },
 

@@ -20,57 +20,16 @@
  */
 
 import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
-    signalStopped } from './executor-channel.js';
+    signalStopped, stampUs } from './executor-channel.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
+import { openWorker } from '../../../system/open-worker.js';
 import { translatorSender } from '../../../system/translator-loans.js';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
 import { placeWords } from '../../../system/placed-words.js';
-
-/**
- * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
- * (`executor e2`) so a profiler attached to the page tells the executors apart.
- *
- * @param {URL} url @param {string} name
- */
-export async function openWorker(url, name){
-    if (typeof globalThis.Worker === 'function')
-    {
-        const worker = new globalThis.Worker(url, { type: 'module', name });
-        return {
-            raw: worker,
-            post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
-                worker.postMessage(message, transfer),
-            // What its worker threw and nothing caught is its loss, not the run's: unhandled,
-            // a page's worker hands it on to the thread that made it, which it ended.
-            onLost: (/** @type {(reason: string) => void} */ handler)=>worker.addEventListener(
-                'error', (/** @type {any} */ event)=>{
-                    event?.preventDefault?.();
-                    handler(event?.message || 'the worker failed');
-                }),
-            // The page's worker runs nothing more once terminated: there is no
-            // exit to wait for.
-            terminate: async()=>worker.terminate(),
-        };
-    }
-    const { Worker } = await import('node:worker_threads');
-    const worker = new Worker(url, { name });
-    return {
-        raw: worker,
-        post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
-            worker.postMessage(message, transfer),
-        onLost: (/** @type {(reason: string) => void} */ handler)=>{
-            worker.on('error', error=>handler(error?.message ?? String(error)));
-            worker.on('exit', code=>handler(`the worker exited (${code})`));
-        },
-        terminate: async()=>{
-            await worker.terminate();
-        },
-    };
-}
 
 /** A promise settled or failed once, by whichever comes first, and whether it is. */
 const settledOnce = ()=>{
@@ -95,6 +54,11 @@ const settledOnce = ()=>{
         done: ()=>done };
 };
 
+/** The `code` of an opening refused as there are no pages for it now: asked again, it may open. */
+export const NO_EXECUTOR_ROOM = 'NO_EXECUTOR_ROOM';
+
+/** How long a worker whose loop has ended is given to let go of the run. Chosen, generously. */
+const LEAVE_MS = 2000;
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 /** An executor may be stopped on a memory access inside a guest critical section. */
@@ -112,9 +76,9 @@ const DIRECT = reply=>reply();
  * @typedef {Object} RemoteSlice
  * @property {number} instructions  retired
  * @property {boolean} halted
+ * @property {boolean} [stopped]  an answer to one of its calls halted or stopped it
  * @property {any | null} fault  a fault no handler took, as the executor's host recorded it
- * @property {string} [lost]  why its worker went in the middle of the slice: the thread's
- *     state is what its block held then, the instructions what the slice had counted
+ * @property {string} [lost]  why its worker went in the slice, which has what was held then
  */
 
 /**
@@ -125,7 +89,7 @@ const DIRECT = reply=>reply();
  * (`lookFor`). Placed in the run's memory, by `run.place`, for as long as its placer keeps it.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  */
 export function createBell(run){
     // A doorbell every executor's link rings at the end of each turn of its
@@ -212,6 +176,9 @@ export function createBell(run){
     };
 }
 
+/** How long a slice waited for with the event loop held may say nothing (`runSlice`). */
+const SILENT_MS = 60_000;
+
 /**
  * Opens executor `index` of the process whose first executor is `host`.
  *
@@ -227,6 +194,7 @@ export function createBell(run){
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
  *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
+ *         thread?: (id: number) => void,
  *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
@@ -239,7 +207,8 @@ export function createBell(run){
  *     space), where a record of the store the executor asks for is put once and read in place;
  *     account: what the executor's takes of the run's account ask across its link, as the
  *     process's own host does here (`memoryRoom`, `onMemoryRefused`, `pageFile`, `onLoss`):
- *     functions cross no worker, the link's calls do; storeFailed: a record of the store it
+ *     functions cross no worker, the link's calls do; `thread` is told its thread's id in the
+ *     run's memory; storeFailed: a record of the store it
  *     asked for that was not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
@@ -247,11 +216,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     bell = createBell(run), unbroken = undefined, store = null, cache = null, account,
     storeFailed })
 {
-    // Its pages zeroed first where a gone process left its engine's state there.
-    if (host.makeRoomFor?.(index) === false)
+    const room = host.makeRoomFor?.(index) ?? null;
+    if (room === null && host.makeRoomFor !== undefined)
     {
-        throw new Error(`executor ${index}: the machine's or the tab's memory has no room for`
-            + ' its pages');
+        throw Object.assign(new Error(`executor ${index}: the machine's or the tab's memory has`
+            + ' no room for its pages'), { code: NO_EXECUTOR_ROOM });
     }
     const memory = host.wasmMemory();
     if (typeof SharedArrayBuffer !== 'function' || !(memory.buffer instanceof SharedArrayBuffer))
@@ -259,9 +228,22 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         throw new Error('executor: another executor needs the process\'s memory shared');
     }
     // Its words in the run's memory for its life (`Word`), given back once it is closed.
-    const statePlaced = placeWords(run, STATE_WORDS);
+    /** @type {ReturnType<typeof placeWords> | null} */
+    let words = null;
+    /** @type {Awaited<ReturnType<typeof openWorker>>} */
+    let worker;
+    try
+    {
+        words = placeWords(run, STATE_WORDS);
+        worker = await open(workerUrl, `executor e${index}`);
+    }
+    catch (e){
+        words && run.give(words.at);
+        host.giveRoomOf?.(index);
+        throw e;
+    }
+    const statePlaced = words;
     const state = openWords(statePlaced);
-    const worker = await open(workerUrl, `executor e${index}`);
     /** @type {string | null} */
     let failed = null;
     /**
@@ -304,14 +286,36 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     };
     /** @type {Promise<void> | null} */
     let workerEnded = null;
+    /** A worker ended by force: its place is nobody else's until its last turn is over.
+     * @param {Promise<void>} ended */
+    const byForce = ended=>ended.then(()=>{
+        storeAsks.end();
+        return worker.lastTurn();
+    });
     /**
      * A failed worker may still be writing. Keep its rooms until termination,
      * even if nobody closes the lost executor. An exit or a failed attach
      * already ends the attachment.
      * @param {boolean} detached
      */
-    const endWorker = detached=>workerEnded ??= (detached
-        ? worker.terminate() : run.end(worker.raw)).then(()=>storeAsks.end());
+    const endWorker = detached=>workerEnded ??= byForce(detached
+        ? worker.terminate() : run.end(worker.raw));
+    /**
+     * A worker closed on purpose lets go of the run itself, on its own thread, and is ended
+     * with nothing to repair here. One that does not is ended by the run, which repairs, and
+     * said, unless it went meanwhile: no event tells the run of that in a browser.
+     */
+    const leave = async()=>{
+        const left = await run.leave(worker.raw, { withinMs: LEAVE_MS }).catch(
+            (/** @type {any} */ e)=>e?.message ?? String(e));
+        if (left !== null && !detachedDuringClose)
+        {
+            account.lost(`executor ${index} did not leave the run, and is ended: ${left}`);
+        }
+        workerEnded ??= left === null ? worker.terminate().then(()=>storeAsks.end())
+            : byForce(run.end(worker.raw).catch(()=>worker.terminate()));
+        await workerEnded;
+    };
     /**
      * A slice out on a lost worker ends with the reason it went.
      * @param {string} reason @param {boolean} detached
@@ -378,7 +382,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
      * Runs `handler` as if on this host, over the executor's block; answers the
      * reply's flags, what the handler did to the turn.
      *
-     * @param {() => number} handler  answers flags of its own to add
+     * @param {() => number | void} handler  answers flags of its own to add, if it has any
      */
     const answer = handler=>{
         swap();
@@ -389,7 +393,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         let flags = 0;
         try
         {
-            flags = handler();
+            flags = handler() ?? 0;
         }
         finally
         {
@@ -408,7 +412,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     /** What the slices taken so far retired, together. */
     const taken = { retired: 0 };
     /** The scheduler reads a slice before it starts another. @type {RemoteSlice} */
-    const slice = { instructions: 0, halted: false, fault: null };
+    const slice = { instructions: 0, halted: false, stopped: false, fault: null };
     /** What `step` runs its answers in, while it pumps the link. @type {(reply: () => void) => void} */
     let around = DIRECT;
     /** What an answer threw, thrown again from `step` once the executor is told. @type {unknown} */
@@ -492,6 +496,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
     let link;
+    /** Its thread's, in the run's memory. @type {number} */
+    let id;
     // Its values whose length no protocol bounds - a report, a record of the store - cross
     // in places of the run's memory (`linkSide`).
     const side = linkSide({ lost: detail=>account.lost(`executor ${index}: ${detail}`),
@@ -548,11 +554,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 interpreter,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
-                // In a space, where its process's own range lies (`slotAt`): a run of frames
-                // the process's first executor took.
+                // Where its pages lie, and in a space its process's own range.
                 // Its own opening of the run's memory is the one it joins with.
-                config: { ...config, run: undefined, executor: index,
-                    ...host.slotAt?.() >= 0 ? { slotAt: host.slotAt() } : {} } },
+                config: { ...config, run: undefined, executor: index, ...room } },
             link: { capacity: LINK_BYTES, words: 2, bellA: bell.memory },
             handlers: side.handlers,
             calls: { words: (request, reply)=>{
@@ -563,7 +567,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         const warm = host.compiledInterpreter?.() ?? null;
         try
         {
-            ({ link } = await attach(warm));
+            ({ link, id } = await attach(warm));
         }
         catch (e){
             // A synchronous clone refusal delivered nothing. Cellar
@@ -573,8 +577,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             {
                 throw e;
             }
-            ({ link } = await attach(null));
+            ({ link, id } = await attach(null));
         }
+        account.thread?.(id);
         link = side.open(link);
         ready = true;
         // Its link is pumped here, not served: its `built` is handled as it comes.
@@ -595,6 +600,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     catch (e){
         await endWorker(!ready);
         run.give(statePlaced.at);
+        host.giveRoomOf?.(index);
         throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
             { cause: e });
     }
@@ -654,6 +660,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             running = true;
             state.store(Word.RETIRED, 0);
             link.request[0] = budget;
+            stampUs(state.view, Word.GIVEN);
             try
             {
                 link.sendWords();
@@ -735,6 +742,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 return isLost() ? executor.step() : null;
             }
             running = false;
+            slice.stopped = ending;
             ending = false;
             const instructions = link.answer[0] >>> 0;
             const flags = link.answer[1];
@@ -747,12 +755,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             return slice;
         },
         /**
-         * Runs a slice to its end, answering what it raises.
+         * Runs a slice to its end, answering what it raises. It holds the event loop, by which
+         * the word comes that a worker is gone: past `silentMs` with nothing rung it is over.
          *
-         * @param {number} budget
+         * @param {number} budget @param {number} [silentMs]
          * @returns {RemoteSlice}
          */
-        runSlice(budget){
+        runSlice(budget, silentMs = SILENT_MS){
             executor.start(budget);
             for (;;)
             {
@@ -762,7 +771,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 {
                     return ended;
                 }
-                bell.wait(seen);
+                bell.wait(seen, silentMs);
+                if (bell.rung() === seen)
+                {
+                    throw new Error(`executor ${index}: no word of its slice for ${silentMs} ms,`
+                        + ' its worker gone or stuck');
+                }
             }
         },
         /**
@@ -772,10 +786,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @param {() => void} work
          */
         onBlock(work){
-            answer(()=>{
-                work();
-                return 0;
-            });
+            answer(work);
         },
         /** The executor's block: the state of the thread it runs. */
         block: ()=>theirBlock,
@@ -801,10 +812,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * guest code. A slice out has its side pumped by `step`; between slices nothing
          * else does, so this pumps it, woken by the bell every send to it rings.
          *
+         * @param {boolean} [whole]  with what its regions are walked for, else its counts
          * @returns {Promise<Record<string, any> | null>}
          */
-        async diagnostics(){
-            const asked = link.call('worker', 'diagnostics', []);
+        async diagnostics(whole = true){
+            const asked = link.call('worker', 'diagnostics', [whole]);
             const quit = { asleep: false, ended: false };
             let settled = false;
             const done = ()=>{
@@ -872,8 +884,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                         link.close();
                         await state.waitAsync(Word.STOPPED, 0);
                     }
-                    await endWorker(detachedDuringClose);
+                    await (workerEnded === null && !detachedDuringClose ? leave()
+                        : endWorker(detachedDuringClose));
                     run.give(statePlaced.at);
+                    host.giveRoomOf?.(index);
                 })();
             }
             return closed;

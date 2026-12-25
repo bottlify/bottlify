@@ -11,11 +11,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import { bitBlt, stretchBlt } from './blit.js';
 import { rop2Table } from './rop.js';
 import { createPainter } from './shapes.js';
 import { createSurface, viewOf } from './surface.js';
+import { wordsOf } from './words.js';
 
 /** Pseudorandom whole numbers below `most`, the same for one seed. @param {number} seed */
 function dice(seed){
@@ -164,8 +166,11 @@ test('a blit of any table in any depth is each pixel\'s word through the operati
                 const [sx, sy] = which === 0 ? [fromX + viewX, fromY + viewY] : [fromX, fromY];
                 const seen = sx >= 0 && sy >= 0 && sx < WIDTH && sy < HEIGHT;
                 const held = seen ? wordAt(own, source, sx, sy) : 0;
+                const shown = (convert ?? (pixel=>pixel))(/** @type {any} */ (own).read(sx, sy));
+                // Into eight bits a deeper source's colour is cut to five bits a channel first.
+                const cut = kind.bitCount === 8 && own.bitCount > 8;
                 const s = same && !convert ? held : /** @type {any} */ (whole).toWord(
-                    (convert ?? (pixel=>pixel))(/** @type {any} */ (own).read(sx, sy)));
+                    cut ? (shown & 0xf8f8f8) + 0x040404 : shown);
                 setWordAt(whole, expected, toX, toY, slowly(mask && !mask(px, py) ? background
                     : table, /** @type {any} */ (whole).toWord(p), s, wordAt(whole, before, toX,
                     toY)));
@@ -220,4 +225,16 @@ test('a stretch at its own size is the blit', ()=>{
         stretchBlt({ ...options, dest: other, srcWidth: options.width, srcHeight: options.height });
         assert.deepEqual(other.bytes, one.bytes, `seed ${seed}: ${JSON.stringify(kind)}`);
     }
+});
+
+test('the words of a surface with no table are asked for with nothing made', async()=>{
+    const DRAWS = 10_000;
+    const surface = createSurface({ width: 1, height: 1, bitCount: 32 });
+    const made = await bytesMadeIn('gdi/words.js', ()=>{
+        for (let i = 0; i < DRAWS; i++)
+        {
+            wordsOf(surface);
+        }
+    }, { windows: 4 }) / DRAWS;
+    assert.ok(made < 8, `${made} bytes a draw`);
 });

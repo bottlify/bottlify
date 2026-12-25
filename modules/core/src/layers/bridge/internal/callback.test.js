@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
-import { lookingForAnswer } from '../../../process/run-waits.js';
+import { answerSoon } from '../../../process/run-waits.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
  * Enough of the machine for the bookkeeping a suspended call does. Nothing
@@ -22,7 +23,7 @@ function callbacks(threads){
     /** @type {Map<number, number>} */
     const written = new Map();
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             threads: ()=>threads,
             /** @param {any} thread @param {any} where */
@@ -286,6 +287,22 @@ test('what the guest was last sent to run is kept for a failure report', ()=>{
         [{ entry: 0x401000, by: 'USER32.dll!DispatchMessageA', thread: 'main' }]);
 });
 
+test('of many routines the guest was sent to the last eight are kept, the oldest first', ()=>{
+    const worker = thread('main');
+    const { made } = callbacks([worker]);
+    made.reserve();
+    for (let sent = 1; sent <= 11; sent++)
+    {
+        made.call({ thread: worker, entry: sent, args: [], stackAtRest: 0x2ff000, by: 'a test' });
+        const kept = made.recentlyStarted().map((/** @type {any} */ one)=>one.entry);
+        assert.deepEqual(kept, Array.from({ length: Math.min(sent, 8) },
+            (_, at)=>sent - Math.min(sent, 8) + 1 + at));
+    }
+    const told = made.recentlyStarted();
+    made.call({ thread: worker, entry: 12, args: [], stackAtRest: 0x2ff000, by: 'a test' });
+    assert.equal(told[0].entry, 4, 'what was told is not written over');
+});
+
 test('a callback can be sent in with the registers its code reads before setting them', ()=>{
     // A funclet of an exception handler addresses its parent's locals through
     // EBP from its first instruction.
@@ -347,6 +364,21 @@ test('a transfer with no line given draws it at the new stack pointer', ()=>{
     assert.equal(made.pendingCalls(), 1);
 });
 
+test('a call whose answer sends its thread into its own code ends, its return address put back',
+    ()=>{
+        const worker = thread('main');
+        const { made, written } = callbacks([worker]);
+        made.suspended(worker, { name: 'outer', restingStack: 0x2ff800, hostReturn: 0x401000 });
+        made.suspended(worker, { name: 'SetThreadContext', callerStack: 0x2ff300,
+            restingStack: 0x2ff30c, hostReturn: 0x401100 });
+
+        made.transfer(worker, { eip: 0x90000, esp: 0x2ff300 }, 0x2ff300);
+
+        assert.deepEqual(made.diagnostics().suspendedCalls.map(
+            (/** @type {any} */ call)=>call.name), ['outer']);
+        assert.equal(written.get(0x2ff300), 0x401100, 'where its `ret` finds it');
+    });
+
 test('a callback whose handler jumped to its catch is passed over by the one that returns',
     async()=>{
         // A guest exception handler that finds its catch unwinds and jumps
@@ -356,7 +388,7 @@ test('a callback whose handler jumped to its catch is passed over by the one tha
         const registers = { esp: 0, ecx: 0 };
         const main = thread('main');
         const made = createCallbacks({
-            cpu: { readReg32: (/** @type {'esp' | 'ecx'} */ name)=>registers[name], bits: ()=>32 },
+            cpu: { ...stackByEsp, readReg32: (/** @type {'esp' | 'ecx'} */ name)=>registers[name], bits: ()=>32 },
             kernel: { threads: ()=>[main], scheduleResume: ()=>{} },
             memory: { writeU32: ()=>{} },
             reserveTrap: ()=>({ id: 1, address: SENTINEL }),
@@ -459,27 +491,18 @@ function oneThread(){
     const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackBase: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
-    const looking = lookingForAnswer(made);
-    const answerSoon = async()=>{
-        let ticks = 0;
-        while (looking(main, ticks))
-        {
-            await Promise.resolve();
-            ticks++;
-        }
-        return ticks;
-    };
-    return { main, made, answerSoon, suspend: (/** @type {string} */ name)=>made.suspended(main,
+    const answered = answerSoon(made, ()=>false);
+    return { main, made, ticksTaken: ()=>answered(main), suspend: (/** @type {string} */ name)=>made.suspended(main,
         { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
 }
 
 test('a call answered from outside is looked for in microtasks shortly, until it answers there'
     + ' or runs guest code', async()=>{
-    const { main, made, answerSoon, suspend } = oneThread();
+    const { main, made, ticksTaken, suspend } = oneThread();
     /** The microtasks a call that stays out is looked for. @param {string} name */
     const look = async name=>{
         suspend(name);
-        const ticks = await answerSoon();
+        const ticks = await ticksTaken();
         made.finish(main, 0);
         return ticks;
     };
@@ -489,13 +512,13 @@ test('a call answered from outside is looked for in microtasks shortly, until it
     // Served at once this time: the next is looked for as at first.
     suspend('ReadFile');
     void Promise.resolve().then(()=>made.finish(main, 0));
-    assert.equal(await answerSoon(), 1);
+    assert.equal(await ticksTaken(), 1);
     assert.equal(main.awaitingHost, false);
     assert.equal(await look('ReadFile'), 64);
 
     // A Present that sends a window message runs the window's procedure, however late.
     suspend('Present');
-    await answerSoon();
+    await ticksTaken();
     made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
     made.returned(main);
     made.finish(main, 0);
@@ -516,7 +539,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
     steps: 1 + random(40) }));
     /** @param {boolean} remembers */
     const run = async remembers=>{
-        const { main, made, answerSoon, suspend } = oneThread();
+        const { main, made, ticksTaken, suspend } = oneThread();
         const inTurn = [];
         for (const { name, kind, steps } of calls)
         {
@@ -541,7 +564,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
             {
                 made.noteAnswer(name, false);
             }
-            await answerSoon();
+            await ticksTaken();
             inTurn.push(!main.awaitingHost);
             while (!answer.made)
             {
@@ -633,7 +656,7 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
         /** @type {any[]} */
         const resumed = [];
         const made = createCallbacks({
-            cpu: { readReg32: ()=>0, bits: ()=>64 },
+            cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
             kernel: {
                 threads: ()=>[],
                 /** @param {any} who @param {any} where */
@@ -659,6 +682,8 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
         assert.deepEqual(quad(24), [0xffffffff, 0xffffffff], 'R9, an LPARAM of -1');
         assert.deepEqual(quad(0), [0x40, 0]);
         assert.deepEqual(quad(32), [SENTINEL, 0], 'the return into the sentinel');
+        assert.equal(0x2ff000 - (frameBase + 40), 6 * 8,
+            'where RSP is once it returned, as a walk counts (seh64.js NESTED_REACH)');
     });
 
 test('a 64-bit routine is handed a quadword whole: an argument that came into the host whole', ()=>{
@@ -671,7 +696,7 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
     /** @type {any[]} */
     const resumed = [];
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>64 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[],
             /** @param {any} who @param {any} where */
@@ -708,7 +733,7 @@ test('a callback checks live thread records without a snapshot', ()=>{
     const threads = [main, gone];
     let writes = 0;
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             /** @param {string} mode */
             threads(mode){
@@ -737,7 +762,7 @@ test('a routine where the process has nothing is refused by the name of who call
     /** @type {any[]} */
     const resumed = [];
     const made = createCallbacks({
-        cpu: { readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
+        cpu: { ...stackByEsp, readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
             /** @type {number} */ value)=>resumed.push([name, value]), bits: ()=>32 },
         kernel: { threads: ()=>[] },
         memory: { writeU32: ()=>{} },
@@ -753,3 +778,59 @@ test('a routine where the process has nothing is refused by the name of who call
     to(0x401000);
     assert.deepEqual(resumed.at(-1), ['eip', 0x401000]);
 });
+
+test('a thread in a call not answered yet goes on where the call returns to, or where it was sent',
+    ()=>{
+        // Its own context is our park loop's: read by GetThreadContext and put back once the
+        // call had answered, it sent the thread there for good.
+        const worker = /** @type {any} */ (thread('thread-2'));
+        const { made, resumed } = callbacks([worker]);
+        const call = { name: 'KERNEL32.dll!SleepEx', restingStack: 0x40, hostReturn: 0x50 };
+        assert.equal(made.goesOnAt(worker), null, 'in its own code');
+        made.suspended(worker, { ...call });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null });
+        made.finish(worker, 7);
+        assert.equal(made.goesOnAt(worker), null);
+
+        made.suspended(worker, { ...call });
+        const sent = { eip: 0x90, esp: 0x80, registers: { ebx: 5 } };
+        made.sendOn(worker, sent);
+        assert.deepEqual(made.goesOnAt(worker), sent, 'read back as it will run');
+        assert.equal(resumed.length, 1, 'not moved before the call answers');
+        made.finish(worker, 9, { ecx: 3 });
+        assert.deepEqual(resumed[1], ['thread-2', { eip: 0x90, esp: 0x80, returnValue: 9,
+            registers: { ecx: 3, ebx: 5 } }], 'with the call\'s answer');
+        made.suspended(worker, { ...call });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null },
+            'and the next call is its own');
+    });
+
+test('where a thread was sent goes with the call it was in: left by an exception, never answered',
+    ()=>{
+        const worker = /** @type {any} */ (thread('thread-2'));
+        const { made, resumed } = callbacks([worker]);
+        const outer = { name: 'USER32.dll!SendMessageA', restingStack: 0x90, hostReturn: 0x95 };
+        const inner = { name: 'KERNEL32.dll!SleepEx', restingStack: 0x40, hostReturn: 0x50 };
+        made.suspended(worker, { ...outer });
+        made.suspended(worker, { ...inner });
+        made.sendOn(worker, { eip: 0x70, esp: 0x30, registers: { ebx: 5 } });
+        made.transfer(worker, { eip: 0x60, esp: 0x80 });
+        assert.deepEqual(resumed.pop(), ['thread-2', { eip: 0x60, esp: 0x80 }],
+            'the handler goes on where it said');
+        // The outer call, still out, and one made after it are not sent anywhere.
+        made.suspended(worker, { ...inner });
+        assert.deepEqual(made.goesOnAt(worker), { eip: 0x50, esp: 0x40, registers: null });
+        made.finish(worker, 1);
+        made.finish(worker, 2);
+        assert.deepEqual(resumed, [['thread-2', { eip: 0x50, esp: 0x40, returnValue: 1 }],
+            ['thread-2', { eip: 0x95, esp: 0x90, returnValue: 2 }]]);
+
+        // A thread that ended in its call: nothing of it is another's.
+        const other = /** @type {any} */ (thread('thread-3'));
+        made.suspended(worker, { ...inner });
+        made.sendOn(worker, { eip: 0x70, esp: 0x30, registers: null });
+        worker.state = 'terminated';
+        made.suspended(other, { ...inner });
+        made.finish(other, 3);
+        assert.deepEqual(resumed.at(-1), ['thread-3', { eip: 0x50, esp: 0x40, returnValue: 3 }]);
+    });

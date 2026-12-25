@@ -130,13 +130,6 @@ export const compileKey = (source, options)=>JSON.stringify([COMPILER, source,
     options.entry ?? 'main', options.profile, options.flags ?? 0, options.defines ?? [],
     options.include !== undefined, options.arguments ?? []], exactly);
 
-/**
- * The run's compiles, kept for the next run too.
- *
- * @param {{ space: (name: string, options: { disk: 'kept' }) => CacheSpace }} cache
- */
-export const compileSpace = cache=>cache.space('d3dx-compiles', { disk: 'kept' });
-
 /** A read of a compile, one gone to the disk brought back for it. */
 const WAIT = Object.freeze({ wait: true });
 
