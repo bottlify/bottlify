@@ -9,9 +9,11 @@
  * tell it with their batches and a runtime adds it up.
  */
 
-/** The bytes a worker's emitter lies in: 198 KB its own, and its tables, up to 544 KB for a region
- * of the corpus. One past it is the JavaScript's. */
-export const RUST_BYTES = 1 << 20;
+/** The bytes a worker's emitter lies in: 200 KB its own, the rest its tables, of which only what
+ * the largest region met has needed is ever written. At 1 MB, 100 to 150 regions of Doom 3 were
+ * left to the interpreter; at 4, none (2026-12-25). A region past it is the JavaScript's, or the
+ * interpreter's where the worker has no other emitter. */
+export const RUST_BYTES = 4 << 20;
 
 /** Where a worker's emitter lies and how it is asked (`rustEmitter`).
  * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
