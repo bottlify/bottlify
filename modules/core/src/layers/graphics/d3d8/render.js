@@ -753,9 +753,10 @@ const TEXEL_EXPANSION = Object.freeze({
         return out;
     },
     [D3DFMT.A8]: (pixels, count, room)=>{
-        const out = bytesFor(room, count * 4).fill(0);
+        const out = bytesFor(room, count * 4);
         for (let index = 0; index < count; index++)
         {
+            out[index * 4] = out[index * 4 + 1] = out[index * 4 + 2] = 0;
             out[index * 4 + 3] = pixels[index];
         }
         return out;
@@ -2637,9 +2638,9 @@ function bumpOf(get){
     {
         return {};
     }
-    return { bump: [D3DTSS.BUMPENVMAT00, D3DTSS.BUMPENVMAT01, D3DTSS.BUMPENVMAT10,
-        D3DTSS.BUMPENVMAT11, D3DTSS.BUMPENVLSCALE, D3DTSS.BUMPENVLOFFSET]
-        .map(state=>bitsFloat(get(state))) };
+    return { bump: [bitsFloat(get(D3DTSS.BUMPENVMAT00)), bitsFloat(get(D3DTSS.BUMPENVMAT01)),
+        bitsFloat(get(D3DTSS.BUMPENVMAT10)), bitsFloat(get(D3DTSS.BUMPENVMAT11)),
+        bitsFloat(get(D3DTSS.BUMPENVLSCALE)), bitsFloat(get(D3DTSS.BUMPENVLOFFSET))] };
 }
 
 /**
@@ -6321,7 +6322,54 @@ export function createRenderer(options){
             }
         }
         const out = into ?? (native ? rooms.rows : rooms.widened).bytes(width * rows * output);
-        const direct = immediate ? null : guest.contiguous(address, span);
+        if (native)
+        {
+            const whole = immediate ? null : guest.contiguous(address, span);
+            packRows(address, whole, out, row, stride, rows);
+        }
+        else
+        {
+            widenRows(address, guest.contiguous(address, span), out, format, width, rows, stride,
+                output);
+        }
+        return out;
+    };
+
+    /**
+     * Rows as they are, without what lies between them.
+     *
+     * @param {number} address @param {Uint8Array | null} direct  all of them where the guest's
+     *     memory holds them in one piece
+     * @param {Uint8Array} out @param {number} row @param {number} stride @param {number} rows
+     */
+    const packRows = (address, direct, out, row, stride, rows)=>{
+        const chunk = stride === row ? row * rows : row;
+        const runs = stride === row ? 1 : rows;
+        for (let run = 0; run < runs; run++)
+        {
+            const offset = run * stride;
+            if (direct)
+            {
+                writeRange(out, run * row, runs === 1 ? direct
+                    : direct.subarray(offset, offset + row));
+            }
+            else
+            {
+                guest.snapshot(address + offset, chunk, out.subarray(run * row, run * row + chunk));
+            }
+        }
+    };
+
+    /**
+     * Rows widened to the texels the GPU keeps.
+     *
+     * @param {number} address @param {Uint8Array | null} direct @param {Uint8Array} out
+     * @param {number} format @param {number} width @param {number} rows @param {number} stride
+     * @param {number} output
+     */
+    const widenRows = (address, direct, out, format, width, rows, stride, output)=>{
+        const { bytesPerPixel } = FORMAT_INFO[format];
+        const row = width * bytesPerPixel;
         let start = 0;
         /** @param {Uint8Array} part @param {number} first */
         const widen = (part, first)=>{
@@ -6334,23 +6382,9 @@ export function createRenderer(options){
         for (let run = 0; run < runs; run++)
         {
             const offset = run * stride;
-            const part = direct && (span === chunk ? direct
-                : direct.subarray(offset, offset + row));
-            if (native)
+            if (direct)
             {
-                if (part)
-                {
-                    writeRange(out, start * output, part);
-                }
-                else
-                {
-                    guest.snapshot(address + offset, chunk,
-                        out.subarray(start * output, start * output + chunk));
-                }
-            }
-            else if (part)
-            {
-                widen(part, 0);
+                widen(runs === 1 ? direct : direct.subarray(offset, offset + row), 0);
             }
             else
             {
@@ -6359,7 +6393,6 @@ export function createRenderer(options){
             }
             start += width;
         }
-        return out;
     };
 
     /** What the backend keeps beside the program's memory for the buffers made now. */
@@ -10532,6 +10565,10 @@ export function createRenderer(options){
         {
             return;
         }
+        keyedStages(cascade);
+    };
+    /** @param {Parameters<typeof keyStages>[1]} cascade */
+    const keyedStages = cascade=>{
         cascade.textures.forEach((texture, index)=>{
             const raw = texture?.colorKey?.() ?? null;
             const held = texture ? textures.get(texture) : undefined;
@@ -13292,7 +13329,8 @@ export function createRenderer(options){
         }
         const targets = [opened.target, ...opened.extra];
         return countingPass(frame, value === undefined ? { targets, depthStencilAttachment }
-            : { targets, clearValues: targets.map(()=>value), depthStencilAttachment });
+            : { targets, clearValues: new Array(targets.length).fill(value),
+                depthStencilAttachment });
     }
 
     /**

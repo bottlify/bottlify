@@ -29,7 +29,8 @@
  */
 
 import { createHeldByHolder, heldKind } from './held-bytes.js';
-import { GuestSpan, noteRead, putBytes, putRows } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan, noteRead, putBytes, putRows, viewOf as spanOf }
+    from '../internal/guest-span.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import {
     D3D10_BIND, D3D10_MAP,
@@ -628,6 +629,66 @@ const isShared = desc=>(((desc.MiscFlags ?? 0)
     & (D3D10_RESOURCE_MISC.SHARED | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX)) !== 0);
 
 /**
+ * A twin one operation goes through, and what of it.
+ *
+ * @typedef {{ backing: any, twin: any, mip: number, levels: number, first: number, count: number,
+ *     written: boolean, whole: boolean }} TwinUse
+ */
+
+/** The twins of one operation, each part of one once. Its records are filled again. */
+class TwinUses {
+    /** @type {TwinUse[]} */
+    uses = [];
+    count = 0;
+    /** The operation is being recorded: its twins are owed their bytes back. */
+    held = false;
+
+    /**
+     * @param {any} backing @param {any} twin
+     * @param {{ mip: number, levels: number, first: number, count: number }} range
+     * @param {boolean} written
+     * @param {boolean} [whole]  the operation writes every texel of the range,
+     *     so the twin need not be given the texture's bytes first
+     */
+    add(backing, twin, { mip, levels, first, count }, written, whole = false){
+        for (let index = 0; index < this.count; index++)
+        {
+            const known = this.uses[index];
+            if (known.twin === twin && known.mip === mip && known.levels === levels
+                && known.first === first && known.count === count)
+            {
+                known.written ||= written;
+                known.whole &&= whole;
+                return;
+            }
+        }
+        const use = this.uses[this.count++] ??= { backing, twin, mip, levels, first, count, written,
+            whole };
+        use.backing = backing;
+        use.twin = twin;
+        use.mip = mip;
+        use.levels = levels;
+        use.first = first;
+        use.count = count;
+        use.written = written;
+        use.whole = whole;
+    }
+}
+
+/** @param {{ x: number, y: number, z: number }} groups */
+const gridOf = ({ x, y, z })=>[x, y, z];
+
+/**
+ * How many units, blocks or texels, a copy moves along one side: those from `start` to `end`,
+ * as far as the destination has room past `into`, each side counted in its own.
+ *
+ * @param {number} edge @param {number} toEdge  a unit's edge, the source's and the destination's
+ * @param {number} start @param {number} end @param {number} room @param {number} into
+ */
+const unitsCopied = (edge, toEdge, start, end, room, into)=>Math.min(Math.ceil(end / edge)
+    - Math.floor(start / edge), Math.ceil(room / toEdge) - Math.floor(into / toEdge));
+
+/**
  * @param {RenderServices} services
  */
 export function createRenderer(services){
@@ -865,6 +926,8 @@ export function createRenderer(services){
     let chain = Promise.resolve();
     /** The commands of the last frame replayed. @type {any[]} */
     let lastFrame = [];
+    /** Whether it was shown, or a part of a frame submitted before its end. */
+    let lastShown = false;
     /** A command as a test reads it, without the promise a draw carries. @param {any} command */
     const withoutPromise = command=>{
         const copy = { ...command };
@@ -1453,15 +1516,17 @@ export function createRenderer(services){
     const heldBy = createHeldByHolder();
 
     /**
+     * What keeps a resource's bytes and its GPU objects, made at the first ask. That is apart:
+     * the closures of a backing cost every ask a scope in JavaScriptCore, were they made here.
+     *
      * @param {any} resource
      * @param {boolean} [given]  the program is giving it first bytes
      */
-    const backingOf = (resource, given = false)=>{
-        let backing = backings.get(resource);
-        if (backing)
-        {
-            return backing;
-        }
+    const backingOf = (resource, given = false)=>backings.get(resource)
+        ?? backingMade(resource, given);
+
+    /** @param {any} resource @param {boolean} given */
+    const backingMade = (resource, given)=>{
         const desc = resource.desc;
         const layout = layoutOf(resource);
         const length = layout.sliceBytes * layout.slices;
@@ -1471,7 +1536,8 @@ export function createRenderer(services){
         /** Those of a buffer the program maps: the backend's copy, which its uploads go from. */
         let mapped = /** @type {Uint8Array | null} */ (null);
         const kind = heldKind(resource, layout, given);
-        backing = {
+        /** @type {any} */
+        const backing = {
             id: nextBacking++, layout, gpu: null, texture: null, surface: null,
             size: length,
             /** Whether its bytes are held yet: a dump looks without holding them. */
@@ -1705,7 +1771,7 @@ export function createRenderer(services){
                 return null;
             }
             twin = { id: nextBacking++, texture, format, drawable, storable,
-                texelBytes: TEXEL_BYTES[format] };
+                texelBytes: TEXEL_BYTES[format], copies: [] };
             backing.twins.set(format, twin);
         }
         return twin;
@@ -1714,31 +1780,22 @@ export function createRenderer(services){
     /**
      * The twins an operation being recorded goes through: given the
      * texture's bytes before it, and those it writes giving them back after.
-     *
-     * @type {Map<string, { backing: any, twin: any, mip: number, levels: number,
-     *     first: number, count: number, written: boolean, whole: boolean }>}
      */
-    let twinUses = new Map();
+    let twinUses = new TwinUses();
+    /** Lists let go of, for the next: a draw through a twin, or a frame's dozens, needs one. */
+    const spareUses = /** @type {TwinUses[]} */ ([]);
+    /** The uses found from here on are another operation's. */
     const forgetTwins = ()=>{
-        if (twinUses.size > 0)
+        if (twinUses.count === 0)
         {
-            twinUses = new Map();
+            return;
         }
-    };
-
-    /**
-     * @param {any} backing @param {any} twin
-     * @param {{ mip: number, levels: number, first: number, count: number }} range
-     * @param {boolean} written
-     * @param {boolean} [whole]  the operation writes every texel of the range,
-     *     so the twin need not be given the texture's bytes first
-     */
-    const useTwin = (backing, twin, range, written, whole = false)=>{
-        const key = `${twin.id}:${range.mip}:${range.levels}:${range.first}:${range.count}`;
-        const known = twinUses.get(key);
-        twinUses.set(key, { backing, twin, mip: range.mip, levels: range.levels,
-            first: range.first, count: range.count, written: written || !!known?.written,
-            whole: whole && (!known || known.whole) });
+        if (twinUses.held)
+        {
+            // One around it still gives its own back.
+            twinUses = spareUses.pop() ?? new TwinUses();
+        }
+        twinUses.count = 0;
     };
 
     /**
@@ -1748,12 +1805,9 @@ export function createRenderer(services){
      * @param {boolean} back  from the twins into the textures
      */
     const syncTwins = back=>{
-        if (twinUses.size === 0)
+        for (let index = 0; index < twinUses.count; index++)
         {
-            return;
-        }
-        for (const use of twinUses.values())
-        {
+            const use = twinUses.uses[index];
             if (back ? !use.written : use.whole)
             {
                 continue;
@@ -1782,17 +1836,7 @@ export function createRenderer(services){
             }
             for (let mip = use.mip; mip < use.mip + use.levels; mip++)
             {
-                const level = backing.layout.levels[mip];
-                const is3D = backing.made.dimension === '3d';
-                const home = { texture: backing.texture, mipLevel: mip,
-                    origin: { x: 0, y: 0, z: is3D ? 0 : use.first } };
-                const away = { texture: twin.texture, mipLevel: mip,
-                    origin: { x: 0, y: 0, z: is3D ? 0 : use.first } };
-                record({ kind: 'reinterpret', ids: [backing.id, twin.id],
-                    source: back ? away : home, destination: back ? home : away,
-                    size: { width: level.width, height: level.height,
-                        depthOrArrayLayers: is3D ? level.depth : use.count },
-                    texelBytes: twin.texelBytes });
+                record(twinCopyOf(backing, twin, use, mip, back));
             }
             if (back)
             {
@@ -1810,14 +1854,63 @@ export function createRenderer(services){
      * @param {(resolved: T) => void} operation  what records the operation
      */
     const throughTwins = (resolve, operation)=>{
-        twinUses = new Map();
+        forgetTwins();
         const resolved = resolve();
-        const uses = twinUses;
-        syncTwins(false);
+        const uses = heldTwins();
         operation(resolved);
-        twinUses = uses;
+        giveTwins(uses);
+    };
+    /** Gives the twins found their textures' bytes, and keeps them for `giveTwins`. */
+    const heldTwins = ()=>{
+        const uses = twinUses;
+        uses.held = true;
+        syncTwins(false);
+        return uses;
+    };
+    /** @param {TwinUses} uses  what `heldTwins` answered: their bytes go back */
+    const giveTwins = uses=>{
+        if (twinUses !== uses)
+        {
+            twinUses.count = 0;
+            spareUses.push(twinUses);
+            twinUses = uses;
+        }
         syncTwins(true);
-        twinUses = new Map();
+        uses.held = false;
+        uses.count = 0;
+    };
+
+    /**
+     * The command that copies a level between a texture and its twin, the same each time: a
+     * program that draws through a twin does at each frame.
+     *
+     * @param {any} backing @param {any} twin @param {TwinUse} use @param {number} mip
+     * @param {boolean} back
+     */
+    const twinCopyOf = (backing, twin, use, mip, back)=>{
+        const is3D = backing.made.dimension === '3d';
+        const layers = is3D ? backing.layout.levels[mip].depth : use.count;
+        const first = is3D ? 0 : use.first;
+        /** @type {any[]} */
+        const kept = twin.copies;
+        for (let index = 0; index < kept.length; index++)
+        {
+            const one = kept[index];
+            if (one.back === back && one.home.mipLevel === mip && one.home.origin.z === first
+                && one.size.depthOrArrayLayers === layers && one.home.texture === backing.texture)
+            {
+                return one;
+            }
+        }
+        const level = backing.layout.levels[mip];
+        const home = { texture: backing.texture, mipLevel: mip, origin: { x: 0, y: 0, z: first } };
+        const away = { texture: twin.texture, mipLevel: mip, origin: { x: 0, y: 0, z: first } };
+        const made = { kind: 'reinterpret', ids: [backing.id, twin.id], back, home,
+            source: back ? away : home, destination: back ? home : away,
+            size: { width: level.width, height: level.height, depthOrArrayLayers: layers },
+            texelBytes: twin.texelBytes };
+        kept.push(made);
+        return made;
     };
 
     /**
@@ -1896,7 +1989,7 @@ export function createRenderer(services){
         }
         if (gpu.floats)
         {
-            useTwin(backing, gpu.floats.twin, view.range, false);
+            twinUses.add(backing, gpu.floats.twin, view.range, false);
         }
         return gpu.floats;
     };
@@ -1954,13 +2047,22 @@ export function createRenderer(services){
             return true;
         }
         catch (e){
-            if (/** @type {any} */ (e)?.name !== 'NoRoom')
-            {
-                throw e;
-            }
-            lose(`${what} does nothing: ${e}`);
+            lostToRoom(what, e);
             return false;
         }
+    };
+
+    /**
+     * A call that found no room is lost, and said; any other failure goes on.
+     *
+     * @param {string} what @param {unknown} e
+     */
+    const lostToRoom = (what, e)=>{
+        if (/** @type {any} */ (e)?.name !== 'NoRoom')
+        {
+            throw e;
+        }
+        lose(`${what} does nothing: ${e}`);
     };
 
     /**
@@ -2619,17 +2721,40 @@ export function createRenderer(services){
             {
                 return;
             }
-            /** @type {Uint8Array[] | null} */
-            let read = null;
-            from.gpu.markRead();
-            record({ kind: 'readbackBuffer', ranges: [{ buffer: from.gpu.gpu, offset: left, size }],
-                /** @param {Uint8Array[] | null} results */
-                deliver(results){
-                    read ??= results;
-                } });
-            mergeBehind(destination, source, offset, size, ()=>read && read[0]);
+            bufferMerged(destination, offset, source, left, size);
             return;
         }
+        bufferCopyHere(destination, offset, source, left, size);
+    };
+
+    /**
+     * A copy of no whole words out of what the GPU wrote: read back, then merged.
+     *
+     * @param {any} destination @param {number} offset @param {any} source @param {number} left
+     * @param {number} size
+     */
+    const bufferMerged = (destination, offset, source, left, size)=>{
+        const from = backingOf(source);
+        /** @type {Uint8Array[] | null} */
+        let read = null;
+        from.gpu.markRead();
+        record({ kind: 'readbackBuffer', ranges: [{ buffer: from.gpu.gpu, offset: left, size }],
+            /** @param {Uint8Array[] | null} results */
+            deliver(results){
+                read ??= results;
+            } });
+        mergeBehind(destination, source, offset, size, ()=>read && read[0]);
+    };
+
+    /**
+     * A copy by the processor.
+     *
+     * @param {any} destination @param {number} offset @param {any} source @param {number} left
+     * @param {number} size
+     */
+    const bufferCopyHere = (destination, offset, source, left, size)=>{
+        const from = backingOf(source);
+        const to = backingOf(destination);
         asLoss('a copy', ()=>{
             /** @param {Uint8Array} bytes @param {number} at */
             const put = (bytes, at)=>{
@@ -2750,7 +2875,7 @@ export function createRenderer(services){
             touch(gpu.backing);
             if (gpu.twin)
             {
-                useTwin(gpu.backing, gpu.twin, view.range, false);
+                twinUses.add(gpu.backing, gpu.twin, view.range, false);
             }
             return gpu;
         }
@@ -2803,7 +2928,7 @@ export function createRenderer(services){
         touch(backing);
         if (twin)
         {
-            useTwin(backing, twin, view.range, false);
+            twinUses.add(backing, twin, view.range, false);
         }
         return gpu;
     };
@@ -2813,13 +2938,11 @@ export function createRenderer(services){
         & D3D10_FILTER_COMPARISON_BIT) !== 0;
 
     /** @param {any} state a sampler state object */
-    const samplerOf = (state, nearest = false)=>{
+    const samplerOf = (state, nearest = false)=>(nearest ? pointSamplers : samplers).get(state)
+        ?? madeSampler(state, nearest);
+    /** Apart from the look each draw makes. @param {any} state @param {boolean} nearest */
+    const madeSampler = (state, nearest)=>{
         const kept = nearest ? pointSamplers : samplers;
-        let gpu = kept.get(state);
-        if (gpu)
-        {
-            return gpu;
-        }
         /** @type {{ desc?: any }} */
         const held = {};
         state.GetDesc(held);
@@ -2836,7 +2959,7 @@ export function createRenderer(services){
             diverge('a depth texture read through a filtering sampler is read at its nearest'
                 + ' texel: WebGPU filters depth only when it compares it');
         }
-        gpu = createSampler({
+        const gpu = createSampler({
             label: `d3d10:sampler:${filter.toString(16)}`,
             addressModeU: ADDRESS[desc.AddressU] ?? 'repeat',
             addressModeV: ADDRESS[desc.AddressV] ?? 'repeat',
@@ -2888,11 +3011,8 @@ export function createRenderer(services){
      * texture of the type and shape the shader declared, because WebGPU binds
      * nothing else there.
      */
-    const placeholdersOf = ()=>{
-        if (placeholders)
-        {
-            return placeholders;
-        }
+    const placeholdersOf = ()=>placeholders ??= placeholdersMade();
+    const placeholdersMade = ()=>{
         // As many constants as a buffer can hold, so that any declaration
         // reads zeros where nothing is bound.
         const buffer = backend.createDynamicBuffer({
@@ -2922,7 +3042,7 @@ export function createRenderer(services){
             float: 'rgba8unorm', 'unfilterable-float': 'rgba8unorm', depth: 'depth32float',
             uint: 'rgba8uint', sint: 'rgba8sint',
         };
-        placeholders = {
+        return {
             buffer,
             storage,
             writable,
@@ -2970,7 +3090,6 @@ export function createRenderer(services){
             sampler: createSampler({ label: 'd3d10:unbound-sampler' }),
             comparison: createSampler({ label: 'd3d10:unbound-comparison', compare: 'never' }),
         };
-        return placeholders;
     };
 
     /**
@@ -3802,7 +3921,7 @@ export function createRenderer(services){
         }
         if (target?.twin)
         {
-            useTwin(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
+            twinUses.add(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
                 first: target.layer, count: 1 }, true);
         }
         return target;
@@ -3843,7 +3962,7 @@ export function createRenderer(services){
         }
         if (target?.twin)
         {
-            useTwin(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
+            twinUses.add(target.backing, target.twin, { mip: target.mipLevel, levels: 1,
                 first: target.layer, count: 1 }, true);
         }
         return target;
@@ -4566,13 +4685,10 @@ export function createRenderer(services){
         // copied whole, the last of a level past its edge.
         const edge = from.layout.blockEdge;
         const toEdge = to.layout.blockEdge;
-        /** @param {number} start @param {number} end @param {number} room @param {number} into */
-        const units = (start, end, room, into)=>Math.min(Math.ceil(end / edge)
-            - Math.floor(start / edge), Math.ceil(room / toEdge) - Math.floor(into / toEdge));
-        const columns = units(region.left, Math.min(region.right, fromLevel.width),
-            toLevel.width, at.x);
-        const rows = units(region.top, Math.min(region.bottom, fromLevel.height),
-            toLevel.height, at.y);
+        const columns = unitsCopied(edge, toEdge, region.left,
+            Math.min(region.right, fromLevel.width), toLevel.width, at.x);
+        const rows = unitsCopied(edge, toEdge, region.top,
+            Math.min(region.bottom, fromLevel.height), toLevel.height, at.y);
         const whole = blocksKept(from.layout);
         const size = {
             width: whole ? columns * edge
@@ -4957,6 +5073,15 @@ export function createRenderer(services){
         {
             return false;
         }
+        bufferReadInto(destination, to, offset, from, left, size);
+        return true;
+    };
+
+    /**
+     * @param {any} destination @param {any} to @param {number} offset
+     * @param {any} from @param {number} left @param {number} size
+     */
+    const bufferReadInto = (destination, to, offset, from, left, size)=>{
         const waiting = waitingOn(to);
         from.gpu.markRead();
         record({
@@ -4980,7 +5105,6 @@ export function createRenderer(services){
                 waiting.arrive();
             },
         });
-        return true;
     };
 
     /**
@@ -5313,6 +5437,10 @@ export function createRenderer(services){
      */
     const behindPasses = (pipeline, waits)=>Promise.all([pipeline, ...waits]).then(([one])=>one);
 
+    /** @param {any[]} each  a dispatch's layouts @param {any[]} groups  what each binds */
+    const groupsBound = (each, groups)=>each.map((layout, index)=>({ layout,
+        entries: groups[index] }));
+
     /**
      * A draw into the targets' layer `layerPass` names, or into their first where its primitives
      * name none; through the viewport `viewportPass` names where they name one.
@@ -5581,7 +5709,7 @@ export function createRenderer(services){
         tessellated?.commands.forEach(record);
         if (!pulling)
         {
-            pulledFirst = [];
+            pulledFirst.length = 0;
         }
         const indirect = asked && state.indirect
             ? indirectOf(asked, draw.indexCount !== undefined) : asked ?? draw.auto ?? null;
@@ -5755,16 +5883,21 @@ export function createRenderer(services){
             translation = textOnDemand(shader, { uavFormats: formats });
             variants.set(key, translation);
         }
-        let linked = linkedComputes.get(translation);
-        if (!linked)
-        {
-            const { code, ...rest } = linkCompute(translation);
-            linked = { ...rest, text: shaderTexts.of(code, shader, one=>
-                linkCompute(translateShader(one.container, { uavFormats: formats })).code) };
-            linkedComputes.set(translation, linked);
-            translation.text.letGo();
-        }
-        return { translation, linked };
+        return { translation, linked: linkedComputes.get(translation)
+            ?? computeLinked(shader, formats, translation) };
+    };
+    /**
+     * Apart from the look each dispatch makes.
+     *
+     * @param {any} shader @param {Record<number, string>} formats @param {any} translation
+     */
+    const computeLinked = (shader, formats, translation)=>{
+        const { code, ...rest } = linkCompute(translation);
+        const linked = { ...rest, text: shaderTexts.of(code, shader, one=>
+            linkCompute(translateShader(one.container, { uavFormats: formats })).code) };
+        linkedComputes.set(translation, linked);
+        translation.text.letGo();
+        return linked;
     };
 
     /**
@@ -5775,13 +5908,11 @@ export function createRenderer(services){
      * @param {any[][]} groups @param {string} label @param {string[]} [unsupported]
      * @returns {Promise<{ gpu: any, layouts: any[], layout: any }>}  `layout`: the first
      */
-    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>{
-        const existing = pipelines.get(key);
-        if (existing)
-        {
-            return existing;
-        }
-        return pipelines.set(key, (async()=>{
+    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>
+        pipelines.get(key) ?? builtCompute(key, code, entryPoint, groups, label, unsupported);
+    /** Apart from the look each dispatch makes. @type {typeof computeFor} */
+    const builtCompute = (key, code, entryPoint, groups, label, unsupported = [])=>
+        pipelines.set(key, (async()=>{
             if (unsupported.length > 0)
             {
                 throw Object.assign(new Error(`the ${label} program cannot be translated:`
@@ -5797,7 +5928,6 @@ export function createRenderer(services){
             });
             return { gpu, layouts: made, layout: made[0] };
         })());
-    };
 
     /**
      * The same over one group, a compute shader's or the renderer's own.
@@ -5828,7 +5958,7 @@ export function createRenderer(services){
         }
         if (twin)
         {
-            useTwin(backing, twin, { mip: view.range.mip, levels: 1, first: view.range.first,
+            twinUses.add(backing, twin, { mip: view.range.mip, levels: 1, first: view.range.first,
                 count: view.range.count }, true);
         }
         const key = `${kind.format}:${kind.viewDimension}`;
@@ -5929,7 +6059,7 @@ export function createRenderer(services){
             mirror = { id: nextBacking++, words, uniform, rowWords };
             backing.mirrors.set(key, mirror);
         }
-        useTwin(backing, mirror, { mip, levels: 1, first, count }, true);
+        twinUses.add(backing, mirror, { mip, levels: 1, first, count }, true);
         mirror.words.markRead();
         mirror.uniform.markRead();
         wroteOnGpu(backing);
@@ -6079,6 +6209,47 @@ export function createRenderer(services){
         });
         return true;
     };
+
+    /**
+     * A copy of a texture's bytes by the processor.
+     *
+     * @param {any} destination @param {number} destinationSubresource
+     * @param {{ x: number, y: number, z: number }} at
+     * @param {any} source @param {number} sourceSubresource @param {Box | null} box
+     */
+    const copyHere = (destination, destinationSubresource, at, source, sourceSubresource, box)=>{
+        const layout = backingOf(source).layout;
+        /** @param {ReturnType<typeof subresourceBytes>} from */
+        const copy = from=>copyRows(destination, destinationSubresource, at,
+            { ...from, layout }, box);
+        if (backingOf(source).readback)
+        {
+            // The bytes a frame under way brings the source come first.
+            behindFrame(destination, source,
+                ()=>copy(subresourceBytes(source, sourceSubresource)));
+            return;
+        }
+        asLoss('a copy', ()=>{
+            const from = subresourceBytes(source, sourceSubresource);
+            if (!backingOf(destination).readback)
+            {
+                copy(from);
+                return;
+            }
+            // Those of the destination do too, and the program may write the source meanwhile.
+            const room = holds('d3d10/passing', from.bytes.length, true);
+            putBytes(room.bytes, 0, from.bytes);
+            behindFrame(destination, source, ()=>copy({ ...from, bytes: room.bytes }),
+                ()=>room.release());
+        });
+    };
+
+    /** @param {any} resource @param {number} start @param {number} end @param {Uint8Array} element */
+    const clearedUnkept = (resource, start, end, element)=>asLoss(
+        'a clear of an unordered access view', ()=>fillBytes(resource, start, end, element));
+
+    /** @param {any} backing */
+    const guestMappedSoon = backing=>Promise.resolve().then(()=>void guestMapped(backing, 0));
 
     return {
         /**
@@ -6343,8 +6514,13 @@ export function createRenderer(services){
          */
         unmapStorage(resource, base, discard, noOverwrite){
             const backing = backingOf(resource);
-            const storage = backing.guest?.storages.find(
-                (/** @type {{ base: number }} */ one)=>one.base === base);
+            const storages = backing.guest?.storages ?? NO_VIEWS;
+            let index = 0;
+            while (index < storages.length && storages[index].base !== base)
+            {
+                index++;
+            }
+            const storage = storages[index];
             if (!storage)
             {
                 return;
@@ -6358,29 +6534,41 @@ export function createRenderer(services){
          * @param {any} resource
          * @param {number} subresource
          * @param {Box | null} box
-         * @param {import('../internal/guest-span.js').ByteSource} data
+         * @param {import('../internal/guest-span.js').ByteData} data
          * @param {number} rowPitch
          * @param {number} depthPitch
          */
         updateSubresource(resource, subresource, box, data, rowPitch, depthPitch){
             const backing = backingOf(resource);
-            if (backing.guest && (backing.inGuest || backing.shared))
+            // A ring's bytes go on from where they lie in it.
+            const part = data instanceof ByteWindow;
+            const lies = part ? data.source : data;
+            const from = part ? data.from : 0;
+            const mapped = backing.guest && (backing.inGuest || backing.shared);
+            if (mapped || backing.unkept)
             {
-                asLoss('a write mapped on a deferred context', ()=>
-                    writeMapped(backing, data, rowPitch));
-                return;
-            }
-            if (backing.unkept)
-            {
-                asLoss('UpdateSubresource', ()=>{
-                    if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+                try
+                {
+                    if (mapped)
                     {
-                        const { left, right } = box ?? { left: 0, right: resource.desc.ByteWidth };
-                        sendBytes(resource, left, data, 0, right - left);
-                        return;
+                        writeMapped(backing, spanOf(data), rowPitch);
                     }
-                    sendPassing(resource, subresource, box, data, rowPitch, depthPitch);
-                });
+                    else if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+                    {
+                        const left = box ? box.left : 0;
+                        sendBytes(resource, left, lies, from,
+                            (box ? box.right : resource.desc.ByteWidth) - left);
+                    }
+                    else
+                    {
+                        sendPassing(resource, subresource, box, spanOf(data), rowPitch,
+                            depthPitch);
+                    }
+                }
+                catch (e){
+                    lostToRoom(mapped ? 'a write mapped on a deferred context'
+                        : 'UpdateSubresource', e);
+                }
                 return;
             }
             if (!hasBytes(resource, 'UpdateSubresource'))
@@ -6394,7 +6582,7 @@ export function createRenderer(services){
                 const row = !box || (box.top < box.bottom && box.front < box.back
                     && box.top === 0 && box.front === 0);
                 const length = row ? Math.max(0, Math.min(box ? box.right : size, size) - left) : 0;
-                putRows(bytes, left, length, data, 0, rowPitch, length, 1);
+                putRows(bytes, left, length, lies, from, rowPitch, length, 1);
                 if (length > 0)
                 {
                     upload(resource, 0, LockFlags.NONE, box);
@@ -6416,7 +6604,7 @@ export function createRenderer(services){
             {
                 const to = (region.front + z) * held.depthPitch
                     + region.top * held.rowPitch + region.left;
-                putRows(held.bytes, to, held.rowPitch, data, z * slicePitch, pitch,
+                putRows(held.bytes, to, held.rowPitch, lies, from + z * slicePitch, pitch,
                     region.rowBytes, region.rows);
             }
             upload(resource, subresource, LockFlags.NONE, box);
@@ -6464,30 +6652,7 @@ export function createRenderer(services){
                 diverge('a copy out of a resource the GPU wrote that the GPU cannot copy or'
                     + ' read back moves the bytes the program last wrote, not what the GPU made');
             }
-            const layout = backingOf(source).layout;
-            /** @param {ReturnType<typeof subresourceBytes>} from */
-            const copy = from=>copyRows(destination, destinationSubresource, at,
-                { ...from, layout }, box);
-            if (backingOf(source).readback)
-            {
-                // The bytes a frame under way brings the source come first.
-                behindFrame(destination, source,
-                    ()=>copy(subresourceBytes(source, sourceSubresource)));
-                return;
-            }
-            asLoss('a copy', ()=>{
-                const from = subresourceBytes(source, sourceSubresource);
-                if (!backingOf(destination).readback)
-                {
-                    copy(from);
-                    return;
-                }
-                // Those of the destination do too, and the program may write the source meanwhile.
-                const room = holds('d3d10/passing', from.bytes.length, true);
-                putBytes(room.bytes, 0, from.bytes);
-                behindFrame(destination, source, ()=>copy({ ...from, bytes: room.bytes }),
-                    ()=>room.release());
-            });
+            copyHere(destination, destinationSubresource, at, source, sourceSubresource, box);
         },
 
         /**
@@ -6628,7 +6793,7 @@ export function createRenderer(services){
                 const target = CLEARED[layer];
                 if (target?.twin)
                 {
-                    useTwin(target.backing, target.twin, { mip: target.mipLevel,
+                    twinUses.add(target.backing, target.twin, { mip: target.mipLevel,
                         levels: 1, first: target.layer, count: 1 }, true, true);
                 }
             }
@@ -6740,12 +6905,12 @@ export function createRenderer(services){
             const { linked } = computeOf(shader, formats, key);
             writes = new Set();
             reads.clear();
-            twinUses = new Map();
+            forgetTwins();
             const entries = bindingsFor(pipeline.stages.cs, linked.entries, written);
             const indirect = 'buffer' in groups ? backingOf(groups.buffer) : null;
             indirect?.gpu.markRead();
             counters.dispatches++;
-            syncTwins(false);
+            const uses = heldTwins();
             record({
                 kind: 'dispatch',
                 what: 'a dispatch was skipped',
@@ -6755,10 +6920,9 @@ export function createRenderer(services){
                 entries,
                 grid: indirect
                     ? { buffer: indirect.gpu.gpu, offset: /** @type {any} */ (groups).offset }
-                    : ['x', 'y', 'z'].map(axis=>/** @type {any} */ (groups)[axis]),
+                    : gridOf(/** @type {any} */ (groups)),
             });
-            syncTwins(true);
-            twinUses = new Map();
+            giveTwins(uses);
         },
 
         /**
@@ -6816,8 +6980,7 @@ export function createRenderer(services){
                 const end = start + desc.NumElements * desc.elementBytes;
                 if (backing.unkept)
                 {
-                    asLoss('a clear of an unordered access view', ()=>
-                        fillBytes(resource, start, end, element));
+                    clearedUnkept(resource, start, end, element);
                     return;
                 }
                 for (let at = start; at < end; at += element.length)
@@ -6844,7 +7007,7 @@ export function createRenderer(services){
                         const target = layerTarget(resource, desc, view.range.mip, layer);
                         if (target?.twin)
                         {
-                            useTwin(backing, target.twin, { mip: view.range.mip, levels: 1,
+                            twinUses.add(backing, target.twin, { mip: view.range.mip, levels: 1,
                                 first: layer, count: 1 }, true, true);
                         }
                         return target;
@@ -7272,7 +7435,7 @@ export function createRenderer(services){
                 return services.side === 'played' && backing?.hostNewer && backing.guest
                     && (mapType === D3D10_MAP.READ || mapType === D3D10_MAP.READ_WRITE
                         || resource.playedHolds)
-                    ? Promise.resolve().then(()=>void guestMapped(backing, 0)) : null;
+                    ? guestMappedSoon(backing) : null;
             }
             if (waiting.sequence > handedOver)
             {
@@ -7396,7 +7559,12 @@ export function createRenderer(services){
         leaving = [];
         handedOver = recordedCount;
         const counting = recordingCounters;
-        recordingCounters = new Set();
+        // A frame that counts nothing, as most, leaves the set to the next.
+        const counts = counting.size > 0;
+        if (counts)
+        {
+            recordingCounters = new Set();
+        }
         const cut = backend.markPresent();
         replaying++;
         chain = chain.then(async()=>{
@@ -7414,14 +7582,14 @@ export function createRenderer(services){
             counters.failures.push(String(failure && failure.message || failure));
             divergence?.('Direct3D 10', `lost a frame: ${failure && failure.message || failure}`,
                 'loss');
-            for (const counter of counting)
+            for (const counter of counts ? counting : NO_VIEWS)
             {
                 counter.failed = true;
             }
         }).then(()=>{
             try
             {
-                for (const counter of counting)
+                for (const counter of counts ? counting : NO_VIEWS)
                 {
                     counter.outstanding--;
                     settle(counter);
@@ -7697,9 +7865,7 @@ export function createRenderer(services){
                     }
                     frame.dispatch(command.groups
                         ? { pipeline: built.value.gpu, grid: command.grid, label: command.label,
-                            groups: built.value.layouts.map((/** @type {any} */ layout,
-                                /** @type {number} */ index)=>({ layout,
-                                entries: command.groups[index] })) }
+                            groups: groupsBound(built.value.layouts, command.groups) }
                         : { pipeline: built.value.gpu, layout: built.value.layout,
                             entries: command.entries, grid: command.grid, label: 'd3d10:cs' });
                     continue;
@@ -7949,7 +8115,8 @@ export function createRenderer(services){
             }
         }
         // The frame before it is nobody's any more: its draws go to the next.
-        drawRecords.give(lastFrame);
+        drawRecords.give(lastFrame, lastShown);
         lastFrame = recorded;
+        lastShown = !!surface;
     }
 }

@@ -281,7 +281,7 @@
    "block into block (.set)": 3
   },
   "src/layers/graphics/ddraw/blit.js": {
-   "block into block (.set)": 5,
+   "block into block (.set)": 4,
    "host -> guest (writeMemory)": 9
   },
   "src/layers/graphics/ddraw/objects.js": {

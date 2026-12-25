@@ -247,6 +247,14 @@ export function proofCode(proof, slot, mirrored = false){
                 ])),
                 { jcc: 0xeb, to: 'proved', near: true });        // jmp proved
         }
+        // None free: the first is written over and the others are let go of, or names no longer
+        // used would hold them for good and those in use put each other out of the first.
+        parts.push({ label: 'store' });
+        for (let probe = 1; probe < probes; probe++)
+        {
+            parts.push([0xc7, 0x42, probe * stride, ...imm32(0)]); // mov dword [edx+place], 0
+        }
+        parts.push({ jcc: 0xeb, to: 'free0', near: true });      // jmp free0
         for (let probe = probes - 1; probe > 0; probe--)
         {
             parts.push(
@@ -254,9 +262,7 @@ export function proofCode(proof, slot, mirrored = false){
                 [0x83, 0xc2, stride]);                           // add edx, stride
         }
         parts.push(
-            // None free: the first is written over.
             { label: 'free0' },
-            { label: 'store' },
             ...key.flatMap((part, index)=>/** @type {Part[]} */ ([
                 ...keyAt(part),
                 [0x89, 0x42, 4 * index + 4],                     // mov [edx+4i+4], eax

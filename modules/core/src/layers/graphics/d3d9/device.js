@@ -248,6 +248,50 @@ function opaquePalette(opaque, offset, part){
 }
 
 /**
+ * Whether a side of a copy of blocks takes whole ones, or a part of one that ends where both
+ * surfaces do.
+ *
+ * @param {number} block @param {number} start @param {number} end @param {number} size
+ * @param {number} into @param {number} intoSize
+ */
+const blocksFit = (block, start, end, size, into, intoSize)=>start % block === 0
+    && into % block === 0 && ((end - start) % block === 0
+        || (end === size && into + end - start === intoSize));
+
+/** @param {Rect} rect @param {any} desc */
+const isWhole = (rect, desc)=>rect.left === 0 && rect.top === 0 && rect.right === desc.Width
+    && rect.bottom === desc.Height;
+
+/**
+ * @param {Promise<{ data: Uint8Array } | null>} read @param {any} destination
+ * @param {import('../../../system/port.js').Port} guest
+ */
+const pixelsInto = (read, destination, guest)=>read.then(pixels=>{
+    if (pixels)
+    {
+        writePixels(destination, pixels.data, guest);
+    }
+    return D3D_OK;
+});
+
+/**
+ * A query's count, where the program has room for it.
+ *
+ * @param {{ value?: number } | null} out @param {number} size @param {number} value
+ */
+const queryAnswered = (out, size, value)=>{
+    if (out && size > 0)
+    {
+        out.value = value;
+    }
+    return D3D_OK;
+};
+/**
+ * @param {Promise<number>} settled @param {{ value?: number } | null} out @param {number} size
+ */
+const answeredLater = (settled, out, size)=>settled.then(value=>queryAnswered(out, size, value));
+
+/**
  * The texture palettes a program sets, by number, and which one is current.
  *
  * Nothing here is palettised, so no draw reads one; they are kept because a
@@ -2609,8 +2653,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         // An extended device whose application is not the active one is told
         // its window is covered, the frame made all the same.
         const answer = extended && occluded ? S_PRESENT_OCCLUDED : D3D_OK;
-        return held ? held.then(()=>answer) : answer;
+        return held ? answeredAfter(held, answer) : answer;
     };
+    /** @param {Promise<void>} held @param {number} answer */
+    const answeredAfter = (held, answer)=>held.then(()=>answer);
 
     /**
      * The back buffers' contents move one place down after a present: the
@@ -2626,6 +2672,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             backBuffers.forEach(surface=>pictures.drew(surface));
         }
     };
+
+    /** The model with another chain's back buffer as its own. @param {any} backBuffer */
+    const modelOf = backBuffer=>Object.create(model, { backBuffer: { get: ()=>backBuffer } });
 
     /**
      * A swap chain's back buffer presented: onto the display when the window
@@ -2643,8 +2692,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         const own = backBuffer === backBuffers[0];
         const submitted = !shown ? renderer?.submit()
-            : renderer?.present(own ? model
-                : Object.create(model, { backBuffer: { get: ()=>backBuffer } }));
+            : renderer?.present(own ? model : modelOf(backBuffer));
         if (own)
         {
             flip();
@@ -4890,13 +4938,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 // Whole blocks, or a part of one that ends where both surfaces
                 // end (Wine's d3d9 update_surface_test: a 2x2 level into a
                 // 4x4 one is refused, into a 2x2 one taken).
-                const fits = (/** @type {number} */ start, /** @type {number} */ end,
-                    /** @type {number} */ size, /** @type {number} */ into,
-                    /** @type {number} */ intoSize)=>start % block === 0 && into % block === 0
-                    && ((end - start) % block === 0
-                        || (end === size && into + end - start === intoSize));
-                if (!fits(rect.left, rect.right, from.Width, at.x, to.Width)
-                    || !fits(rect.top, rect.bottom, from.Height, at.y, to.Height))
+                if (!blocksFit(block, rect.left, rect.right, from.Width, at.x, to.Width)
+                    || !blocksFit(block, rect.top, rect.bottom, from.Height, at.y, to.Height))
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -5090,14 +5133,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const { guest } = services;
             if (renderer?.readSurface && guest)
             {
-                return renderer.readSurface(target).then(
-                    (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
-                        if (pixels)
-                        {
-                            writePixels(destination, pixels.data, guest);
-                        }
-                        return D3D_OK;
-                    });
+                return pixelsInto(renderer.readSurface(target), destination, guest);
             }
             report('readback', 'GetRenderTargetData copies a target\'s guest bytes, which the'
                 + ' rendered pixels are never read back into');
@@ -5258,9 +5294,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 // Depth goes whole surface to whole surface of its size, or
                 // not at all (Wine's d3d9 depth_blit_test).
-                const whole = (/** @type {Rect} */ r, /** @type {any} */ d)=>r.left === 0
-                    && r.top === 0 && r.right === d.Width && r.bottom === d.Height;
-                if (stretched || !whole(rect, from) || !whole(target, to))
+                if (stretched || !isWhole(rect, from) || !isWhole(target, to))
                 {
                     return refuse('depth',
                         'a depth surface copies only whole, into one of its size');
@@ -5758,23 +5792,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     return S_FALSE;
                 }
-                /** @param {number} value */
-                const answer = value=>{
-                    if (out && size > 0)
-                    {
-                        out.value = value;
-                    }
-                    return D3D_OK;
-                };
                 if (!occlusion)
                 {
-                    return answer(1);
+                    return queryAnswered(out, size, 1);
                 }
                 // Never issued, the count is the runtime's fill (Wine's
                 // test_occlusion_query: 0xdddddddd, S_OK).
                 if (!ended)
                 {
-                    return answer(0xdddddddd);
+                    return queryAnswered(out, size, 0xdddddddd);
                 }
                 if (!counted)
                 {
@@ -5784,17 +5810,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     }
                     const target = services.drawsNothing === true ? model.renderTarget : null;
                     const desc = target ? describe(target) : null;
-                    return answer(desc ? desc.Width * desc.Height : 0);
+                    return queryAnswered(out, size, desc ? desc.Width * desc.Height : 0);
                 }
                 const result = renderer.occlusionResult(counted,
                     (flags & D3DGETDATA_FLUSH) !== 0);
                 switch (result.state)
                 {
                     case 'done':
-                        return answer(result.value);
+                        return queryAnswered(out, size, result.value);
                     case 'pending':
                         return (flags & D3DGETDATA_FLUSH) !== 0
-                            ? result.settled.then(answer)
+                            ? answeredLater(result.settled, out, size)
                             : S_FALSE;
                     case 'building':
                         return S_FALSE;
