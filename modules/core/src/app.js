@@ -6,6 +6,7 @@
 
 import { gpuFacts } from './layers/graphics/webgpu/features.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
+import { Walked } from './system/walked.js';
 import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
@@ -4123,7 +4124,7 @@ async function startApp(options, onFailure){
         processTables: new Map(),
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set(), ...volumeMemory(run) } };
+            watchers: new Walked(), ...volumeMemory(run) } };
     // A worker keeps its own processes' and tells the run the outcome, as an event of its.
     system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**
