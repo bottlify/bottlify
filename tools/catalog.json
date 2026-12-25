@@ -2231,6 +2231,20 @@
    "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
   },
   {
+   "path": "tools/checks/garbage-of.mjs",
+   "category": "checks",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What does one part of the engine allocate a step, every site down to the smallest, in the code a player has? For taking its garbage out: under two minutes",
+   "command": "node tools/checks/garbage-of.mjs PATH-PIECE [--scenes gl,load]",
+   "tests": [
+    "tools/checks/garbage-of.test.js"
+   ],
+   "sample": "load, engine, objects: 2803.0 of 5841.7 bytes a step\n       560.9  open modules/core/src/layers/filesystem/internal/handles.js:325\n       457.5  stat modules/core/src/layers/filesystem/internal/tree.js:903\n       315.1  formatPath modules/core/src/layers/filesystem/internal/paths.js:248",
+   "source": "garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25",
+   "read": "A step is a round of the scene's program: a frame, a host call, a file round. Beside the part's sum stands all the thread makes. A line is a function's first, with what is made in it and not in what it calls. `not in every window`: chance or rare; run it again before hunting it. A site moves by a third from run to run."
+  },
+  {
    "path": "tools/checks/check-garbage.mjs",
    "category": "checks",
    "kind": "check",
@@ -2622,6 +2636,28 @@
    "command": "",
    "tests": [
     "tools/lib/jsc-places.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/shipped-form.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The engine's sources run in node as the build writes them for a player, the places still told by the sources' lines",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-form.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/shipped-form-make.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Writes those forms, in a process apart from the one measured",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-form.test.js"
    ]
   },
   {

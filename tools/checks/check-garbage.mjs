@@ -546,6 +546,9 @@ export function refuseOutside(scenarios){
     }
 }
 
+/** The engine's code as a player has it (`lib/shipped-form.mjs`). */
+const SHIPPED = ['--import', new URL('../lib/shipped-form.mjs', import.meta.url).href];
+
 /**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
  * a function optimised after a few hundred calls, not thousands, so that one called once a
@@ -560,12 +563,12 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * @param {Place} place @param {number} [longer]  how many times longer the windows are
  * @returns {Promise<Record<string, Window[]>>}
  */
-async function runOf(scenario, what, place, longer = 1){
+export async function runOf(scenario, what, place, longer = 1){
     const run = [fileURLToPath(new URL(PLACES[place].run, import.meta.url)), scenario, what,
         String(longer)];
     const flags = what === 'objects' ? NAMED : [];
     return JSON.parse((await promisify(execFile)(process.execPath,
-        place === 'chrome' ? [...run, ...flags] : [...flags, ...run],
+        place === 'chrome' ? [...run, ...flags] : [...SHIPPED, ...flags, ...run],
         { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
 }
 

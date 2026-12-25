@@ -1683,6 +1683,19 @@ runs src/layers/filesystem/internal/page-file.test.js
 
 From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22`. Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured.
 
+### What does one part of the engine allocate a step, every site down to the smallest, in the code a player has? For taking its garbage out: under two minutes
+
+[`checks/garbage-of.mjs`](checks/garbage-of.mjs): `node tools/checks/garbage-of.mjs PATH-PIECE [--scenes gl,load]`
+
+```
+load, engine, objects: 2803.0 of 5841.7 bytes a step
+       560.9  open modules/core/src/layers/filesystem/internal/handles.js:325
+       457.5  stat modules/core/src/layers/filesystem/internal/tree.js:903
+       315.1  formatPath modules/core/src/layers/filesystem/internal/paths.js:248
+```
+
+From `garbage-of.mjs layers/filesystem over b08a77d51, Node 24.24.0, 2026-12-25`. A step is a round of the scene's program: a frame, a host call, a file round. Beside the part's sum stands all the thread makes. A line is a function's first, with what is made in it and not in what it calls. `not in every window`: chance or rare; run it again before hunting it. A site moves by a third from run to run.
+
 ## Everything else
 
 ### `run/`
@@ -1837,6 +1850,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
 - [`lib/jsc-places.mjs`](lib/jsc-places.mjs) - Where JavaScriptCore makes objects in a source, and the source with a counter at every function and block
+- [`lib/shipped-form.mjs`](lib/shipped-form.mjs) - The engine's sources run in node as the build writes them for a player, the places still told by the sources' lines
+- [`lib/shipped-form-make.mjs`](lib/shipped-form-make.mjs) - Writes those forms, in a process apart from the one measured
 - [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
