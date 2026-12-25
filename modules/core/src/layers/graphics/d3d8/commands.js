@@ -246,13 +246,11 @@ const withinOf = records=>(records instanceof GuestSpan && records.within !== nu
 
 /** @typedef {{ all: CommandWords, first: number }} RunWords */
 
-/** What `runWords` answers, filled again by each and read at once. @type {RunWords} */
-const LIE = { all: new Uint32Array(0), first: 0 };
-
 /**
  * A run's words, and where among them its first is: the two are asked together, since each is
  * right by the other alone. Their buffer's one view where they lie aligned in it, else the
- * walker's own (`near`), from 0: a view made per run was most of what a played run made.
+ * walker's own (`near`), from 0: a view made per run was most of what a played run made. The
+ * answer is made anew: one kept here would hold the memory of a program that has gone.
  *
  * @param {ByteSource} records @param {SpanWords} near @returns {RunWords}
  */
@@ -260,21 +258,16 @@ export function runWords(records, near){
     const within = withinOf(records);
     if (within !== null)
     {
-        LIE.all = wordsOf(within.buffer);
-        LIE.first = (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
+        return { all: wordsOf(within.buffer),
+            first: (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4 };
     }
-    else if (records instanceof GuestSpan)
+    if (records instanceof GuestSpan)
     {
-        LIE.all = near.of(records);
-        LIE.first = 0;
+        return { all: near.of(records), first: 0 };
     }
-    else
-    {
-        const aligned = (records.byteOffset & 3) === 0;
-        LIE.all = aligned ? wordsOf(records.buffer) : commandWords(records);
-        LIE.first = aligned ? records.byteOffset / 4 : 0;
-    }
-    return LIE;
+    return (records.byteOffset & 3) === 0
+        ? { all: wordsOf(records.buffer), first: records.byteOffset / 4 }
+        : { all: commandWords(records), first: 0 };
 }
 
 /**
