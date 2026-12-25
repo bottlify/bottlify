@@ -170,13 +170,12 @@ function connection(send, loan = null){
     }, ()=>loan === null || loan.load(STATE) === SERVING);
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, placed?: boolean,
-     *     current?: Int32Array, doorbell?: any,
-     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>, doorbell?: any,
+     *     current?: Int32Array, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: Omit<Parameters<typeof formBatch>[0], 'form' | 'maps'>, storeVersion?: number,
-     *     frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
+     *     frames?: boolean, room?: Uint8Array[] | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} told  as `batchOf` reads it
      */
     return told=>{

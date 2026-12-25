@@ -40,7 +40,8 @@ test('a batch names the run\'s memory by places, and is read through one buffer 
         record: { count: 1, text: ['a'], ram: { buffer, tables: 64, pages: undefined } },
         first: { jobs: [], ram: { buffer, tables: 64, pages: [] },
             around: { buffer, held: { buffer, keys: [1] }, claimed: { buffer, at, length: 8 },
-                stubs: [2] } } };
+                stubs: [2], images: [{ from: 16, end: 32, place: 'f/',
+                    changed: new Int32Array(buffer, at + 12288, 4) }] } } };
     const sent = sentBatch(batch);
     assert.equal(sharedIn(sent).size, 0);
     assert.equal(sharedIn(batch).size, 1, 'the batch itself as it was');
@@ -52,7 +53,7 @@ test('a batch names the run\'s memory by places, and is read through one buffer 
     const plain = { id: 8, room: null, record: { count: 0, ram: undefined } };
     assert.deepEqual(batchOf(sentBatch(plain), memory), plain);
     const none = { ...batch, first: { ...batch.first,
-        around: { ...batch.first.around, held: null, claimed: null } } };
+        around: { ...batch.first.around, held: null, claimed: null, images: undefined } } };
     assert.deepEqual(batchOf(sentBatch(none), memory), none);
 
     const own = Uint8Array.of(1, 2, 3);

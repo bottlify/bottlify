@@ -34,20 +34,30 @@ const sentBytes = view=>(isShared(view?.buffer)
 const bytesOf = (sent, memory)=>(sent && !ArrayBuffer.isView(sent)
     ? new Uint8Array(bufferReaching(memory, sent.at + sent.length), sent.at, sent.length) : sent);
 
-/** A batch's parts that name the memory, each by `how` a buffer and `bytes` a view.
- * @param {any} batch @param {(buffer: any) => any} how @param {(view: any) => any} bytes */
-const batchBy = ({ record, first, room, ...rest }, how, bytes)=>({ ...rest,
+/** @param {any} words  a view of whole words of the memory */
+const sentWords = words=>(isShared(words?.buffer)
+    ? { at: words.byteOffset, words: words.length } : words);
+/** @param {any} sent @param {WebAssembly.Memory} memory */
+const wordsOf = (sent, memory)=>(sent && !ArrayBuffer.isView(sent)
+    ? new Int32Array(bufferReaching(memory, sent.at + 4 * sent.words), sent.at, sent.words) : sent);
+
+/** A batch's parts that name the memory, each by `how` a buffer, `bytes` a view and `words` one
+ * of words. @param {any} batch @param {(buffer: any) => any} how @param {(view: any) => any} bytes
+ * @param {(view: any) => any} words */
+const batchBy = ({ record, first, room, ...rest }, how, bytes, words)=>({ ...rest,
     record: { ...record, ram: over(record.ram, how) },
     room: room && room.map(bytes),
     ...first === undefined ? {} : { first: { ...first, ram: over(first.ram, how),
         around: { ...over(first.around, how), held: over(first.around.held, how),
-            claimed: over(first.around.claimed, how) } } } });
+            claimed: over(first.around.claimed, how), images: first.around.images
+                ?.map((/** @type {any} */ image)=>({ ...image, changed: words(image.changed) }))
+        } } } });
 
 /** A batch as it is posted. @param {any} batch */
-export const sentBatch = batch=>batchBy(batch, sentBuffer, sentBytes);
+export const sentBatch = batch=>batchBy(batch, sentBuffer, sentBytes, sentWords);
 /** And as it is read. @param {any} batch @param {WebAssembly.Memory} memory */
 export const batchOf = (batch, memory)=>batchBy(batch, sent=>bufferOf(sent, memory),
-    sent=>bytesOf(sent, memory));
+    sent=>bytesOf(sent, memory), sent=>wordsOf(sent, memory));
 
 /** An answer's record as it is posted: the module and what is stored of it.
  * @template {{ module: any, packed?: any, framed?: any }} R @param {R} record @returns {R} */
