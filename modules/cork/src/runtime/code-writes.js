@@ -146,7 +146,7 @@ export function createCodeWrites(state){
         const cost = going.length;
         if (cost > 0)
         {
-            unpublish(going);
+            unpublish(going, 'written');
             counts.invalidations += cost;
         }
         const notes = pageKeys.get(page);

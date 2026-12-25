@@ -349,8 +349,9 @@ export const SETTINGS = {
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
     madeLog: { kind: 'debug', value: false,
         doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
-            + ' was, the addresses met most often under each reason, and each region made here'
-            + ' with its time (`made-log.js`).' },
+            + ' was, the addresses met most often under each reason, each region made here with its'
+            + ' time, and the wasm bytes made and dead, these by what the regions died of'
+            + ' (`made-log.js`).' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'

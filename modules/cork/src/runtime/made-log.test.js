@@ -72,3 +72,41 @@ test('a held region is told by what brought it: one a caller took along that nev
         'new, taken along': [1, 1, true, true] });
     await m.runtime.flush();
 });
+
+test('the wasm made is told by minute and what died by why; one in no module weighs none', ()=>{
+    let now = 0;
+    const log = createMadeLog(()=>now, entry=>entry === 0x1000);
+    const held = { bytes: 300, functions: 3 };
+    log.placed({ held, entry: 0x1000 });
+    log.placed({ held, entry: 0x2000 });
+    log.died({ entry: 0x3000 }, 'moved');
+    now = 61_000;
+    log.asked(0x2000);
+    log.died({ held, entry: 0x1000, linked: true }, 'moved');
+    log.died({ held, entry: 0x2000 }, 'written');
+    assert.deepEqual(log.report().wasm, { made: 200, dead: 200,
+        minutes: { 0: { made: 200, dead: 0 }, 1: { made: 0, dead: 200 } },
+        deaths: { moved: { regions: 1, bytes: 100, never: 0, neverBytes: 0, alongBytes: 100,
+            againBytes: 100 },
+        written: { regions: 1, bytes: 100, never: 1, neverBytes: 100, alongBytes: 0,
+            againBytes: 0 } } });
+});
+
+test('a runtime tells what its regions died of, and made less dead is what it holds', async()=>{
+    const m = machine({ madeLog: true, relinkAfter: 0 });
+    for (const seed of [7, 9])
+    {
+        const { code } = piece(1, 40, seed);
+        m.write(CODE, code);
+        m.runtime.codeWritten(CODE, code.length);
+        m.runtime.noteHot(CODE, 0, 64);
+        await m.runtime.translatePending();
+    }
+    const told = /** @type {any} */ (m.runtime.diagnostics());
+    const { made, dead, deaths } = told.madeLog.wasm;
+    assert.deepEqual(Object.keys(deaths), ['written']);
+    assert.equal(deaths.written.regions, 1);
+    assert.ok(dead > 0 && made > dead);
+    assert.equal(Math.round(made - dead), told.heldBytes);
+    await m.runtime.flush();
+});
