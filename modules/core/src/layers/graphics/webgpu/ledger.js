@@ -144,6 +144,14 @@ export function trackDevice(device){
     return ledger;
 }
 
+/** A texture's formats, asked for and given, and its size. @param {any} descriptor */
+const shapeOf = ({ asked = '', format, size, mipLevelCount = 1 })=>{
+    const [width, height = 1, layers = 1] = Array.isArray(size) ? size
+        : [size.width, size.height, size.depthOrArrayLayers];
+    const across = `${width}x${height}${layers > 1 ? `x${layers}` : ''}`;
+    return `${asked} > ${format} ${across}m${mipLevelCount}`;
+};
+
 /** @param {Map<string, Weight>} into @param {string} label @param {number} bytes @param {number} sign */
 const weigh = (into, label, bytes, sign)=>{
     let held = into.get(label);
@@ -171,9 +179,12 @@ const total = from=>{
     return sum;
 };
 
-/** @param {Map<string, Weight>} from */
-const heaviest = from=>[...from].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, 12)
+/** @param {Map<string, Weight>} from @param {number} most  the heaviest first */
+const lines = (from, most)=>[...from].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, most)
     .map(([label, held])=>`${label}: ${held.count} ${(held.bytes / 2 ** 20).toFixed(1)} MB`);
+
+/** @param {Map<string, Weight>} from */
+const heaviest = from=>lines(from, 12);
 
 /**
  * The heaviest kinds: labels with their numbers after `#` taken out, so a thousand
@@ -196,6 +207,24 @@ const heaviestKinds = from=>{
 };
 
 /**
+ * The textures alive by what they were asked for (`descriptor.asked`, a program's own format)
+ * and what they are, the shapes of each summed: how much lies in a form larger than it came in.
+ *
+ * @param {Map<string, Weight>} from  by `asked > format size`
+ */
+const byFormat = from=>{
+    /** @type {Map<string, Weight>} */
+    const formats = new Map();
+    for (const [made, held] of from)
+    {
+        weigh(formats, made.slice(0, made.lastIndexOf(' ')), held.bytes, 1);
+        /** @type {Weight} */ (formats.get(made.slice(0, made.lastIndexOf(' ')))).count
+            += held.count - 1;
+    }
+    return lines(formats, Infinity);
+};
+
+/**
  * Wraps the device's own createBuffer and createTexture on the instance: every
  * object made on it goes through them, whoever makes it.
  *
@@ -206,6 +235,8 @@ function openLedger(device){
     const buffers = new Map();
     /** @type {Map<string, Weight>} */
     const textures = new Map();
+    /** The textures by `shapeOf`. @type {Map<string, Weight>} */
+    const shapes = new Map();
     /** Dropped without destroy() and collected since. @type {Map<string, Weight>} */
     const dropped = new Map();
     const holders = /** @type {Record<Holder, Weight & { peakBytes: number }>} */ (
@@ -250,11 +281,14 @@ function openLedger(device){
         return object;
     };
 
-    /** @typedef {{ labels: Map<string, Weight>, holder: Holder, label: string, bytes: number, gone: boolean }} Held */
+    /** @typedef {{ labels: Map<string, Weight>, holder: Holder, label: string,
+     *     bytes: number, gone: boolean,
+     *     shape: string }} Held */
     /** @param {Held} held */
     const letGo = held=>{
         held.gone = true;
         weigh(held.labels, held.label, held.bytes, -1);
+        held.shape && weigh(shapes, held.shape, held.bytes, -1);
         holders[held.holder].count--;
         holders[held.holder].bytes -= held.bytes;
         heldBytes[held.labels === buffers ? 0 : 1] -= held.bytes;
@@ -274,8 +308,10 @@ function openLedger(device){
      */
     const follow = (resource, labels, descriptor, label, bytes)=>{
         /** @type {Held} */
-        const held = { labels, holder: holderOf(descriptor), label, bytes, gone: false };
+        const held = { labels, holder: holderOf(descriptor), label, bytes, gone: false,
+            shape: labels === textures ? shapeOf(descriptor) : '' };
         weigh(labels, label, bytes, 1);
+        held.shape && weigh(shapes, held.shape, bytes, 1);
         const holder = holders[held.holder];
         holder.count++;
         holder.bytes += bytes;
@@ -393,6 +429,8 @@ function openLedger(device){
             heaviestTextures: heaviest(textures),
             heaviestBufferKinds: heaviestKinds(buffers),
             heaviestTextureKinds: heaviestKinds(textures),
+            textureFormats: byFormat(shapes),
+            heaviestShapes: lines(shapes, 24),
             made: { ...made },
             byCollector: Object.fromEntries(Object.entries(byCollector).map(([kind, one])=>
                 [kind, { ...one, alive: one.made - one.taken }])),
