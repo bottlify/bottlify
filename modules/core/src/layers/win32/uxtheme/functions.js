@@ -7,6 +7,7 @@
 import { after } from '../common/after.js';
 import { struct } from '../../../system/layout.js';
 import { BITMAPINFOHEADER_LAYOUT } from '../gdi32/structs.js';
+import { asCaller } from '../after-wait.js';
 
 /**
  * What BeginBufferedPaint hands CreateDIBSection: its header, a mono table's
@@ -103,6 +104,8 @@ const GA_PARENT = 1;
  * @typedef {{ handler: (args: number[]) => any }} Export
  *
  * @typedef {Object} ThemeHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(code: number) => void} [setLastError]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
@@ -306,7 +309,8 @@ export function createThemeFunctions(host){
         }
         // A parent the program answers for answers later; the DC is put back
         // either way, a fault in its procedure included.
-        return Promise.resolve(painted).finally(restore).then(()=>S_OK);
+        const as = asCaller(host);
+        return Promise.resolve(painted).finally(()=>as(restore)).then(()=>S_OK);
     };
 
     const xp = {

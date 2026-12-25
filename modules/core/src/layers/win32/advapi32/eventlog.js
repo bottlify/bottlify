@@ -32,6 +32,7 @@ import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { ERROR_DISK_FULL, readInOrder, writeAt } from '../kernel32/vfs.js';
+import { afterWait } from '../after-wait.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -112,6 +113,8 @@ const MAX_NAME = 0x8000;
 
 /**
  * @typedef {Object} EventLogHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(code: number) => void} setLastError
  * @property {{ open: (type: string, object: any) => number,
@@ -246,6 +249,7 @@ const parseRecord = bytes=>{
  * @param {EventLogHost} host
  */
 export function createEventLogFunctions(host){
+    const andThen = afterWait(host);
     const { guest } = host;
     /** @type {Map<string, { name: string, records: EventRecord[], next: number }>} */
     const logs = new Map();
@@ -709,7 +713,7 @@ export function createEventLogFunctions(host){
                 files.close(node);
                 throw e;
             }
-            return typeof streamed === 'number' ? opened() : streamed.then(opened, e=>{
+            return andThen(streamed, opened, e=>{
                 files.close(node);
                 throw e;
             });

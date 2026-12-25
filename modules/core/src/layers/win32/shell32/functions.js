@@ -1888,7 +1888,8 @@ export function createShellFunctions(host){
         }, namespace) : {}),
 
         ...createIdListFunctions({ guest, allocate: host.allocate, free: host.free }),
-        ...createDropFunctions({ guest, library: host.library }),
+        ...createDropFunctions({ guest, library: host.library,
+            callerThread: host.callerThread, answering: host.answering }),
         ...createShellExtras({
             guest, allocate: host.allocate, free: host.free, library: host.library,
             publish: host.publish, divergence: host.divergence,

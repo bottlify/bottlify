@@ -487,6 +487,8 @@ export function createSpawner(host){
 
 /**
  * @typedef {Object} SpawnHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {any} kernel                        The kernel layer's API.
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
@@ -569,6 +571,8 @@ export function createSpawnFunctions(host){
         }),
         processTarget,
         setLastError: host.setLastError,
+        callerThread: host.callerThread,
+        answering: host.answering,
         ...host.askChild ? { askChild: host.askChild } : {},
         ...host.currentThread ? { currentThread: host.currentThread } : {},
         ...host.setLastErrorFor ? { setLastErrorFor: host.setLastErrorFor } : {},

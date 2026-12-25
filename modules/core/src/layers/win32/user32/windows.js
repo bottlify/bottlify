@@ -9007,8 +9007,8 @@ export function createWindowFunctions(host){
      * @param {import('./messages.js').MessageFilter} filter
      * @param {unknown} thread @param {boolean} unicode
      */
-    const peekAfter = (sent, out, filter, thread, unicode)=>sent.then(()=>peekQueued(out, filter,
-        thread, unicode));
+    const peekAfter = (sent, out, filter, thread, unicode)=>andThen(sent,
+        ()=>peekQueued(out, filter, thread, unicode));
 
     /**
      * PeekMessage past the sent messages: only a message taken activates,
@@ -9033,7 +9033,7 @@ export function createWindowFunctions(host){
      * @param {import('./messages.js').MessageFilter} filter
      * @param {unknown} thread @param {boolean} unicode
      */
-    const answerLater = (entry, out, filter, thread, unicode)=>entry.then(
+    const answerLater = (entry, out, filter, thread, unicode)=>andThen(entry,
         (/** @type {any} */ taken)=>answerPeek(out, taken, filter.remove, thread, unicode));
 
     /**

@@ -24,6 +24,7 @@ import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
 import { signed } from '../../../system/signature.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
+import { asCaller } from '../after-wait.js';
 
 /** DirectXSetup's answer when everything is in place and no restart is needed. */
 export const DSETUPERR_SUCCESS = 0;
@@ -86,6 +87,8 @@ export const DIRECTX_VERSION_WORDS = versionWords();
 
 /**
  * @typedef {Object} DsetupHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {string} [directx]  The version the bottle reports; absent, 9.0c.
  * @property {(api: string, detail: string) => void} [divergence]
@@ -140,6 +143,7 @@ export function createDsetupFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: async([buffer, room, language])=>{
+            const as = asCaller(host);
             const to = buffer;
             const capacity = room >>> 0;
             if (to !== 0 && capacity !== 0)
@@ -154,11 +158,11 @@ export function createDsetupFunctions(host){
                     library=>licenceIn(library, language & 0xffff)?.slice() ?? null) ?? null;
             if (bytes === NO_ROOM)
             {
-                return fail(ERROR_NOT_ENOUGH_MEMORY);
+                return as(()=>fail(ERROR_NOT_ENOUGH_MEMORY));
             }
             if (!bytes)
             {
-                return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
+                return as(()=>fail(ERROR_RESOURCE_NAME_NOT_FOUND));
             }
             const text = wide ? decodeAnsi(bytes) : '';
             const needed = (wide ? text.length : bytes.length) + 1;
@@ -168,7 +172,7 @@ export function createDsetupFunctions(host){
             }
             if (capacity < needed || to === 0)
             {
-                return fail(ERROR_INVALID_PARAMETER);
+                return as(()=>fail(ERROR_INVALID_PARAMETER));
             }
             if (wide)
             {

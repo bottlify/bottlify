@@ -25,6 +25,7 @@ import { threadIdOf } from './messages.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { paired } from '../common/text.js';
+import { asCaller } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -348,6 +349,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             return fail(ERROR_INVALID_PARAMETER);
         }
         const thread = host.callerThread?.();
+        const as = asCaller(host);
         // Entries are append-only. A callback can create another desktop,
         // which belongs to the next enumeration.
         const count = objects.length;
@@ -359,7 +361,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 const at = host.allocate?.((text.length(name) + 1) * text.unit) ?? 0;
                 if (at === 0)
                 {
-                    return fail(ERROR_NOT_ENOUGH_MEMORY);
+                    return as(()=>fail(ERROR_NOT_ENOUGH_MEMORY));
                 }
                 try
                 {

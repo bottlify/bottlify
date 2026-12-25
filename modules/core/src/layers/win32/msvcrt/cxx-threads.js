@@ -40,6 +40,8 @@ const KERNEL32 = {
 
 /**
  * @typedef {Object} CxxThreadHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {() => Record<string, any>} kernel32  Its table.
  * @property {(name: string) => number} kernel32Address  Where an export of it is.
