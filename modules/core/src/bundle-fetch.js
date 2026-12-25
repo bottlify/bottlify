@@ -36,14 +36,14 @@ import { openSync } from './system/opfs-file.js';
  */
 
 /**
- * Brings the range at `offset` that `places` cover into them; settles once
- * every view is filled, and fails where the bytes came short or long. A file
- * read on this thread at once also answers `now`: the bytes read into `into`
- * before it returns, false where it cannot read into that (growable) memory,
- * so a program's read comes from the device as on Windows, nothing kept.
+ * Brings the range at `offset` that `places` cover into them; settles once every view is
+ * filled, and fails where the bytes came short or long. A file read at once also answers
+ * `now`: the bytes read into `into` before it returns, false where it cannot read into that
+ * (growable) memory. One of a server's names its whole `url`: another thread may then bring
+ * a range in its stead.
  *
  * @typedef {((offset: number, places: Places, watch?: FetchWatch) => Promise<void>)
- *     & { now?: (offset: number, into: Uint8Array) => boolean }} BundleFetch
+ *     & { now?: (offset: number, into: Uint8Array) => boolean, url?: string }} BundleFetch
  */
 
 /**
@@ -227,7 +227,8 @@ export async function pour(stream, places, { signal, arrived, filled: whole, ask
  * @returns {BundleFetch}
  */
 export function rangeFetcher(url){
-    return async(offset, places, watch)=>{
+    /** @type {BundleFetch} */
+    const fetchRange = async(offset, places, watch)=>{
         const length = placesLength(places);
         const response = await fetch(url, {
             signal: watch?.signal,
@@ -251,6 +252,12 @@ export function rangeFetcher(url){
         watch?.arrived?.();
         await pour(response.body, places, watch);
     };
+    const base = globalThis.location?.href;
+    if (URL.canParse(url, base))
+    {
+        fetchRange.url = new URL(url, base).href;
+    }
+    return fetchRange;
 }
 
 /**

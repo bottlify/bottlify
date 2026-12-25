@@ -52,7 +52,8 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *     with it, and the next one has the block asked for again.
  */
 
-/** @typedef {{ blocks: number, bytes: number, opened: number, lost: number }} UnpackCounts */
+/** @typedef {{ blocks: number, bytes: number, requests: number, opened: number,
+ *     lost: number }} UnpackCounts */
 /** @typedef {{ promise: Promise<void>, done: () => void, fail: (e: any) => void }} Arrival */
 
 /**
@@ -735,7 +736,7 @@ const NO_BOTTLE = Object.freeze({
     refetched: ()=>({ blocks: 0, bytes: 0 }),
     ranges: ()=>({ requests: 0, bytes: 0 }),
     decoded: ()=>({ blocks: 0, bytes: 0, ms: 0 }),
-    unpacked: ()=>({ blocks: 0, bytes: 0, opened: 0, lost: 0 }),
+    unpacked: ()=>({ blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 }),
     registry: Promise.resolve(null),
 });
 
@@ -816,8 +817,13 @@ async function mountOneBundle(deps){
         openWorker, untimed = false } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
+    /** Brings a range on the unpacker's thread, once it is open; null where it does not.
+     * @type {(offset: number, places: import('../bundle-fetch.js').Places,
+     *     watch?: import('../bundle-fetch.js').FetchWatch) => Promise<void> | null} */
+    let apart = ()=>null;
     const retrying = retryingFetch({
-        fetch: spec.fetch,
+        fetch: (/** @type {number} */ offset, /** @type {any} */ places, /** @type {any} */ watch)=>
+            apart(offset, places, watch) ?? spec.fetch(offset, places, watch),
         events,
         retry: spec.retry,
     });
@@ -892,6 +898,11 @@ async function mountOneBundle(deps){
     const unpacker = untimed ? null : createUnpacker({
         memory: home.join().shared.memory, place: bytes=>cache.desk(bytes),
         give: ()=>cache.deskOver(), open: openWorker });
+    const { url } = spec.fetch;
+    if (unpacker !== null && url !== undefined)
+    {
+        apart = (offset, places, watch)=>unpacker.bring(url, offset, places, watch);
+    }
 
     // The index is deflated, and opening is asynchronous anyway, so it may use
     // the decoder a guest read cannot.
@@ -1819,7 +1830,8 @@ async function mountOneBundle(deps){
          *  that has to stay at zero. */
         refetched: ()=>({ ...refetched }),
         decoded: ()=>({ ...decoded }),
-        unpacked: ()=>unpacker?.counts() ?? { blocks: 0, bytes: 0, opened: 0, lost: 0 },
+        unpacked: ()=>unpacker?.counts()
+            ?? { blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 },
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
         stop(){
