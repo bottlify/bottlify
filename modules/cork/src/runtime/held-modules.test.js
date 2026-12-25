@@ -247,7 +247,7 @@ test('a gathered module with many functions no region has is built again without
         {
             const m = machine({ store: memoryTranslationStore(), worker: true, relinkUnrun: true,
                 batchRegions: 8, maxBatchRegions: 8, relinkAfter: 1, relinkQuiet: 0,
-                deadShare });
+                relinkPauseMs: 0, deadShare });
             try
             {
                 // mov eax, k; hlt, each on a page of its own.
