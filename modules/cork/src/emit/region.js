@@ -536,10 +536,11 @@ const tabled = context=>{
 };
 
 /**
- * Another emitter: `ask` answers null for a region it leaves, whose time here `left` is told.
+ * Another emitter: `ask` answers null for a region it leaves, `why` then says for what, and `left`
+ * is told the time it took here.
  * @typedef {{ ask(context: ModuleContext, region: import('../region.js').Region, options: any):
  *         Translation | null,
- *     left(region: import('../region.js').Region, ms: number): void }} Emitter
+ *     left(region: import('../region.js').Region, ms: number): void, why: string }} Emitter
  */
 /** The one this thread asks first. @type {Emitter | null} */
 let askedFirst = null;

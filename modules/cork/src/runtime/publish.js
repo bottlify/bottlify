@@ -20,7 +20,8 @@ import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
-import { emitBatch, relinkJob } from './emit-built.js';
+import { emitBatch } from './emit-built.js';
+import { relinkJob } from './emit-jobs.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
@@ -498,7 +499,7 @@ export function createPublish(state, onPublished){
      * Where the store keeps a batch's module, the time it took counted as the
      * store's (`storeMs`) whichever path publishes it.
      *
-     * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {any} store @param {import('./emit-jobs.js').BuiltBatch} batch
      * @returns {string | undefined}
      */
     const moduleKey = (store, batch)=>{
@@ -601,7 +602,7 @@ export function createPublish(state, onPublished){
      * with a record per region naming it, and every region published from it.
      *
      * @param {any[]} metas  the formed regions, in the batch's order
-     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {import('./emit-jobs.js').BuiltBatch} batch
      * @param {WebAssembly.Module | null} compiled  the module, when the worker compiled it
      * @param {any} store
      * @param {boolean} [later]  the regions published a credit's worth a call
@@ -622,7 +623,7 @@ export function createPublish(state, onPublished){
         }
         /** @type {any[]} */
         const apart = [];
-        /** @type {import('./emit-built.js').EmitJob[]} */
+        /** @type {import('./emit-jobs.js').EmitJob[]} */
         const apartJobs = [];
         for (let i = 0; i < metas.length; i++)
         {
@@ -660,6 +661,11 @@ export function createPublish(state, onPublished){
                 {
                     settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
                         + ' to the interpreter: its own record forms another region');
+                }
+                if (settings.emitRust === 'alone')
+                {
+                    settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
+                        + ` to the interpreter: ${message}`);
                 }
                 refused[`emit at ${metas[i].region.entry.toString(16)}: ${message}`] = 1;
                 // Done with, as a region the emitter took is: left in flight,
@@ -782,7 +788,7 @@ export function createPublish(state, onPublished){
      * the relinked regions as they are and relinks only what it adds.
      *
      * @param {RegionRecord[]} records  the chunk, in the order its jobs went
-     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {import('./emit-jobs.js').BuiltBatch} batch
      * @param {WebAssembly.Module | null} compiled
      * @param {any} store
      * @param {boolean} [later]  the regions moved a credit's worth a call

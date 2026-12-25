@@ -53,6 +53,7 @@ export function packageProblems(files, manifest){
         // package starts no machine at all.
         'dist/cork/index.js',
         'dist/cork/translator.worker.js',
+        'dist/cork/translator-rust.worker.js',
         'LICENSE',
         'THIRD-PARTY-NOTICES.md',
     ];

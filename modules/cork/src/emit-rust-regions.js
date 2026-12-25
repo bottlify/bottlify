@@ -375,12 +375,14 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
 
     /** @type {import('./emit/region.js').Emitter} */
     const emitter = {
+        why: '',
         ask(context, region, options){
             const began = performance.now();
             const made = counts ? 'counted' : emit(context, region, options);
             if (typeof made === 'string')
             {
                 note(told.why, made);
+                emitter.why = made;
                 return null;
             }
             told.taken.regions++;

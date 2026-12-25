@@ -1,0 +1,37 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * translator-rust.worker - a translator that emits by the Rust alone (`emitRust: 'alone'`): the
+ * emitter in JavaScript is not loaded. What the Rust has no code for is a failure said with its
+ * reason, and the interpreter's to run.
+ */
+
+import { rustEmitter } from '../emit-rust-regions.js';
+import { translate } from './translating.js';
+
+/** @type {import('../emit/region.js').Emitter | null} */
+let rust = null;
+
+await translate({
+    load: async()=>({ rustEmitter }),
+    first(emitter){
+        rust = emitter;
+    },
+    emitRegion(context, region, options){
+        if (rust === null)
+        {
+            throw new Error('the run has no room for the emitter in Rust');
+        }
+        const made = rust.ask(context, region, options);
+        if (made === null)
+        {
+            rust.left(region, 0);
+            throw new Error(`the emitter in Rust has no code for it: ${rust.why}`);
+        }
+        return made;
+    },
+});

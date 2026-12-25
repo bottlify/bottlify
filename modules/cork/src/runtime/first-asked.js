@@ -16,7 +16,7 @@ import { FirstReader, beginJobs, endJobs, putJob } from './first-rows.js';
 import { keyOf } from './entries.js';
 import { heldTables, sameTables } from './held-reader.js';
 import { moveRow, rowMessage, rowOk } from './batch-rows.js';
-import { relinkPages } from './emit-built.js';
+import { relinkPages } from './emit-jobs.js';
 import { instructionCount, releaseBlocks } from '../region.js';
 import { createClaims, ticketOf } from './claims.js';
 import { PAGE_WORDS, createPagedWords } from './paged-words.js';
@@ -174,10 +174,10 @@ export function createFirstAsked(state){
      * still, with its results. The rest are candidates again, or never one.
      * @param {any[]} metas  the batch's regions formed here, then those asked for
      * @param {any} fresh  how a callee it brought is compiled @param {any} store
-     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {import('./emit-jobs.js').BuiltBatch} batch
      * @param {{ rows: import('./first-rows.js').FirstRows,
      *     stops: import('./first-batch.js').Formed['stops'] }} formed
-     * @returns {{ metas: any[], batch: import('./emit-built.js').BuiltBatch }}
+     * @returns {{ metas: any[], batch: import('./emit-jobs.js').BuiltBatch }}
      */
     const formedApart = (metas, { mapped, ...fresh }, store, batch, { rows: firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);

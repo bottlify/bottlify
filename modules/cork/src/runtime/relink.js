@@ -19,7 +19,8 @@
 import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
-import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
+import { relinkBatch } from './emit-built.js';
+import { relinkJob, relinkPages } from './emit-jobs.js';
 import { readableFrameOffset } from './pages.js';
 import { formAgain } from './first-form.js';
 

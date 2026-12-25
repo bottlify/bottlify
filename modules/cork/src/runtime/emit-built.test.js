@@ -13,7 +13,8 @@ import { enterRegion, mathImports } from '../emit/module.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
-import { emitBatch, relinkBatch, relinkJob, relinkPages } from './emit-built.js';
+import { emitBatch, relinkBatch } from './emit-built.js';
+import { relinkJob, relinkPages } from './emit-jobs.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -320,7 +321,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const helpers = new WebAssembly.Instance(new WebAssembly.Module(
             buildHelpersModule(state).slice()), { env: { memory } }).exports;
         const env = { memory, ...helpers, ...mathImports(), trap: ()=>0, rdtsc: ()=>0 };
-        /** @param {import('./emit-built.js').BuiltBatch} built */
+        /** @param {import('./emit-jobs.js').BuiltBatch} built */
         const run = built=>{
             bytes.fill(0);
             bytes.set(code, state.ramBase + entry);

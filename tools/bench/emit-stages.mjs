@@ -21,7 +21,7 @@ import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequ
     from '../../modules/cork/src/runtime/batch-record.js';
 import { allOk, rowAt, rowOk } from '../../modules/cork/src/runtime/batch-rows.js';
 import { CACHE_VERSION, moduleDigest, packRegion, packWords } from '../../modules/cork/src/runtime/cache.js';
-import { relinkJob, relinkPages } from '../../modules/cork/src/runtime/emit-built.js';
+import { relinkJob, relinkPages } from '../../modules/cork/src/runtime/emit-jobs.js';
 import { frame as framed } from '../../modules/cork/src/runtime/record-frame.js';
 import { storedFunctions } from '../../modules/cork/src/runtime/stored-functions.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
@@ -59,8 +59,8 @@ function mark(stage){
 /**
  * A batch as the store keeps it, framed: its module, and a record a region naming it.
  * @param {Map<string, Uint8Array>} bodies @param {string} key
- * @param {import('../../modules/cork/src/runtime/emit-built.js').BuiltBatch} batch
- * @param {import('../../modules/cork/src/runtime/emit-built.js').RelinkJob[]} list
+ * @param {import('../../modules/cork/src/runtime/emit-jobs.js').BuiltBatch} batch
+ * @param {import('../../modules/cork/src/runtime/emit-jobs.js').RelinkJob[]} list
  */
 function keepBatch(bodies, key, { module, rows, options }, list){
     bodies.set(key, framed(packRegion({ module, labels: [], cut: [], entryTop: 0,

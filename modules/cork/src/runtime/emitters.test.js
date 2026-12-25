@@ -11,6 +11,7 @@ import { Worker } from 'node:worker_threads';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { rowMessage, rowOk } from './batch-rows.js';
 import { RUST_BYTES, addEmitters, noEmitters } from './emitters.js';
 import { ownLayout } from './layout.js';
 import { translatorWorkerUrl } from './runtime.js';
@@ -32,7 +33,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const jobs = CODE.map((_, k)=>({ entry: 0x1000 + 64 * k, entryTop: 0,
             hash: formRegion(read, 0x1000 + 64 * k, form).hash }));
         /** @param {{ counts: boolean, layers: boolean } | null} asked */
-        const answerOf = async asked=>{
+        const answerOf = async(asked, emitRust = '')=>{
             const at = run.place(WORKER_WORKSPACE_BYTES);
             const rust = asked === null ? undefined
                 : { at: run.place(RUST_BYTES), bytes: RUST_BYTES, ...asked };
@@ -42,7 +43,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                 new Uint8Array(run.memory.buffer, rust.at, RUST_BYTES).fill(0xa5);
             }
             const workspace = { memory: run.memory, at, bytes: WORKER_WORKSPACE_BYTES };
-            const worker = new Worker(new URL(/** @type {string} */ (translatorWorkerUrl())));
+            const worker = new Worker(new URL(/** @type {string} */ (translatorWorkerUrl(emitRust))));
             try
             {
                 worker.postMessage({ ready: true, workspace, rust, setup: { form, options: {},
@@ -58,8 +59,9 @@ test('a worker given the emitter in Rust answers the same module, and what each 
                     [reply] = await once(worker, 'message');
                 }
                 assert.ok(reply.record, reply.message);
-                return { module: Buffer.from(readAnswer(words, reply.record).module),
-                    emitters: reply.emitters };
+                const { module, rows } = readAnswer(words, reply.record);
+                return { module: Buffer.from(module), emitters: reply.emitters,
+                    failed: jobs.map((_, k)=>(rowOk(rows, k) ? null : rowMessage(rows, k))) };
             }
             finally
             {
@@ -77,6 +79,14 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [2, 1]);
         assert.deepEqual(asked.emitters.why, [['operation: pcmpistri', 1]]);
         assert.deepEqual(asked.emitters.layers, [['simd', 1]]);
+        // With no emitter in JavaScript what the Rust has no code for is a failure, and why.
+        const alone = await answerOf({ counts: false, layers: false }, 'alone');
+        assert.deepEqual(alone.failed,
+            [null, null, 'the emitter in Rust has no code for it: operation: pcmpistri']);
+        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions], [2, 1]);
+        const nowhere = await answerOf(null, 'alone');
+        assert.deepEqual(nowhere.failed,
+            CODE.map(()=>'the run has no room for the emitter in Rust'));
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);

@@ -33,7 +33,7 @@ export const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
 
 /** Whether a record's function is what emitting the job would make.
  * @param {import('./cache.js').StoredRegion} record
- * @param {import('./emit-built.js').RelinkJob} job */
+ * @param {import('./emit-jobs.js').RelinkJob} job */
 function isOf({ shape, entryTop }, job){
     return shape !== undefined && shape.hash === job.hash && entryTop === job.entryTop
         && (shape.wide === true) === (job.precision === 'wide')
@@ -124,7 +124,7 @@ export function storedFunctions(withBody){
         module: at=>(open(at) ? wasm : null),
         /**
          * A region's functions put into `m` as they were emitted, or why not.
-         * @param {StoredAt | undefined} at @param {import('./emit-built.js').RelinkJob} job
+         * @param {StoredAt | undefined} at @param {import('./emit-jobs.js').RelinkJob} job
          * @param {string} options  what the relink emits under (`BuiltBatch.options`)
          * @param {import('../wasm/encoder.js').ModuleBuilder} m
          * @returns {TakenFunction | string}

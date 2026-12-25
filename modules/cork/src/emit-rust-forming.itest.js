@@ -26,7 +26,7 @@ import { createLiveBytes } from './runtime/live-bytes.js';
 import { PageRuns } from './runtime/page-runs.js';
 import { PageFlag } from './runtime/pages.js';
 import { createRegionFacts } from './runtime/region-facts.js';
-import { relinkPages } from './runtime/emit-built.js';
+import { relinkPages } from './runtime/emit-jobs.js';
 import { summaryOf } from './runtime/summary.js';
 import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
