@@ -1371,7 +1371,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most)",
+   "question": "What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most)",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-region-makes.test.js"
@@ -2905,7 +2905,7 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "How often each place of a module's source makes an object, a list, a closure or a string, counted in the source as it is loaded, whatever the engine",
+   "question": "How often each place of a module's source makes an object, a list, a closure or a string, and how much room its lists take as they grow, counted in the source as it is loaded, whatever the engine",
    "command": "",
    "tests": [
     "tools/lib/made-sites.test.js"
