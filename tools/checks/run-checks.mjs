@@ -42,6 +42,7 @@ export const CHECKS = [
     'tools/checks/emit-digest.mjs --check',
     'tools/checks/check-code-width.mjs',
     'tools/checks/check-emit-density.mjs',
+    'tools/checks/check-region-makes.mjs',
     'modules/core/scripts/check-boundaries.mjs',
     'modules/core/scripts/check-thread-after-await.mjs',
     'modules/core/scripts/check-deterministic-math.mjs',
