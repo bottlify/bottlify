@@ -58,7 +58,7 @@
    "category": "run",
    "kind": "gate",
    "browser": false,
-   "question": "Does what is only copied keep a NaN's bits on JavaScriptCore, Safari's engine, run cold: every test named so, under Bun?",
+   "question": "Does what is only copied keep a NaN's bits on JavaScriptCore, Safari's engine, run cold, and does what a test's name says holds there too: every test named so, under Bun?",
    "command": "npm run test:jsc [-- <test file> ...]  (Bun on the PATH, or BUN=<path>)",
    "tests": [
     "tools/run/test-jsc.test.js"
@@ -1405,6 +1405,17 @@
    "command": "node tools/checks/check-code-width.mjs [--list]",
    "tests": [
     "tools/checks/check-code-width.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-byte-atomics.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a module change a byte with Atomics.or, and, xor or sub, which Safari's engine leaves out once the code is hot?",
+   "command": "node tools/checks/check-byte-atomics.mjs [src...]",
+   "tests": [
+    "tools/checks/check-byte-atomics.test.js"
    ]
   },
   {
