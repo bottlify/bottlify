@@ -305,14 +305,19 @@ const SUPPORTED_OS_NAMES = Object.freeze({
  */
 const NEWER_LIBRARIES = /^(api-ms-win-core-winrt-[a-z0-9-]+|combase|d3d12)(\.dll)?$/i;
 
+/** The first of a program's imports that keeps it from starting on a Windows before 8.
+ * @param {string[]} imports */
+export const newerLibrary = imports=>imports.find(name=>NEWER_LIBRARIES.test(name));
+
 /**
  * The Windows a program is run on when the run names none (`windows: 'auto'`):
  * the one it was made for. The newest its manifest's supportedOS elements name
  * (8 and 8.1, which are not choices here, as 10), else the operating system
  * version its PE header names (4.x and 5.x XP, 6.0 and 6.1 7, newer 10); a
  * library or a function it imports that came later raises it to one that has
- * it, as it starts on none before, and a 64-bit program is given no less than 7, none of the older
- * choices being 64-bit. Said with the reason, for the run to say it.
+ * it, as it starts on none before, and a 64-bit program is given no less than
+ * 7, none of the older choices being 64-bit. Said with the reason, for the run
+ * to say it.
  *
  * @param {{ compatibility: ProgramCompatibility, bits: 32 | 64 | null,
  *     imports: { dll: string, names: (string | null)[] }[] }} program
@@ -337,10 +342,10 @@ export function windowsFor({ compatibility, imports, bits }){
             ? { windows: byVersion([image.major, image.minor]),
                 because: `its header names Windows ${image.major}.${image.minor}` }
             : { windows: DEFAULT_WINDOWS, because: 'it names no Windows' };
-    const newer = imports.find(({ dll })=>NEWER_LIBRARIES.test(dll));
+    const newer = newerLibrary(imports.map(({ dll })=>dll));
     if (newer && chosen.windows !== 'win10')
     {
-        chosen = { windows: 'win10', because: `it imports ${newer.dll}` };
+        chosen = { windows: 'win10', because: `it imports ${newer}` };
     }
     for (const { dll, names } of imports)
     {

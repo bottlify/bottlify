@@ -320,6 +320,8 @@ export async function layerConfig(deps){
             // it took from somewhere else; two clocks make it disagree with
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
+            // But whether the device itself stands still is the host's to say.
+            deviceNow: ()=>core().api('kernel').hostClock.now(),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor
@@ -955,6 +957,11 @@ export async function layerConfig(deps){
             fpu: {
                 /** @param {number} value */
                 setResult: value=>core().api('cpu').fpu.setResult(value),
+                // By a double's two words: a NaN's bits, which Safari loses in a number.
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>core().api('cpu').fpu.setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>core().api('cpu').fpu.getWords(index),
                 /** @param {number} index */
                 get: index=>core().api('cpu').fpu.get(index),
                 pop: ()=>core().api('cpu').fpu.pop(),

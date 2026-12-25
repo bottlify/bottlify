@@ -689,8 +689,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     ? object.lastRelease()
                     : undefined;
                 return typeof owed?.then === 'function'
-                    ? releaseAfter(owed, object, interfaceId)
-                    : release(object, interfaceId);
+                    ? releaseAfter(owed, object, interfaceId) : release(object, interfaceId);
             }
             default:
                 if (!method.invoke)

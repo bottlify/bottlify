@@ -189,6 +189,7 @@
     "src/system/files-unread.js",
     "src/system/put.js",
     "src/system/recode.js",
+    "src/system/recent.js",
     "src/system/records.js",
     "src/system/seqlock-copy.js",
     "src/system/signature.js",
