@@ -1169,3 +1169,45 @@ export function describeNoRoom(said, { memory, machine }){
             ? `--machine MB, all its processes and its cache together (now ${machine})`
             : `--memory MB, the RAM they all lie in (now ${ram})`}`;
 }
+
+/** How many kinds of a list are named, the rest told as one. */
+const KINDS_NAMED = 8;
+
+/**
+ * What an executor waited long for (`longAnswers` in its account): each host call or other ask
+ * with how often, how long in all and at most, and how far apart the last of them began.
+ *
+ * @param {{ rows: { what: string | number, count: number, ms: number, most: number }[],
+ *     recent: { at: number, ms: number, what: string | number }[] } | null | undefined} answers
+ * @returns {string[]}
+ */
+export function describeLongAnswers(answers){
+    if (!answers)
+    {
+        return ['waited long for: not measured'];
+    }
+    const { rows, recent } = answers;
+    if (rows.length === 0)
+    {
+        return ['waited longer than 5 ms for: nothing'];
+    }
+    const rest = rows.slice(KINDS_NAMED);
+    const sum = (/** @type {'count' | 'ms'} */ of, /** @type {typeof rows} */ from)=>
+        from.reduce((all, row)=>all + row[of], 0);
+    const lines = [`waited longer than 5 ms for: ${sum('count', rows)} asks, ${
+        sum('ms', rows).toFixed(0)} ms: ${rows.slice(0, KINDS_NAMED).map(row=>`${row.what} x${
+        row.count} ${row.ms.toFixed(0)} ms, ${row.most.toFixed(1)} at most`).join('; ')}${
+        rest.length === 0 ? '' : `; ${rest.length} more kinds x${sum('count', rest)} ${
+            sum('ms', rest).toFixed(0)} ms`}`];
+    const apart = recent.slice(1).map((one, k)=>one.at - recent[k].at)
+        .sort((one, two)=>one - two);
+    if (apart.length > 0)
+    {
+        const at = (/** @type {number} */ share)=>
+            apart[Math.floor((apart.length - 1) * share)].toFixed(0);
+        lines.push(`the last ${recent.length} of them began ${at(0.5)} ms apart, the middle`
+            + ` half ${at(0.25)} to ${at(0.75)}: ${recent.slice(-6).map(one=>
+                `${one.what} ${one.ms.toFixed(1)}`).join(', ')}`);
+    }
+    return lines;
+}

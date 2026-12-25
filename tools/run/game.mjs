@@ -80,7 +80,7 @@ import { takeTab } from '../lib/take-tab.mjs';
 import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeNeed, describeWakes,
+import { describeLongAnswers, describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
     describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
@@ -1550,6 +1550,7 @@ function describe(result, context, calls, symbols){
             {
                 say('      answers by wait: not measured');
             }
+            describeLongAnswers(spent.longAnswers).forEach(line=>say(`      ${line}`));
         }
         // A module several executors run whole is counted by one of them (`heldElsewhereBytes`
         // at the others): the sums have it once.
