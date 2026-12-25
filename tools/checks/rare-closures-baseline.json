@@ -2317,7 +2317,6 @@
   "an empty default of constructor",
   "an empty default of emitRegion",
   "an empty default of prepareModule",
-  "an empty default of prepareModule",
   "emitHoistedLoop",
   "finishModule"
  ],
@@ -2356,7 +2355,8 @@
  ],
  "modules/cork/src/runtime/emit-built.js": [
   "an empty default of emitBatch",
-  "an empty default of relinkBatch"
+  "an empty default of relinkBatch",
+  "an empty default of emitBuilt"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
@@ -2431,7 +2431,6 @@
  ],
  "modules/cork/src/runtime/translators.js": [
   "(anonymous)",
-  "(anonymous)",
   "an empty default of onWorkerResults",
   "attachTranslator"
  ],
@@ -2448,6 +2447,15 @@
   "an empty default of load",
   "an empty default of loadV128",
   "an empty default of store",
-  "an empty default of storeV128"
+  "an empty default of storeV128",
+  "an empty default of function"
+ ],
+ "modules/cork/src/emit/copy-loop.js": [
+  "a list to set variables from",
+  "a list to set variables from",
+  "a list to set variables from"
+ ],
+ "modules/cork/src/emit/simd.js": [
+  "a list to set variables from"
  ]
 }
