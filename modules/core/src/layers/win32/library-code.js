@@ -42,6 +42,9 @@ const d3dx9 = ()=>import('./d3dx9/functions.js');
 const d3dx10 = ()=>together(d3dx9(), import('./d3dx10/functions.js'));
 const d3dx11 = ()=>import('./d3dx11/functions.js');
 const steamclient = ()=>import('./steamclient/functions.js');
+/** The C runtime of Visual C++ 2005 and 2008, and its C++ library, 2003's too. */
+const msvcr80 = ()=>import('./msvcrt/msvcr80.js');
+const msvcp80 = ()=>import('./msvcrt/msvcp80.js');
 
 /** The filter graph, its mappers, clock, enumerator and filters (`quartz/interfaces.js`). */
 const QUARTZ_CLASSES = [
@@ -198,8 +201,38 @@ const OWN_CODE = {
     'MSPATCHA.dll': {
         code: ()=>import('./mspatcha/functions.js'),
     },
+    'CRTDLL.dll': {
+        code: ()=>import('./msvcrt/crtdll.js'),
+    },
     'MSVCIRT.dll': {
         code: ()=>import('./msvcirt/functions.js'),
+    },
+    'MSVCP60.dll': {
+        code: ()=>import('./msvcrt/msvcp60.js'),
+    },
+    'MSVCP71.dll': {
+        code: msvcp80,
+    },
+    'MSVCP80.dll': {
+        code: msvcp80,
+        needs: ['MSVCR80.dll'],
+    },
+    'MSVCP90.dll': {
+        code: msvcp80,
+        needs: ['MSVCR90.dll'],
+    },
+    'MSVCP120.dll': {
+        code: ()=>import('./msvcrt/msvcp120.js'),
+        needs: ['MSVCR120.dll'],
+    },
+    'MSVCR80.dll': {
+        code: msvcr80,
+    },
+    'MSVCR90.dll': {
+        code: msvcr80,
+    },
+    'MSVCR120.dll': {
+        code: ()=>import('./msvcrt/msvcr120.js'),
     },
     'MSVFW32.dll': {
         code: ()=>import('./msvfw32/functions.js'),
@@ -313,6 +346,10 @@ const OWN_CODE = {
     },
     'TAPI32.dll': {
         code: ()=>import('./offline/functions.js'),
+    },
+    'ucrtbase.dll': {
+        code: ()=>import('./msvcrt/ucrtbase.js'),
+        needs: ['MSVCR80.dll'],
     },
     'UIAutomationCore.dll': {
         code: ()=>import('./uiautomationcore/functions.js'),

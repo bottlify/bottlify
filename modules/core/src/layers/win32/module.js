@@ -80,13 +80,6 @@ import { createConsoleIoFunctions } from './kernel32/consoleio.js';
 import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
 import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
-import { createCrtdllFunctions } from './msvcrt/crtdll.js';
-import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
-import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
-import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
-import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
-import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
-import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
 import { UNIVERSAL_CXX } from './msvcrt/classes.js';
 import { createWindowFunctions } from './user32/windows.js';
@@ -4880,9 +4873,7 @@ export function createWin32Module(){
                                 return [];
                             }
                             const at = image.addressOf?.('__pioinfo') ?? 0;
-                            const layout = reached('msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll',
-                                'MSVCR90.dll', 'MSVCR120.dll', 'MSVCR71.dll', 'CRTDLL.dll')(name)
-                                ?.__pioinfo?.layout;
+                            const layout = lazyLibraries.peek(name)?.__pioinfo?.layout;
                             return at !== 0 && layout ? [{ at, layout }] : [];
                         }),
                         // The runtime's copy of the environment starts as the
@@ -7111,7 +7102,7 @@ export function createWin32Module(){
             // As msvcrt stood before its second names: what crtdll is made from.
             /** @type {Record<string, any>} */
             let msvcrtFirst = {};
-            lazyLibraries.define('CRTDLL.dll', ()=>{
+            lazyLibraries.define('CRTDLL.dll', ({ createCrtdllFunctions })=>{
                 void libraries['msvcrt.dll'];
                 return createCrtdllFunctions(msvcrtFirst);
             });
@@ -7140,15 +7131,17 @@ export function createWin32Module(){
                     },
                     files: volume }),
             }));
-            lazyLibraries.define('MSVCR80.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
-                { guest,
+            lazyLibraries.define('MSVCR80.dll', ({ createMsvcr80Functions })=>
+                createMsvcr80Functions(libraries['msvcrt.dll'],
+                    { guest,
                     // What calls the program's invalid-parameter handler.
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread() }));
+                        callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        currentThread: ()=>kernel.currentThread() }));
             // And its C++ library, over that runtime's operator new and delete.
-            lazyLibraries.define('MSVCP80.dll', ()=>createMsvcp80Functions(libraries['MSVCR80.dll'],
-                { guest,
-                    ...floatResults ? { fpu: floatResults } : {} }));
+            lazyLibraries.define('MSVCP80.dll', ({ createMsvcp80Functions })=>
+                createMsvcp80Functions(libraries['MSVCR80.dll'],
+                    { guest,
+                        ...floatResults ? { fpu: floatResults } : {} }));
             // Visual C++ 2003's: msvcrt's functions and the filter its DLLs
             // start under, and the C++ library's strings, laid out as 2005's.
             // The universal runtime of Visual C++ 2015 on, over 2005's: the same
@@ -7162,17 +7155,18 @@ export function createWin32Module(){
                 ...cpuRegisters.readXmm && cpuRegisters.writeXmm
                     ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
             };
-            lazyLibraries.define('ucrtbase.dll', ()=>createUcrtbaseFunctions(
-                libraries['MSVCR80.dll'], {
-                    guest,
-                    commandLine: {
-                        narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
-                        wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
-                    },
-                    ...maths,
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread(),
-                }));
+            lazyLibraries.define('ucrtbase.dll', ({ createUcrtbaseFunctions })=>
+                createUcrtbaseFunctions(
+                    libraries['MSVCR80.dll'], {
+                        guest,
+                        commandLine: {
+                            narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
+                            wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
+                        },
+                        ...maths,
+                        callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        currentThread: ()=>kernel.currentThread(),
+                    }));
             // Visual C++ 2015 on keeps the exception machinery and the memory
             // routines in vcruntime140, and a 64-bit build's compressed C++
             // tables' handler in vcruntime140_1.
@@ -7195,36 +7189,42 @@ export function createWin32Module(){
             // it, whose string is laid out as 2005's. A program whose setup put
             // no copy in the bottle finds them here, as on a Windows the
             // redistributable was installed on.
-            lazyLibraries.define('MSVCR90.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
-                { guest, library: 'MSVCR90.dll',
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread() }));
-            lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
-                { guest,
-                    ...floatResults ? { fpu: floatResults } : {} }));
+            lazyLibraries.define('MSVCR90.dll', ({ createMsvcr80Functions })=>
+                createMsvcr80Functions(libraries['msvcrt.dll'],
+                    { guest, library: 'MSVCR90.dll',
+                        callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        currentThread: ()=>kernel.currentThread() }));
+            lazyLibraries.define('MSVCP90.dll', ({ createMsvcp80Functions })=>
+                createMsvcp80Functions(libraries['MSVCR90.dll'],
+                    { guest,
+                        ...floatResults ? { fpu: floatResults } : {} }));
             // Visual C++ 2013's, which many programs of 2013 to 2016 ask for: the
             // C runtime, and of its C++ library what the headers do not hold.
-            lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
-                libraries['msvcrt.dll'], { guest, ...maths,
-                    kernel32: ()=>libraries['KERNEL32.dll'],
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread() }));
-            lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
-                libraries['MSVCR120.dll'], { guest,
-                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
+            lazyLibraries.define('MSVCR120.dll', ({ createMsvcr120Functions })=>
+                createMsvcr120Functions(
+                    libraries['msvcrt.dll'], { guest, ...maths,
+                        kernel32: ()=>libraries['KERNEL32.dll'],
+                        callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        currentThread: ()=>kernel.currentThread() }));
+            lazyLibraries.define('MSVCP120.dll', ({ createMsvcp120Functions })=>
+                createMsvcp120Functions(
+                    libraries['MSVCR120.dll'], { guest,
+                        addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
-            lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],
-                { guest,
-                    ...floatResults ? { fpu: floatResults } : {} }));
+            lazyLibraries.define('MSVCP71.dll', ({ createMsvcp80Functions })=>
+                createMsvcp80Functions(libraries['MSVCR71.dll'],
+                    { guest,
+                        ...floatResults ? { fpu: floatResults } : {} }));
             // Visual C++ 6's C++ library, which Windows itself carries: its
             // strings are shared by count, as that compiler's headers inline.
-            lazyLibraries.define('MSVCP60.dll', ()=>createMsvcp60Functions(
-                libraries['msvcrt.dll'], {
-                    guest,
-                    addressOf: name=>modules.find('MSVCP60.dll')?.addressOf?.(name) ?? 0,
-                    divergence: config?.divergence,
-                }));
+            lazyLibraries.define('MSVCP60.dll', ({ createMsvcp60Functions })=>
+                createMsvcp60Functions(
+                    libraries['msvcrt.dll'], {
+                        guest,
+                        addressOf: name=>modules.find('MSVCP60.dll')?.addressOf?.(name) ?? 0,
+                        divergence: config?.divergence,
+                    }));
 
             // Added after the rest because it is built from them: nearly everything
             // ntdll exports is a second name for a function another library already
