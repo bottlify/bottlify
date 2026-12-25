@@ -80,16 +80,6 @@ export function createFirstAsked(state){
         }
         return allSeen ? held : null;
     };
-    /** The threads' stacks' pages, listed again once there are more: none is taken out.
-     * @type {number[]} */
-    let stackList = [];
-    const stackPagesNow = ()=>{
-        if (stackList.length !== stackPages.size)
-        {
-            stackList = [...stackPages];
-        }
-        return stackList;
-    };
     /**
      * Whether what no store holds is formed on the translator free now: one that reads this
      * run's memory. A run that profiles or bounds its forming forms here, where it is watched.
@@ -163,7 +153,7 @@ export function createFirstAsked(state){
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
-                    : codeShared === null ? { pages: stackPagesNow() }
+                    : codeShared === null ? { runs: stackPages.bounds }
                         : { at: codeShared.stacksAt },
                 stubs, claimed: claimsPlace(),
                 fresh: { checked: fresh.checked, ...precisionJob(fresh) },

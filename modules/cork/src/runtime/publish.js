@@ -394,7 +394,7 @@ export function createPublish(state, onPublished){
         }
         markCode(summary);
         // Only a low code page can coincide with an unchecked stack store.
-        if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
+        if (codeBase === 0 && rt.loose && (stackPages.bounds.length > 0 || codeShared !== null))
         {
             for (const page of region.pages)
             {
