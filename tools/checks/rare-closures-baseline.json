@@ -2010,10 +2010,6 @@
  "modules/cork/src/emit/bases.js": [
   "helperMemory"
  ],
- "modules/cork/src/emit/crt.js": [
-  "crtCall",
-  "emitCrt"
- ],
  "modules/cork/src/emit/integer.js": [
   "shortString"
  ],

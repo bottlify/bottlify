@@ -7,9 +7,10 @@
 /**
  * What a translator makes for a region - objects, lists, closures, strings, tables' views - as
  * it forms and emits one, counted at each place of cork's source (`tools/lib/made-sites.mjs`)
- * over the emit corpus, at both widths. A load translates thousands of regions one after
- * another, and a phone's tab dies of the collector's peaks: what lives as long as one region is
- * the thread's, written over by the next.
+ * over the emit corpus, at both widths, and apart from it over every form of the hardware
+ * corpora, whose rare ones a program's regions hardly meet (`forms32`, `forms64`).
+ * A load translates thousands of regions one after another, and a phone's tab dies of the
+ * collector's peaks: what lives as long as one region is the thread's, written over by the next.
  *
  *     node tools/checks/check-region-makes.mjs [--write] [--list [N]]
  *   --write   keep the counts found in `region-makes.json`
@@ -22,6 +23,7 @@
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { isMain, number } from '../lib/common.mjs';
 import { countMade } from '../lib/made-sites.mjs';
 
@@ -38,22 +40,22 @@ const AT = 0x401000;
 
 /**
  * What is wrong with the counts found against the kept ones, a line each.
- * @param {string} bits @param {Makes} found @param {Makes | undefined} kept
+ * @param {string} name @param {Makes} found @param {Makes | undefined} kept
  * @returns {string[]}
  */
-export function verdict(bits, found, kept){
+export function verdict(name, found, kept){
     if (kept === undefined || kept.regions !== found.regions)
     {
-        return [`${bits}-bit: counted over ${found.regions} regions, kept over ${
+        return [`${name}: counted over ${found.regions} regions, kept over ${
             kept?.regions ?? 'none'} (--write)`];
     }
     const more = [...grown(found.by, kept.by)
-        .map(name=>`${name} makes ${found.by[name]}, kept ${kept.by[name] ?? 0}`),
-    ...grown(found.rooms, kept.rooms).map(name=>
-        `${name} grows lists by ${found.rooms[name]}, kept ${kept.rooms[name] ?? 0}`)];
+        .map(owner=>`${owner} makes ${found.by[owner]}, kept ${kept.by[owner] ?? 0}`),
+    ...grown(found.rooms, kept.rooms).map(owner=>
+        `${owner} grows lists by ${found.rooms[owner]}, kept ${kept.rooms[owner] ?? 0}`)];
     return (more.length === 0 && (found.made < kept.made || found.room < kept.room)
         ? [`${found.made} made and room for ${found.room}, kept ${kept.made} and ${
-            kept.room}: keep the gain with --write`] : more).map(line=>`${bits}-bit: ${line}`);
+            kept.room}: keep the gain with --write`] : more).map(line=>`${name}: ${line}`);
 }
 
 /** The names whose count is over the kept one. @param {Record<string, number>} found
@@ -95,9 +97,58 @@ async function makesOf(bits, made){
             }
         }
     }
+    return { regions, ...sums(made) };
+}
+
+/** What was counted, by function. @param {import('../lib/made-sites.mjs').Made} made */
+function sums(made){
     const by = byFunction(made, kind=>kind !== 'room');
     const rooms = byFunction(made, kind=>kind === 'room');
-    return { regions, made: total(by), by, room: total(rooms), rooms };
+    return { made: total(by), by, room: total(rooms), rooms };
+}
+
+/**
+ * The programs of a hardware corpus each of which has a form none before it had: an operation
+ * with its operands' kinds and sizes, and bytes without a name by the first two of them.
+ *
+ * @param {{ code: string, text: string }[]} cases @returns {string[]}
+ */
+export function formsOf(cases){
+    const seen = new Set();
+    return cases.filter(({ code, text })=>{
+        const before = seen.size;
+        text.split(';').forEach(one=>seen.add(one.includes('.byte') ? code.slice(0, 4)
+            : one.trim().replace(/\[.*?\]/g, '[]').replace(/-?\b(0x[0-9a-f]+|\d+)\b/g, 'N')
+                .replace(/\b(xmm|mm)\d+/g, '$1').replace(/st\(\d\)/g, 'st')));
+        return seen.size > before;
+    }).map(({ code })=>code);
+}
+
+/** What the forms of the hardware make, loose and precise, for a process of more executors than
+ * one, whose locked ones are atomic.
+ * @param {32 | 64} bits @param {import('../lib/made-sites.mjs').Made} made @returns {Promise<Makes>} */
+async function formMakes(bits, made){
+    const { regionModule } = await import('../../modules/cork/src/region-module.js');
+    const { HOST } = await import('../lib/emit-corpus.mjs');
+    const { cases } = JSON.parse(gunzipSync(readFileSync(
+        new URL(`x${bits === 64 ? 64 : 86}-corpus.json.gz`, CORK))).toString());
+    // A `jz` after each reads its flags.
+    const codes = formsOf(cases).map(code=>Uint8Array.from([...Buffer.from(code, 'hex'), 0x74, 1,
+        0x90, 0xf4]));
+    for (const pass of [0, 1])
+    {
+        pass === 1 && made.counts.fill(0);
+        for (const code of codes)
+        {
+            for (const precise of [false, true])
+            {
+                regionModule({ code, at: AT, entry: AT, hash: true, looseStacks: !precise, precise,
+                    atomic: true, processors: 3, hostFeatures: HOST, bits,
+                    ...bits === 64 ? { space: 8 * 2 ** 30 } : {} });
+            }
+        }
+    }
+    return { regions: 2 * codes.length, ...sums(made) };
 }
 
 /** @param {Record<string, number>} counts */
@@ -125,17 +176,18 @@ async function main(argv){
     await placeTestWorkspace();
     /** @type {Record<string, Makes>} */
     const found = {};
-    for (const bits of /** @type {const} */ ([32, 64]))
+    for (const [name, bits, count] of /** @type {const} */ ([['32', 32, makesOf],
+        ['64', 64, makesOf], ['forms32', 32, formMakes], ['forms64', 64, formMakes]]))
     {
-        const { regions, made: all, by, room, rooms } = found[bits] = await makesOf(bits, made);
+        const { regions, made: all, by, room, rooms } = found[name] = await count(bits, made);
         for (const [what, counts] of argv.includes('--list')
             ? /** @type {const} */ ([['made', by], ['room', rooms]]) : [])
         {
             Object.entries(counts).sort(([, a], [, b])=>b - a).slice(0, number(argv, '--list', 30))
-                .forEach(([name, count])=>console.log(
-                    `${(count / regions).toFixed(1).padStart(7)} ${what}  ${name}`));
+                .forEach(([owner, times])=>console.log(
+                    `${(times / regions).toFixed(1).padStart(7)} ${what}  ${owner}`));
         }
-        console.log(`region makes ${bits}-bit: ${(all / regions).toFixed(1)} a region (${all} by ${
+        console.log(`region makes ${name}: ${(all / regions).toFixed(1)} a region (${all} by ${
             Object.keys(by).length} functions, ${regions} regions), and lists grow by ${
             (room / regions).toFixed(1)} elements`);
     }
@@ -145,7 +197,7 @@ async function main(argv){
         return 0;
     }
     const kept = JSON.parse(readFileSync(KEPT, 'utf8'));
-    const wrong = Object.keys(found).flatMap(bits=>verdict(bits, found[bits], kept[bits]));
+    const wrong = Object.keys(found).flatMap(name=>verdict(name, found[name], kept[name]));
     wrong.forEach(line=>console.error(`region-makes: ${line}`));
     return wrong.length > 0 ? 1 : 0;
 }

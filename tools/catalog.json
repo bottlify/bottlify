@@ -1383,7 +1383,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits (against region-makes.json; --write keeps a gain, --list names the functions that make most)",
+   "question": "What a translator makes for each region it forms and emits - objects, lists, closures, strings, views - and the room its lists take as they grow, did not grow in any function, at 32 and at 64 bits, over programs and over every form of the hardware corpora (against region-makes.json; --write keeps a gain, --list names the functions that make most)",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-region-makes.test.js"
