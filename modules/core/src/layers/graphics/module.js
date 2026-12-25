@@ -1100,6 +1100,8 @@ export function createGraphicsModule(){
                     // such routines (they are i386 code), and every call traps.
                     ...config?.pointerSize === 8 ? {} : {
                         currentTeb: ()=>bridge.callerThread()?.tebAddress ?? 0,
+                        /** @param {number} teb */
+                        threadStands: teb=>kernel.standsOutside(teb),
                     },
                     // On the configuration rather than the device handle: it
                     // concerns the build that has no device.
