@@ -1,0 +1,86 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { namesOf } from './webkit-holds.mjs';
+import { buildMadeLedger, placeOf, readMade } from './webkit-made.mjs';
+
+const missing = process.platform !== 'linux' || process.arch !== 'x64' ? 'x64 Linux alone'
+    : ['gcc', 'llvm-symbolizer', 'readelf'].find(tool=>spawnSync(tool, ['--version']).error);
+
+/** A heap's `didAllocate` with the engine's own first bytes, which keeps a sum; and two that
+ * tell it: 1000 times 64 bytes, and once a MB. */
+const PROGRAM = `
+#include <stdint.h>
+#include <unistd.h>
+#define APART __attribute__((noinline))
+void _ZN3JSC4Heap11didAllocateEm(uint64_t *heap, uint64_t bytes);
+__asm__(".text\\n.globl _ZN3JSC4Heap11didAllocateEm\\n"
+    ".type _ZN3JSC4Heap11didAllocateEm,@function\\n"
+    "_ZN3JSC4Heap11didAllocateEm:\\n endbr64\\n push %rbp\\n mov %rsp,%rbp\\n push %r15\\n"
+    " push %r14\\n push %rbx\\n sub $0x28,%rsp\\n add %rsi,(%rdi)\\n add $0x28,%rsp\\n pop %rbx\\n"
+    " pop %r14\\n pop %r15\\n pop %rbp\\n ret\\n");
+static uint64_t heap;
+APART void small(void){ for (int i = 0; i < 1000; i++) _ZN3JSC4Heap11didAllocateEm(&heap, 64);
+    __asm__(""); }
+APART void large(void){ _ZN3JSC4Heap11didAllocateEm(&heap, 1 << 20); __asm__(""); }
+int main(void){ small(); large(); write(1, heap == 64000 + (1 << 20) ? "right" : "wrong", 5);
+    pause(); return 0; }
+`;
+
+const built = (/** @type {import('node:test').TestContext} */ t, /** @type {string} */ program)=>{
+    const home = mkdtempSync(join(tmpdir(), 'webkit-made-'));
+    t.after(()=>rmSync(home, { recursive: true }));
+    writeFileSync(join(home, 'known.c'), program);
+    execFileSync('gcc', ['-O1', '-g', '-fno-omit-frame-pointer', '-rdynamic', '-o',
+        join(home, 'known'), join(home, 'known.c')]);
+    const child = spawn(join(home, 'known'), [], { stdio: ['ignore', 'pipe', 'inherit'],
+        env: { ...process.env, LD_PRELOAD: buildMadeLedger(home), MADE_LEDGER: home,
+            MADE_LEDGER_ONLY: 'known' } });
+    t.after(()=>child.kill('SIGKILL'));
+    return { child, file: join(home, `made-${child.pid}`) };
+};
+
+test('each time a heap is told is kept with who told it, and the heap is told all the same',
+    { skip: missing ? `not run: ${missing}` : false }, async t=>{
+        const { child, file } = built(t, PROGRAM);
+        assert.equal(String((await once(child.stdout, 'data'))[0]), 'right');
+        const rows = readMade(readFileSync(file));
+        const names = namesOf(rows.flatMap(({ at })=>at),
+            readFileSync(`/proc/${child.pid}/smaps`, 'utf8'), null);
+        const by = (/** @type {string} */ maker)=>rows.filter(({ at })=>
+            names.get(at[0])?.some(name=>name.startsWith(`${maker} `)));
+
+        assert.deepEqual([by('small').length, by('large').length, rows.length], [1000, 1, 1001]);
+        assert.equal(by('large')[0].bytes, 1 << 20);
+        assert.ok(by('small').every(({ bytes, thread })=>bytes === 64 && thread === child.pid));
+        assert.ok(rows.every(({ ns }, index)=>index === 0 || ns >= rows[index - 1].ns));
+    });
+
+test('an engine whose didAllocate begins otherwise is left alone, and said not to be measured',
+    { skip: missing ? `not run: ${missing}` : false }, async t=>{
+        const { child, file } = built(t, PROGRAM.replaceAll('0x28', '0x38'));
+        assert.equal(String((await once(child.stdout, 'data'))[0]), 'right');
+        assert.equal(existsSync(file), false);
+        assert.throws(()=>readMade(Buffer.alloc(0)), /another build of the engine/);
+    });
+
+test('a place is the three nearest functions of ours, a kind what the engine was asked for', ()=>{
+    assert.deepEqual(placeOf(['JSC::LocalAllocator::allocateSlowCase',
+        'JSC::JSArrayIterator::createWithInitialValues', 'js> DFG: walk#C1', 'js> FTL: #D2',
+        'JSC::x', 'js> Baseline: run#E3', 'js> Baseline: far#F4']),
+    { kind: 'iterator', place: 'walk < (no name) < run' });
+    assert.deepEqual(placeOf(['JSC::JSFinalObject::create', 'operationNewObject (x.cpp:1)']),
+        { kind: 'object', place: '(not compiled yet: operationNewObject)' });
+    assert.equal(placeOf(['JSC::Heap::addReference', 'possiblySharedBufferImpl', 'js> DFG: f#A'])
+        .kind, 'a count alone');
+});
