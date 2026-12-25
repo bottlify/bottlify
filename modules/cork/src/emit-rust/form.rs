@@ -1404,8 +1404,9 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
     }
     let left = f.left(arena, bytes, full);
     let kept = |arena: &mut Arena, list: Vek<u32>| filled(arena.settle(list.t.part(0, list.n)));
-    // Room for the targets of the callees' copies (`sites.rs`).
-    let mut targets = arena.list(f.targets.n + 16 * SITE_BLOCKS as usize + 64);
+    // Room for the targets of the callees' copies (`sites.rs`): a site's own list may stand beside
+    // the one it was formed with.
+    let mut targets = arena.list(2 * f.targets.n + 16 * SITE_BLOCKS as usize + 64);
     f.targets.items().iter().for_each(|&target| { targets.push(target); });
     let mut region = Region {
         entry,

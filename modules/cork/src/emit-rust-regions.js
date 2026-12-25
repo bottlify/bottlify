@@ -23,7 +23,7 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['precise', 'undo', 'check',
+const LEFT = Object.freeze(['undo', 'check',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
@@ -46,7 +46,7 @@ function leftFor(context){
     }
     if (layout.wrap !== undefined || layout.staleSpan !== undefined
         || layout.stackSafe === undefined || layout.ramFloor !== undefined
-        || layout.regs + 32 !== layout.eip
+        || layout.regs + 32 !== layout.eip || layout.nanFirst !== layout.regs + 1024
         || given.runBase === undefined && context.flat === true)
     {
         return 'layout';
@@ -132,7 +132,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             | (context.features.armHost === true ? 1 << 19 : 0)
             | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
             | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
-            | (options.ownWindows === true ? 1 << 25 : 0),
+            | (options.ownWindows === true ? 1 << 25 : 0)
+            | (context.precise === true ? 1 << 26 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -144,7 +145,7 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         math.log1p, context.trapPort ?? 0,
         context.trap ?? 0, context.rdtsc,
         layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
-        context.frameEntry, layout.lockWord ?? 0],
+        context.frameEntry, layout.lockWord ?? 0, context.x87Invalid],
         config);
     };
 
@@ -240,13 +241,14 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
-    /** Has the Rust emit a region: null, or why not. `more` is of the configuration's flags.
-     * @param {any} context @param {Region} region @param {any} options @param {boolean} copies
-     * @param {number} more @returns {string | null} */
+    /** Has the Rust emit a region, the one it formed last where none is given: null, or why not.
+     * `more` is of the configuration's flags.
+     * @param {any} context @param {Region | null} region @param {any} options
+     * @param {boolean} copies @param {number} more @returns {string | null} */
     const run = (context, region, options, copies, more)=>{
         configure(context, options);
         view[config] |= more;
-        const at = put(region, context);
+        const at = region === null ? null : put(region, context);
         if (typeof at === 'string')
         {
             return at;
@@ -254,7 +256,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         words[0] = words[3] = 0;
         try
         {
-            exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
+            at === null ? exports.emit_kept(copies ? 1 : 0)
+                : exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
         }
         catch (e){
             if (!(e instanceof WebAssembly.RuntimeError))
@@ -270,8 +273,9 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
     };
 
-    /** Emits a region into the module, or says why not.
-     * @param {any} context @param {Region} region @param {EmitOptions} options */
+    /** Emits a region into the module, the one the Rust formed last where none is given, or says
+     * why not.
+     * @param {any} context @param {Region | null} region @param {EmitOptions} options */
     const emit = (context, region, options)=>{
         const { entryTop = 0, copies = true } = options;
         const why = leftFor(context);
@@ -308,8 +312,10 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
                 closed.add(view[pair + 1]);
             }
         }
-        return { functionIndex: own, copiesIndex, labels, unsupported: NO_COUNTS,
-            refusals: NO_COUNTS, relaxedReads: words[13] === 0 ? NO_COUNTS
+        const { unsupported, refusals } = words[Answer.REFUSALS_LENGTH] === 0 ? NONE_REFUSED
+            : refusedOf(view, words[Answer.REFUSALS] >>> 2, words[Answer.REFUSALS_LENGTH]);
+        return { functionIndex: own, copiesIndex, labels, unsupported, refusals,
+            relaxedReads: words[13] === 0 ? NO_COUNTS
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),
             instructions: words[Answer.INSTRUCTIONS], cut, closed, entryTop,
@@ -346,7 +352,10 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             note(told.layers, [...lacks].sort().join(' + ') || 'none');
         },
     };
-    return { emitter, told,
+    return { emitter, told, rust,
+        /** Emits the region the Rust formed last, or says why not. */
+        emitKept: (/** @type {any} */ context, /** @type {EmitOptions} */ options)=>
+            emit(context, null, options),
         /** What was told since it was last asked, as a message carries it. */
         take(){
             const { taken, left, why, layers: needs } = told;
@@ -362,6 +371,29 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
 
 /** @param {number} byte */
 const hex = byte=>byte.toString(16).padStart(2, '0');
+
+/** Why an instruction was left out (`Refused` of `region.rs`), and the ways its block is come to
+ * (`entryKinds` of `region.js`), by their bits. */
+const REFUSED = ['step-null', 'no-known-state'];
+const WAYS = ['region-entry', 'call-return', 'fall-through', 'branch-target'];
+const NONE_REFUSED = { unsupported: NO_COUNTS, refusals: NO_COUNTS };
+
+/** The instructions left out, counted by opcode, and by opcode and why. @param {Uint32Array} view
+ * @param {number} at @param {number} count */
+function refusedOf(view, at, count){
+    const unsupported = new Map();
+    const refusals = new Map();
+    for (let k = at; k < at + 4 * count; k += 4)
+    {
+        const opcode = opcodeText(view[k]);
+        const ways = WAYS.filter((_, bit)=>view[k + 2] >> bit & 1).join('+') || 'indirect-target';
+        const key = `${opcode} (${REFUSED[view[k + 1]]}; ${ways}; entry-${
+            view[k + 3] ? 'known' : 'unknown'})`;
+        unsupported.set(opcode, (unsupported.get(opcode) ?? 0) + 1);
+        refusals.set(key, (refusals.get(key) ?? 0) + 1);
+    }
+    return { unsupported, refusals };
+}
 
 /** An opcode as the decoder names it. @param {number} opcode */
 function opcodeText(opcode){

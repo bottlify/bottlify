@@ -10,8 +10,8 @@
 //!
 //! Compiled for single precision its arithmetic may be in floats (`Singles`), where what comes
 //! out is what the processor makes. A region with MMX in it (`mixed`) keeps the registers' two
-//! views, a double and an i64, equal at every write. Left to the other emitter: exact
-//! exceptions (`precise`).
+//! views, a double and an i64, equal at every write. What a module with nothing relaxed adds is
+//! in `x87_precise.rs`.
 
 use crate::arena::{Arena, T};
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_I64, STORE, STORE_16,
@@ -22,14 +22,15 @@ use crate::edges::Index;
 use crate::flags::{self, Record};
 use crate::shape::{Kind, Region};
 use crate::memory::{PLAIN, THROUGH};
-use crate::region::{exit, local, name, Emitter};
+use crate::region::{exit, local, name, Emitter, Refused};
 use crate::tables::*;
 use crate::x87_plan::*;
+use crate::x87_precise::Signals;
 use crate::x87_stack::*;
 use crate::Why;
 
 /// The opcodes of doubles, of floats and of the i64s their bits are read in.
-mod f64s {
+pub mod f64s {
     pub const EQ: u8 = 0x61;
     pub const NE: u8 = 0x62;
     pub const LT: u8 = 0x63;
@@ -65,12 +66,14 @@ mod f32s {
     pub const LESS: u8 = 0x0e;
     pub const BITS: u8 = 0xbc;
 }
-mod i64s {
+pub mod i64s {
+    pub const EQZ: u8 = 0x50;
     pub const EQ: u8 = 0x51;
     pub const NE: u8 = 0x52;
     pub const LT_S: u8 = 0x53;
     pub const LT_U: u8 = 0x54;
     pub const GT_U: u8 = 0x56;
+    pub const ADD: u8 = 0x7c;
     pub const SUB: u8 = 0x7d;
     pub const AND: u8 = 0x83;
     pub const OR: u8 = 0x84;
@@ -80,13 +83,13 @@ mod i64s {
 const GE_S: u8 = op::GE_S;
 const LE_S: u8 = op::LE_S;
 
-const LOAD_F32: Access = Access(0x2a, 2);
-const LOAD_F64: Access = Access(0x2b, 3);
+pub const LOAD_F32: Access = Access(0x2a, 2);
+pub const LOAD_F64: Access = Access(0x2b, 3);
 const LOAD_16S: Access = Access(0x2e, 1);
 const LOAD_I64_16S: Access = Access(0x32, 1);
 const LOAD_I64_32S: Access = Access(0x34, 2);
-const STORE_F32: Access = Access(0x38, 2);
-const STORE_F64: Access = Access(0x39, 3);
+pub const STORE_F32: Access = Access(0x38, 2);
+pub const STORE_F64: Access = Access(0x39, 3);
 
 /// The state block's x87: the registers, sixteen bytes each, an exact quadword in the second
 /// eight; the top and the empty mask side by side, the words, the exact quadwords' marks.
@@ -97,9 +100,10 @@ const STATUS: u32 = 196;
 const EXACT: u32 = 198;
 
 /// Status word bits.
-mod status {
+pub mod status {
     pub const IE: i32 = 0x1;
     pub const ZE: i32 = 0x4;
+    pub const UE: i32 = 0x10;
     pub const SF: i32 = 0x40;
     pub const C0: i32 = 0x100;
     pub const C1: i32 = 0x200;
@@ -118,9 +122,9 @@ const PRECISION: u32 = 2;
 /// A float result that is not the one the processor makes, or an entry's double that is no float.
 const RANGE: u32 = 4;
 
-const QUIET: i64 = 0x0008_0000_0000_0000;
+pub const QUIET: i64 = 0x0008_0000_0000_0000;
 const INDEFINITE: i64 = -QUIET;
-const INFINITY: i64 = 0x7ff0_0000_0000_0000;
+pub const INFINITY: i64 = 0x7ff0_0000_0000_0000;
 const FRACTION: i64 = 0x000f_ffff_ffff_ffff;
 
 /// 1.5 * 2^52, whose sum with an integer below 2^51 holds the integer in its low bits.
@@ -180,7 +184,7 @@ pub struct X87State {
     /// Where the registers are here, and where the last edge left them.
     current: State,
     landed: State,
-    stack: Shape,
+    pub stack: Shape,
     known: Known,
     /// The block whose precision control is tested since the word was last written, or -1.
     checked_precision: i32,
@@ -211,13 +215,13 @@ impl X87State {
         }
     }
 
-    fn scratch(&self, which: u32) -> u32 {
+    pub fn scratch(&self, which: u32) -> u32 {
         self.base + 8 + which
     }
 }
 
 /// One instruction being lowered.
-struct Form {
+pub struct Form {
     one: Ins,
     state: State,
     next: State,
@@ -225,7 +229,7 @@ struct Form {
     /// Its pushes and pops may stay unwritten.
     safe: bool,
     /// Nothing it does can fault: found as it is written.
-    clear: bool,
+    pub clear: bool,
     /// Its operands are floats: with nothing to fault it is computed in them.
     in_floats: bool,
     /// The exact quadwords it makes, those of them that may be the indefinite, and one it
@@ -350,7 +354,7 @@ impl Emitter<'_> {
             self.x87.shadow = self.new_local(I64);
             (1..8).for_each(|_| { self.new_local(I64); });
         }
-        if self.cfg.floats && !self.mixed() {
+        if self.cfg.floats && !self.cfg.precise && !self.mixed() {
             let (region, edges, returns) = (self.region, self.layout.edges, self.returns);
             self.x87.floats_in = plan_floats(self.arena, &region, &edges, &returns, &plan);
         }
@@ -375,6 +379,12 @@ impl Emitter<'_> {
     /// The state a block is entered in, or none.
     fn state_of(&self, block: usize) -> State {
         self.x87_plan().states[block]
+    }
+
+    /// Whether the entry's state is known.
+    pub fn x87_entry_known(&self) -> bool {
+        let entry = self.layout.edges.get(self.region.entry as u64);
+        self.x87.plan.is_none_or(|plan| entry >= 0 && plan.states[entry] >= 0)
     }
 
     /// Whether a block may be a loop by itself: it ends with the registers where it began.
@@ -927,7 +937,8 @@ impl Emitter<'_> {
         let state = self.x87.current;
         let next = if state < 0 { NO_STATE } else { step(&one, state) };
         if next < 0 {
-            self.nope(Why::Operation, one.op as u32);
+            // The tracker cannot follow it, or does not know the stack here.
+            self.refuse(if state < 0 { Refused::NoState } else { Refused::NoStep });
             return;
         }
         let block = self.block_index as i32;
@@ -950,7 +961,7 @@ impl Emitter<'_> {
         if self.x87.singles.block != block {
             self.x87.singles = Singles { block, ..NO_SINGLES };
         }
-        let in_floats = self.cfg.floats && !mixed && takes_floats(&one, state, self.x87.singles.floats);
+        let in_floats = self.cfg.floats && !self.cfg.precise && !mixed && takes_floats(&one, state, self.x87.singles.floats);
         if !in_floats && !matches!(one.op, FXCH | FWAIT | FNOP | FNSTSW | FNSTCW | FLDCW) {
             self.leave_floats();
         }
@@ -1145,8 +1156,8 @@ impl Emitter<'_> {
                     self.b.get(from);
                     self.copy_exact(cx, cx.local(src.reg as i32), cx.local(-1));
                 } else {
-                    self.load_float(src);
-                    if src.size == 8 {
+                    self.load_float(src, Signals::Quick);
+                    if src.size == 8 && !self.cfg.precise {
                         let region = self.region;
                         let code = region.code(&region.blocks[self.block_index]);
                         if loaded_leaves(code, self.at, cx.next, cx.local(-1)) {
@@ -1236,6 +1247,7 @@ impl Emitter<'_> {
             // The tracker relabels the two registers' locals, which costs no code.
             FXCH => {
                 self.guard(cx, true);
+                self.clear_c1();
                 self.exchange_views(cx, src.reg as i32);
             }
             FFREE | FFREEP => {
@@ -1245,9 +1257,11 @@ impl Emitter<'_> {
             }
             FINCSTP | FDECSTP => {
                 self.b.i32(top_of(cx.next)).set(local::X87_TOP);
+                self.clear_c1();
             }
             FCHS | FABS => {
                 self.guard(cx, false);
+                self.clear_c1();
                 if self.form_in_floats(cx) {
                     return;
                 }
@@ -1310,7 +1324,11 @@ impl Emitter<'_> {
             FYL2X | FYL2XP1 => {
                 self.guard(cx, false);
                 let (top, other) = (self.st(cx, 0), self.st(cx, 1));
-                self.b.get(top).set(spare).get(spare);
+                self.b.get(top).set(spare);
+                if one.op == FYL2X && self.cfg.precise {
+                    self.logarithm_of_zero(cx, spare, other);
+                }
+                self.b.get(spare);
                 if one.op == FYL2X {
                     self.b.call(self.cfg.math[math::LOG2]);
                 } else {
@@ -1345,7 +1363,8 @@ impl Emitter<'_> {
                         let other = self.st(cx, src.reg as i32);
                         self.b.get(other);
                     }
-                    _ => self.load_float(src),
+                    // An ordered compare raises on any NaN, a signalling one included.
+                    _ => self.load_float(src, Signals::Left),
                 }
                 self.b.set(second);
                 let top = self.st(cx, 0);
@@ -1368,7 +1387,7 @@ impl Emitter<'_> {
             }
             FXAM => self.examine(cx),
             FNSTSW => {
-                if self.reads_relaxed(&one) {
+                if !self.cfg.precise && self.reads_relaxed(&one) {
                     self.x87.relaxed_reads += 1;
                 }
                 self.b.get(local::X87_STATUS).i32(!0x3800).op(op::AND).i32(cx.top() << 11)
@@ -1399,7 +1418,7 @@ impl Emitter<'_> {
     fn store_environment(&mut self, cx: &Form, dst: &Operand) {
         const HIGH: i32 = 0xffff0000u32 as i32;
         let ram = self.cfg.ram_base;
-        self.x87.relaxed_reads += 1;
+        self.x87.relaxed_reads += !self.cfg.precise as u32;
         self.prepare(dst, PLAIN);
         self.note_store(dst.size);
         self.b.get(local::ADDR).get(local::X87_CONTROL).i32(HIGH).op(op::OR);
@@ -1489,23 +1508,33 @@ impl Emitter<'_> {
         if self.form_in_floats(cx) {
             return;
         }
+        let integer = matches!(one.op, FIADD | FISUB | FISUBR | FIMUL | FIDIV | FIDIVR);
         let into = self.st(cx, target_of(&one));
         self.b.get(into).set(mine);
         if src.kind == ST {
             let other = self.st(cx, src.reg as i32);
             self.b.get(other);
-        } else if matches!(one.op, FIADD | FISUB | FISUBR | FIMUL | FIDIV | FIDIVR) {
+        } else if integer {
             self.load_integer(src);
         } else {
-            self.load_float(src);
+            self.load_float(src, Signals::Left);
         }
         self.b.set(theirs);
         let (a, c) = if reversed { (theirs, mine) } else { (mine, theirs) };
         self.b.get(a).get(c).op(opcode);
         self.by_precision();
-        self.host_nan(mine, Some(theirs));
+        if self.cfg.precise {
+            // A NaN of memory makes the result one: it is looked at there.
+            let memory = src.kind == MEM && !integer && src.size != 10;
+            self.host_nan_precise(mine, Some(theirs), memory.then_some(src));
+        } else {
+            self.host_nan(mine, Some(theirs));
+        }
         self.or_indefinite(cx);
         self.b.set(into);
+        if self.cfg.precise && opcode == f64s::DIV {
+            self.divide_by_zero(cx, a, c);
+        }
         self.wrote(cx, target_of(&one));
         self.pop(cx);
     }
@@ -1517,7 +1546,11 @@ impl Emitter<'_> {
         self.b.op(f64s::FROM_I32);
     }
 
-    fn load_float(&mut self, src: &Operand) {
+    fn load_float(&mut self, src: &Operand, how: Signals) {
+        if self.cfg.precise {
+            self.load_float_precise(src, how);
+            return;
+        }
         if src.size == 10 {
             self.prepare(src, PLAIN);
             self.b.get(local::ADDR);
@@ -1544,6 +1577,12 @@ impl Emitter<'_> {
     }
 
     fn store_top(&mut self, cx: &Form, dst: &Operand) {
+        if self.cfg.precise {
+            self.prepare(dst, PLAIN);
+            self.note_store(dst.size);
+            self.store_top_precise(cx, dst);
+            return;
+        }
         let top = self.st(cx, 0);
         if dst.size == 10 {
             self.prepare(dst, PLAIN);
@@ -1641,9 +1680,13 @@ impl Emitter<'_> {
             self.b.get(from).op(f64s::TRUNC);
         } else {
             // The narrower ones' sum with `MAGIC` rounds to nearest itself.
-            self.round_local(from, dst.size == 8);
+            self.round_local(from, dst.size == 8 || self.cfg.precise);
         }
         self.b.set(rounded);
+        if self.cfg.precise {
+            self.store_integral_precise(dst, rounded);
+            return;
+        }
         let ram = self.cfg.ram_base;
         self.b.get(local::ADDR);
         if dst.size == 8 {
@@ -1837,6 +1880,9 @@ impl Emitter<'_> {
         self.b.get(out).set(top);
         self.b.otherwise();
         self.set_status(status::IE);
+        if self.cfg.precise {
+            self.note_made(a, Some(c));
+        }
         self.indefinite();
         self.b.set(top);
         self.close();
@@ -1850,7 +1896,7 @@ impl Emitter<'_> {
     }
 
     /// Whether a local's double is a signalling NaN.
-    fn push_signals(&mut self, from: u32) {
+    pub fn push_signals(&mut self, from: u32) {
         self.b.get(from).op(f64s::BITS).long(INFINITY | QUIET).op(i64s::AND).long(INFINITY)
             .op(i64s::EQ);
         self.b.get(from).op(f64s::BITS).long(FRACTION).op(i64s::AND).i64(0).op(i64s::NE)
@@ -1859,7 +1905,7 @@ impl Emitter<'_> {
 
     /// Two NaN operands' result, as the x87 chooses it: a quiet one over a signalling one, then
     /// the larger significand, then the positive; quieted.
-    fn two_nan(&mut self, a: u32, c: u32, out: u32) {
+    pub fn two_nan(&mut self, a: u32, c: u32, out: u32) {
         let bits = |e: &mut Self, from: u32| {
             e.b.get(from).op(f64s::BITS);
         };
@@ -1893,6 +1939,11 @@ impl Emitter<'_> {
     fn condition_bits(&mut self, cx: &Form, a: u32, c: u32) {
         use status::{C0, C2, C3};
         self.b.get(local::X87_STATUS).i32(!status::CONDITION).op(op::AND).set(local::X87_STATUS);
+        if self.cfg.precise {
+            let ordered = !matches!(cx.one.op, FUCOM | FUCOMP | FUCOMPP);
+            self.condition_bits_precise(cx, a, c, ordered);
+            return;
+        }
         self.b.get(a).get(c).op(f64s::LE);
         self.push_fault(cx);
         self.b.i32(-1).op(op::ADD).op(op::AND).set(local::T0);
@@ -1939,6 +1990,9 @@ impl Emitter<'_> {
                 self.b.get(local::T1).get(a).get(c).op(test).op(op::OR);
                 self.or_flag(flag);
             }
+        }
+        if self.cfg.precise {
+            self.compare_invalid(a, c, matches!(cx.one.op, FCOMI | FCOMIP));
         }
         self.pop(cx);
     }
@@ -2003,11 +2057,11 @@ impl Emitter<'_> {
     // --- What the forms share.
 
     /// The local that holds ST(i).
-    fn st(&self, cx: &Form, i: i32) -> u32 {
+    pub fn st(&self, cx: &Form, i: i32) -> u32 {
         self.x87.base + cx.local(i) as u32
     }
 
-    fn set_status(&mut self, bits: i32) {
+    pub fn set_status(&mut self, bits: i32) {
         self.b.get(local::X87_STATUS).i32(bits).op(op::OR).set(local::X87_STATUS);
     }
 
@@ -2200,6 +2254,10 @@ impl Emitter<'_> {
             .fold(0, |all, &i| all | 1 << ((top + i as i32) & 7)) & !held(self.x87.stack);
         let into = 1 << ((top - 1) & 7);
         let overflow = cx.used.pushes && empty(self.x87.stack) & into == 0;
+        if cx.used.pushes {
+            // It says of a push whether it overflowed.
+            self.clear_c1();
+        }
         if read == 0 && !overflow {
             cx.clear = true;
             return;
@@ -2223,6 +2281,9 @@ impl Emitter<'_> {
         self.b.set(local::T1).get(local::T1);
         self.open_guard(name::ANY);
         self.set_status(status::IE | status::SF);
+        if self.cfg.precise {
+            self.note_fault();
+        }
         if overflow {
             self.b.get(local::X87_EMPTY).i32(into).op(op::AND).op(op::EQZ);
             if read != 0 {
@@ -2255,7 +2316,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn push_fault(&mut self, cx: &Form) {
+    pub fn push_fault(&mut self, cx: &Form) {
         if cx.clear {
             self.b.i32(0);
         } else {
@@ -2264,7 +2325,7 @@ impl Emitter<'_> {
     }
 
     /// The double on the stack, or the indefinite where the guard fired.
-    fn or_indefinite(&mut self, cx: &Form) {
+    pub fn or_indefinite(&mut self, cx: &Form) {
         if !cx.clear {
             self.indefinite();
             self.b.get(local::T1).op(op::EQZ).op(op::SELECT);
@@ -2294,6 +2355,10 @@ impl Emitter<'_> {
     /// Veltkamp's split: x rounded is c - (c - x) with c = x * (2^29 + 1), and x where that is
     /// no number.
     fn round_single(&mut self) {
+        if self.cfg.precise {
+            self.round_single_precise();
+            return;
+        }
         use local::{D0, D1};
         self.b.tee(D0).f64(536870913.0).op(f64s::MUL).tee(D1);
         self.b.get(D1).get(D0).op(f64s::SUB).op(f64s::SUB).tee(D1);
@@ -2314,6 +2379,10 @@ impl Emitter<'_> {
 
     /// A NaN the operation itself made given the processor's sign, where the host's is another.
     fn host_nan(&mut self, a: u32, c: Option<u32>) {
+        if self.cfg.precise {
+            self.host_nan_precise(a, c, None);
+            return;
+        }
         if !self.cfg.signs_nan {
             return;
         }
