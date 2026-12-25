@@ -27,7 +27,7 @@ use crate::simd::SimdState;
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
 use crate::x87::{self, X87State};
-use crate::form::outside;
+use crate::form::{outside, Text};
 use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
@@ -536,7 +536,7 @@ pub struct Emitter<'a> {
 pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: u32,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    let formed = match form::form(arena, code, at, entry, form::Asked::plain(), false) {
+    let formed = match form::form(arena, Text::Copied { code, at }, entry, form::Asked::plain(), false) {
         Ok((region, _)) => region,
         Err(why) => return why,
     };

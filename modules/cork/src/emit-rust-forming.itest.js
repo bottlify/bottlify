@@ -12,6 +12,8 @@
 
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once as onceOf } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { Answer, createRustEmitter } from './emit-rust.js';
@@ -19,7 +21,12 @@ import { formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
 import { heldTables } from './runtime/held-reader.js';
+import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './runtime/layout.js';
+import { createLiveBytes } from './runtime/live-bytes.js';
+import { PageRuns } from './runtime/page-runs.js';
+import { PageFlag } from './runtime/pages.js';
 import { createRegionFacts } from './runtime/region-facts.js';
+import { relinkPages } from './runtime/emit-built.js';
 import { summaryOf } from './runtime/summary.js';
 import { builtWords } from './testing/built-words.fixture.js';
 import { random } from './testing/sequences.js';
@@ -33,6 +40,8 @@ const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
 const MARKS = 1 << 12;
 /** What a translator's thread is given for all of the Rust: forming fits in it. */
 const ROOM = 1 << 20;
+/** The bit of `Asked`'s first word that says the code is read where it runs. */
+const LIVE = 4;
 const PLACES = { code: CODE_AT, marks: 1 << 20 };
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
     'trap', 'loop', 'fault', 'refused'];
@@ -110,9 +119,10 @@ function heldWords(entries, facts, buffer){
 /** Has the Rust form a case, its code and marks put where `places` say, and answers why not.
  * @param {ReturnType<typeof createRustEmitter>} rust @param {Case} asked
  * @param {{ code: number, marks: number }} places
- * @param {[number, number]} [how]  the first two words of `Asked` */
+ * @param {[number, number]} [how]  the first two words of `Asked`; under `LIVE` the words that
+ *     tell where the code lies are at `places.code` already, as long as `asked.code` */
 function formHere(rust, asked, places, how = [0, 0]){
-    rust.bytes.set(asked.code, places.code);
+    (how[0] & LIVE) === 0 && rust.bytes.set(asked.code, places.code);
     const { maxBlocks, maxBytes, stops, shut, marks, callTargets } = asked.under ?? PLAIN;
     marks && rust.bytes.set(marks, places.marks);
     const words = [...how, maxBlocks, maxBytes, marks ? places.marks : 0,
@@ -443,3 +453,129 @@ test('formed for the first time beside regions that run: the same stops, and the
         t.diagnostic(JSON.stringify(met));
         assert.ok(Object.values(met).every(count=>count >= 50), JSON.stringify(met));
     });
+
+test('read where it runs, through frames, closed pages, stubs and stacks: each region alike', t=>{
+    const layout = ownLayout({ ramSize: 16 << 20, hashSlots: 1 << 12 });
+    const at = pagesFor(layout, tablesSize(layout)) << 16;
+    const pages = (at + ROOM >> 16) + 1;
+    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+    const rust = createRustEmitter(memory, at, undefined, ROOM);
+    const view = new DataView(memory.buffer);
+    const told = at + ROOM, words = new Uint32Array(memory.buffer, told, 256);
+    const bits = new Int32Array(memory.buffer, 0x100000 + layout.ramBase, 1 << 15);
+    const next = random(909);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const met = { closed: 0, shut: 0, stubs: 0, stacks: 0, moved: 0 };
+    for (const one of [...[...corpus(32)].filter(
+        (/** @type {Case} */ { code })=>code.length < 1 << 18), ...flows(600)])
+    {
+        const first = one.at >>> 12, last = one.at + one.code.length - 1 >>> 12;
+        // Its frames wherever in RAM, past where the stacks' bits lie, their pages open or not.
+        const frame = 0x20 + pick(0x80);
+        const from = one.at >>> 16, to = one.at + one.code.length - 1 >>> 16;
+        for (let k = from; k <= to; k++)
+        {
+            const delta = (frame + k - from << 16) - (k << 16);
+            view.setUint32(mmuAt(layout) + 4 * k, (delta | pick(2)) >>> 0, true);
+        }
+        const ram = relinkPages(memory.buffer, layout, []);
+        rust.bytes.set(one.code, layout.ramBase + (frame << 16) + (one.at & 0xffff));
+        const flags = Array.from({ length: last - first + 1 },
+            ()=>(pick(5) > 0 ? [0, PageFlag.HAS_CODE][pick(2)] : 1 << pick(6)));
+        rust.bytes.set(flags, pageFlagsAt(layout) + first);
+        const some = ()=>Array.from({ length: pick(3) }, ()=>first + pick(last - first + 1));
+        const stubs = some();
+        const runs = new PageRuns();
+        some().forEach(page=>runs.add(page, page + pick(2)));
+        const asBits = pick(2) === 0;
+        const onStack = (/** @type {number} */ address)=>runs.has(address >>> 12);
+        for (let page = first; page <= last + 1; page++)
+        {
+            bits[page >>> 5] |= Number(runs.has(page)) << (page & 31);
+        }
+        const list = [layout.ramBase, mmuAt(layout), pageFlagsAt(layout), pages, stubs.length,
+            ...stubs, ...asBits ? [0xffffffff, bits.byteOffset]
+                : [runs.bounds.length, ...runs.bounds]];
+        words.set(list);
+        const open = (/** @type {number} */ address)=>(rust.bytes[pageFlagsAt(layout)
+            + (address >>> 12)] & (PageFlag.VOLATILE | PageFlag.INACCESSIBLE
+            | PageFlag.NO_EXECUTE)) === 0;
+        const { entry, top = 0 } = /** @type {Case} */ (one);
+        const inStubs = stubs.includes(entry >>> 12);
+        const region = formRegion(createLiveBytes(ram, null).stable, entry, { maxBlocks: 128,
+            translatable: address=>open(address) && (inStubs ? address >>> 12 === entry >>> 12
+                : !stubs.includes(address >>> 12) && (!onStack(address) || onStack(entry))) });
+        const why = formHere(rust, { ...one, code: new Uint8Array(list.length) },
+            { code: told, marks: 0 }, [LIVE, 0]);
+        assert.equal(why, 0, one.name);
+        assert.deepEqual(answered(rust), keptOf(region, top), one.name);
+        met.closed += flags.includes(PageFlag.INACCESSIBLE) ? 1 : 0;
+        met.shut += flags.includes(PageFlag.VOLATILE) ? 1 : 0;
+        met.stubs += inStubs ? 1 : 0;
+        met.stacks += runs.bounds.length > 0 ? 1 : 0;
+        met.moved += frame !== from ? 1 : 0;
+        bits.fill(0);
+        rust.bytes.fill(0, pageFlagsAt(layout) + first, pageFlagsAt(layout) + last + 1);
+        rust.bytes.fill(0, layout.ramBase + (frame << 16), layout.ramBase + (frame + to - from + 1
+            << 16));
+        for (let k = from; k <= to; k++)
+        {
+            view.setUint32(mmuAt(layout) + 4 * k, 0, true);
+        }
+    }
+    t.diagnostic(JSON.stringify(met));
+    assert.ok(Object.values(met).every(count=>count >= 50), JSON.stringify(met));
+});
+
+test('code written as it is read: what is decoded, hashed and kept is one text', async t=>{
+    const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 12 });
+    const at = pagesFor(layout, tablesSize(layout)) << 16;
+    const pages = (at + ROOM >> 16) + 1;
+    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+    const rust = createRustEmitter(memory, at, undefined, ROOM);
+    const told = at + ROOM, FROM = 0x2000, LENGTH = 1200;
+    new Uint32Array(memory.buffer, told, 6).set([layout.ramBase, mmuAt(layout),
+        pageFlagsAt(layout), pages, 0, 0]);
+    // `inc eax` or `mov al, imm8`, a branch or a compare: another decoding from there on.
+    const writer = new Worker(`
+        const { workerData: { buffer, from, length } } = require('node:worker_threads');
+        const bytes = new Uint8Array(buffer, from, length);
+        const texts = [0x40, 0xb0, 0x90, 0x3c, 0x0f, 0x74];
+        for (let k = 0; ; k = Math.imul(k, 1103515245) + 12345 >>> 0)
+        {
+            Atomics.store(bytes, (k >>> 8) % length, texts[(k >>> 3) % texts.length]);
+        }`, { eval: true, workerData: { buffer: memory.buffer, from: layout.ramBase + FROM,
+        length: LENGTH } });
+    try
+    {
+        await onceOf(writer, 'online');
+        const texts = new Set();
+        for (let k = 0; k < 4000; k++)
+        {
+            const why = formHere(rust, { name: '', code: new Uint8Array(6), at: 0, entry: FROM },
+                { code: told, marks: 0 }, [LIVE, 0]);
+            assert.equal(why, 0);
+            const got = answered(rust);
+            const kept = Buffer.from(got.sourceBytes, 'hex');
+            /** @type {Map<number, number>} */
+            const text = new Map();
+            for (let span = 0, from = 0; span < got.sources.length; span += 2)
+            {
+                for (let n = 0; n < got.sources[span + 1]; n++)
+                {
+                    text.set(got.sources[span] + n, kept[from++]);
+                }
+            }
+            const again = formRegion(address=>text.get(address) ?? 0, FROM, { maxBlocks: 128,
+                stops: got.stops });
+            assert.equal(got.hash, again.hash, `forming ${k}`);
+            texts.add(got.hash);
+        }
+        t.diagnostic(`${texts.size} texts`);
+        assert.ok(texts.size > 100, `${texts.size} texts met: nothing was written`);
+    }
+    finally
+    {
+        await writer.terminate();
+    }
+});

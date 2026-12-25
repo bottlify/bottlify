@@ -25,6 +25,7 @@ mod decode;
 mod edges;
 mod flags;
 mod form;
+mod live;
 mod integer;
 mod locked;
 mod memory;
@@ -140,7 +141,9 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 }
 
 /// Forms the region at `entry` and keeps it, for `emit_kept` and `tell_kept`, under the conditions
-/// `words` tell (`Asked` of `form.rs`, put in by `input`). Answers `Why`; at `formed_at`: that,
+/// `words` tell (`Asked` of `form.rs`, put in by `input`). The code is the `length` bytes at `from`,
+/// the first of them at `at` for the guest, or read where the `length` words there say (`Live`).
+/// Answers `Why`; at `formed_at`: that,
 /// whether it is to be formed again and the stops it has (`Left`), its summary entered at the x87
 /// top `top`, how many stops a first forming gave it of code never run and of code held, and what
 /// is kept of it.
@@ -151,9 +154,15 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(FORMED)) };
     unsafe { KEPT = None };
     let asked = form::Asked::of(T::over(asked, words));
-    let code = T::over(from, length);
-    let formed = if asked.first { form::form_first(arena, code, at, entry, top, asked) }
-        else { form::form(arena, code, at, entry, asked, true).map(|(one, left)| (one, left, [0; 2])) };
+    let mut live;
+    let text = if asked.live {
+        live = live::Live::of(arena, T::over(from as *mut u32, length));
+        form::Text::Live(&mut live)
+    } else {
+        form::Text::Copied { code: T::over(from, length), at }
+    };
+    let formed = if asked.first { form::form_first(arena, text, entry, top, asked) }
+        else { form::form(arena, text, entry, asked, true).map(|(one, left)| (one, left, [0; 2])) };
     let (why, detail) = match formed {
         Ok((region, left, given)) => {
             let summary = summary::summarise(arena, &region, left.stubs.items(), top);
