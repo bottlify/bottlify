@@ -10,16 +10,32 @@ import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
     quietBytes, RoomRefused } from '@bottlify/cellar';
 import { createSharedViews } from './shared-views.js';
 import { liesIn } from '../../../system/buffer-now.js';
+import { modelViews } from './shared-views-model.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
-/** A process's memory, and a view of a section in it. */
-function processMemory(){
+/**
+ * A process's memory, and a view of a section in it: read in pieces that end where an address
+ * is a multiple of `piece`, as frames lying apart are.
+ */
+function processMemory(piece = 0x10000){
     const bytes = new Uint8Array(0x10000);
+    /** How often it was read. */
+    const reads = { folds: 0 };
     /** @type {import('../../../system/port.js').FoldBytes} */
-    const foldBytes = (at, count, take, seed)=>take(seed, 0, bytes.subarray(at, at + count));
+    const foldBytes = (at, count, take, seed)=>{
+        reads.folds++;
+        for (let done = 0; done < count;)
+        {
+            const size = Math.min(count - done, piece - (at + done) % piece);
+            seed = take(seed, done, bytes.subarray(at + done, at + done + size));
+            done += size;
+        }
+        return seed;
+    };
     return {
-        bytes,
+        bytes, reads,
         /** @param {number} process @param {number} address @param {number} offset @param {number} length */
         view: (process, address, offset, length)=>({
             process, address, offset, length,
@@ -693,11 +709,9 @@ test('a later read failure cannot hide an already merged page from its reader', 
     owner.bytes[0] = 17;
     const read = owner.view.foldBytes;
     owner.view.foldBytes = (at, length, take, seed)=>{
-        if (at === 4096)
-        {
-            throw new Error('test read');
-        }
-        return read(at, length, take, seed);
+        // The first page is handed over, the next is not to be had.
+        read(at, 4096, take, seed);
+        throw new Error('test read');
     };
     assert.throws(()=>shared.leave(1), /test read/);
     owner.view.foldBytes = read;
@@ -1122,3 +1136,173 @@ test('a short tail is saved before the full frames change owners and can fail fo
         shared.detach(reader.view);
         assert.equal(shared.diagnostics().reservedBytes, 0);
     });
+
+test('random turns over random views show every write as a section kept byte by byte does', ()=>{
+    let refreshed = 0;
+    let flushed = 0;
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        let state = seed * 2654435761 >>> 0;
+        /** @param {number} below */
+        const random = below=>{
+            state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 >>> 0;
+            return (state >>> 8) % below;
+        };
+        const shared = createSharedViews(testRun);
+        const model = modelViews();
+        const [real, plain] = [0, 1].map(()=>[1, 2, 3].map(()=>processMemory(
+            [0x10000, 4096, 1000][seed % 3])));
+        const mappings = [{ size: 9000 }, { size: 4096 }, { size: 70000 }];
+        /** @type {{ mapping: any, process: number, view: any, twin: any }[]} */
+        const open = [];
+        /** Where the next view of each process lies: none over another. */
+        const next = [3, 0, 77];
+        const attach = ()=>{
+            const mapping = mappings[random(mappings.length)];
+            const process = 1 + random(3);
+            const offset = random(3) ? random(mapping.size - 1) : 0;
+            const length = 1 + random(Math.min(14000, mapping.size - offset));
+            const address = next[process - 1];
+            if (address + length > 0x10000)
+            {
+                return;
+            }
+            next[process - 1] = address + length + random(5000);
+            const view = real[process - 1].view(process, address, offset, length);
+            shared.attach(mapping, mapping.size, view);
+            const twin = model.attach(mapping, mapping.size, { process, address, offset, length,
+                bytes: plain[process - 1].bytes });
+            open.push({ mapping, process, view, twin });
+        };
+        for (let k = 0; k < 5; k++)
+        {
+            attach();
+        }
+        for (let step = 0; step < 120; step++)
+        {
+            const process = 1 + random(3);
+            shared.enter(process);
+            model.enter(process);
+            for (let writes = random(4); writes > 0; writes--)
+            {
+                const mine = open.filter(one=>one.process === process);
+                const one = mine[random(mine.length || 1)];
+                if (one)
+                {
+                    const at = one.view.address + random(one.view.length);
+                    const byte = random(3) ? 1 + random(255) : 0;
+                    real[process - 1].bytes[at] = byte;
+                    plain[process - 1].bytes[at] = byte;
+                }
+            }
+            if (random(20) === 0)
+            {
+                attach();
+            }
+            if (random(25) === 0 && open.length > 1)
+            {
+                const [gone] = open.splice(random(open.length), 1);
+                shared.detach(gone.view);
+                model.detach(gone.twin);
+            }
+            shared.leave(process);
+            model.leave(process);
+            real.forEach((one, k)=>assert.ok(Buffer.compare(one.bytes, plain[k].bytes) === 0,
+                `seed ${seed}, step ${step}: process ${k + 1} sees what it should`));
+        }
+        const counts = shared.diagnostics();
+        flushed += counts.flushed;
+        refreshed += counts.refreshed;
+        open.forEach(({ view })=>shared.detach(view));
+    }
+    assert.ok(flushed > 1000 && refreshed > 1000, `${flushed} took writes, ${refreshed} shown`);
+});
+
+/** Eight sections of page-file memory, two views each, and two views of one file: `turns`. */
+function quietProcess(){
+    const shared = createSharedViews(testRun);
+    const owners = [processMemory(), processMemory()];
+    for (let k = 0; k < 8; k++)
+    {
+        const mapping = {};
+        shared.attach(mapping, 4096, owners[0].view(1, k * 4096, 0, 4096));
+        shared.attach(mapping, 4096, owners[k % 2].view(1 + k % 2, (k % 2 ? k : k + 8) * 4096, 0,
+            4096));
+    }
+    /** @type {number[]} */
+    const none = [];
+    const node = {};
+    for (const address of [0, 4096])
+    {
+        shared.files.attach(/** @type {any} */ ({ node, offset: 0, length: 4096, address,
+            process: 1, region: {}, writes: { take: ()=>none }, release: ()=>{},
+            whenHere: ()=>assert.fail('nothing was written') }));
+    }
+    return { shared, turns: (/** @type {number} */ count)=>{
+        for (let k = 0; k < count; k++)
+        {
+            shared.enter(1);
+            shared.leave(1);
+        }
+    } };
+}
+
+test('turns of a process that wrote nothing make no garbage, whatever it shares', async()=>{
+    const { shared, turns } = quietProcess();
+    const TURNS = 2000;
+    turns(20 * TURNS);
+    const compared = shared.diagnostics().compared;
+    const bytes = await bytesMadeIn(['kernel32/shared-views.js', 'kernel32/file-views.js'],
+        ()=>turns(TURNS), { windows: 5, interval: 256 });
+    assert.ok(shared.diagnostics().compared > compared, 'and every view was looked at');
+    assert.ok(bytes / TURNS < 1, `${(bytes / TURNS).toFixed(1)} bytes a turn`);
+});
+
+test('a look at a view reads what lies together at once, however many pages, and again only past'
+    + ' a page it wrote', ()=>{
+    const shared = createSharedViews(testRun);
+    const mapping = {};
+    const one = processMemory();
+    const two = processMemory();
+    const size = 15 * 4096;
+    shared.attach(mapping, size, one.view(1, 4096, 0, size));
+    shared.attach(mapping, size, two.view(2, 100, 0, size));
+    const folds = (/** @type {() => void} */ work)=>{
+        const before = [one.reads.folds, two.reads.folds];
+        work();
+        return [one.reads.folds - before[0], two.reads.folds - before[1]];
+    };
+    assert.deepEqual(folds(()=>shared.enter(1)), [0, 1]);
+    assert.deepEqual(folds(()=>shared.leave(1)), [1, 0]);
+    shared.enter(1);
+    one.bytes[4096 + 5 * 4096 + 9] = 1;
+    one.bytes[4096 + 9 * 4096] = 2;
+    shared.leave(1);
+    // One look at the other's, then its own: to the first write, to the second, to the end.
+    // Its pages lie across the section's, so what is left of one may be written in two.
+    const [others, own] = folds(()=>shared.enter(2));
+    assert.equal(others, 1);
+    assert.ok(own <= 5, `${own} reads for two writes`);
+    assert.deepEqual([two.bytes[100 + 5 * 4096 + 9], two.bytes[100 + 9 * 4096]], [1, 2]);
+});
+
+test('a look begun inside another is refused, and the one after it is as any', ()=>{
+    const shared = createSharedViews(testRun);
+    const mapping = {};
+    const one = processMemory();
+    const two = processMemory();
+    shared.attach(mapping, 64, one.view(1, 0, 0, 64));
+    const other = two.view(2, 0, 0, 64);
+    shared.attach(mapping, 64, other);
+    const { foldBytes } = other;
+    other.foldBytes = (at, length, take, seed)=>{
+        shared.leave(1);
+        return foldBytes(at, length, take, seed);
+    };
+    assert.throws(()=>shared.leave(2), /inside another/);
+    other.foldBytes = foldBytes;
+    two.bytes[3] = 9;
+    shared.leave(2);
+    shared.enter(1);
+    assert.equal(one.bytes[3], 9);
+});

@@ -132,7 +132,12 @@ async()=>{
     assert.equal(run.reader.look('texels/1'), 'cold');
     assert.equal(run.reader.with('texels/1', (/** @type {Uint8Array} */ body)=>
         body.every((byte, i)=>byte === texels[i]), { wait: true }), true, 'back as it was');
-    const { spacesBack } = run.figures();
+    const { spacesBack, spacesWritten, ...held } = run.figures();
+    assert.deepEqual([spacesWritten.texels?.times, spacesWritten.texels?.bytes,
+        spacesWritten.texels?.unread, spacesWritten.reads?.times], [1, 4 * MIB, 0, 0]);
+    assert.equal(held.freeInsideBytes + held.freeEndBytes + held.holeBytes,
+        held.segmentBytes - held.placedBytes, 'the free room is all told');
+    assert.ok(held.memoryBytes >= held.segmentBytes);
     assert.deepEqual([spacesBack.texels?.times, spacesBack.texels?.first,
         spacesBack.texels?.bytes, spacesBack.reads?.times], [1, 1, 4 * MIB, 0]);
     const [name] = opfs.names('bottlify-runs');

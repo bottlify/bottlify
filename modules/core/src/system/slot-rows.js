@@ -208,8 +208,11 @@ function encoded(encoding, value){
         ? ABSENT : Number(value ?? 0);
 }
 
-/** @param {number} column @param {Encoding} encoding */
-const field = (column, encoding)=>({
+/**
+ * @param {number} column @param {Encoding} encoding
+ * @param {((record: any, value: any) => void) | undefined} [told]  of each write, once made
+ */
+const field = (column, encoding, told)=>({
     enumerable: true,
     /** @this {any} */
     get(){
@@ -231,6 +234,7 @@ const field = (column, encoding)=>({
     /** @this {any} @param {any} value */
     set(value){
         this[LEASE].write(column, encoded(encoding, value));
+        told?.(this, value);
     },
 });
 
@@ -239,14 +243,16 @@ const field = (column, encoding)=>({
  * record's id. Optional and nullable DWORD fields reserve -2^53 for absence.
  * @param {Record<string, Encoding>} fields
  * @param {string[]} [fractions]  Local double columns in slot order.
+ * @param {Record<string, (record: any, value: any) => void>} [told]  By field, who is told of
+ *     each write to it, whoever writes.
  */
-export function slotLayout(fields, fractions = []){
+export function slotLayout(fields, fractions = [], told = {}){
     const columns = Object.keys(fields);
     /** @type {PropertyDescriptorMap} */
     const properties = { id: field(1, 'number') };
     for (let i = 0; i < columns.length; i++)
     {
-        properties[columns[i]] = field(i + 2, fields[columns[i]]);
+        properties[columns[i]] = field(i + 2, fields[columns[i]], told[columns[i]]);
     }
     /** @type {Record<string, number>} */
     const index = {};

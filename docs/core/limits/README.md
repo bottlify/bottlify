@@ -12,8 +12,8 @@ event, an error. Neither stops the program.
   vcruntime140 go, structured and C++ exceptions, floating-point arguments and results, and a window program's classes,
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
-  64 bits (`roadmap/x64.md`), nor rpcrt4's runtime for a MIDL proxy/stub DLL and RPC stubs (its
-  `Ndr` entry points are not exported, so such a DLL fails to load). A message
+  64 bits (`roadmap/x64.md`), nor a program's own RPC stubs that call `NdrClientCall2` and
+  `NdrServerCall2` (at either width; a COM interface's MIDL proxy and stub are interpreted). A message
   sent to another process keeps 32 bits of its WPARAM and LPARAM there. A run whose
   first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64.
   A 64-bit process's space (its RAM 16 GiB at most, past 4 GiB a memory64) has 16 GiB of

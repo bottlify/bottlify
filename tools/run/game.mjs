@@ -77,7 +77,8 @@ import { takeTab } from '../lib/take-tab.mjs';
 import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
+import { describeNeed, describeWakes,
+    describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
     describeEntryHash,
@@ -85,8 +86,8 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
-    describeMemoryRoad, describeSoundTaken,
-    describeTabMemory, describeWriteWatch,
+    describeMemoryRoad, describeSoundTaken, describeTabMemory,
+    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1380,7 +1381,24 @@ function describe(result, context, calls, symbols){
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
+    for (const line of describeTogether(result.together))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeNeed(result.executorNeed, result.executorRoom))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeWakes(result.wakes,
+        (result.executors?.remotes ?? []).map((/** @type {any} */ one)=>one.spent)))
+    {
+        say(`  ${line}`);
+    }
     const executors = result.executors;
+    for (const line of describeOpenings(executors?.opened ?? [], result.frameRecords ?? []))
+    {
+        say(`  ${line}`);
+    }
     if (executors?.refused)
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
@@ -1409,6 +1427,19 @@ function describe(result, context, calls, symbols){
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
+        }
+        const series = /** @type {any[]} */ (result.series ?? []);
+        const half = series[Math.floor(series.length / 2)];
+        say(`    ${describeTakenOff('the run', takenOff({ own, remotes: (executors.remotes ?? [])
+            .map((/** @type {any} */ one)=>({ index: one.index,
+                slicesMs: one.spent?.slicesMs ?? null,
+                answerWaitMs: one.spent?.answerWaitMs ?? null })) }))}`);
+        if (series.length > 2)
+        {
+            // Its load and its play are not one figure.
+            say(`    ${describeTakenOff(`its last ${((series[series.length - 1].at - half.at)
+                / 1000).toFixed(0)} s`, takenOff(series[series.length - 1].executors,
+                half.executors))}`);
         }
         for (const one of executors.remotes ?? [])
         {

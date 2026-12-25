@@ -10,6 +10,7 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
 import { DEVICE_LEAD_MS, mixBlock, playedTable } from '../../audio/output/mix.js';
 import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createPlayer } from './player.js';
 
 const LENGTH = 16000;
@@ -96,4 +97,19 @@ test('one that wakes in the middle goes on from there, and the position never go
     assert.deepEqual(told, []);
     pass(900, true);
     assert.deepEqual(told, ['over']);
+});
+
+test('sound given as it is makes nothing for the expanding it does not need', async()=>{
+    const player = createPlayer({ guest: guestOver(new Uint8Array(0x10000)), now: ()=>0,
+        gain: ()=>1 });
+    const track = { writeMade: ()=>{} };
+    const piece = { at: 0x100, length: 64, fed: 0 };
+    const made = await bytesMadeIn('winmm/player.js', ()=>{
+        for (let i = 0; i < 10_000; i++)
+        {
+            piece.fed = 0;
+            player.feed(track, piece, 4);
+        }
+    }, { windows: 4 }) / 10_000;
+    assert.ok(made < 8, `${made} bytes a piece`);
 });
