@@ -30,8 +30,13 @@ pub enum Kind {
     Hlt,
     /// Where forming stopped: the code goes on past it.
     Cut,
-    /// A write to a port, which may be the host's call.
+    /// To the host, by a write to its port, which comes back past it.
     Trap,
+    /// A `loop` or `jecxz`; an instruction the processor faults on; bytes that are none. A region
+    /// with one is formed here and emitted by the other.
+    Loop,
+    Fault,
+    Refused,
 }
 
 /// A block's way out: its targets lie in the region's list, its switch's table by its number.

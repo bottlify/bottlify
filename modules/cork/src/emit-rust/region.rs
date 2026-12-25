@@ -500,7 +500,7 @@ pub struct Emitter<'a> {
 pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: u32,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    let formed = match form::form(arena, code, at, entry, false) {
+    let formed = match form::form(arena, code, at, entry, form::Asked::plain(), false) {
         Ok(region) => region,
         Err(why) => return why,
     };
