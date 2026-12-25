@@ -101,6 +101,7 @@ too).
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |
 | `--machine-memory MB` | 0 | every process of the run together (`machineMemory`); 0 bounds each process by `--memory` alone |
 | `--watch-left` | off | the rooms of the run's cache and the pages of its memory filled with a pattern as they are given back and looked at as they are taken again: a write between is printed as it is found, and in the report, with whose the room was (`watchLeft`) |
+| `--cache-hot JSON` | `{"blocks":32}` | MiB of a space of the run's cache in memory at most, by its name (`cache.hotMost`): `{"blocks":16,"texels":8,"translations":8}`; the player's is `cacheHot=` in its address |
 | `--disc FILE` | none | a disc image mounted as D: for the run, as the disc a program was installed from stays in the drive |
 | `--type text,after` | off | text typed into whatever has the focus, a character a presented frame from `after`, each a key press with its character. Repeatable |
 | `--paste text,after` | off | text put on the clipboard and pasted with Control-V at `after`. Repeatable |
