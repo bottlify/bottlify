@@ -13,9 +13,9 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     formatInGuest: {
         convention: 'cdecl',
-        params: ['ptr'],
+        params: ['ptr', 'ptr'],
         returns: 'u32',
-        uses: ['u8', 'pointerBytes'],
+        uses: ['u8', 'u32', 'pointerBytes'],
         wide: true,
     },
     printInto: {
@@ -146,6 +146,20 @@ const FUNCTIONS = /** @type {const} */ ({
         params: ['i64', 'ptr', 'u32', 'ptr', 'ptr', 'ptr'],
         returns: 'i32',
         uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
+        wide: true,
+    },
+    wholePart: {
+        convention: 'cdecl',
+        params: ['ptr'],
+        returns: 'u32',
+        uses: ['u32'],
+        wide: true,
+    },
+    fixedTail: {
+        convention: 'cdecl',
+        params: ['ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32'],
         wide: true,
     },
 });
