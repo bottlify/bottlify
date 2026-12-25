@@ -36,7 +36,7 @@ const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REF
 /** Floating types of four bytes. */
 const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclampf']);
 const [SPACE, OPEN, CLOSE, COMMA] = [0x20, 0x28, 0x29, 0x2c];
-const [STAR, UNDERLINE, SMALL_A, SMALL_Z] = [0x2a, 0x5f, 0x61, 0x7a];
+const [STAR, SLASH, UNDERLINE, SMALL_A, SMALL_Z] = [0x2a, 0x2f, 0x5f, 0x61, 0x7a];
 /** Structures wider than eight bytes, by their size in dwords: a pointer to a copy on x86-64. */
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
@@ -133,6 +133,10 @@ const baseOf = param=>{
     const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
     return typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
 };
+
+/** The characters a function's name is of, a C++ one's among them. */
+const NAME_CODES = Uint8Array.from({ length: 128 },
+    (_, code)=>(/[\w$:~]/.test(String.fromCharCode(code)) ? 1 : 0));
 
 /** The lowercase words of C that are a type, not a parameter's name. */
 const C_TYPES = /^(?:void|int|char|short|long|float|double|unsigned|signed|bool|va_list|\w+_t)$/;
@@ -754,23 +758,37 @@ export function partsOf(sig){
     let close = -1;
     for (let at = open; at >= 0 && at < sig.length; at++)
     {
-        if (sig[at] === '(')
+        const code = sig.charCodeAt(at);
+        if (code === OPEN)
         {
             depth++;
         }
-        else if (sig[at] === ')' && --depth === 0)
+        else if (code === CLOSE && --depth === 0)
         {
             close = at;
             break;
         }
     }
-    const head = open < 0 ? '' : sig.slice(0, open).trimEnd();
-    const named = /[\w$:~]+(?:\/\w+)*$/.exec(head);
-    if (close < 0 || !named || named.index === 0)
+    let end = Math.max(open, 0);
+    while (end > 0 && sig.charCodeAt(end - 1) <= SPACE)
+    {
+        end--;
+    }
+    let from = end;
+    while (from > 0 && NAME_CODES[sig.charCodeAt(from - 1)] === 1)
+    {
+        from--;
+    }
+    if (from > 0 && sig.charCodeAt(from - 1) === SLASH)
+    {
+        // Several names for one signature: `EnumSystemLocalesA/W`.
+        from = /[\w$:~]+(?:\/\w+)*$/.exec(sig.slice(0, end))?.index ?? 0;
+    }
+    if (close < 0 || from === end || from === 0)
     {
         throw new SyntaxError(`not a signature, \`RET Name(params)\`: ${sig}`);
     }
-    return { result: head.slice(0, named.index).trim(), name: named[0],
+    return { result: sig.slice(0, from).trim(), name: sig.slice(from, end),
         params: sig.includes('\n', open) ? sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ')
             : sig.slice(open + 1, close) };
 }
