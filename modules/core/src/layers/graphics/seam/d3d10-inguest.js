@@ -127,6 +127,25 @@ const MOST_RESOURCES = 128;
 const MOST_UPDATE = 4096;
 
 /**
+ * The program's array a record copies, `bytes` of it and at most a page, read at both its ends
+ * before `reserve`: a pointer that faults does so here, the program's fault as on Windows, where
+ * one met in the copy left the device's lock held and a record half written, which hides every
+ * one after it. 0 whatever is there.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32'>} guest @param {ptr} array @param {u32} bytes
+ * @returns {u32}
+ */
+export function touch({ u32 }, array, bytes){
+    if (bytes === 0)
+    {
+        return 0;
+    }
+    const first = u32(array);
+    return ((first | u32(array + bytes - 4)) & 0) >>> 0;
+}
+
+/**
  * Room for a record of `length` bytes in the ring of the device whose block
  * is `block`, with the device's lock taken: its address, or 0 -- no block,
  * no ring, the host's flag, the lock held elsewhere, no room -- and then
@@ -203,7 +222,8 @@ export function one({ u32, setU32, compareExchange, pointerBytes }, self, slot, 
 export function slots({ u32, setU32, compareExchange, pointerBytes }, self, slot, start, count,
     objects, most)
 {
-    if (count > most || (objects === 0 && count !== 0))
+    if (count > most || (objects === 0 && count !== 0)
+        || touch({ u32 }, objects, Math.imul(count, pointerBytes) >>> 0) !== 0)
     {
         return 1;
     }
@@ -587,7 +607,10 @@ export function IASetVertexBuffers({ u32, setU32, compareExchange, host, pointer
     start, count,
     buffers, strides, offsets)
 {
-    if (count > MOST || (count !== 0 && (buffers === 0 || strides === 0 || offsets === 0)))
+    if (count > MOST || (count !== 0 && (buffers === 0 || strides === 0 || offsets === 0))
+        || touch({ u32 }, buffers, Math.imul(count, pointerBytes) >>> 0) !== 0
+        || touch({ u32 }, strides, (count * 4) >>> 0) !== 0
+        || touch({ u32 }, offsets, (count * 4) >>> 0) !== 0)
     {
         return host();
     }
@@ -650,7 +673,8 @@ export function OMSetRenderTargets({ u32, setU32, compareExchange, host, pointer
     count, views,
     depth)
 {
-    if (count > 8 || (views === 0 && count !== 0))
+    if (count > 8 || (views === 0 && count !== 0)
+        || touch({ u32 }, views, Math.imul(count, pointerBytes) >>> 0) !== 0)
     {
         return host();
     }
@@ -685,6 +709,10 @@ export function OMSetBlendState({ u32, setU32, compareExchange, host, pointerByt
     state, factor,
     mask)
 {
+    if (factor !== 0 && touch({ u32 }, factor, 16) !== 0)
+    {
+        return host();
+    }
     const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), ARGS + 28);
     if (record === 0)
     {
@@ -777,11 +805,12 @@ export function ContextRSSetViewports({ u32, setU32, compareExchange, host, poin
 export function counted({ u32, setU32, compareExchange, pointerBytes }, self, slot, count, items,
     words)
 {
-    if (count > MOST || (items === 0 && count !== 0))
+    const copied = Math.imul(count, words);
+    if (count > MOST || (items === 0 && count !== 0)
+        || touch({ u32 }, items, (copied * 4) >>> 0) !== 0)
     {
         return 1;
     }
-    const copied = Math.imul(count, words);
     const length = (ARGS + 4 + copied * 4) >>> 0;
     const record = reserve({ u32, compareExchange }, u32(self + pointerBytes), length);
     if (record === 0)
@@ -806,7 +835,8 @@ export function counted({ u32, setU32, compareExchange, pointerBytes }, self, sl
 export function RSSetScissorRects({ u32, setU32, compareExchange, host, pointerBytes }, self,
     count, rects)
 {
-    if (count > MOST || (rects === 0 && count !== 0))
+    if (count > MOST || (rects === 0 && count !== 0)
+        || touch({ u32 }, rects, (count * 16) >>> 0) !== 0)
     {
         return host();
     }
@@ -931,7 +961,7 @@ export function ClearRenderTargetView({ u32, setU32, compareExchange, host, poin
     view,
     colour)
 {
-    if (colour === 0)
+    if (colour === 0 || touch({ u32 }, colour, 16) !== 0)
     {
         return host();
     }
@@ -1218,7 +1248,7 @@ export function updateBuffer({ u32, setU32, compareExchange, pointerBytes }, sel
         return 1;
     }
     const bytes = u32(block + B_LENGTH);
-    if (bytes > MOST_UPDATE || (bytes & 3) !== 0)
+    if (bytes > MOST_UPDATE || (bytes & 3) !== 0 || touch({ u32 }, data, bytes) !== 0)
     {
         return 1;
     }

@@ -844,8 +844,8 @@ PAGE_GUARD) has every read tested from that call on. The gap left is memory neve
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
 A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
-itself is held to the run where it is moved there, so led into the null range or past the run's
-end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+itself is held to its thread's stack where it is moved, so led into the null range or past the
+run's end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
 the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
 alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
 table, flat and interpreted. *2026-12-23, 2026-12-24.*
@@ -2520,10 +2520,12 @@ failure - an empty handler is how games live with the check. With no handler the
 `_invoke_watson` ends it, STATUS_INVALID_CRUNTIME_PARAMETER (0xC0000417). msvcrt.dll keeps no
 handler, so its same functions answer EINVAL and go on. The refusal is found where every function
 of the runtimes says it, the errno set to EINVAL during a call that came through MSVCR80's or
-ucrtbase's export (`msvcrt/invalid-parameter.js`); a call one function of a runtime makes into
+ucrtbase's export (`msvcrt/invalid-parameter.js`); the secure printers refuse a buffer too small
+the same way with errno ERANGE, unless the count asks for the text cut (`_TRUNCATE`); a call one function of a runtime makes into
 another belongs to the call the program made. The ending is loud on purpose: an error in the
 journal names the function and its arguments, because a parameter Windows lets through and ours
-refuses is a defect of our check, not something to stay quiet about. *2026-11-15.*
+refuses is a defect of our check, not something to stay quiet about. *2026-11-15, the secure
+printers' ERANGE 2026-12-24.*
 
 **A256. A static import of a library found nowhere and carried by no Windows ends the process at
 its start with STATUS_DLL_NOT_FOUND; one Windows carries and the engine does not recreate lets it
@@ -2857,8 +2859,13 @@ whose esp is by chance such a number is stopped too. A stack the program made it
 memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
 thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
 an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
-so one written over fails with an error rather than holding the thread.
-*2026-11-21; a number in esp 2026-12-24.*
+so one written over fails with an error rather than holding the thread. Code flat over a run
+compares esp with the thread's named stack wherever it is moved anywhere, and so do the wasm
+interpreter and the host before translated code goes on: off it, in memory of the program's, every
+store through esp is tested from then on, for the process, as one there may write over code or into a
+closed page. A fiber's stack is named at the switch; a stack a program's own code switches to is not,
+and such a program runs with its stores tested.
+*2026-11-21; a number in esp 2026-12-24; esp in other memory 2026-12-25.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -3452,7 +3459,8 @@ pair, made by the C runtime's file as the process starts and the same for a libr
 a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
 The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
 `MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
-where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. `MSVCP140.dll` alone
+decides for 2015 to 2022: it stands over the engine's universal runtime, which stays. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
 

@@ -157,6 +157,8 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {(look: () => boolean) => boolean} [settled]  Runs a look at the frame table with no
+ *     frame of the space moving meanwhile, and answers what it found.
  * @property {(words: Uint32Array, from: number, to: number) => void} [onPublished]  Told the
  *     block starts of a region that has entries from now on, each before its label, in
  *     `words` from `from` to `to`, lent for the call. The host counts them anew:
@@ -207,6 +209,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
  *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
  *     then the batch is taken whole. Default 16384.
+ * @property {boolean} [cutStored]  Regions are cut out of a stored batch while that is less than
+ *     the batch; false takes each batch whole. Default true.
  * @property {number} [sharedWholeBytes]  The largest stored module taken whole for a few of its
  *     regions because another executor runs it so; 0 cuts all. Default 10 MiB.
  * @property {number} [sharedModulePart]  The part of such a module an executor is charged where
@@ -367,7 +371,7 @@ export function engineContractProblem(engineModule, url){
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
- *     they are let go to the store. Default false.
+ *     they are let go to the store. Default true.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without
  *     forming it; false: formed as its record says, then compared.
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside
@@ -931,8 +935,8 @@ export function engineContractProblem(engineModule, url){
  *     left before at `at`, which the space's run does not have: a region that keeps missing reads
  *     the frame table from then on, no other.
  * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
- * @property {() => void} [stackOffRun]  A stack lies where the space's run does not reach:
- *     accesses through esp are tested from now on, as any other.
+ * @property {(said: string) => void} [stackOff]  esp points into memory that is not its
+ *     thread's stack: accesses through it are tested from now on, as any other.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.
@@ -1001,6 +1005,9 @@ export function engineContractProblem(engineModule, url){
  *     lie in the run's memory, for a translator to read.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
+ * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
+ *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
+ *     instructions no translation ran, all of them, and where it began.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.

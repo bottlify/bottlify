@@ -29,6 +29,6 @@ for (const [name, bits] of /** @type {const} */ ([['variadic', 32], ['variadic64
             assert.equal(await app.run({ timeoutMs: 50000 }), 0, output);
             const lines = output.split('\r\n').filter(Boolean);
             assert.deepEqual(lines.filter(line=>!line.includes('ok   ')), []);
-            assert.equal(lines.length, 45, 'every one was reached');
+            assert.equal(lines.length, 48, 'every one was reached');
         });
 }

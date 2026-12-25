@@ -32,6 +32,9 @@ const TABLE = DATA;
 const WORDS = DATA + 0x100;
 const PREVIOUS = DATA + 0x200;
 const READY = DATA + 0x208;
+/** How many routines are queued, and a set's handles. */
+const QUEUED = DATA + 0x20c;
+const SET = DATA + 0x210;
 /** Few enough for a word no other thread changes here. */
 const LOOKS = 3;
 const THREADS = [DATA + 0x400, DATA + 0x800];
@@ -42,15 +45,17 @@ const THREAD_ID = [0x24, 0x48];
 
 /** Each function's code as the binding places it, HANDLE_WORDS the table a case lays out. */
 const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
-    Object.entries(COMPILED).map(([name, fn])=>{
+    Object.entries(COMPILED).filter(([name])=>name !== 'waitOne').map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
         return [name, { ...record, code: compiledAt(record, 0, 0,
             name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE,
-                ...name === 'WaitForSingleObject' ? { MUTEX_LOOKS: LOOKS } : {} }) }];
+                ...name.startsWith('Wait') ? { MUTEX_LOOKS: LOOKS } : {},
+                ...name.endsWith('Ex') ? { QUEUED_WORD: QUEUED } : {} }) }];
     }));
 sources.HANDLE_WORDS[0] = TABLE;
 sources.READY_WORD[0] = READY;
 sources.MUTEX_LOOKS[0] = LOOKS;
+sources.QUEUED_WORD[0] = QUEUED;
 const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
     /** @type {any} */ (placedOf(64)));
 /** The host's stand-in: here only that it was reached. */
@@ -93,7 +98,7 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
     };
     for (let round = 0; round < 300; round++)
     {
-        const bytes = new Uint8Array(0x204);
+        const bytes = new Uint8Array(0x224);
         const view = new DataView(bytes.buffer);
         const who = next() % 2;
         // Each handle's word: an object's own, NULL's, or nothing.
@@ -116,6 +121,7 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
             view.setUint32(0x104 + one * 8, maximum, true);
         }
         view.setUint32(0x200, 0x5a5a5a5a, true);
+        view.setUint32(0x20c, next() % 4 === 0 ? 1 : 0, true);
         const handle = [(next() % HANDLES) * 4 + next() % 4, EVENT_SLOTS * 4, 0xffffffff,
             0][next() % 12 === 0 ? 1 + next() % 3 : 0];
         /** Half the time a handle of the function's own kind, if there is one. */
@@ -131,7 +137,16 @@ test('every call in the guest answers and writes as its JavaScript, whichever th
         const count = [1, 1, 2, 3, 0, 0xffffffff, 0x7fffffff, 0x80000000, next()][next() % 9];
         const input = { teb: THREADS[who], memory: /** @type {[number, Uint8Array][]} */ ([
             [DATA, bytes], ...THREADS.map((at, i)=>[at, blockOf(ids[i])])]) };
+        // A set's one handle, at the width it is read at, and another past it.
+        view.setUint32(0x210, handle >>> 0, true);
+        view.setUint32(0x218, 0x7771, true);
+        const alertable = next() % 2;
+        const many = [next() % 6 === 0 ? next() % 3 * 2 : 1, next() % 8 === 0 ? 0 : SET, next() % 2,
+            timeout];
         run('WaitForSingleObject', { stack: [handle, timeout], ...input });
+        run('WaitForSingleObjectEx', { stack: [handle, timeout, alertable], ...input });
+        run('WaitForMultipleObjects', { stack: many, ...input });
+        run('WaitForMultipleObjectsEx', { stack: [...many, alertable], ...input });
         run('ReleaseSemaphore', { stack: [suited(SEMAPHORE_TAG), count,
             next() % 3 === 0 ? 0 : PREVIOUS], ...input });
         run('SetEvent', { stack: [suited(EVENT_TAG)], ...input });
@@ -155,7 +170,7 @@ const HANDLE = 0x14;
  */
 const calls = (name, tag, word, rest = [], over = {})=>{
     const { handle = HANDLE, table } = over;
-    const bytes = new Uint8Array(0x204);
+    const bytes = new Uint8Array(0x224);
     const view = new DataView(bytes.buffer);
     view.setUint32((handle >>> 2) * 4 % 0x100, (table ?? (WORDS | tag)) >>> 0, true);
     view.setUint32(0x100, word >>> 0, true);
@@ -294,6 +309,50 @@ test('a sleep of zero with no thread waiting to run is over; any other is the ho
                     `SleepEx(${time}, ${alertable})`);
                 assert.equal(eax, handedOver ? HANDED.host() : 0);
             }
+        }
+    }
+});
+
+test('a routine queued before its object is signalled is never passed over by a wait', ()=>{
+    // Another thread's two steps, the routine queued and the object signalled, put between every
+    // two looks of the wait's at memory: Wine's file.c 3951-3972 reads Windows running the routine.
+    /** @type {[number, number][]} */
+    const objects = [[EVENT_TAG, 1], [EVENT_TAG, 3], [SEMAPHORE_TAG, 1]];
+    for (const [tag, signalled] of objects)
+    {
+        for (let at = 0; at < 2 * 8 * 8; at++)
+        {
+            const [timeout, queued, set] = [at < 64 ? 0 : FOREVER, at >> 3 & 7, at & 7];
+            const words = new Map([[TABLE + (HANDLE >>> 2) * 4, WORDS | tag],
+                [WORDS, signalled & 2], [WORDS + 4, 5], [QUEUED, 0]]);
+            let step = 0;
+            /** @param {number} address */
+            const seen = address=>{
+                if (step === queued)
+                {
+                    words.set(QUEUED, 1);
+                }
+                if (step === Math.max(queued, set))
+                {
+                    words.set(WORDS, signalled);
+                }
+                step++;
+                return words.get(address) ?? 0;
+            };
+            let handed = false;
+            /** @param {number} address @param {number} expected @param {number} value */
+            const compareExchange = (address, expected, value)=>{
+                const was = seen(address);
+                words.set(address, was === expected ? value : was);
+                return was;
+            };
+            const host = ()=>{
+                handed = true;
+            };
+            const guest = /** @type {any} */ ({ u32: seen, compareExchange, host, teb: ()=>0,
+                setU32: ()=>{}, pointerBytes: 4 });
+            const answer = sources.WaitForSingleObjectEx(guest, HANDLE, timeout, 1);
+            assert.ok(handed || answer !== 0, `queued at ${queued}, signalled at ${set}`);
         }
     }
 });

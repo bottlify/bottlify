@@ -190,6 +190,7 @@ export function createRelink(state){
             return false;
         }
         adopting = rt.relinkedElsewhere(waiting, store).then(({ waiting: moved, left })=>{
+            rt.stretches?.event(`${moved.length} regions to modules another executor relinked`);
             if (moved.length > 0)
             {
                 rt.publishLater(moved);
@@ -390,6 +391,7 @@ export function createRelink(state){
     const waveBegins = (hot, cold)=>{
         const hotIn = new Set(hot.map(record=>record.held));
         const coldIn = new Set(cold.map(record=>record.held));
+        rt.stretches?.event(`relink begins, ${hot.length + cold.length} regions`);
         rt.heldMost = rt.heldBytes;
         wave = { from: rt.heldBytes, regions: hot.length + cold.length,
             modules: new Set([...hotIn, ...coldIn]).size,
@@ -1263,6 +1265,7 @@ export function createRelink(state){
                 ahead: chunk.flatMap(({ entry }, at)=>(rt.entered.lately(entry) ? [`r${at}`]
                     : [])) };
             rt.postBatch(translator, pending, relink, transfer);
+            rt.stretches?.event(`chunk out, ${chunk.length} regions`);
             return true;
         }
         const relinkedAt = performance.now();

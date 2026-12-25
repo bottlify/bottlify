@@ -71,7 +71,8 @@ export const SETTINGS = {
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The browser\'s wasm engine by name, where a default is its own:'
-            + ' `\'JavaScriptCore\'` has shorter regions.' },
+            + ' `\'JavaScriptCore\'` has shorter regions and relinks'
+            + ' none.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -386,6 +387,9 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    cutStored: { kind: 'test', value: true,
+        doc: 'Regions are cut out of a stored batch while that is less than the batch; `false`'
+            + ' takes each batch whole.' },
     sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
         doc: 'The largest stored module taken whole for a few of its regions because another'
             + ' executor of the process runs it so: the code is then one for both, where regions'
@@ -486,9 +490,10 @@ export const SETTINGS = {
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
-    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
-    // never came, moved from module to module by each relink.
-    relinkUnrun: { kind: 'test', value: false,
+    // Let go, they came back: of 11.8 MiB in Doom 3 the program had asked for 9.3 itself. And as
+    // a relink's first chunk goes out next, alone, what is entered then for the first time is
+    // interpreted till it is back.
+    relinkUnrun: { kind: 'test', value: true,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
@@ -542,14 +547,16 @@ function valuesOf(table){
 export const DEFAULTS = valuesOf(SETTINGS);
 
 /**
- * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm
- * function whole, some 7 bytes of the tab a byte of it once it runs, so code that never runs
- * weighs on it as code that does: Doom 3 in WebKitGTK, regions of 32 blocks against 128, two runs
- * by turns, the tab at frame 1000 1533 and 1497 MB against 1901 and 1799, frames in 240 s 2808
- * and 2480 against 1513 and 1261.
- * @type {Record<string, { maxRegionBlocks?: number }>}
+ * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
+ * some 7 bytes of the tab a byte of it once it runs, holds what a better compile replaced till
+ * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each
+ * 30 s. So regions are short, and no relink has functions compiled anew. Doom 3, WebKitGTK 2.52.6,
+ * 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames alike;
+ * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
+ * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
  */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 32 } };
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0 } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){

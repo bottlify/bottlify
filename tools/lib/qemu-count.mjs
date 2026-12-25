@@ -25,7 +25,7 @@
  */
 
 import { closeSync, existsSync, fdatasyncSync, mkdtempSync, openSync, readFileSync, readSync,
-    readdirSync, renameSync, rmSync } from 'node:fs';
+    readdirSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -63,7 +63,7 @@ export function kindOfName(name){
     const tier = /-(liftoff|turbofan)$/.exec(name)?.[1];
     if (tier !== undefined)
     {
-        return !/^\w+:r[0-9a-f]{8,16}(-copies)?-\d+-/.test(name) ? 'helpers'
+        return !REGION.test(name) ? 'helpers'
             : tier === 'liftoff' ? 'baseline' : 'optimised';
     }
     return /^(Builtin|BytecodeHandler):/.test(name) ? 'builtins'
@@ -75,8 +75,12 @@ export function kindOfName(name){
  * @param {string} name */
 const helperName = name=>name.replace(/^\w+:/, '').replace(/-\d+-(liftoff|turbofan)$/, '');
 
-/** Code V8 lists nowhere. */
-const NOWHERE = Object.freeze({ kind: /** @type {const} */ ('other'), name: '' });
+/** A region's function, by its entry. */
+const REGION = /^\w+:r([0-9a-f]{8,16})(?:-copies)?-\d+-/;
+
+/** Code V8 lists nowhere.
+ * @type {Readonly<{ kind: keyof Kinds, name: string, entry?: number }>} */
+const NOWHERE = Object.freeze({ kind: 'other', name: '' });
 
 /** How far past the last wasm function listed one that is not may lie. */
 const WASM_PAST = 1 << 24;
@@ -119,7 +123,7 @@ export function* linesOf(path){
  * @param {Iterable<string>} list  V8's (`perf-PID.map`): an address, a size, a name
  */
 function codeListed(list){
-    /** @type {{ at: number, end: number, kind: keyof Kinds, name: string }[]} */
+    /** @type {{ at: number, end: number, kind: keyof Kinds, name: string, entry?: number }[]} */
     const code = [];
     for (const line of list)
     {
@@ -128,11 +132,13 @@ function codeListed(list){
         if (kind !== null)
         {
             code.push({ at: parseInt(at, 16), end: parseInt(at, 16) + parseInt(size, 16), kind,
-                name: kind === 'helpers' ? helperName(name) : '' });
+                name: kind === 'helpers' ? helperName(name) : '',
+                entry: REGION.test(name) && kind !== 'helpers'
+                    ? parseInt(/** @type {any} */ (REGION.exec(name))[1], 16) : undefined });
         }
     }
     code.sort((a, b)=>a.at - b.at);
-    /** @param {number} at @returns {{ kind: keyof Kinds, name: string }} */
+    /** @param {number} at @returns {{ kind: keyof Kinds, name: string, entry?: number }} */
     const listedAt = at=>{
         let lo = 0;
         for (let hi = code.length; lo < hi;)
@@ -221,6 +227,75 @@ export function namedCounts(counted, list, marks, helpers = new Map()){
         }
     }
     return sums;
+}
+
+/**
+ * The guest's translated code as it ran, block by block: how often between each two marks, of
+ * which region and compiler, and the machine code itself, taken apart by objdump.
+ *
+ * @param {Iterable<string>} counted  as `namedCounts`', each line with its code in hex
+ * @param {Iterable<string>} list  V8's @param {string} dir  where the bytes are laid for objdump
+ * @returns {{ mark: number, entry: number, optimised: boolean, runs: number, code: string[] }[]}
+ */
+export function codeAsRan(counted, list, dir){
+    const { listedAt } = codeListed(list);
+    /** @type {ReturnType<typeof codeAsRan>} */
+    const ran = [];
+    /** Each block's bytes once, by where they begin among all. @type {Map<string, number>} */
+    const places = new Map();
+    /** @type {{ from: number, of: number[] }[]} */
+    const laid = [];
+    let length = 0;
+    const file = join(dir, 'code');
+    const out = openSync(file, 'w');
+    for (const line of counted)
+    {
+        const [mark, at, count, size, text] = line.split(' ');
+        const { entry, kind } = text === undefined ? NOWHERE : listedAt(parseInt(at, 16));
+        if (entry === undefined)
+        {
+            continue;
+        }
+        let place = places.get(text);
+        if (place === undefined)
+        {
+            place = laid.length;
+            places.set(text, place);
+            laid.push({ from: length, of: [] });
+            length += writeSync(out, Buffer.from(text, 'hex'));
+        }
+        laid[place].of.push(ran.length);
+        ran.push({ mark: Number(mark), entry, optimised: kind === 'optimised',
+            runs: Number(count) / Number(size), code: [] });
+    }
+    closeSync(out);
+    const printed = join(dir, 'code.txt');
+    execFileSync('objdump', ['-D', '-b', 'binary', '-m', 'i386:x86-64', '-M', 'intel',
+        '--no-show-raw-insn', file], { stdio: ['ignore', openSync(printed, 'w'), 'inherit'] });
+    let next = -1;
+    /** @type {string[]} */
+    let code = [];
+    for (const line of linesOf(printed))
+    {
+        const [, at, text] = /^\s*([0-9a-f]+):\t(.*)$/.exec(line) ?? [];
+        if (text === undefined)
+        {
+            continue;
+        }
+        if (parseInt(at, 16) === laid[next + 1]?.from)
+        {
+            code = [];
+            laid[++next].of.forEach(one=>{
+                ran[one].code = code;
+            });
+        }
+        code.push(text.replace(/\s+/g, ' ').trim());
+    }
+    if (next !== laid.length - 1)
+    {
+        throw new Error('not measured: objdump took the blocks\' code apart otherwise');
+    }
+    return ran;
 }
 
 /**
@@ -454,16 +529,24 @@ function countPlugin(dir, machine = 'x86_64'){
  * @param {string[]} args  the script and its arguments
  * @param {Record<string, string>} [env]
  * @param {Target} [target]  the counted machine, this node's own unless given
- * @param {{ named?: boolean, second?: number }} [how]  named: code V8 made is told by its
- *     names, else all of it counts as `other`: a run of hundreds of marks would write every
- *     block at each; second: the caches are modelled too, the second level of so many KB
+ * @param {{ named?: boolean, second?: number, text?: boolean }} [how]
+ *     named: code V8 made is told by its names, else all of it counts as `other`: a run of
+ *     hundreds of marks would write every block at each; second: the caches are modelled too,
+ *     the second level of so many KB; text: the translated code that ran is answered too, on x86-64
  * @returns {Promise<{ marks: (Kinds & { unlisted: number })[], out: string,
- *     helpers: Map<string, number[]>, missed: ReturnType<typeof namedMisses> }>}  helpers:
- *     `namedCounts`'; missed: `namedMisses`', empty where no caches were modelled
+ *     helpers: Map<string, number[]>, missed: ReturnType<typeof namedMisses>,
+ *     ran: ReturnType<typeof codeAsRan> }>}  helpers: `namedCounts`'; missed: `namedMisses`',
+ *     empty where no caches were modelled; ran: `codeAsRan`'s, empty unless asked
  */
-export function runCounted(dir, args, env = {}, target = {}, { named = false, second = 0 } = {}){
+export function runCounted(dir, args, env = {}, target = {},
+    { named = false, second = 0, text = false } = {})
+{
     const machine = target.arm64 === undefined ? 'x86_64' : 'aarch64';
     const plugin = countPlugin(dir, machine);
+    if (text && machine !== 'x86_64')
+    {
+        throw new Error('not measured: the causes are told of x86-64 code alone');
+    }
     if (target.arm64 !== undefined && !existsSync(target.arm64))
     {
         throw new Error(`not measured: --arm64 ${target.arm64} is no file`);
@@ -482,6 +565,7 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false, se
             ...target.flags ?? [], ...args],
         { stdio: ['ignore', 'pipe', 'pipe'],
             env: { ...process.env, ...env, ...named ? { COUNT_BLOCKS: blocks } : {},
+                ...text ? { COUNT_TEXT: '1' } : {},
                 ...second > 0 ? { COUNT_CACHES: caches, COUNT_SECOND_KB: String(second) } : {} } });
         let out = '';
         let err = '';
@@ -522,7 +606,9 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false, se
         }));
         const missed = second > 0 && list !== undefined
             ? namedMisses(linesOf(caches), linesOf(join(dirOfRun, list)), told.length) : [];
-        return { marks, out, helpers, missed };
+        const ran = text && list !== undefined
+            ? codeAsRan(linesOf(blocks), linesOf(join(dirOfRun, list)), dirOfRun) : [];
+        return { marks, out, helpers, missed, ran };
     });
     return counting.finally(()=>rmSync(dirOfRun, { recursive: true, force: true }));
 }

@@ -22,7 +22,7 @@
 
 import { EINVAL, ENOMEM } from './globals.js';
 import {
-    callocCode, freeCode, mallocCode, msizeCode, reallocCode,
+    callocCode, freeCode, mallocCode, msizeCode, reallocCode, zeroedTo,
 } from '../kernel32/guest-heap.js';
 import {
     bindLong, callocLongCode, freeLongCode, mallocLongCode, msizeLongCode, reallocLongCode,
@@ -395,7 +395,7 @@ export function createHeapFunctions(host){
                 const address = malloc(bytes);
                 if (address !== 0)
                 {
-                    guest.fill(address, 0, bytes);
+                    guest.fill(address, 0, zeroedTo(bytes, guest.pointerSize));
                 }
                 return address;
             },

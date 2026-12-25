@@ -3184,13 +3184,14 @@ test('a dumped draw carries its state, its textures and its uniform blocks', asy
     assert.match(line, /depth=0x202(?!\+write)/, 'GL_EQUAL, and the depth mask is off');
     assert.match(line, /tex=\[1:t1:4x4\/1:if0x1908\/0x1908:min0x2601\]/,
         'the fragment program samples t1, 4x4 with one level, at binding 1, RGBA, linear');
-    assert.match(line, /vp=p1\.1 fp=p2\.1/, 'both programs, by name and version');
+    const [, load] = /** @type {RegExpExecArray} */ (/vp=p1\.(\d+) fp=p2\.\d+/.exec(line));
+    assert.ok(load, 'both programs, by their names and loads');
     assert.match(line, /attrs=\[position@0\+0:float32x3 color@0\+12:float32x4/);
     assert.match(line, /vuni=\[[^\]]*0\.25[^\]]*\]/, 'the vertex block: the MVP, then env[2]');
     assert.match(line, /funi=\[0\.25 0\.5 0\.75 1\]/, 'the fragment block: local[1]');
-    const text = dump.find(entry=>entry.startsWith('== vp1.1'));
+    const text = dump.find(entry=>entry.startsWith(`== vp1.${load}`));
     assert.ok(text && text.includes('!!ARBvp1.0'), 'the program text is printed once');
-    assert.equal(dump.filter(entry=>entry.startsWith('== vp1.1')).length, 1);
+    assert.equal(dump.filter(entry=>entry.startsWith(`== vp1.${load}`)).length, 1);
     assert.match(dump[dump.length - 1], /^frame 0: draws=1 clears=0 copies=0 refused=0/);
 });
 
@@ -3224,7 +3225,7 @@ test('a refused program draw is dumped with its reason and what was bound', asyn
     const refused = dump.find(line=>line.startsWith('refused:'));
     assert.ok(refused, 'the refusal has a line');
     assert.match(refused, /state\.material\.ambient/);
-    assert.match(refused, /fp=p1\.1/, 'the program it came from');
+    assert.match(refused, /fp=p1\.\d+/, 'the program it came from');
     assert.match(refused, /bound=\[0:t1/, 'and what the units held');
     assert.match(dump[dump.length - 1], /refused=1/);
     assert.ok(r.divergences.some(d=>/refused and drew nothing/.test(d)));

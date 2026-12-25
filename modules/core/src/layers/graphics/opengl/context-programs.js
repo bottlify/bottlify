@@ -84,6 +84,9 @@ const INTEGER_ATTRIB_TYPES = new Set([
     GL.BYTE, GL.UNSIGNED_BYTE, GL.SHORT, GL.UNSIGNED_SHORT, GL.INT, GL.UNSIGNED_INT,
 ]);
 
+/** The programs loaded by any context: a load's number is no other's, where its name may be. */
+let loads = 0;
+
 /**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
@@ -416,7 +419,7 @@ export function installProgramCalls(context, kernel){
             program.text = text;
             program.parsed = parsed;
             program.format = format;
-            program.version++;
+            program.version = loads = loads + 1 | 0;
         },
 
         // --- the parameters ---
