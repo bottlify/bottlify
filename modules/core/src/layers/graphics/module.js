@@ -1199,6 +1199,8 @@ export function createGraphicsModule(){
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,
+                            late: (/** @type {string} */ detail)=>
+                                config?.divergence?.('graphics', detail),
                             run: config?.run,
                             scratches,
                         });

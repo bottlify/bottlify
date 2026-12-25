@@ -18,7 +18,8 @@
  * it: a removal leaves nothing a later query finds.
  */
 
-import { INSTALLSTATE, machineProperties, normalize } from './session.js';
+import { machineProperties } from './machine.js';
+import { INSTALLSTATE, normalize } from './session.js';
 import { REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import {

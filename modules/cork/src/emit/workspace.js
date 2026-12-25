@@ -19,9 +19,10 @@ import { bufferReaching } from '@bottlify/cellar';
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
 const ALIGN = 128;
 
-// A view can serve the same span again after its scope closes. Bound the
-// number of headers independently of the range size and drop them with it.
-const VIEWS = 1024;
+// A view can serve the same span again after its scope closes. Bound the number of headers
+// independently of the range size and drop them with it: a batch meets under a thousand spans,
+// and a place for four times as many leaves few that push each other out.
+const VIEWS = 4096;
 /** @type {(Int32Array | undefined)[]} */
 const words = new Array(VIEWS);
 /** @type {(Uint8Array | undefined)[]} */
@@ -33,8 +34,8 @@ const doubles = new Array(VIEWS / 4);
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
  * @typedef {(bytesNeeded: number) => Range} Grow
  * @typedef {(offset: number) => void} Give
- * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
- *     give: (at: number) => void,
+ * @typedef {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { wait?: boolean }) => number, give: (at: number) => void,
  *     pages: Pick<import('@bottlify/cellar').Pages,
  *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>,
  *     identity?: { fenced: ()=>boolean } }} WorkspaceRun
@@ -348,9 +349,11 @@ function dropViews(){
     doubles.fill(undefined);
 }
 
-/** Where a kept view of `length` elements at `at` lies among `kept` (a power of two).
+/** Where a kept view of `length` elements at `at` lies among `kept` (a power of two): mixed, as
+ * by a sum two tables of near lengths took turns at one place, whatever the number kept.
  * @param {number} at @param {number} length @param {number} kept */
-const slotOf = (at, length, kept)=>((at - base) / ALIGN + length * 31) & (kept - 1);
+const slotOf = (at, length, kept)=>Math.imul((at - base) / ALIGN << 14 ^ length, 0x9e3779b1)
+    >>> Math.clz32(kept - 1);
 
 /** @param {number} at @param {number} length */
 function wordsAt(at, length){

@@ -170,6 +170,24 @@ const executorAt = (remotes, index)=>{
     return null;
 };
 
+/**
+ * Each executor's epoch in its place of `counts`; one gone counts none, as one never there.
+ * Asked at a buffer's every unmap, so by index: a `for of` makes an object a step.
+ *
+ * @param {{ index: number, epoch?: () => number }[]} remotes @param {number[]} counts
+ */
+export const epochsOf = (remotes, counts)=>{
+    for (let at = 0; at < counts.length; at++)
+    {
+        counts[at] = 0;
+    }
+    for (let at = 0; at < remotes.length; at++)
+    {
+        counts[remotes[at].index] = remotes[at].epoch?.() ?? 0;
+    }
+    return counts;
+};
+
 /** @param {any[]} remotes */
 const retiredBy = remotes=>{
     let total = 0;
@@ -717,10 +735,10 @@ export function createCpuModule(){
                         ran > 0 ? (cork.retired - last.retired) / ran * 1e6 : 0);
                     frameCounters.set(0, CORK_AT + 4, (cork.translateMs - last.translateMs) * 1e6);
                     frameCounters.set(0, CORK_AT + 5, leaves - last.leaves);
-                    state.corkFrame = {
-                        instructions, retired: cork.retired, translateMs: cork.translateMs,
-                        leaves,
-                    };
+                    last.instructions = instructions;
+                    last.retired = cork.retired;
+                    last.translateMs = cork.translateMs;
+                    last.leaves = leaves;
                 }
                 frameCounters.set(0, FRAME_INTERPRETED, state.worstInterpreted);
                 frameCounters.set(0, FRAME_INTERPRETED + 1, state.worstInterpretedAt);
@@ -1103,15 +1121,7 @@ export function createCpuModule(){
                         return bytes / 4096;
                     },
                     // One list, filled again: the clock reads it at once.
-                    epochs: ()=>{
-                        // An executor gone counts none, as one never there.
-                        epochCounts.fill(0);
-                        for (const remote of state.remotes)
-                        {
-                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                        }
-                        return epochCounts;
-                    },
+                    epochs: ()=>epochsOf(state.remotes, epochCounts),
                 }, forLife);
             };
 
@@ -1248,7 +1258,9 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
-                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
+                        cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
+                            cache.space(name, options), warmBody,
+                        cacheIndex: ()=>cache.join()?.shared,
                         bringBody, needBodies: cache.need });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {

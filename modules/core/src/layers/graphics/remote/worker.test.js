@@ -1014,6 +1014,7 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
         client.client.listen({
             lost: (reason, message, recent)=>told.push({ type: 'lost', reason, message, recent }),
             refused: ()=>assert.fail('unexpected refusal'),
+            late: ()=>assert.fail('nothing is owed for long'),
         });
         const sender = client.sender();
         const d3d = recordedDirect3D(createDirect3D9, recording(), sender);

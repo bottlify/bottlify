@@ -9,7 +9,7 @@
  * processor, with what they did, for cork's interpreters and translated code
  * to be judged by (`modules/cork/src/testing/x86-corpus.js`).
  *
- *   node tools/generators/x86-corpus.mjs [cases] [seed] [out] [--only sse4] [--append]
+ *   node tools/generators/x86-corpus.mjs [cases] [seed] [out] [--only sse4|specials] [--append]
  *
  * Each case is one to a few instructions drawn from templates written from the
  * Intel SDM for the 32-bit set cork models and its `cpuid` advertises: the
@@ -18,8 +18,9 @@
  * bits, shifts, multiplies and divides (faulting ones too), conditional
  * moves, sets and jumps, loops and calls inside the case, the exchanges, x87,
  * MMX, SSE, SSE2, SSE3, and encodings that are no instruction (#UD); with
- * `--only sse4` the three-byte maps' forms alone (SSSE3, SSE4.1, SSE4.2, movbe),
- * which `--append` adds after the cases the corpus holds. The
+ * `--only sse4` the three-byte maps' forms alone (SSSE3, SSE4.1, SSE4.2, movbe), with
+ * `--only specials` each x87 function once over every pair of NaNs, infinities, zeros and a
+ * few numbers, which `--append` adds after the cases the corpus holds. The
  * state starts at random: the registers (some pointing into the case's 8 KiB
  * buffer at DATA_AT, one a small index, ESP near the buffer's end), EFLAGS,
  * the x87 stack with its tags, control and status words, the MMX and XMM
@@ -63,7 +64,6 @@ const flagged = (/** @type {string} */ name)=>process.argv.includes(name)
     ? process.argv[process.argv.indexOf(name) + 1] : undefined;
 const positional = process.argv.slice(2).filter((one, at, all)=>!one.startsWith('--')
     && !all[at - 1]?.startsWith('--'));
-const CASES = Number(positional[0] ?? 16000);
 const SEED = Number(positional[1] ?? 0x86c0de) >>> 0 || 1;
 const OUT = positional[2] ?? join(ROOT, 'modules/cork/src/x86-corpus.json.gz');
 /** `--only sse4`: every case of that family alone, the sweep left out. */
@@ -323,7 +323,7 @@ const ARITH = ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp'];
 const SHIFTS = ['rol', 'ror', 'rcl', 'rcr', 'shl', 'shr', 'sar'];
 const SIZES = [1, 2, 4];
 
-/** @typedef {{ lines: string[], kind?: 'x87' | 'mmx' | 'sse', pc?: number, rc?: number, mxrc?: number, wide?: boolean }} Piece */
+/** `st`: the images of ST(0) and ST(1), those alone held. @typedef {{ lines: string[], kind?: 'x87' | 'mmx' | 'sse', pc?: number, rc?: number, mxrc?: number, wide?: boolean, st?: string[] }} Piece */
 
 /**
  * An integer instruction (or a few, where one needs its set-up).
@@ -1241,6 +1241,33 @@ function x87(o){
 }
 
 /**
+ * Each x87 function once over every pair of these, which a random case seldom starts from:
+ * what is invalid, which NaN goes on and what it raises.
+ *
+ * @type {{ op: string, st: string[] }[]}
+ */
+const SPECIALS = (()=>{
+    /** @type {[number, number][]} */
+    const nans = [[0, 0x7ff80000], [0, 0xfff80000], [0x12345000, 0x7ffabcde],
+        [0x12345000, 0xfff40000], [0x800, 0x7ff00000]];
+    const values = [...nans.map(([lo, hi])=>f80OfBits(lo, hi)),
+        ...[Infinity, -Infinity, 0, -0, 0.25, -0.25, 3].map(f80Of)];
+    // Past these two's domain the SDM defines no result.
+    const within = (/** @type {string} */ op, /** @type {string} */ value)=>
+        !['f2xm1', 'fyl2xp1'].includes(op) || value !== f80Of(3);
+    return [
+        ...['fsin', 'fcos', 'fsincos', 'fptan', 'f2xm1', 'frndint', 'fsqrt', 'fxtract', 'ftst',
+            'fxam', 'fabs', 'fchs'].flatMap(op=>values.map(value=>({ op, st: [value] }))),
+        ...['fscale', 'fpatan', 'fyl2x', 'fyl2xp1', 'fprem', 'fprem1', 'fadd st, st(1)',
+            'fsubr st, st(1)', 'fmul st, st(1)', 'fdiv st, st(1)', 'fcom st(1)', 'fucom st(1)',
+            'fcomi st, st(1)', 'fucomi st, st(1)']
+            .flatMap(op=>values.flatMap(one=>values.map(other=>({ op, st: [one, other] })))),
+    ].filter(({ op, st })=>within(op, st[0]));
+})();
+const CASES = Number(positional[0] ?? (ONLY === 'specials' ? SPECIALS.length : 16000));
+let special = 0;
+
+/**
  * The control instructions: environments and saves stored and loaded back,
  * changed in between where the change keeps every exception masked.
  *
@@ -1756,7 +1783,7 @@ function invalid(){
  *
  * @returns {{ text: string[], kind: string | undefined,
  *     roles: { pointers: Set<number>, index: number }, pc: number, rc: number,
- *     mxrc: number, wide: boolean }}
+ *     mxrc: number, wide: boolean, st?: string[] }}
  */
 function makeCase(){
     const roles = new Roles();
@@ -1771,9 +1798,15 @@ function makeCase(){
     {
         piece = sse4(o);
     }
+    else if (ONLY === 'specials')
+    {
+        // Round again past the last: more are drafted than are kept.
+        const { op, st } = SPECIALS[special++ % SPECIALS.length];
+        piece = { lines: [op], kind: 'x87', pc: 2, rc: 0, st };
+    }
     else if (ONLY !== undefined)
     {
-        throw new Error(`x86-corpus: no family "${ONLY}" (sse4 is the one --only takes)`);
+        throw new Error(`x86-corpus: no family "${ONLY}" (--only takes sse4 or specials)`);
     }
     else if (swept)
     {
@@ -1812,7 +1845,7 @@ function makeCase(){
     }
     return { text: piece.lines, kind: piece.kind, roles: start, pc: piece.pc ?? 3, rc: piece.rc
         ?? 0,
-    mxrc: piece.mxrc ?? 0, wide: piece.wide ?? false };
+    mxrc: piece.mxrc ?? 0, wide: piece.wide ?? false, st: piece.st };
 }
 
 /**
@@ -1983,6 +2016,16 @@ function draft(){
     if (made.kind === 'x87')
     {
         one.x87 = x87Start({ plain: !made.wide, pc: made.pc, rc: made.rc });
+        if (made.st)
+        {
+            const top = one.x87.sw >>> 11 & 7;
+            one.x87.tw = 0;
+            made.st.forEach((image, i)=>{
+                const k = (top + i) & 7;
+                /** @type {any} */ (one).x87.tw |= 1 << k;
+                /** @type {any} */ (one).x87.st[k] = image;
+            });
+        }
     }
     else if (made.kind === 'mmx')
     {

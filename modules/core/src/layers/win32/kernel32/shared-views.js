@@ -50,7 +50,7 @@ import { createSectionStore } from '@bottlify/cellar/advanced';
  * @property {Binding} [binding]
  * @property {SharedView[]} [peers]  The first is the group's representative.
  * @property {number} process  Whose turns it agrees at.
- * @property {import('../../../system/port.js').FoldBytes} foldBytes
+ * @property {import('../../../system/port.js').FoldRuns} foldRuns
  * @property {(address: number, bytes: Uint8Array) => void} write
  * @property {(address: number, length: number) => void} zero
  * @property {number} address  Where the view is in that process.
@@ -257,30 +257,31 @@ export function createSharedViews(run){
         }
     };
 
-    /** @param {null} seed @param {number} offset @param {Uint8Array} source */
-    const gather = (seed, offset, source)=>{
-        for (let from = 0; from < source.length;)
+    /** @param {null} seed @param {number} offset @param {Uint8Array} source
+     * @param {number} [at] @param {number} [length]  the piece's place in `source` */
+    const gather = (seed, offset, source, at = 0, length = source.length)=>{
+        for (let from = 0; from < length;)
         {
             const done = look.done + offset + from;
-            const count = pieceAt(look.view, done, source.length - from);
-            gatherPiece(done, source, from, count);
+            const count = pieceAt(look.view, done, length - from);
+            gatherPiece(done, source, at + from, count);
             from += count;
         }
         return seed;
     };
 
     /** Up to the first byte that differs. @param {null} seed @param {number} offset
-     * @param {Uint8Array} source */
-    const compare = (seed, offset, source)=>{
+     * @param {Uint8Array} source @param {number} [at] @param {number} [length] */
+    const compare = (seed, offset, source, at = 0, length = source.length)=>{
         const { section, view } = look;
-        for (let from = 0; from < source.length && look.same === offset + from;)
+        for (let from = 0; from < length && look.same === offset + from;)
         {
             const done = look.done + offset + from;
-            const count = pieceAt(view, done, source.length - from);
+            const count = pieceAt(view, done, length - from);
             const page = section.pages.get(Math.floor((view.offset + done) / PAGE));
             // A page nobody wrote is what a new view has already.
             look.same += !page && view.version === undefined ? count
-                : matching(source, from, count, page, (view.offset + done) % PAGE);
+                : matching(source, at + from, count, page, (view.offset + done) % PAGE);
             from += count;
         }
         return seed;
@@ -347,13 +348,13 @@ export function createSharedViews(run){
         {
             for (let done = 0; done < length;)
             {
-                // At once what lies together: each fold makes a view. A page at a time where
-                // some are the process's own copies, not to be read for nothing.
+                // At once what lies together. A page at a time where some are the process's
+                // own copies, not to be read for nothing.
                 const count = copies ? pieceAt(view, done, length - done) : length - done;
                 if (!copies?.copied?.has(view.address + done - (view.address + done) % PAGE))
                 {
                     look.done = done;
-                    view.foldBytes(view.address + done, count, gather, null);
+                    view.foldRuns(view.address + done, count, gather, null);
                 }
                 done += count;
             }
@@ -398,7 +399,7 @@ export function createSharedViews(run){
                 look.done = done;
                 look.same = 0;
                 // End the borrow before the first guest write.
-                view.foldBytes(address, count, compare, null);
+                view.foldRuns(address, count, compare, null);
                 const { same } = look;
                 if (same < count)
                 {

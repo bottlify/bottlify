@@ -691,15 +691,29 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/translator/live-wasm.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What is the live wasm of a run made of: code run lately, code no longer entered, the same code twice, dead functions, a module's own overhead, sequences that repeat?",
+   "command": "node tools/translator/live-wasm.mjs PROGRAM.exe [--cork JSON] [--cores N] [-- ARGUMENT...] | REPORT.json SEED (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{\"regionRows\":true}' --export-translations SEED)",
+   "tests": [
+    "tools/translator/live-wasm.test.js"
+   ],
+   "sample": "live wasm: 10.51 MiB, 1259 regions of 623 KB of guest code, 13.2 wasm bytes a guest byte\nthe whole, parted:\n  the live regions' functions                                   7.25   69.0 %\n  their functions of copies                                     0.81    7.7 %\n  functions no live region has any more                         1.59   15.2 %\n  functions a module's regions share                            0.47    4.5 %\n  modules but their functions: names, types, imports            0.39    3.7 %\n  the same of modules cut out for a few regions                 0.00    0.0 %\n  not measured: modules not among the translations              0.00    0.0 %\nthe same bytes seen otherwise, each line by itself:\n  modules an executor before holds too                          0.00    0.0 %\n  regions it holds too, in another module                       0.00    0.0 %\n  guest code another region of the executor holds, its share    3.47   33.1 %\n    of it, regions of one entry                                 0.00    0.0 %\n  regions not entered in the last three windows                 0.60    5.8 %\n    last entered 0 windows ago                                  7.45   70.9 %\n    last entered never                                          0.60    5.8 %\nthe functions by kind of instruction, of their own bytes:\n  locals                                                        3.27   40.6 %\n  constants                                                     1.58   19.7 %\n  control                                                       1.19   14.8 %\n  loads                                                         0.73    9.0 %\n  stores                                                        0.70    8.7 %\n  integer                                                       0.49    6.1 %\n  calls                                                         0.06    0.7 %\n  float                                                         0.01    0.1 %\n  vector                                                        0.00    0.0 %\n  atomic                                                        0.00    0.0 %\nsequences met four times and more, taken out into functions, at the most (of 4.11 MiB looked through):\n  of 12 instructions, 5434 functions                            1.22   29.6 %\n  of 24 instructions, 2237 functions                            0.83   20.1 %\n  of 48 instructions, 722 functions                             0.40    9.6 %",
+   "source": "live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made by translator-bench-setup.mjs, one executor, node 24.24.0, 4 cores with other work on them, 2026-12-24",
+   "read": "The first block parts the held wasm, by the length of every function in its modules, and adds up to the whole. `functions no live region has any more` lie in modules kept for their other regions: a region formed again or given way leaves its function behind until the module goes. `functions of copies` are the ways into the middle of a loop. The second block looks at the same bytes again, each line by itself, and does not add up: `modules an executor before holds too` cost their bytes once where the browser shares them; `guest code another region holds` is each region's share by guest bytes of blocks a larger region holds as well, so an estimate; a window is `enteredMs`, 20 s, and one never entered was made for code that has not come back. The kinds are of the functions' own bytes. The last lines are a bound, not a saving: a run of instructions counts wherever the same ones stand, locals and constants apart, four times and more, with no branch out of it, at a call's price of nine bytes; what it would cost in speed and which locals it writes is not looked at. Those are looked for in every n-th region up to 6 MiB, and what repeats outside those is missed.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/stretch-play.mjs",
    "category": "translator",
    "browser": false,
    "question": "Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?",
-   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] (FILE from game.mjs --stretch or stretch-trim.mjs)",
+   "command": "node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways] [--image FILE[@BASE]]... (FILE from game.mjs --stretch or stretch-trim.mjs)",
    "tests": [],
    "sample": "frames9.stretch: 300 M instructions, 30 frames, 120 of the guest's 64 KB frames backed at its start\nmet as recorded: 42618 crossings\nthe program's code alone: 434 ms, 691 M instructions a second\na frame: 10.00 M instructions, the most 10.00; 11.83 ms, the longest 54.72\nnot in it: the engine's work at the crossings and between turns, 5180 of the recorded run's 5510 ms, and the graphics\nby the thousand of 300 M instructions:\n  calls: CALL_FORMED 0.00, CALL_PREDICTED 0.00, CALL_LINKED 18.10, CALL_REL 0.00, CALL_INDIRECT 18.10, CALL_LEFT 0.00, CALL_ELSEWHERE 0.00, EMPTY_RETURN 0.00\n  a callee was apart for: APART_UNPREDICTED 18.10, APART_MISSED 0.00, APART_TRANSLATED 0.00, APART_BLOCKS 0.00, APART_BYTES 0.00, APART_SHAPE 0.00, APART_NESTED 0.00, APART_FULL 0.00\n  returns: RET_FORMED 0.00, RET_TO_CALL 18.10, RET_LEFT 0.06\n  jumps back: JUMP_LOOP 18.06, JUMP_DISPATCH 0.00, JUMP_OUT 0.00\n  through the entry hash: TRANSFER 0.06",
    "source": "stretch-play.mjs frames9.stretch --ways, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-24",
-   "read": "The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics. With --ways the last lines count how control went between blocks, by the thousand of the program's instructions: a formed or predicted call and a RET_FORMED are jumps inside a region, a linked or indirect one and a RET_TO_CALL a wasm call with the registers written out, a LEFT and a TRANSFER a trip through the entry hash or the host. `a callee was apart for` says why a call was no jump; JUMP_DISPATCH is a jump back that no wasm loop held. With --ways the last table says how often the regions hold the same guest code and why: `callee` formed into its caller, a region that starts `after` a call, at a `loop` or in the `middle` of another that holds the same code, `joined` paths of two regions; for each, the wasm that holding it once would save and the ways between regions it would add by the thousand instructions - a cause with much of the first and none of the second is a copy that buys nothing. The line under it parts `again`: another x87 `top`, compiled in another `form`, or both.",
+   "read": "The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics. With --ways the last lines count how control went between blocks, by the thousand of the program's instructions: a formed or predicted call and a RET_FORMED are jumps inside a region, a linked or indirect one and a RET_TO_CALL a wasm call with the registers written out, a LEFT and a TRANSFER a trip through the entry hash or the host. `a callee was apart for` says why a call was no jump; JUMP_DISPATCH is a jump back that no wasm loop held. With --ways the last table says how often the regions hold the same guest code and why: `callee` formed into its caller, a region that starts `after` a call, at a `loop` or in the `middle` of another that holds the same code, `joined` paths of two regions; for each, the wasm that holding it once would save and the ways between regions it would add by the thousand instructions - a cause with much of the first and none of the second is a copy that buys nothing. The line under it parts `again`: another x87 `top`, compiled in another `form`, or both. With --image, a line an image says how many pages of its code in the record are the file's, and `by the images' functions` how often a rule met something: starts formed first, hot blocks the map does not know, those at another x87 top or whose start has not run, the stops given and to how many regions.",
    "kind": "instrument"
   },
   {
@@ -751,6 +765,20 @@
    "sample": "inputs: translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk\n32-bit, 1 executor, scale 0.25\n phase    published   held  alive  before    made modules  held KiB  made KiB\n load          1028   1028   1028    1029    1029      15       746       757\n menu          1286   1286   1286    1286    2574      35       930      1895\n level1        2057   2057   2057    2057    6675      71      1482      4842\n menu          2314   2314   2314    2314    6932      79      1679      5039\n level2        2058   2058   2058    2058   11162     117      1488      8097\n level1        4108   4236   4236    4236   13340     141      3054      9662\n peak held 4412 functions, 3184 KiB; peak alive before a collection 6544; made 13340 for 4364 published at most (3.06x); relinks 3, adoptions 0, let go cold 29; compiled in the process 13340 functions in 144 modules; 67.4 s of this machine\n32-bit, 2 executors, scale 0.25\n phase    published   held  alive  before    made modules  held KiB  made KiB\n load          2187   2199   2199    2199    4524      62      1567      3252\n menu          2703   2721   2721    2721    5047      91      2007      3703\n level1        4498   4504   4504   11831   14157     188      3219     10103\n menu          5010   5242   5242    5242   14895     206      3736     10620\n level2        4693   4709   4709   13905   23558     292      3316     16674\n level1        6763   6846   6846    6846   28322     373      4860     20084\n peak held 9615 functions, 6760 KiB; peak alive before a collection 13905; made 28322 for 9110 published at most (3.11x); relinks 8, adoptions 4, let go cold 77; compiled in the process 28322 functions in 375 modules; 212.0 s of this machine",
    "source": "live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21",
    "read": "Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/translator/code-map.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "What does a scan of an image's code find before it runs - functions, blocks, loops - what does it cost, and which blocks that ran did it miss?",
+   "command": "node --import ./modules/cork/src/testing/workspace.preload.js tools/translator/code-map.mjs IMAGE... [--run 'vm 2'] [--json]",
+   "tests": [
+    "tools/translator/code-map.test.js"
+   ],
+   "sample": "bench-x87.exe: 32-bit, 121 KB of code: 632 functions, 630 known by data alone, 7808 blocks; the map 15880 bytes, 0.128 a byte of code\n  first and again: 96.6, 106.6 ms, the longest step 12.8, 12.3 ms of 871; 0.6 MB held on the way\n  ran 'spread 2': 4724 blocks, 0 not in the map (0.00 % of the runs), 0 of no function\nbench-x64.exe: 64-bit, 125 KB of code: 634 functions, 84 known by data alone, 7884 blocks; the map 16040 bytes, 0.125 a byte of code\n  first and again: 164.9, 63.5 ms, the longest step 18.4, 5.4 ms of 877; 0.2 MB held on the way\n  ran 'vm 2': 134 blocks, 9 not in the map (0.00 % of the runs), 0 of no function",
+   "source": "code-map.mjs on modules/cork/bench/bin/bench-x87.exe --run 'spread 2' and bench-x64.exe --run 'vm 2', two other runs beside it, Node 24.24.0 on a 4-core Linux VM, 2026-12-24",
+   "read": "A function known by data alone is one only a pointer names: it is to be formed from its start once code there has run. The longest step is what a translator's batch would wait for, the first figure with the scan's own code not compiled yet. Held is array buffers past what the file takes, looked at every 64 steps, so a peak between two looks is not in it. A block not in the map is formed as without one; its share of the runs says whether that matters. The blocks that ran are those of translated code: what stayed interpreted is not told.",
    "kind": "instrument"
   },
   {
@@ -2368,6 +2396,17 @@
    ]
   },
   {
+   "path": "tools/lib/wasm-code.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A wasm function's body read an instruction at a time: bytes by kind, runs of instructions that repeat, for live-wasm.mjs",
+   "command": "",
+   "tests": [
+    "tools/lib/wasm-code.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/common.mjs",
    "category": "lib",
    "kind": "library",
@@ -2514,6 +2553,17 @@
    "question": "a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/lib/stretch-image.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The images a recorded stretch ran, from their files: found in its memory by their code, or refused, and told to the translator.",
+   "command": "",
+   "tests": [
+    "tools/lib/stretch-image.test.js"
+   ]
   },
   {
    "path": "tools/lib/stretch-host.mjs",
