@@ -722,6 +722,10 @@ export function listen(app, collected){
         }
     });
     app.attachLog((/** @type {number} */ stream, /** @type {string} */ text)=>{
+        if (collected.opens && !collected.openedLine && collected.opens.test(text))
+        {
+            collected.openedLine = { at: performance.now(), line: text.trim().slice(0, 80) };
+        }
         if (collected.output.length < LIMITS.output)
         {
             collected.output.push(`[${stream}] ${text}`);
@@ -1806,7 +1810,7 @@ export function createHarness(canvas, how = {}){
      *           store?: string, prefetch?: boolean, bundleId?: string, fakeGpu?: boolean,
      *           fakeFeatures?: string[],
      *           watch?: { libraries: Record<string, number[] | null>,
-     *               strings: number[] }, record?: number, memorySize?: number,
+     *               strings: number[] }, record?: number, memorySize?: number, openedBy?: string,
      *           machineMemory?: number, watchLeft?: boolean }} request
      * @returns {Promise<any>}
      */
@@ -1877,7 +1881,8 @@ export function createHarness(canvas, how = {}){
         presentState.inputs = [];
         presentState.route = undefined;
         /** @type {any} */
-        const collected = { failures: [], missing: [], output: [], events: [], shaders: [],
+        const collected = { opens: request.openedBy ? new RegExp(request.openedBy) : null,
+            openedLine: null, failures: [], missing: [], output: [], events: [], shaders: [],
             divergences: [] };
 
         tabHeld = ()=>{
@@ -2292,6 +2297,18 @@ export function createHarness(canvas, how = {}){
                 one.diagnostics)];
         // An executor cut off in a slice by the run's time answers nothing after it. Its regions
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
+        // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
+        // far, and the files opened with their data looked up.
+        /** @type {{ at: number, frames: number, files: number }[]} */
+        const seconds = [];
+        const eachSecond = setInterval(()=>{
+            const layers = app.diagnostics();
+            const of = (/** @type {string} */ name)=>layers.find(
+                (/** @type {any} */ layer)=>layer.name === name)?.metrics;
+            seconds.push({ at: performance.now() - started, frames: presentState.presents,
+                files: (of('filesystem')?.handles?.opened ?? 0)
+                    + (of('cache')?.reader?.lookedUp ?? 0) });
+        }, 1000);
         const nearEnd = request.cork?.config?.regionRows === true && request.maxMs > ASK_BEFORE_MS
             ? setTimeout(()=>{
                 executorsAnswered(askAll, { forMs: ASK_BEFORE_MS }).catch(()=>{});
@@ -2322,7 +2339,12 @@ export function createHarness(canvas, how = {}){
             result.trace = failure.traceText ?? failure.stack;
         }
         clearTimeout(nearEnd ?? undefined);
+        clearInterval(eachSecond);
         result.elapsedMs = Math.round(performance.now() - started);
+        result.began = started;
+        result.seconds = seconds;
+        result.openedLine = collected.openedLine
+            ? { ...collected.openedLine, at: collected.openedLine.at - started } : null;
         result.stretch = stretched?.() ?? null;
         if (request.exportTranslations)
         {
