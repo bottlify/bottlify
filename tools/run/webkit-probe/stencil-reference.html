@@ -6,7 +6,9 @@
   Whether a render pass keeps its stencil reference to its end. The stencil is cleared to 128, the
   reference is set to 128 once, and each of 2,048 draws lights a cell of its own where they are
   equal: a dark cell is a draw that compared with another reference. By WebGPU all are lit.
-  Each row draws with one thing more that a long pass does, and says which draws were lost.
+  Each row draws with one thing more that a long pass does, and says which draws were lost. Two
+  begin a new pass, over what the last one left, each 480 draws. The last three ask the same of the
+  other state a pass is given once: the viewport's depths, the scissor and the blend constant.
   One file: open it, or add ?frames=N (30 by default). The answer is in window.answer too.
 -->
 <html lang="en">
@@ -49,7 +51,18 @@ const ARMS = [
         written: true, untested: true },
     { name: 'all of these', indexed: true, written: true, pipelines: true, offsets: true,
         scissors: true, buffers: true, untested: true },
+    { name: 'indices written before each frame, a new pass each 480 draws', indexed: true,
+        written: true, passes: 480 },
+    { name: 'indices that stand, a new pass each 480 draws', indexed: true, passes: 480 },
+    { name: 'the viewport\'s depths in place of the reference', indexed: true, written: true,
+        state: 'viewport' },
+    { name: 'the scissor in place of the reference', indexed: true, written: true,
+        state: 'scissor' },
+    { name: 'the blend constant in place of the reference', indexed: true, written: true,
+        state: 'blend' },
 ];
+/** The depth the buffer is cleared to, which the row of the viewport's depths draws at. */
+const DEPTH = 0.25;
 
 async function measure(say){
     const adapter = await navigator.gpu?.requestAdapter();
@@ -69,17 +82,23 @@ async function measure(say){
     const groupLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2,
         buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: 16 } }] });
     const layout = device.createPipelineLayout({ bindGroupLayouts: [groupLayout] });
-    /** @param {string} depthCompare @param {any} face @param {number} writeMask */
-    const pipeline = (depthCompare, face, writeMask)=>device.createRenderPipelineAsync({ layout,
+    /** @param {string} depthCompare @param {any} face @param {number} writeMask @param {any} blend */
+    const pipeline = (depthCompare, face, writeMask, blend)=>device.createRenderPipelineAsync({ layout,
         vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 8,
             attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x2' }] }] },
-        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm', writeMask }] },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm', writeMask,
+            blend }] },
         depthStencil: { format: 'depth24plus-stencil8', depthWriteEnabled: false, depthCompare,
             stencilFront: face, stencilBack: face } });
     const equal = { compare: 'equal' };
     const tested = await Promise.all([pipeline('always', equal, 15),
         pipeline('less-equal', equal, 15)]);
     // Adds one and takes it back, by two draws: the stencil is as it was.
+    const always = { compare: 'always' };
+    const byConstant = { srcFactor: 'constant', dstFactor: 'zero', operation: 'add' };
+    const [atDepth, unasked, blended] = await Promise.all([pipeline('equal', always, 15),
+        pipeline('always', always, 15),
+        pipeline('always', always, 15, { color: byConstant, alpha: byConstant })]);
     const untested = await Promise.all(['increment-clamp', 'decrement-clamp'].map(passOp=>
         pipeline('always', { compare: 'always', passOp }, 0)));
 
@@ -122,22 +141,39 @@ async function measure(say){
                 queue.writeBuffer(one, 0, indices));
         }
         const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: picture.createView(),
-            loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
-        depthStencilAttachment: { view: depth, depthLoadOp: 'clear', depthClearValue: 1,
-            depthStoreOp: 'store', stencilLoadOp: 'clear', stencilClearValue: REFERENCE,
-            stencilStoreOp: 'store' } });
-        pass.setPipeline(tested[0]);
-        pass.setBindGroup(0, group, [0]);
-        pass.setVertexBuffer(0, arm.indexed ? vertices : plain);
-        arm.indexed && pass.setIndexBuffer(indexBuffers[0], 'uint32');
-        if (!arm.never && !arm.each)
-        {
-            pass.setStencilReference(REFERENCE);
-        }
+        const first = arm.state === 'viewport' ? atDepth : arm.state === 'scissor' ? unasked
+            : arm.state === 'blend' ? blended : tested[0];
+        /** @param {'clear' | 'load'} op */
+        const begun = op=>{
+            const pass = encoder.beginRenderPass({ colorAttachments: [{
+                view: picture.createView(), loadOp: op, storeOp: 'store',
+                clearValue: [0, 0, 0, 1] }],
+            depthStencilAttachment: { view: depth, depthLoadOp: op, depthClearValue: DEPTH,
+                depthStoreOp: 'store', stencilLoadOp: op, stencilClearValue: REFERENCE,
+                stencilStoreOp: 'store' } });
+            pass.setPipeline(first);
+            pass.setBindGroup(0, group, [0]);
+            pass.setVertexBuffer(0, arm.indexed ? vertices : plain);
+            arm.indexed && pass.setIndexBuffer(indexBuffers[0], 'uint32');
+            if (!arm.never && !arm.each)
+            {
+                pass.setStencilReference(REFERENCE);
+            }
+            arm.state === 'viewport' && pass.setViewport(0, 0, ...size, DEPTH, DEPTH);
+            // No draw is seen but through a scissor that is lost.
+            arm.state === 'scissor' && pass.setScissorRect(0, 0, 1, 1);
+            arm.state === 'blend' && pass.setBlendConstant([1, 1, 1, 1]);
+            return pass;
+        };
+        let pass = begun('clear');
         const draw = k=>(arm.indexed ? pass.drawIndexed(6, 1, k * 6) : pass.draw(6, 1, k * 6));
         for (let k = 0; k < DRAWS; k++)
         {
+            if (k > 0 && k % arm.passes === 0)
+            {
+                pass.end();
+                pass = begun('load');
+            }
             if (arm.untested && k % 8 === 0)
             {
                 for (const one of untested)
@@ -165,7 +201,7 @@ async function measure(say){
         {
             const at = (Math.floor(k / COLUMNS) * CELL + CELL / 2) * row
                 + (k % COLUMNS * CELL + CELL / 2) * 4;
-            pixels[at] < 128 && lost.push(k);
+            pixels[at] < 128 !== (arm.state === 'scissor') && lost.push(k);
         }
         read.unmap();
         return lost;

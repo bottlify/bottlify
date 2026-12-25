@@ -614,8 +614,11 @@ One file, opened as it is or served (`?frames=N`, 30 by default). The reference 
 of 2,048 draws lights a cell of its own where the stencil equals it, so a dark cell is the number of
 a draw that compared with another. Each row does one thing more between its draws: indices, writes
 before the frame, pipelines, offsets, scissors, index buffers. The two rows named CHECK say whether
-it can answer. Chrome 159 is right in all. Safari has not been asked yet. The engine sets the
-reference at each draw that uses it (A361), and may stop once Safari is right in every row.
+it can answer. Two rows begin a new pass each 480 draws, and
+three ask the same of the viewport, the scissor and the blend constant. Chrome 159 is right in all.
+Safari 26.6.2 loses the reference from the 511th draw on wherever the indices are written before the
+frame, one set right before that draw too. The engine begins such a pass again itself (A361), and may
+stop once Safari is right in every row.
 
 ## `../webkit-probe/gpu-held.html`: what does a browser's graphics process keep of objects let go of
 
