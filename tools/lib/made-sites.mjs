@@ -5,8 +5,9 @@
  */
 
 /**
- * How often each place of a module's source makes an object, a list, a closure or a string, or
- * calls `new`: the source as it is loaded has a count beside each. No engine's profile says it.
+ * How often each place of a module's source makes an object, a list, a closure or a string, calls
+ * `new`, goes over a list by an iterator or asks the engine for a copy (`slice`, `map`): the
+ * source as it is loaded has a count beside each. No engine's profile says it.
  * V8's is of bytes and by function, the numbers it boxes among them, of which Safari's engine
  * boxes none; Safari's says how many of a kind there are and not who made them.
  *
@@ -29,6 +30,15 @@ const KINDS = { ObjectExpression: 'object', ArrayExpression: 'list',
     TemplateLiteral: 'string' };
 const OF_MODULE = '(module)';
 const ROOM = 'room';
+/** The engine's own methods that answer with something made: a list, a view, a string, an
+ * iterator, a function. A module's method of the same name is counted too, and rather renamed. */
+const MAKERS = new Set(['slice', 'subarray', 'map', 'filter', 'concat', 'flat', 'flatMap', 'keys',
+    'values', 'entries', 'split', 'join', 'splice', 'match', 'matchAll', 'replace', 'replaceAll',
+    'padStart', 'padEnd', 'repeat', 'toString', 'toFixed', 'bind', 'toSorted', 'toReversed',
+    'substring']);
+/** And those of its classes: `Array.from`, where `rows.from()` is a module's own. */
+const CLASS_MAKERS = new Set(['from', 'of', 'assign', 'fromEntries', 'fromCharCode', 'keys',
+    'values', 'entries']);
 /** Where the counts are while the counted code runs, and what it calls. */
 const COUNTS = '__madeSites', PUSH = '__madePush', EMPTIED = '__madeEmptied';
 
@@ -77,6 +87,40 @@ function ownerIn(node, owner){
 const bare = (node, key)=>(key === 'value' && (node.type === 'MethodDefinition'
         || node.type === 'Property' && (node.method || node.kind !== 'init')))
     || node.type === 'TaggedTemplateExpression' && key === 'quasi';
+
+/**
+ * What a node makes that no expression of it says: an iterator to go over a list by, which a
+ * list taken apart (`[a, b] = list`) and one spread into a call take too, and what a method of
+ * the engine answers. Each with the expression it is counted at.
+ * @param {any} node @returns {[any, string][]}
+ */
+function unseen(node){
+    switch (node.type)
+    {
+        case 'ForOfStatement':
+            return [[node.right, 'iterator']];
+        case 'VariableDeclarator':
+            return node.id.type === 'ArrayPattern' && node.init ? [[node.init, 'iterator']] : [];
+        case 'AssignmentExpression':
+            return node.left.type === 'ArrayPattern' ? [[node.right, 'iterator']] : [];
+        case 'CallExpression':
+        {
+            const { callee } = node;
+            const name = callee.type === 'MemberExpression' && !callee.computed && !node.chained
+                ? callee.property.name : undefined;
+            /** @type {[any, string][]} */
+            const made = node.arguments.filter((/** @type {any} */ one)=>
+                one.type === 'SpreadElement').map((/** @type {any} */ one)=>
+                [one.argument, 'iterator']);
+            const ofClass = callee.object?.type === 'Identifier'
+                && /^[A-Z][a-z]/.test(callee.object.name);
+            return (ofClass ? CLASS_MAKERS : MAKERS).has(name)
+                ? [[node, `.${name}()`], ...made] : made;
+        }
+        default:
+            return [];
+    }
+}
 
 /** Whether a node pushes onto something, a chain that may stop short (`?.`) left alone.
  * @param {any} node */
@@ -142,6 +186,19 @@ export function counted(source, file, made){
             const [from, to] = node.left.object.range;
             opens.set(from, `${opens.get(from) ?? ''}globalThis.${EMPTIED}(`);
             closes.set(to, (closes.get(to) ?? 0) + 1);
+        }
+        for (const [expression, what] of owner === OF_MODULE ? [] : unseen(node))
+        {
+            const [from, to] = expression.range;
+            opens.set(from, `${opens.get(from) ?? ''}(globalThis.${COUNTS}[${
+                siteOf(expression, owner, what)}]++,`);
+            closes.set(to, (closes.get(to) ?? 0) + 1);
+        }
+        const rest = node.params?.at(-1);
+        if (rest?.type === 'RestElement' && node.body.type === 'BlockStatement')
+        {
+            instead.set(node.body.range[0], { to: node.body.range[0] + 1,
+                text: `{globalThis.${COUNTS}[${siteOf(rest, ownerIn(node, owner), 'rest')}]++;` });
         }
         const inner = ownerIn(node, owner);
         for (const key in node)
