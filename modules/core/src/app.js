@@ -3667,7 +3667,8 @@ async function buildApp(options){
     return processController({
         allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
-        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, heapBase: HEAP_BASE, idlers,
+        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld,
+        heapBase: HEAP_BASE, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
