@@ -68,6 +68,8 @@ pub struct Config {
     pub tail_calls: bool,
     /// Room for the most a region may need: one whose own passed what most take.
     pub roomy: bool,
+    /// The host's processor is an arm64.
+    pub arm_host: bool,
     pub first: u32,
     /// The x87 stack's top at the entry, and whether an entry's shape is checked as it runs.
     pub entry_top: u32,
@@ -103,7 +105,7 @@ impl Config {
             run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
             span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
-            profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false, tail_calls: true, roomy: true,
+            profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
             x87_round: 0, remainder: 0, math: [0; math::COUNT],
@@ -129,6 +131,7 @@ impl Config {
             math: core::array::from_fn(|k| words[28 + k]),
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
             tail_calls: flag(14), roomy: flag(15),
+            arm_host: flag(19),
         }
     }
 

@@ -38,7 +38,7 @@ A layer is the instructions of one JavaScript file (`x87.js`, `simd.js`, ...).
 5. A table is taken from the arena, never from a `static`; there is no allocator and no crate.
 
 `node modules/cork/scripts/build-emit-rust.mjs` builds it, with the compiler it names. The bytes
-are committed: after a merge, build again rather than merge them.
+are committed: after a merge, `node tools/checks/after-merge.mjs` builds them again.
 
 ## The gates
 
