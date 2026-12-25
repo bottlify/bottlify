@@ -48,8 +48,8 @@
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
-import { Body, EMPTY, ModuleBuilder, RANGE_GLOBAL, ValType, leb128Length, signedLength, tableEnd,
-    tableStart } from '../wasm/encoder.js';
+import { Body, EMPTY, LocalTypes, ModuleBuilder, RANGE_GLOBAL, ValType, leb128Length, signedLength,
+    tableEnd, tableStart } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
@@ -2011,8 +2011,7 @@ class KeptLists {
     into = [];
     /** @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
     ranges = [];
-    /** @type {number[]} */
-    localTypes = [];
+    localTypes = new LocalTypes();
     lows = new RegisterTable();
     pendingLows = new RegisterTable();
 
@@ -2033,7 +2032,7 @@ class KeptLists {
         this.lows.clear();
         this.pendingLows.clear();
         this.ranges.length = 0;
-        this.localTypes.length = 0;
+        this.localTypes.clear();
     }
 }
 
@@ -2590,7 +2589,7 @@ export class RegionEmitter extends Reused {
         this.staleCheck = false;
         /** The control depth at the start of the block being emitted. */
         this.blockDepth = 0;
-        /** @type {number[]} */
+        /** @type {LocalTypes} */
         this.localTypes = this.kept.localTypes;
         for (let k = 0; k < this.width.locals.length; k++)
         {
@@ -2601,7 +2600,14 @@ export class RegionEmitter extends Reused {
         this.entryTop = entryTop;
         if (context.features.simd)
         {
-            this.localTypes.push(ValType.v128, ValType.v128, ValType.v128, ...this.width.upper);
+            for (let k = 0; k < 3; k++)
+            {
+                this.localTypes.push(ValType.v128);
+            }
+            for (let k = 0; k < this.width.upper.length; k++)
+            {
+                this.localTypes.push(this.width.upper[k]);
+            }
             const { xmm, mm } = this.use;
             for (let k = 0; k < xmm.length; k++)
             {
@@ -3164,7 +3170,7 @@ export class RegionEmitter extends Reused {
         {
             if ((this.vecTemps & 1 << which) === 0)
             {
-                this.localTypes[Local.vec + which - STATE_PARAMS] = ValType.i32;
+                this.localTypes.set(Local.vec + which - STATE_PARAMS, ValType.i32);
             }
         }
     }
