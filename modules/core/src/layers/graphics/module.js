@@ -653,6 +653,7 @@ export function createGraphicsModule(){
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
+                    ringBytes: config?.ringBytes,
                     countsInGuest: config?.countsInGuest,
                     // The process its frames are told apart by on the screen.
                     source: typeof config?.processId === 'number' ? config.processId : undefined,
