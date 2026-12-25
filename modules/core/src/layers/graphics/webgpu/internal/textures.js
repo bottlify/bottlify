@@ -25,6 +25,7 @@
  */
 
 import { wordsOf } from '../../internal/buffer-words.js';
+import { BLOCK_BYTES, blocksToAstc } from './astc.js';
 
 /** `copyBufferToTexture` requires the source pitch to be a multiple of this. */
 export const COPY_BYTES_PER_ROW_ALIGNMENT = 256;
@@ -262,6 +263,24 @@ const aligned = bytes=>Math.ceil(bytes / COPY_BYTES_PER_ROW_ALIGNMENT)
  */
 
 /**
+ * Rows of S3TC's blocks into a staging buffer as ASTC's, for a texture of those (`astc.js`).
+ *
+ * @param {import('./astc.js').BlockKind} kind @param {Place} staging
+ * @param {Uint8Array} data @param {number} offset @param {number} rows  of `columns` blocks each
+ * @param {number} columns @param {number} bytesPerRow @param {number} alignedBytesPerRow
+ */
+const transcodeRows = (kind, staging, data, offset, rows, columns, bytesPerRow,
+    alignedBytesPerRow)=>
+{
+    const into = (staging.bytes.byteOffset + staging.offset) / 4;
+    for (let row = 0; row < rows; row++)
+    {
+        blocksToAstc(kind, data, offset + row * bytesPerRow, staging.words,
+            into + row * alignedBytesPerRow / 4, columns);
+    }
+};
+
+/**
  * @param {Object} options
  * @param {Pick<import('../contract.js').GpuQueueLike, 'writeTexture'>} options.queue
  * @param {(bytes: number)=>Place} options.staging  mapped, written before the next is asked for
@@ -269,7 +288,7 @@ const aligned = bytes=>Math.ceil(bytes / COPY_BYTES_PER_ROW_ALIGNMENT)
  *     reads what it is handed at once; `direct`: such texels may also be written to the queue
  * @param {EncodeBlocks} options.encodeBlocks
  * @param {(record: any)=>void} [options.onUpload]  told each upload, by a record filled again
- * @returns {(request: any)=>void}
+ * @returns {(request: any)=>void}  its `blocks`: S3TC's kind, for a texture of ASTC's
  */
 export function createTextureUploader(options){
     // One of each a queue write is given, filled again by every upload: a queue copies
@@ -335,8 +354,10 @@ export function createTextureUploader(options){
             encoded(request, columns, rows, info.bytesPerBlock);
             return;
         }
+        // S3TC's blocks for a texture of ASTC's: read by their own size, written by the format's.
+        const blocks = /** @type {import('./astc.js').BlockKind | undefined} */ (request.blocks);
         const bytesPerRow = request.bytesPerRow === undefined
-            ? columns * info.bytesPerBlock
+            ? columns * (blocks === undefined ? info.bytesPerBlock : BLOCK_BYTES[blocks])
             : request.bytesPerRow;
         // A volume's slices, or an array's layers, one image after another.
         const layers = request.depthOrArrayLayers === undefined ? 1 : request.depthOrArrayLayers;
@@ -382,11 +403,20 @@ export function createTextureUploader(options){
             return;
         }
 
-        const alignedBytesPerRow = aligned(bytesPerRow);
+        const alignedBytesPerRow = aligned(blocks === undefined ? bytesPerRow
+            : columns * info.bytesPerBlock);
         const bytes = rows * layers * alignedBytesPerRow;
         const staging = options.staging(bytes);
-        repackRows(staging, staging.offset, data, offset, rows * layers, bytesPerRow,
-            alignedBytesPerRow);
+        if (blocks === undefined)
+        {
+            repackRows(staging, staging.offset, data, offset, rows * layers, bytesPerRow,
+                alignedBytesPerRow);
+        }
+        else
+        {
+            transcodeRows(blocks, staging, data, offset, rows * layers, columns, bytesPerRow,
+                alignedBytesPerRow);
+        }
         source.buffer = staging.buffer;
         source.offset = staging.offset;
         source.bytesPerRow = alignedBytesPerRow;
