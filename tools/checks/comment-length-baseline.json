@@ -221,7 +221,7 @@
  "modules/core/src/layers/graphics/opengl/context-later.js": 1,
  "modules/core/src/layers/graphics/opengl/context-legacy.js": 1,
  "modules/core/src/layers/graphics/opengl/context-pixels.js": 3,
- "modules/core/src/layers/graphics/opengl/context-programs.js": 1,
+ "modules/core/src/layers/graphics/opengl/context-programs.js": 2,
  "modules/core/src/layers/graphics/opengl/context-queries.js": 1,
  "modules/core/src/layers/graphics/opengl/context-samplers.js": 1,
  "modules/core/src/layers/graphics/opengl/context-spirv.js": 1,

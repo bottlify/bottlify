@@ -551,7 +551,6 @@
   "glAreTexturesResident",
   "glGetCompressedTexImageARB",
   "glGetTexImage",
-  "glPrioritizeTextures",
   "readNewLayout",
   "restoreServerTextures"
  ],
