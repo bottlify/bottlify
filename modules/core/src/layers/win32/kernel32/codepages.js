@@ -373,16 +373,26 @@ const formsOf = character=>{
         compatibilityForms = new Map();
         for (let code = 0xa0; code < 0x10000; code++)
         {
-            if (code >= 0xd800 && code < 0xe000)
+            // No such form among the Han characters (0x3400 to 0xa000), nor from Hangul's
+            // syllables through the surrogates and the private area: three in four of all.
+            if (code === 0x3400 || code === 0xac00)
             {
-                continue;
+                code = code === 0x3400 ? 0xa000 : 0xf900;
             }
             const decomposed = String.fromCharCode(code).normalize('NFKD');
             const key = SPACED_MARK.test(decomposed) ? decomposed.trim()
                 : decomposed.length === 1 && decomposed.charCodeAt(0) !== code ? decomposed : null;
             if (key !== null)
             {
-                compatibilityForms.set(key, [...compatibilityForms.get(key) ?? [], code]);
+                const forms = compatibilityForms.get(key);
+                if (forms)
+                {
+                    forms.push(code);
+                }
+                else
+                {
+                    compatibilityForms.set(key, [code]);
+                }
             }
         }
     }
