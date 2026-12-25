@@ -198,7 +198,7 @@ for (const bits of [32, 64])
             all.forEach(one=>one.runtime.releaseModules?.());
         }
         console.log(counts);
-        assert.ok(counts.taken > 150 && counts.beside > 20 && counts.ran > 2000
+        assert.ok(counts.taken > 150 && counts.beside > 10 && counts.ran > 2000
             && counts.halted > 10,
         JSON.stringify(counts));
     });

@@ -221,16 +221,14 @@ function exportRegion(m, number, entry, own, copies, firstCallBytes = FIRST_CALL
 }
 
 /**
- * Stored regions put into one module as they were emitted, whichever batches they lie in: what
- * a step of a full store takes. The region at `i` is the module's `r<i>`.
- *
+ * Stored regions put into one module as they were emitted, whichever batches they lie in, the
+ * one at `i` as `r<i>`; null where one cannot be had, `put` answering -1 for its function.
  * @param {number[]} entries  the regions' addresses, -1 where not known
- * @param {(index: number, m: ModuleBuilder) => number} put  a region's functions into it: its own
- *     function's index, its copies' the one after, -1 where they cannot be had
+ * @param {(index: number, m: ModuleBuilder) => number} put  the copies' function after its own
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatch>[2]} features
  * @param {NonNullable<Parameters<typeof emitBatch>[3]>} options  they were emitted under
- * @returns {Uint8Array | null}  null where one could not be put
+ * @returns {Uint8Array | null}
  */
 export function gatherRegions(entries, put, layout, features, options){
     const m = new ModuleBuilder(options.room);

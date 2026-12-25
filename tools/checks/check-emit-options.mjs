@@ -100,7 +100,7 @@ const functionText = name=>{
     return built.slice(start, end);
 };
 const batch = functionText('function emitJobs(');
-const prepared = keysOf(body(batch, 'prepareModule(m, layout, features, options.memory ?? {}, {'));
+const prepared = keysOf(body(built, 'features, options.memory ?? {}, {'));
 const keyed = functionText('function contextKey(');
 
 /** @type {string[]} */
