@@ -1884,8 +1884,10 @@ adds it, where looking each up was a quarter to a half of the table's cost: stac
 thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists to save - and the
 run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
-a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
-title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+a larger stack, a fiber's or a program's own runs a variant of the region without it. Where no
+run is free for the whole reserve, the bounds are those of the row the stack's top lies in
+(2026-12-25: until then the whole was named as if it lay in one). Revisit if a title's threads
+make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
