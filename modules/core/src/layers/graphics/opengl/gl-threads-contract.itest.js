@@ -46,10 +46,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { GL } from './constants.js';
+import { SHADOW } from '../seam/block.js';
+import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import * as cork from '../../../../../cork/src/index.js';
 import {
-    DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, WHOLE, u32, f, random, pair,
+    DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, TEBS, WHOLE, u32, f, random, pair,
     VERTICES, VERTEX_BYTES, INDICES, vertexBytes, indexBytes, generate, standOn,
 } from '../../../gl-threads.fixture.js';
 
@@ -737,3 +740,30 @@ test(PAST, ()=>{
     }
     assert.deepEqual(answers, [0, 0, 0, 0]);
 });
+
+test('glPrioritizeTextures faults through either pointer before it takes space of the ring',
+    async()=>{
+        const processor = machine(await createMemory({ memory: { hot: 128 << 20 } }));
+        const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
+            .slice().buffer).getUint32(0, true);
+        // No context is current: the thread's block is one of the test's own.
+        const [block, ring] = [0xd0000, 0xd8000];
+        processor.host.writePhysical(TEBS[0] + TEB_GL_CONTEXT, new Uint8Array(u32(block)));
+        processor.host.writePhysical(block + SHADOW.COMMANDS, new Uint8Array([...u32(ring),
+            ...u32(0x8000)]));
+        /** Past the RAM the program has, and a page closed between two there are. */
+        const [gone, hole] = [0x1000000, 0x140000];
+        assert.ok(processor.host.pageAccess(hole + 0x1000, 0x1000, false));
+        for (const [names, priorities] of [[gone, DATA[0]], [DATA[0], gone],
+            [gone - 1024, DATA[0]], [DATA[0], gone - 1024], [DATA[0], hole + 0xc00]])
+        {
+            const slice = processor.start('glPrioritizeTextures', [512, names, priorities], 0,
+                4000);
+            assert.equal(slice.done, false, 'stands where it faulted');
+            assert.equal(word(block + SHADOW.COMMAND_HEAD), 0, 'no space taken');
+            processor.leave(0);
+        }
+        assert.deepEqual(processor.start('glPrioritizeTextures', [512, DATA[0], DATA[0]], 0,
+            WHOLE), { done: true, left: null });
+        assert.equal(word(block + SHADOW.COMMAND_HEAD), 8 + 12 + 4096);
+    });
