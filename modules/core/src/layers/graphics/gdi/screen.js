@@ -25,14 +25,22 @@
 
 import { wordsOf } from '../internal/buffer-words.js';
 import { rowsAt, screenSurfaceAt } from './rows.js';
-import { dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
+import { dibPitch, viewOf } from './surface.js';
 
 /**
  * @typedef {import('./contract.js').Rect} Rect
  * @typedef {{ buffer: number, pitch: number, bitCount: number, palette: null,
  *     width: number, height: number, surface: import('./contract.js').Surface }} HeldSurface
- * @typedef {{ hwnd: number, rect: Rect, shown: boolean, shape: Rect[] }} ComposedWindow
+ * @typedef {{ of: import('./contract.js').Surface, left: number, top: number, right: number,
+ *     bottom: number, view: import('./contract.js').Surface }} WindowView
+ * @typedef {HeldSurface & { retired: boolean, views: WindowView[] }} HeldWindow
+ * @typedef {{ readonly hwnd: number, readonly rect: Rect, readonly shown: boolean,
+ *     readonly shape: readonly Rect[] }} ComposedWindow
  */
+
+/** @param {Rect} a @param {Rect} b */
+const sameRect = (a, b)=>a.left === b.left && a.top === b.top && a.right === b.right
+    && a.bottom === b.bottom;
 
 /**
  * @param {Object} options
@@ -42,9 +50,13 @@ import { dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
  * @param {() => { width: number, height: number }} options.size  The display's.
  * @param {(hwnd: number) => { hwnd: number, rect: Rect } | null} [options.surfaceOf]
  *        The top-level window whose surface a window draws on, and where it is.
- * @param {() => ComposedWindow[]} [options.windows]  The top-level windows, bottom to top.
+ * @param {() => readonly ComposedWindow[]} [options.windows]  The top-level windows, bottom
+ *        to top: one list, never written to, while none of them moves or changes.
  */
 export function createScreen(options){
+    /** How many views of a window's surface are kept: its client area's, the whole's, a few
+     * children's. */
+    const VIEWS_KEPT = 8;
     const free = options.free ?? (()=>{});
     const DETACHED = new Uint8Array(0);
     /** A row between two surfaces that share no view. */
@@ -160,10 +172,12 @@ export function createScreen(options){
      * and every view of it then reads as detached, which has a context bound
      * to it take a view again before its next draw.
      *
-     * @type {Map<number, HeldSurface & { retired: boolean }>}
+     * `views` are those contexts were last given of it (`viewOn`).
+     *
+     * @type {Map<number, HeldWindow>}
      */
     const windows = new Map();
-    /** @param {HeldSurface & { retired: boolean }} held */
+    /** @param {HeldWindow} held */
     const retire = held=>{
         held.retired = true;
         free(held.buffer);
@@ -188,7 +202,7 @@ export function createScreen(options){
         {
             return null;
         }
-        const next = { ...made, retired: false };
+        const next = { ...made, retired: false, views: [] };
         if (held)
         {
             copyRows(held, 0, 0, next, 0, 0,
@@ -201,8 +215,84 @@ export function createScreen(options){
 
     /** Whether a window's or the background's pixels may have changed since it was composed. */
     let stale = true;
-    /** The windows' places and the screen's buffer when it was composed. */
-    let layout = '';
+    /** The windows and the screen's buffer when it was composed.
+     * @type {readonly ComposedWindow[] | null} */
+    let composed = null;
+    let composedInto = 0;
+    /** @type {readonly ComposedWindow[]} */
+    const NO_WINDOWS = [];
+
+    /** Gives up the surfaces of windows not listed any more.
+     * @param {readonly ComposedWindow[]} listed */
+    const letGone = listed=>{
+        const live = new Set(listed.map(each=>each.hwnd));
+        for (const [hwnd, held] of windows)
+        {
+            if (!live.has(hwnd))
+            {
+                retire(held);
+                windows.delete(hwnd);
+            }
+        }
+    };
+
+    /** Whether two lists show the same windows in the same places. @type {(
+     *     one: readonly ComposedWindow[], other: readonly ComposedWindow[] | null) => boolean} */
+    const placedAlike = (one, other)=>{
+        if (one === other)
+        {
+            return true;
+        }
+        return other !== null && one.length === other.length && one.every(({ hwnd, shape }, at)=>
+            hwnd === other[at].hwnd && shape.length === other[at].shape.length
+                && shape.every((piece, which)=>sameRect(piece, other[at].shape[which])));
+    };
+
+    /** Whether one piece of a window with a surface covers the whole screen.
+     * @param {ComposedWindow} window @param {HeldSurface} target */
+    const fills = ({ hwnd, rect, shape, shown: seen }, target)=>{
+        const held = seen ? windows.get(hwnd) : undefined;
+        if (!held || rect.left > 0 || rect.top > 0
+            || Math.min(rect.left + held.width, rect.right) < target.width
+            || Math.min(rect.top + held.height, rect.bottom) < target.height)
+        {
+            return false;
+        }
+        for (let at = 0; at < shape.length; at++)
+        {
+            const piece = shape[at];
+            if (piece.left <= 0 && piece.top <= 0 && piece.right >= target.width
+                && piece.bottom >= target.height)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /**
+     * Copies a window's surface onto the screen, where its shape keeps it.
+     *
+     * @param {HeldSurface} target @param {HeldSurface} held @param {Rect} rect
+     * @param {readonly Rect[]} shape
+     */
+    const layOn = (target, held, rect, shape)=>{
+        const right = Math.min(rect.left + held.width, rect.right, target.width);
+        const bottom = Math.min(rect.top + held.height, rect.bottom, target.height);
+        for (let at = 0; at < shape.length; at++)
+        {
+            const piece = shape[at];
+            const fromX = Math.max(piece.left, rect.left, 0);
+            const fromY = Math.max(piece.top, rect.top, 0);
+            const width = Math.min(piece.right, right) - fromX;
+            const height = Math.min(piece.bottom, bottom) - fromY;
+            if (width > 0 && height > 0)
+            {
+                copyRows(held, fromX - rect.left, fromY - rect.top, target, fromX, fromY,
+                    width, height);
+            }
+        }
+    };
 
     /**
      * The screen's pixels now: the background, then each shown top-level
@@ -218,52 +308,37 @@ export function createScreen(options){
         {
             return null;
         }
-        const listed = options.windows?.() ?? [];
-        const live = new Set(listed.map(each=>each.hwnd));
-        for (const [hwnd, held] of windows)
+        const listed = options.windows?.() ?? NO_WINDOWS;
+        if (listed !== composed)
         {
-            if (!live.has(hwnd))
-            {
-                retire(held);
-                windows.delete(hwnd);
-            }
+            letGone(listed);
         }
-        const now = [target.buffer, ...listed.map(each=>[each.hwnd, ...each.shape.flatMap(
-            piece=>[piece.left, piece.top, piece.right, piece.bottom])].join(','))].join('|');
-        if (!stale && now === layout)
+        if (!stale && composedInto === target.buffer && placedAlike(listed, composed))
         {
             return target;
         }
         stale = false;
-        layout = now;
-        const screen = { left: 0, top: 0, right: target.width, bottom: target.height };
-        /** Each part of a window that is on the screen, bottom to top. */
-        const pieces = listed.flatMap(each=>{
-            const held = each.shown ? windows.get(each.hwnd) : undefined;
-            if (!held)
-            {
-                return [];
-            }
-            const { rect } = each;
-            const inside = { left: rect.left, top: rect.top,
-                right: rect.left + Math.min(held.width, rect.right - rect.left),
-                bottom: rect.top + Math.min(held.height, rect.bottom - rect.top) };
-            return each.shape.map(piece=>({ held, rect,
-                cut: intersectRect(intersectRect(piece, inside), screen) }))
-                .filter(({ cut })=>!isEmptyRect(cut));
-        });
-        // Nothing under one that fills the screen, as a game's window does, is seen.
-        const filling = pieces.reduce((last, { cut }, index)=>(cut.left === 0 && cut.top === 0
-            && cut.right === target.width && cut.bottom === target.height ? index : last), -1);
-        const base = filling < 0 ? backgroundSurface() : null;
+        composed = listed;
+        composedInto = target.buffer;
+        // Nothing under a window that fills the screen, as a game's does, is seen.
+        let from = listed.length - 1;
+        while (from >= 0 && !fills(listed[from], target))
+        {
+            from--;
+        }
+        const base = from < 0 ? backgroundSurface() : null;
         if (base)
         {
             copyRows(base, 0, 0, target, 0, 0, target.width, target.height);
         }
-        for (const { held, rect, cut } of pieces.slice(Math.max(0, filling)))
+        for (let at = Math.max(from, 0); at < listed.length; at++)
         {
-            copyRows(held, cut.left - rect.left, cut.top - rect.top, target,
-                cut.left, cut.top, cut.right - cut.left, cut.bottom - cut.top);
+            const { hwnd, rect, shape, shown: seen } = listed[at];
+            const held = seen ? windows.get(hwnd) : undefined;
+            if (held)
+            {
+                layOn(target, held, rect, shape);
+            }
         }
         return fresh(target);
     };
@@ -282,12 +357,42 @@ export function createScreen(options){
             return null;
         }
         const bounds = dc.bounds ?? owner.rect;
-        const view = viewOf(held.surface, {
-            left: bounds.left - owner.rect.left, top: bounds.top - owner.rect.top,
-            right: bounds.right - owner.rect.left, bottom: bounds.bottom - owner.rect.top,
-        });
+        return viewOn(held, bounds.left - owner.rect.left, bounds.top - owner.rect.top,
+            bounds.right - owner.rect.left, bounds.bottom - owner.rect.top);
+    };
+
+    /**
+     * A view of a window's surface, the one made before where it is still of that surface: a
+     * program that takes a context every frame takes the same place in it, and nobody writes
+     * to a view but through it.
+     *
+     * @param {HeldWindow} held @param {number} left @param {number} top
+     * @param {number} right @param {number} bottom
+     */
+    const viewOn = (held, left, top, right, bottom)=>{
+        const { surface: under, views } = held;
+        for (let at = 0; at < views.length; at++)
+        {
+            const one = views[at];
+            if (one.of === under && one.left === left && one.top === top
+                && one.right === right && one.bottom === bottom)
+            {
+                return one.view;
+            }
+        }
+        if (views.length === VIEWS_KEPT || (views.length > 0 && views[0].of !== under))
+        {
+            views.length = 0;
+        }
+        const view = newView(held, under, { left, top, right, bottom });
+        views.push({ of: under, left, top, right, bottom, view });
+        return view;
+    };
+    /** @param {HeldWindow} held @param {import('./contract.js').Surface} under
+     * @param {Rect} rect */
+    const newView = (held, under, rect)=>{
+        const view = viewOf(under, rect);
         const bytes = view.bytes;
-        const under = held.surface;
         Object.defineProperty(view, 'bytes', { get: ()=>(held.retired ? DETACHED : bytes) });
         return Object.assign(view, { stands: ()=>!held.retired && !!under.stands?.() });
     };
