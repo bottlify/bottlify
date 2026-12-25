@@ -3652,6 +3652,39 @@ test('a thread whose slice ended on a frame not back waits for its commit, given
     assert.ok(ran.slice(3).includes('main'), 'and it runs again');
 });
 
+// What a thread waits for outside the machine - a frame's bytes, an answer of another thread -
+// comes when it comes, the process ended or not.
+test('what a thread waited for comes after its process ended, and wakes nobody', async t=>{
+    /** @type {unknown[]} */
+    const thrown = [];
+    const heard = (/** @type {unknown} */ reason)=>thrown.push(reason);
+    process.on('unhandledRejection', heard);
+    t.after(()=>process.off('unhandledRejection', heard));
+    for (const [how, settle] of /** @type {[string, (resolve: any, reject: any) => void][]} */ ([
+        ['come', resolve=>resolve(true)], ['refused', (_, reject)=>reject(new Error('gone'))]]))
+    {
+        /** @type {() => void} */
+        let commit = ()=>{};
+        const cpu = { ...fakeCpu(), frameComing: ()=>new Promise((resolve, reject)=>{
+            commit = ()=>settle(resolve, reject);
+        }) };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
+        const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
+        const slept = sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'b' });
+        sched.block(slept, 'an answer');
+        sched.runOnce();
+        assert.equal(main.state, ThreadState.BLOCKED, 'parked on the commit');
+        const comes = sched.framesComing();
+        sched.dispose();
+        commit();
+        await comes;
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.deepEqual(thrown, [], how);
+        // Whoever else kept one of its threads: another process's object, a caller's promise.
+        assert.equal(sched.wake(slept), false);
+    }
+});
+
 test('a scheduler makes no memory of its own: its tables are its caller\'s to place', ()=>{
     const cpu = fakeCpu();
     const switcher = createSwitcher({ cpu });
