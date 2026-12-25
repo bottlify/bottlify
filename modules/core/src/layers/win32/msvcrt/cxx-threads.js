@@ -13,6 +13,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { borrowingFrom } from './borrowing.js';
 import { answeringQuad, cdecl } from './cdecl.js';
 import { codeWith, guestExport } from './guest-code.js';
@@ -22,6 +23,8 @@ import { COMPILED } from './inguest-threads.calls.js';
 const SUCCESS = 0;
 const NO_MEMORY = 1;
 const FAILED = 4;
+/** An xtime. */
+const XTIME = struct([['seconds', 'i64'], ['nanoseconds', 'i32']]).at(4);
 /** xtime_get's one clock, UTC. */
 const TIME_UTC = 1;
 const CURRENT_PROCESS = 0xffffffff;
@@ -71,7 +74,7 @@ export function createCxxThreadFunctions(crt, host,
     const quad = answeringQuad(host);
     const borrowing = borrowingFrom(crt);
     /** The mutex's block, laid out as `inguest-threads.js` reads it. */
-    const MUTEX = { OWNER: pointer * 7 + 8, SIZE: pointer * 7 + 16 };
+    const MUTEX = { OWNER: pointer * 7 + 8, COUNT: pointer * 7 + 12, SIZE: pointer * 7 + 16 };
     /** What a program's mutex has before its block, and a condition variable before kernel32's. */
     const head = inPlace ? pointer : 0;
     /** The block of a mutex, or kernel32's condition variable, by what the program passes. */
@@ -90,7 +93,8 @@ export function createCxxThreadFunctions(crt, host,
     /** Nanoseconds since 1970, to the millisecond, as GetSystemTimeAsFileTime has it. */
     const now = ()=>BigInt(Math.floor(host.wallNow())) * 1000000n;
     /** An xtime's nanoseconds: seconds in a quadword, then the rest in a long. @param {number} at */
-    const timeAt = at=>BigInt.asIntN(64, guest.u64(at)) * 1000000000n + BigInt(guest.i32(at + 8));
+    const timeAt = at=>BigInt.asIntN(64, guest.u64(at + XTIME.seconds)) * 1000000000n
+        + BigInt(guest.i32(at + XTIME.nanoseconds));
     /** Milliseconds from one moment to another rounded up, cut to an int; none for one gone by. */
     const between = (/** @type {bigint} */ from, /** @type {bigint} */ to)=>(to <= from ? 0
         : Number(BigInt.asIntN(32, (to - from + 999999n) / 1000000n)));
@@ -138,8 +142,8 @@ export function createCxxThreadFunctions(crt, host,
 
     /** A mutex let go of from here, as `_Mtx_unlock` does in the guest. @param {number} block */
     const unlock = block=>{
-        const left = guest.u32(block + MUTEX.OWNER + 4) - 1;
-        guest.set32(block + MUTEX.OWNER + 4, left);
+        const left = guest.u32(block + MUTEX.COUNT) - 1;
+        guest.set32(block + MUTEX.COUNT, left);
         if (left === 0)
         {
             guest.set32(block + MUTEX.OWNER, -1);
@@ -271,7 +275,7 @@ export function createCxxThreadFunctions(crt, host,
             guest.set8(self + PAD.LAUNCHED, 0);
             kernel32().TryAcquireSRWLockExclusive.handler([mutex + pointer]);
             guest.set32(mutex + MUTEX.OWNER, kernel32().GetCurrentThreadId.handler([]));
-            guest.set32(mutex + MUTEX.OWNER + 4, 1);
+            guest.set32(mutex + MUTEX.COUNT, 1);
             return self;
         }),
         [named('??0_Pad@std@@QAE@ABV01@@Z')]: thiscall(([self, other])=>{
@@ -303,7 +307,7 @@ export function createCxxThreadFunctions(crt, host,
                 guest.set32(mutex, flags);
                 guest.fill(mutex + head, 0, 2 * pointer);
                 guest.set32(mutex + head + MUTEX.OWNER, -1);
-                guest.set32(mutex + head + MUTEX.OWNER + 4, 0);
+                guest.set32(mutex + head + MUTEX.COUNT, 0);
                 return 0;
             }),
         _Mtx_destroy_in_situ: nothing('_Mtx_destroy_in_situ(_Mtx_t *mutex)', ()=>0),
@@ -356,15 +360,15 @@ export function createCxxThreadFunctions(crt, host,
         }),
         /** Around a wait of the Concurrency Runtime's, which lets go of the lock itself. */
         _Mtx_clear_owner: nothing('_Mtx_clear_owner(_Mtx_t *mutex)', ([mutex])=>{
-            const at = behind(mutex) + MUTEX.OWNER;
-            guest.set32(at, -1);
-            guest.set32(at + 4, guest.u32(at + 4) - 1);
+            const block = behind(mutex);
+            guest.set32(block + MUTEX.OWNER, -1);
+            guest.set32(block + MUTEX.COUNT, guest.u32(block + MUTEX.COUNT) - 1);
             return 0;
         }),
         _Mtx_reset_owner: nothing('_Mtx_reset_owner(_Mtx_t *mutex)', ([mutex])=>{
-            const at = behind(mutex) + MUTEX.OWNER;
-            guest.set32(at, kernel32().GetCurrentThreadId.handler([]));
-            guest.set32(at + 4, guest.u32(at + 4) + 1);
+            const block = behind(mutex);
+            guest.set32(block + MUTEX.OWNER, kernel32().GetCurrentThreadId.handler([]));
+            guest.set32(block + MUTEX.COUNT, guest.u32(block + MUTEX.COUNT) + 1);
             return 0;
         }),
         /** The mutex's lock, which the Concurrency Runtime's condition variables take. */
@@ -478,8 +482,8 @@ export function createCxxThreadFunctions(crt, host,
                 return 0;
             }
             const at = now();
-            guest.set64(time, at / 1000000000n);
-            guest.set32(time + 8, Number(at % 1000000000n));
+            guest.set64(time + XTIME.seconds, at / 1000000000n);
+            guest.set32(time + XTIME.nanoseconds, Number(at % 1000000000n));
             return TIME_UTC;
         }),
         /** 100 ns since 1970. */

@@ -123,10 +123,6 @@
   "tables": 0,
   "offsets": 1
  },
- "layers/win32/common/automation.js": {
-  "tables": 0,
-  "offsets": 2
- },
  "layers/win32/crypt32/certificates.js": {
   "tables": 0,
   "offsets": 5
@@ -259,10 +255,6 @@
   "tables": 0,
   "offsets": 3
  },
- "layers/win32/kernel32/debug-events.js": {
-  "tables": 0,
-  "offsets": 1
- },
  "layers/win32/kernel32/drives.js": {
   "tables": 0,
   "offsets": 1
@@ -313,7 +305,7 @@
  },
  "layers/win32/kernel32/seh.js": {
   "tables": 2,
-  "offsets": 30
+  "offsets": 28
  },
  "layers/win32/kernel32/seh64.js": {
   "tables": 3,
@@ -333,7 +325,7 @@
  },
  "layers/win32/kernel32/teb.js": {
   "tables": 6,
-  "offsets": 6
+  "offsets": 1
  },
  "layers/win32/kernel32/thread-info.js": {
   "tables": 0,
@@ -605,7 +597,7 @@
  },
  "layers/win32/shlwapi/ordinals.js": {
   "tables": 0,
-  "offsets": 3
+  "offsets": 2
  },
  "layers/win32/shlwapi/path.js": {
   "tables": 0,

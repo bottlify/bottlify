@@ -1243,8 +1243,17 @@ export function createBridgeModule(){
                  * @param {(number | bigint)[]} args @param {any} [thread]
                  */
                 callExport(spec, args, thread){
-                    return thread ? this.answering(thread, ()=>callExport(spec, args))
+                    return thread ? this.callExportAs(thread, spec, args)
                         : callExport(spec, args);
+                },
+                /**
+                 * Apart, so that a call naming no thread makes no closure.
+                 *
+                 * @param {any} thread @param {import('./internal/host-call.js').Callable} spec
+                 * @param {(number | bigint)[]} args
+                 */
+                callExportAs(thread, spec, args){
+                    return this.answering(thread, ()=>callExport(spec, args));
                 },
 
                 /** Where the guest was last sent by us, newest last. */

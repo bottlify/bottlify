@@ -11,6 +11,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { cdecl } from './cdecl.js';
 import { longName } from './classes.js';
 import { throwData, throwInfoOf, typeData } from './throw-data.js';
@@ -84,6 +85,9 @@ export const WINDOWS_ERRORS = [
     [128, [10038]], [130, [10045]], [135, [10043]], [136, [10041]], [138, [10060]],
     [140, [10035]],
 ];
+
+/** A std::string: its characters or where they are, how many, and how many it has room for. */
+const STRING = struct([['text', 'u8', 16], ['length', 'ptr'], ['room', 'ptr']]);
 
 /**
  * @param {Record<string, any>} crt  MSVCR120's table: malloc, operator new and
@@ -246,8 +250,9 @@ export function createCxxErrors(crt, host, { numbered = false } = {}){
             guest.setPtr(out, at);
         }
         guest.writeAnsi(at, text);
-        guest.setPtr(out + 16, text.length);
-        guest.setPtr(out + 16 + pointer, capacity);
+        const { length, room } = STRING.at(pointer);
+        guest.setPtr(out + length, text.length);
+        guest.setPtr(out + room, capacity);
         return out;
     };
     /** An error code or condition: a number, then the category it is of. @param {number} at */

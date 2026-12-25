@@ -28,7 +28,7 @@ import { ForeignValue } from '../script/values.js';
 import { createVariantCodec, variantSize } from '../script/variant.js';
 import { wholeAddress } from '../../../system/address.js';
 import { GUID_SIZE } from '../../../system/guid.js';
-import { DISPPARAMS, EXCEPINFO } from './variant.js';
+import { DISPPARAMS, EXCEPINFO, VARIANT } from './variant.js';
 import { foldName } from '../../../system/text.js';
 
 export const S_OK = 0;
@@ -132,6 +132,7 @@ export function createAutomation(host){
     const P = DISPPARAMS.at(guest.pointerSize);
     const EXCEPTION = EXCEPINFO.at(guest.pointerSize);
     const VARIANT_SIZE = variantSize(guest.pointerSize);
+    const HELD = VARIANT.at(guest.pointerSize).value;
 
     /** @param {number} pointer @param {number} slot @param {number[]} args */
     const callMethod = async(pointer, slot, args)=>
@@ -140,7 +141,7 @@ export function createAutomation(host){
     /** @param {number} at  A VARIANT. @returns {Promise<Given>} */
     const givenAt = async at=>{
         const vt = guest.u16(at);
-        return vt === (VT_BYREF | VT_VARIANT) ? givenAt(guest.ptr(at + 8))
+        return vt === (VT_BYREF | VT_VARIANT) ? givenAt(guest.ptr(at + HELD))
             : { vt: vt & ~VT_BYREF, value: vt === VT_EMPTY || vt === VT_ERROR ? undefined
                 : await codec.read(at, false) };
     };
@@ -209,7 +210,7 @@ export function createAutomation(host){
             {
                 throw refusal(DISP_E_TYPEMISMATCH);
             }
-            return guest.ptr(at + 8);
+            return guest.ptr(at + HELD);
         }
         const value = await codec.read(at, false);
         if (type === 'object' || type === 'unknown')
@@ -541,7 +542,7 @@ export function createAutomation(host){
                 for (const [k, make] of taken.entries())
                 {
                     guest.fill(at + k * VARIANT_SIZE, 0, VARIANT_SIZE);
-                    guest.setPtr(at + k * VARIANT_SIZE + 8, make());
+                    guest.setPtr(at + k * VARIANT_SIZE + HELD, make());
                     guest.set16(at + k * VARIANT_SIZE, VT_DISPATCH);
                 }
                 state.at += taken.length;
