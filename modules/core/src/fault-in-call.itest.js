@@ -31,8 +31,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         imports: { 'KERNEL32.dll': ['AddVectoredExceptionHandler', 'CreateThread', 'ExitProcess',
             'GetCurrentThreadId', 'GetThreadContext', 'ResumeThread', 'SetThreadAffinityMask',
             'Sleep', 'SuspendThread', 'VirtualAlloc', 'VirtualProtect'] },
-        data: { thread: 8, id: 8, who: 8, old: 8, before: 8, laps: 8, heard: 8, wrong: 8, done: 8, rounds: 8,
-            stops: 8 },
+        data: Object.fromEntries(['thread', 'id', 'who', 'old', 'before', 'laps', 'heard',
+            'wrong', 'done', 'rounds', 'stops'].map(name=>[name, 8])),
         routines: {
             opens: { args: 1, answers: CONTINUE_EXECUTION, body: w=>{
                 w.add('heard', 1);
