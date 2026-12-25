@@ -1776,6 +1776,14 @@ test('recorded: an occlusion query counts the samples of the draws between its B
         assert.equal(query.release(), 0);
     });
 
+/** The fake device maps a buffer a task later, and the counts are told some promises after. */
+const countsBack = async()=>{
+    for (let task = 0; task < 4; task++)
+    {
+        await new Promise(done=>setImmediate(done));
+    }
+};
+
 test('recorded: queries begun, ended and begun again in any order each answer their own draws',
     async()=>{
         // A count that is told is written over by a later one: by none that is still asked for.
@@ -1840,7 +1848,7 @@ test('recorded: queries begun, ended and begun again in any order each answer th
             if (below(3) === 0)
             {
                 await device.idle();
-                await new Promise(done=>setImmediate(done));
+                await countsBack();
                 answers();
             }
         }
@@ -1875,11 +1883,11 @@ test('a frame shown again tells no count: its query may count another by then', 
     assert.equal(query.Issue(D3DISSUE.END), D3D_OK);
     assert.equal(device.EndScene(), D3D_OK);
     await h.present();
-    await new Promise(done=>setTimeout(done, 0));
+    await countsBack();
     assert.deepEqual(stored, [[0x1000, 2, 7]]);
     assert.equal(liveDump.replayLast(), true);
     await device.idle();
-    await new Promise(done=>setTimeout(done, 0));
+    await countsBack();
     assert.deepEqual(stored, [[0x1000, 2, 7]]);
     query.release();
 });
