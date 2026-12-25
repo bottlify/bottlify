@@ -521,15 +521,15 @@ function headsOf(loops, cut, into){
     {
         return undefined;
     }
-    for (const head of loops.keys())
-    {
-        into.add(head);
-    }
-    for (const at of cut ?? NO_BLOCKS)
-    {
-        into.add(at);
-    }
+    loops.forEach(addKey, into);
+    cut?.forEach(addKey, into);
     return into;
+}
+
+/** By `forEach`, which makes no iterator as going over them does.
+ * @this {Set<number>} @param {number} _ @param {number} key */
+function addKey(_, key){
+    this.add(key);
 }
 
 /** Maps and sets no emitter holds, all empty: a region uses a few of its emitter's twenty.
@@ -567,8 +567,6 @@ function keepSet(set){
 /** What a translation answers where it has none. */
 /** @type {ReadonlyMap<string, number>} */
 const NO_COUNTS = new Map();
-/** @type {ReadonlySet<number>} */
-const NO_LABELS = new Set();
 /** @type {number[]} */
 const NO_BLOCKS = [];
 /** @type {import('../decode/decoder.js').Instruction[]} */
@@ -1450,36 +1448,101 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
 }
 
 /**
- * @typedef {Object} Translation
- * @property {number} functionIndex
- * @property {number} copiesIndex   the function of the copies of a structured region's blocks
- *     inside its loops (`emitCopies`), which the region's own calls, or -1
- * @property {number[]} labels     each block's start eip and its label, one after another
- * @property {number[]} [privateLabels]  so a copy's label and its guest address, for predictions
- * @property {ReadonlyMap<string, number>} unsupported  opcode -> instructions the emitter left out
- * @property {ReadonlyMap<string, number>} refusals
- *     `opcode (reason; entry kinds; entry x87)` -> count
- * @property {ReadonlyMap<string, number>} relaxedReads
- *     by opcode, the instructions that read a flag an
- *     instruction before them in their block left undefined, outside `precise`: what a program
- *     sees there is the fast default's (`relaxedFlagReads`)
- * @property {number} instructions
- * @property {ReadonlySet<number>} cut      labels of blocks with no entry of their own: ones that
- *     leave at once (an x87 state conflict, nothing decoded, the first instruction left out),
- *     ones compiled for the x87 stack in another shape than the entry's, and the `closed`
- * @property {ReadonlySet<number>} closed   the starts of the blocks inside a structured region's
- *     loops that have no entry, the region emitted without copies (`emitRegion`)
- * @property {number} entryTop      the x87 top the function was compiled for
- * @property {number} loops         blocks emitted as wasm loops onto themselves
- * @property {number} x87Guards     x87 stack-fault checks left to run time
- * @property {number} fusedCompares  branches that compared a float compare's operands
- *     themselves, the flags never made (`fusesCompare`)
- * @property {number} x87RelaxedReads  status-word reads that may see what a module that is
- *     not `precise` does not keep (`readsRelaxed` in `x87.js`)
- * @property {number} folds         calls of the flag helper the function makes
- * @property {number} stackProofs   blocks whose start proves esp's window again, one proof
- *     bringing esp there at two offsets (`boundedStack`); -1 where the stack takes no delta
+ * What is told of a region emitted, as `emitRegion` says it part by part: a `Translation` keeps
+ * it, a batch's rows write it as words (`RowWriter`). `emitted` comes first, then the entries,
+ * the labels cut, the starts closed, a copy's labels, and `counted` last.
+ * @typedef {Pick<Translation, 'functionIndex' | 'copiesIndex' | 'emitted' | 'entry' | 'cutAt'
+ *     | 'closedAt' | 'copied' | 'counted'>} Told
  */
+
+/** What a region emitted came to. */
+export class Translation {
+    functionIndex = -1;
+    /** The function of the copies of a structured region's blocks inside its loops
+     * (`emitCopies`), which the region's own calls, or -1. */
+    copiesIndex = -1;
+    /** Each block's start eip and its label, one after another. @type {number[]} */
+    labels = [];
+    /** So a copy's label and its guest address, for predictions. @type {number[] | undefined} */
+    privateLabels = undefined;
+    /** By opcode, instructions the emitter left out. @type {ReadonlyMap<string, number>} */
+    unsupported = NO_COUNTS;
+    /** By `opcode (reason; entry kinds; entry x87)`. @type {ReadonlyMap<string, number>} */
+    refusals = NO_COUNTS;
+    /** By opcode, the instructions that read a flag an instruction before them in their block
+     * left undefined, outside `precise`: what a program sees there is the fast default's
+     * (`relaxedFlagReads`). @type {ReadonlyMap<string, number>} */
+    relaxedReads = NO_COUNTS;
+    instructions = 0;
+    /** Labels of blocks with no entry of their own: ones that leave at once (an x87 state
+     * conflict, nothing decoded, the first instruction left out), ones compiled for the x87
+     * stack in another shape than the entry's, and the `closed`. @type {Set<number>} */
+    cut = new Set();
+    /** The starts of the blocks inside a structured region's loops that have no entry, the
+     * region emitted without copies (`emitRegion`). @type {Set<number>} */
+    closed = new Set();
+    /** The x87 top the function was compiled for. */
+    entryTop = 0;
+    /** Blocks emitted as wasm loops onto themselves. */
+    loops = 0;
+    /** x87 stack-fault checks left to run time. */
+    x87Guards = 0;
+    /** Branches that compared a float compare's operands themselves, the flags never made
+     * (`fusesCompare`). */
+    fusedCompares = 0;
+    /** Status-word reads that may see what a module that is not `precise` does not keep
+     * (`readsRelaxed` in `x87.js`). */
+    x87RelaxedReads = 0;
+    /** Calls of the flag helper the function makes. */
+    folds = 0;
+    /** Blocks whose start proves esp's window again, one proof bringing esp there at two
+     * offsets (`boundedStack`); -1 where the stack takes no delta. */
+    stackProofs = 0;
+
+    /** @param {number} functionIndex @param {Pick<RegionEmitter, 'copiesIndex' | 'entryTop'
+     *     | 'instructions' | 'loops' | 'fusedCompares' | 'folds' | 'stackRebased'
+     *     | 'proofCount'> & { x87: { guards: number } }} by */
+    emitted(functionIndex, by){
+        this.functionIndex = functionIndex;
+        this.copiesIndex = by.copiesIndex;
+        this.instructions = by.instructions;
+        this.entryTop = by.entryTop;
+        this.loops = by.loops;
+        this.x87Guards = by.x87.guards;
+        this.fusedCompares = by.fusedCompares;
+        this.folds = by.folds;
+        this.stackProofs = by.stackRebased ? -1 : by.proofCount;
+    }
+
+    /** @param {number} start @param {number} label */
+    entry(start, label){
+        this.labels.push(start, label);
+    }
+
+    /** @param {number} label */
+    cutAt(label){
+        this.cut.add(label);
+    }
+
+    /** @param {number} start */
+    closedAt(start){
+        this.closed.add(start);
+    }
+
+    /** @param {number} label @param {number} start */
+    copied(label, start){
+        (this.privateLabels ??= []).push(label, start);
+    }
+
+    /** @param {number} x87RelaxedReads @param {Map<string, number>} unsupported
+     * @param {Map<string, number>} refusals @param {Map<string, number>} relaxedReads */
+    counted(x87RelaxedReads, unsupported, refusals, relaxedReads){
+        this.x87RelaxedReads = x87RelaxedReads;
+        this.unsupported = unsupported.size > 0 ? new Map(unsupported) : NO_COUNTS;
+        this.refusals = refusals.size > 0 ? new Map(refusals) : NO_COUNTS;
+        this.relaxedReads = relaxedReads.size > 0 ? new Map(relaxedReads) : NO_COUNTS;
+    }
+}
 
 /**
  * What a region may no longer take for granted of the frames, one bit each: the stack in one
@@ -1520,10 +1583,22 @@ const tabled = context=>{
  * @returns {Translation}
  */
 export function emitRegion(context, region, options = {}){
+    const told = new Translation();
+    emitRegionTo(told, context, region, options);
+    return told;
+}
+
+/**
+ * `emitRegion`, what it came to told to `to` and nothing kept of it here. One the emitter fails
+ * on tells nothing and leaves the module as it was.
+ * @param {Told} to @param {ModuleContext} context @param {import('../region.js').Region} region
+ * @param {NonNullable<Parameters<typeof emitRegion>[2]>} options
+ */
+export function emitRegionTo(to, context, region, options){
     openTables();
     try
     {
-        return new RegionEmitter(context, region, options).emit();
+        new RegionEmitter(context, region, options).emit(to);
     }
     finally
     {
@@ -2315,7 +2390,8 @@ export class RegionEmitter extends Reused {
         /** The region's own function, in the function of its copies (`rejoinAt`). */
         this.rejoin = rejoin;
         /** `shapeCut`, once asked. @type {Set<number> | undefined} */
-        this.shapeCutBlocks = undefined;
+        /** Where the entry's block is among the region's, -1 for not looked for (`shapeCut`). */
+        this.entryAt = -1;
         /** In the function of the copies, by address: the loop heads it goes back to, by the
          * label the region's own function enters each with (`rejoinAt`).
          * @type {Map<number, number>} */
@@ -2604,8 +2680,8 @@ export class RegionEmitter extends Reused {
          * until assigned its one-based copy index. Ordinary blocks stay zero. */
         this.copyIndex = planned?.copyIndex
             ?? i32Table(this.loopEnds.size ? this.region.blocks.length : 0);
-        /** Those with no entry when emitted without copies. @type {number[]} */
-        this.closed = NO_BLOCKS;
+        /** How many have no entry, emitted without copies: they stay CLOSED. */
+        this.closed = 0;
         if (copied !== undefined)
         {
             this.copies = copied;
@@ -2649,18 +2725,14 @@ export class RegionEmitter extends Reused {
                 left += !taken && index[at] === CLOSED ? 1 : 0;
             }
             this.copies = twice === 0 ? NO_BLOCKS : new Array(twice);
-            this.closed = left === 0 ? NO_BLOCKS : new Array(left);
-            twice = left = 0;
+            this.closed = left;
+            twice = 0;
             for (let at = 0; at < index.length; at++)
             {
                 if (index[at] === REACHED || (copies && index[at] === CLOSED))
                 {
                     this.copies[twice++] = at;
                     index[at] = twice;
-                }
-                else if (index[at] === CLOSED)
-                {
-                    this.closed[left++] = at;
                 }
             }
         }
@@ -2829,11 +2901,12 @@ export class RegionEmitter extends Reused {
         emptyMap(this.frameDeltas);
         emptyMap(this.fixedFrames);
         keepMap(this.fixedPages);
-        keepMap(this.unsupported);
-        keepMap(this.refusals);
-        keepMap(this.relaxedReads);
+        emptyMap(this.unsupported);
+        emptyMap(this.refusals);
+        emptyMap(this.relaxedReads);
         emptyMap(this.testedOnce);
         emptyMap(this.compareLocals);
+        this.leaving.size > 0 && this.leaving.clear();
         keepSet(this.leaving);
         if (EMITTERS.length < SPARE_EMITTERS)
         {
@@ -3205,71 +3278,39 @@ export class RegionEmitter extends Reused {
         return this.returns.get(start) ?? NO_ADDRESSES;
     }
 
-    /** @returns {Translation} */
-    emit(){
+    /** @param {Told} to */
+    emit(to){
         const functionIndex = this.emitFunction();
         const { blocks } = this.region;
-        /** @type {number[] | undefined} */
-        let privateLabels;
-        // Of its length from the start: one pushed onto takes room past what it comes to hold.
-        let own = 0;
-        for (let at = 0; at < blocks.length; at++)
-        {
-            own += blocks[at].start < SITE ? 1 : 0;
-        }
-        /** @type {number[]} */
-        const labels = new Array(2 * own);
-        let given = 0;
+        to.emitted(functionIndex, this);
         for (let at = 0; at < blocks.length; at++)
         {
             // Several copies can share an address. Only the original can own an entry.
             const { start } = blocks[at];
-            if (start < SITE)
-            {
-                labels[given++] = start;
-                labels[given++] = this.entryLabel(at);
-            }
-            else if (this.context.check)
-            {
-                (privateLabels ??= []).push(this.entryLabel(at), guestOf(start));
-            }
+            start < SITE && to.entry(start, this.entryLabel(at));
         }
-        let cut = this.labelsOf(this.unknownBlocks(), null);
-        cut = this.labelsOf(this.shapedBlocks(), cut);
-        cut = this.labelsOf(this.closed, cut);
-        cut = this.x87.cut.size > 0 ? this.labelsOf([...this.x87.cut], cut) : cut;
-        cut = this.leaving.size > 0 ? this.labelsOf([...this.leaving], cut) : cut;
-        /** @type {Set<number> | null} */
-        let closed = null;
-        for (let k = 0; k < this.closed.length; k++)
+        for (let at = 0; at < blocks.length; at++)
         {
-            const { start } = blocks[this.closed[k]];
-            closed = start < SITE ? (closed ?? new Set()).add(start) : closed;
+            this.cutAt(at) && to.cutAt(this.entryLabel(at));
         }
-        const made = {
-            functionIndex, copiesIndex: this.copiesIndex, labels,
-            ...privateLabels ? { privateLabels } : {},
-            unsupported: this.unsupported.size > 0 ? this.unsupported : NO_COUNTS,
-            refusals: this.refusals.size > 0 ? this.refusals : NO_COUNTS,
-            relaxedReads: this.relaxedReads.size > 0 ? this.relaxedReads : NO_COUNTS,
-            instructions: this.instructions,
-            cut: cut ?? NO_LABELS, closed: closed ?? NO_LABELS,
-            entryTop: this.entryTop, loops: this.loops, x87Guards: this.x87.guards,
-            x87RelaxedReads: this.x87.relaxedReads, fusedCompares: this.fusedCompares,
-            folds: this.folds, stackProofs: this.stackRebased ? -1 : this.proofCount,
-        };
+        for (let at = 0; this.closed > 0 && at < blocks.length; at++)
+        {
+            const { start } = blocks[at];
+            start < SITE && this.copyIndex[at] === CLOSED && to.closedAt(start);
+        }
+        for (let at = 0; this.context.check && at < blocks.length; at++)
+        {
+            const { start } = blocks[at];
+            start < SITE || to.copied(this.entryLabel(at), guestOf(start));
+        }
+        to.counted(this.x87.relaxedReads, this.unsupported, this.refusals, this.relaxedReads);
         this.giveBack();
-        return made;
     }
 
-    /** The entry labels of `blocks` added to a set, made at the first.
-     * @param {number[]} blocks @param {Set<number> | null} labels */
-    labelsOf(blocks, labels){
-        for (let k = 0; k < blocks.length; k++)
-        {
-            labels = (labels ?? new Set()).add(this.entryLabel(blocks[k]));
-        }
-        return labels;
+    /** Whether a block has no entry of its own (`Translation.cut`). @param {number} at */
+    cutAt(at){
+        return this.shapeCut(at) || this.leaving.has(at)
+            || this.closed > 0 && this.copyIndex[at] === CLOSED;
     }
 
     /** A copy needs only the function index. Entry metadata belongs to the region. */
@@ -5263,17 +5304,38 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * The blocks the region's function has no entry for whatever the stack:
-     * compiled for the x87 stack in another shape than the entry's, or for none
-     * known. A copy leaving for one goes through the hash, which finds the region
-     * compiled for the stack the machine has there.
+     * Whether the region's function has no entry for a block whatever the stack. One the tracker
+     * reached with no known state - only from outside the region (a call return, or a runtime
+     * entry) or from a block where tracking had already stopped - has x87 forms for no top the
+     * region knows. One compiled for another shape than the entry's (another top, or registers
+     * exchanged) would push, pop and write the top back for a stack the machine does not have
+     * there: the edge that reaches it inside the region brings the stack into that shape. The
+     * runtime forms a region for either at the top the machine has, and a copy leaving for one
+     * goes through the hash, which finds that.
      *
-     * @returns {Set<number>}
+     * @param {number} at
      */
-    shapeCut(){
-        this.shapeCutBlocks ??= new Set([...this.x87.cut, ...this.unknownBlocks(),
-            ...this.shapedBlocks()]);
-        return this.shapeCutBlocks;
+    shapeCut(at){
+        const { active, states, cut } = this.x87;
+        if (!active)
+        {
+            return false;
+        }
+        const state = states[at];
+        if (state === null || cut.has(at))
+        {
+            return true;
+        }
+        // The entry's block by its address: it is the first in address order only when nothing
+        // the region reaches lies below it.
+        const { blocks, entry } = this.region;
+        while (this.entryAt < 0 || blocks[this.entryAt].start !== entry)
+        {
+            this.entryAt++;
+        }
+        const known = states[this.entryAt];
+        return at !== this.entryAt && state !== undefined && known !== undefined
+            && (known === null || !sameState(state, known));
     }
 
     /**
@@ -6585,7 +6647,7 @@ export class RegionEmitter extends Reused {
      */
     planCounts(){
         const blocks = this.region.blocks;
-        if (!this.copies.length && !this.closed.length)
+        if (!this.copies.length && this.closed === 0)
         {
             return;
         }
@@ -7712,66 +7774,6 @@ export class RegionEmitter extends Reused {
         return true;
     }
 
-    /**
-     * Blocks the x87 tracker reached with no known state: reached only from
-     * outside the region (a call return, or a runtime entry) or from a block
-     * where tracking had already stopped. Their x87 forms cannot be emitted
-     * for a top the region does not know, so they get no entry of their own
-     * and the runtime forms a region for them at the top the machine has.
-     */
-    unknownBlocks(){
-        const states = this.x87.active ? this.x87.states : NO_BLOCKS;
-        /** @type {number[] | null} */
-        let out = null;
-        for (let at = 0; at < states.length; at++)
-        {
-            if (states[at] === null)
-            {
-                (out ??= []).push(at);
-            }
-        }
-        return out ?? NO_BLOCKS;
-    }
-
-    /**
-     * Blocks compiled for the x87 stack in another shape than the region's
-     * entry: another top, or registers exchanged. Reached from inside the
-     * region the edge brings the stack into that shape; entered from outside
-     * the machine's stack is the entry's, and the block would push, pop and
-     * write the top back for a stack it does not have. No entry for them.
-     */
-    shapedBlocks(){
-        const { states } = this.x87;
-        const { blocks, entry } = this.region;
-        if (!this.x87.active)
-        {
-            return NO_BLOCKS;
-        }
-        // The entry's block by its address: it is the first in address order
-        // only when nothing the region reaches lies below it.
-        let from = -1;
-        for (let at = 0; at < blocks.length && from < 0; at++)
-        {
-            from = blocks[at].start === entry ? at : -1;
-        }
-        const known = from < 0 ? undefined : states[from];
-        if (known === undefined)
-        {
-            return NO_BLOCKS;
-        }
-        /** @type {number[] | null} */
-        let out = null;
-        for (let at = 0; at < states.length; at++)
-        {
-            const state = states[at];
-            if (at !== from && state !== null && (known === null || !sameState(state, known)))
-            {
-                (out ??= []).push(at);
-            }
-        }
-        return out ?? NO_BLOCKS;
-    }
-
     /** Closes the block's loop onto itself, when it is one. */
     closeSelfLoop(){
         if (this.selfLoop)
@@ -8230,7 +8232,7 @@ export class RegionEmitter extends Reused {
         if (this.copyFunction ? this.copyIndex[label] <= 0 : interior(this.copyIndex[label]))
         {
             this.countMechanism(Mechanism.JUMP_OUT);
-            if (this.copyFunction && this.rejoin >= 0 && !this.shapeCut().has(label))
+            if (this.copyFunction && this.rejoin >= 0 && !this.shapeCut(label))
             {
                 this.rejoins.set(target, label);
             }
