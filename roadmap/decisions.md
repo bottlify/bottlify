@@ -3518,3 +3518,12 @@ goes before, and so does a rate of calls that keeps it here (`HOST_BOUND`). Two 
 stay as they are. On the owner's machine, two executors, one pair each, the first thread put there
 from its start: Doom 3 34 to 36 frames a second for 25 to 27, System Shock 6.65 for 3.54. Whether
 another program loses by it is not measured: `cpu.fillerBeside: false` puts it back. *2026-12-25.*
+
+**A360. Translated code of a page made not executable runs on, and code freed under another
+executor runs to the end of its turn.** A page the program frees or closes to every access loses its
+translation at once, and the call that did it goes on from the machine's state: a return into it
+faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
+taken keeps its translation: just-in-time compilers take it and give it back around each write, and
+translating their code anew each time would cost what no program that jumps into such a page by
+mistake is owed. And an executor that is running the page as another frees it drops the code at its
+next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
