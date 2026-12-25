@@ -1457,6 +1457,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-engine-promises.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is a wasm module compiled or instantiated with no turn of the event loop, where a WebKit worker may lose the answer?",
+   "command": "node tools/checks/check-engine-promises.mjs [src...]",
+   "tests": [
+    "tools/checks/check-engine-promises.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-byte-atomics.mjs",
    "category": "checks",
    "kind": "check",
