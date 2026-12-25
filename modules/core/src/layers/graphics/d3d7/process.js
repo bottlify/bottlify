@@ -540,16 +540,17 @@ export function processVertices(request){
         {
             for (let axis = 0; axis < 12; axis += 4)
             {
-                written.setFloat32(at + destNormal.offset + axis,
-                    normals.view.getFloat32(k * normals.step + axis, true), true);
+                // As words, here and below: a NaN's bits do not outlive a number.
+                written.setUint32(at + destNormal.offset + axis,
+                    normals.view.getUint32(k * normals.step + axis, true), true);
             }
         }
         for (const { offset, floats, stream } of coordinates)
         {
             for (let index = 0; index < floats; index++)
             {
-                written.setFloat32(at + offset + index * 4,
-                    stream.view.getFloat32(k * stream.step + index * 4, true), true);
+                written.setUint32(at + offset + index * 4,
+                    stream.view.getUint32(k * stream.step + index * 4, true), true);
             }
         }
     }

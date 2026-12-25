@@ -41,6 +41,7 @@ import { IMAGE_LIMITS } from './glsl-storage.js';
 import { BUILTIN_VARIABLES, GLSL_LIMITS } from './glsl-builtins.js';
 import { ATOMIC_UINT, componentsOf } from './glsl-types.js';
 import { TESS, tessellationProgramAnswer } from './context-tessellation.js';
+import { wordsOf } from '../../../system/floats.js';
 
 /**
  * The GLSL versions a shader may name: every one from 1.10 to 4.60. A
@@ -602,6 +603,9 @@ export function installShaderCalls(context, kernel){
         const stored = type.kind === 'scalar' || type.kind === 'vector'
             ? type.base === 'double' ? 'float' : type.base : opaque ? 'int' : 'float';
         const { floats, ints } = executable;
+        // A float's bits where they are given: a program puts integers there, which may be a NaN's.
+        const given = stored === 'float' && values instanceof Float32Array ? wordsOf(values) : null;
+        const kept = given ? wordsOf(floats) : null;
         let changed = false;
         for (let e = 0; e < elements; e++)
         {
@@ -616,6 +620,15 @@ export function installShaderCalls(context, kernel){
                     const c = Math.floor(k / matrix.rows);
                     const r = k % matrix.rows;
                     source = e * components + r * matrix.cols + c;
+                }
+                if (given && kept)
+                {
+                    if (kept[at + k] !== given[source])
+                    {
+                        kept[at + k] = given[source];
+                        changed = true;
+                    }
+                    continue;
                 }
                 const value = values[source];
                 if (stored === 'float')

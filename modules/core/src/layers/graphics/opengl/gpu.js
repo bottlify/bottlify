@@ -108,6 +108,7 @@ import {
     GLSL_IMAGE_BINDING, GLSL_STORAGE_BINDING, GLSL_VERTEX_BINDING, feedbackWrites,
     samplerTypeOf, textureLayoutOf,
 } from './glsl-wgsl.js';
+import { wordsOf } from '../../../system/floats.js';
 
 /**
  * A framebuffer object is drawn upside down -- its first row GL's bottom
@@ -712,9 +713,10 @@ const NO_CONTEXT = Object.freeze({});
 
 /**
  * Four floats of a parameter file into a uniform block, element by element: a view of the
- * four made for each parameter of each draw was much of what a frame allocated.
+ * four made for each parameter of each draw was much of what a frame allocated. Both as words
+ * (`wordsOf`), which keeps a NaN's bits.
  *
- * @param {Float32Array} to @param {number} at @param {Float32Array} from @param {number} start
+ * @param {Int32Array} to @param {number} at @param {Int32Array} from @param {number} start
  */
 const copyFour = (to, at, from, start)=>{
     to[at] = from[start];
@@ -1921,6 +1923,17 @@ export function createGpuRenderer(services){
             releaseCopy(old);
         }
     };
+    /** What levels say whose blocks the device alone holds: one a format. @type {Map<number, any>} */
+    const deviceBlocks = new Map();
+    /** @param {number} format */
+    const blocksOnDevice = format=>{
+        let blocks = deviceBlocks.get(format);
+        if (blocks === undefined)
+        {
+            deviceBlocks.set(format, blocks = Object.freeze({ format, bytes: null }));
+        }
+        return blocks;
+    };
     /**
      * A level keeps its home until a carry moves it or it leaves its texture.
      * @type {WeakMap<object, { copy: TextureRecord, texture: any, format: string,
@@ -1998,10 +2011,14 @@ export function createGpuRenderer(services){
      */
     const installCopy = (texture, record, recording)=>{
         let carried = false;
-        for (const [key, image] of texture.levels)
+        // By their keys and not by walking the map, which makes a pair for each level.
+        const faces = texture.target === GL.TEXTURE_CUBE_MAP ? 6 : 1;
+        for (let k = 0; k < faces * record.levels; k++)
         {
-            const level = key % FACE_STRIDE;
-            if (!holdsLevel(texture, record, image, level))
+            const level = k % record.levels;
+            const key = levelKey(level, (k - level) / record.levels);
+            const image = texture.levels.get(key);
+            if (!image || !holdsLevel(texture, record, image, level))
             {
                 continue;
             }
@@ -2800,7 +2817,7 @@ export function createGpuRenderer(services){
      * The texture the last levels were given to (`levelsGiven`), not yet on the device.
      *
      * @type {{ context: object, texture: import('./objects.js').TextureObject,
-     *     alive: () => boolean } | null}
+     *     alive: (texture: import('./objects.js').TextureObject) => boolean } | null}
      */
     let givenTexture = null;
     /** The texture levels were last given to taken to the device, as a draw would. */
@@ -2808,7 +2825,8 @@ export function createGpuRenderer(services){
         const given = givenTexture;
         givenTexture = null;
         // One with no base level is incomplete: nothing goes up until it has one.
-        if (given && !given.texture.view && given.texture.dirty.size > 0 && given.alive()
+        if (given && !given.texture.view && given.texture.dirty.size > 0
+            && given.alive(given.texture)
             && hasBase(given.texture) && recordingInto(given.context))
         {
             textureFor(given.texture, recordingOf(given.context));
@@ -2985,22 +3003,43 @@ export function createGpuRenderer(services){
             sendBlockWrites(image, record.gpu.texture, bcFormat, level, face, recording, ordered);
             return;
         }
-        readLevel(blocksWait, ()=>/** @type {Uint8Array} */ (
-            /** @type {NonNullable<typeof image.compressed>} */ (image.compressed).bytes),
-        (/** @type {Uint8Array} */ blocks)=>{
-            // Transcoded, the blocks are bytes of their own already.
-            const astc = bcFormat === ASTC_FROM_DXT1
-                ? /** @type {Uint8Array} */ (dxt1ToAstc(blocks, image.width, image.height))
-                : null;
-            if (astc)
-            {
-                stats.transcoded.levels++;
-                stats.transcoded.blockBytes += blocks.byteLength;
-                stats.transcoded.astcBytes += astc.byteLength;
-            }
-            uploadRows(recording, ordered, areaRequest(record.gpu.texture, bcFormat,
-                level, image.width, image.height, 0, 0, face), astc ?? blocks);
-        });
+        if (blocksWait === undefined)
+        {
+            sendBlocks(/** @type {Uint8Array} */ (image.compressed?.bytes), record, recording,
+                ordered, image, level, face, bcFormat);
+            return;
+        }
+        sendWaitingBlocks(blocksWait, record, recording, ordered, image, level, face, bcFormat);
+    };
+    /**
+     * `sendBlocks` of blocks read where they wait in the store. Apart, as its closure would make
+     * a scope for every level sent.
+     *
+     * @param {string} blocksWait @param {any} record @param {Recording} recording
+     * @param {boolean} ordered @param {import('./objects.js').TextureLevel} image
+     * @param {number} level @param {number} face @param {string} bcFormat
+     */
+    const sendWaitingBlocks = (blocksWait, record, recording, ordered, image, level, face,
+        bcFormat)=>readLevel(blocksWait, ()=>null, (/** @type {Uint8Array} */ blocks)=>
+        sendBlocks(blocks, record, recording, ordered, image, level, face, bcFormat));
+    /**
+     * @param {Uint8Array} blocks @param {any} record @param {Recording} recording
+     * @param {boolean} ordered @param {import('./objects.js').TextureLevel} image
+     * @param {number} level @param {number} face @param {string} bcFormat
+     */
+    const sendBlocks = (blocks, record, recording, ordered, image, level, face, bcFormat)=>{
+        // Transcoded, the blocks are bytes of their own already.
+        const astc = bcFormat === ASTC_FROM_DXT1
+            ? /** @type {Uint8Array} */ (dxt1ToAstc(blocks, image.width, image.height))
+            : null;
+        if (astc)
+        {
+            stats.transcoded.levels++;
+            stats.transcoded.blockBytes += blocks.byteLength;
+            stats.transcoded.astcBytes += astc.byteLength;
+        }
+        uploadRows(recording, ordered, areaRequest(record.gpu.texture, bcFormat,
+            level, image.width, image.height, 0, 0, face), astc ?? blocks);
     };
 
     /**
@@ -3165,7 +3204,7 @@ export function createGpuRenderer(services){
                     // compressed, its bytes there alone.
                     levelSpill.replace(image, 'compressed',
                         blocksGo && image.compressedFormat !== undefined
-                            ? { format: image.compressedFormat, bytes: null } : null);
+                            ? blocksOnDevice(image.compressedFormat) : null);
                 }
                 settle(image, record, level, (key - level) / FACE_STRIDE);
             }
@@ -4467,6 +4506,9 @@ export function createGpuRenderer(services){
             cached?.block ?? null);
         // Written where the slot lies in its page, rather than through a view made for it.
         const block = placed.page.floats;
+        const words = wordsOf(block);
+        const local = wordsOf(program.local);
+        const env = wordsOf(program.env);
         const base = placed.at >>> 2;
         for (let index = 0; index < needs.params.length; index++)
         {
@@ -4475,10 +4517,10 @@ export function createGpuRenderer(services){
             switch (slot.source)
             {
                 case 'local':
-                    copyFour(block, base + index * 4, program.local, at);
+                    copyFour(words, base + index * 4, local, at);
                     break;
                 case 'env':
-                    copyFour(block, base + index * 4, program.env, at);
+                    copyFour(words, base + index * 4, env, at);
                     break;
                 case 'constant':
                     block.set(/** @type {readonly number[]} */ (slot.values), base + index * 4);
@@ -8582,7 +8624,7 @@ export function createGpuRenderer(services){
          * Levels given one after another to one texture go up together.
          *
          * @param {object} context @param {import('./objects.js').TextureObject} texture
-         * @param {() => boolean} alive
+         * @param {(texture: import('./objects.js').TextureObject) => boolean} alive
          */
         levelsGiven(context, texture, alive){
             if (givenTexture?.texture !== texture)
