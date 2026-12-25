@@ -11614,13 +11614,13 @@ export function createRenderer(options){
             if (options.tookIn && textures.has(resource))
             {
                 sendFilled();
-                const record = textures.get(resource);
-                const { usedIn } = record;
+                const tracked = textures.get(resource);
+                const { usedIn } = tracked;
                 try
                 {
                     uploadIfDirty(resource.container ?? resource);
                     // No draw has read it for that: the next update need not wait its turn.
-                    record.usedIn = usedIn;
+                    tracked.usedIn = usedIn;
                 }
                 catch (e){
                     // Still dirty, and tried again by the draw that samples it.
