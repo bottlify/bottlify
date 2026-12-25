@@ -104,7 +104,7 @@ import { createShares } from '../internal/sharing.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
-import { createScratches, heldLine } from '../../cache/scratch.js';
+import { createReserve, createScratches, heldLine } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
@@ -297,8 +297,12 @@ export function serveGraphics(scope, deps){
      * as well, whose thread waits on this one only while a lend is being
      * copied out of guest memory, which grows no scratch of the backend's.
      */
-    const backendRooms = createScratches((key, length, options)=>(backendCache
-        ? backendCache.space.hold(key, length, options) : hold?.(key, length, options) ?? null));
+    /** @type {import('../../cache/scratch.js').Hold} */
+    const holdBackend = (key, length, asked)=>(backendCache
+        ? backendCache.space.hold(key, length, asked) : hold?.(key, length, asked) ?? null);
+    /** What every root and the backend fall back on where a frame's room is refused. */
+    const reserve = createReserve(holdBackend);
+    const backendRooms = createScratches(holdBackend, reserve);
     /** What each root open now keeps between calls. @type {Set<typeof backendRooms>} */
     const roomsOpen = new Set();
     /**
@@ -791,7 +795,11 @@ export function serveGraphics(scope, deps){
             }
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
-            presentTo: (/** @type {any} */ frame)=>present(device, frame),
+            presentTo: (/** @type {any} */ frame)=>{
+                // Given up in the frame shown, it is held again as soon as there is room.
+                reserve.shown();
+                return present(device, frame);
+            },
             scratches: name=>backendRooms.scratch(name) });
         // A validation error drops the whole frame it was in and says so
         // only here, where a page's console does not reach: it goes to the
@@ -902,7 +910,7 @@ export function serveGraphics(scope, deps){
         // program's thread, which may be that thread, waits on this one only
         // for a lend being read, and a lend is read into the played memory
         // alone (`replay.js` `createPlayer`), asking the keeper nothing.
-        const rooms = createScratches(texelCache ? texelCache.space.hold : hold);
+        const rooms = createScratches(texelCache ? texelCache.space.hold : hold, reserve);
         roomsOpen.add(rooms);
         // What it shares outlives it: made on the thread's backend, not on the root's.
         const sharing = group.shares.of(sharesAs, shared);
@@ -1098,7 +1106,8 @@ export function serveGraphics(scope, deps){
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
                 uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
-                roomsHeld: heldLine([backendRooms, ...roomsOpen].map(one=>one.figures().byName)),
+                roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
+                    .map(one=>one.figures().byName))}; ${reserve.line()}`,
                 screen: screenOn.figures() } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,

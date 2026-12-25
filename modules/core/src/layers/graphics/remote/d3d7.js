@@ -266,8 +266,8 @@ export function recordedDirect3D7(ddraw, services, transport){
         return address;
     };
     seen.freeStorage = (/** @type {number} */ address)=>{
-        recording?.freed(address);
-        ddraw.freeStorage(address);
+        /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
+            ()=>ddraw.freeStorage(address));
     };
     const root = direct3D7Root(seen, { guest });
     recording = createRecording({
@@ -721,5 +721,6 @@ export function playedDirect3D7(services){
         tookIn: memory.tookIn,
         presenter: undefined,
     }, surfaces), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower, takesIn: true });
+        borrower: services.borrower, takesIn: true, lose: services.divergence
+            && (detail=>services.divergence?.('Direct3D 7', detail, 'loss')) });
 }

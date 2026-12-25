@@ -1151,8 +1151,7 @@ export function createLegacyDirect3DSeam(
                 const hr = device.getTransform(type >>> 0, held);
                 if (hr === D3D_OK && held.matrix)
                 {
-                    held.matrix.forEach((value, index)=>
-                        fields.writeF32(out + index * 4, value));
+                    fields.writeFloats(out, held.matrix);
                 }
                 return hr;
             },
@@ -1520,8 +1519,7 @@ export function createLegacyDirect3DSeam(
                 {
                     return D3DERR_MATRIX_GETDATA_FAILED;
                 }
-                matrix.forEach((/** @type {number} */ value, /** @type {number} */ index)=>
-                    fields.writeF32(pointer + index * 4, value));
+                fields.writeFloats(pointer, matrix);
                 return D3D_OK;
             },
 

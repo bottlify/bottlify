@@ -69,6 +69,8 @@ test('threads on three executors locking one range never hold it together, and a
     });
 
 const u32 = (/** @type {number} */ value)=>[0, 8, 16, 24].map(shift=>value >>> shift & 0xff);
+/** The buffer's bytes: a second, so that no turn is long enough to be taken for a lap. */
+const LENGTH = RATE * 2;
 
 /**
  * What a call is given: a number, the address of a datum or of a place on the stack, or what a
@@ -80,12 +82,13 @@ const u32 = (/** @type {number} */ value)=>[0, 8, 16, 24].map(shift=>value >>> s
 /**
  * A program that plays a buffer, asks for its cursors twice so that the guest answers, and makes
  * one call more, whose answer is its exit code. `page` holds two pages, the second not committed;
- * `closed` one nobody may write.
+ * `closed` one nobody may write. With `reads`, it asks for the cursors so many times more, and its
+ * exit code is how often the write cursor went back.
  *
  * @param {32 | 64} bits @param {number} slot  The method's place in the interface.
- * @param {Given[]} given
+ * @param {Given[]} given @param {number} [reads]
  */
-function lastCall(bits, slot, given){
+function lastCall(bits, slot, given, reads = 0){
     const long = bits === 64;
     const word = bits / 8;
     return buildExe({
@@ -94,7 +97,7 @@ function lastCall(bits, slot, given){
             'KERNEL32.dll': ['VirtualAlloc', 'ExitProcess'] },
         data: {
             format: [1, 0, 1, 0, ...u32(RATE), ...u32(RATE * 2), 2, 0, 16, 0, 0, 0],
-            desc: [...u32(long ? 40 : 36), ...u32(0x18000), ...u32(9600), ...u32(0),
+            desc: [...u32(long ? 40 : 36), ...u32(0x18000), ...u32(LENGTH), ...u32(0),
                 ...new Array(24).fill(0)],
             device: new Array(8).fill(0), buffer: new Array(8).fill(0),
             page: new Array(8).fill(0), closed: new Array(8).fill(0),
@@ -163,7 +166,31 @@ function lastCall(bits, slot, given){
             method('buffer', 12, 0, 0, 1);
             method('buffer', 4, { local: 0 }, { local: 0 });
             method('buffer', 4, { local: 0 }, { local: 0 });
-            method('buffer', slot, ...given);
+            if (reads > 0)
+            {
+                // The write cursor's place on the stack, read into eax.
+                const written = long ? [0x8b, 0x44, 0x24, 0x58] : [0x8b, 0x45, 0x08];
+                method('buffer', 4, { local: 0 }, { local: 8 });
+                bytes.push(...written, 0x89, 0xc3, //     mov ebx, eax: the last one
+                    0x31, 0xf6, //                        xor esi, esi: how often back
+                    0xbf, ...u32(reads)); //              mov edi, reads
+                const again = bytes.length;
+                method('buffer', 4, { local: 0 }, { local: 8 });
+                bytes.push(...written, 0x89, 0xc1, //     mov ecx, eax
+                    0x29, 0xd8, 0x89, 0xcb, //            sub eax, ebx; mov ebx, ecx
+                    0x85, 0xc0, 0x79, 5, //               test eax, eax; jns over the lap
+                    0x05, ...u32(LENGTH), //              add eax, LENGTH
+                    0x3d, ...u32(LENGTH / 2), //          cmp eax, LENGTH / 2
+                    0x72, 2, 0xff, 0xc6, //               jb on; inc esi
+                    0xff, 0xcf, //                        dec edi
+                    0x0f, 0x85); //                       jnz again
+                bytes.push(...u32(again - (bytes.length + 4)),
+                    0x89, 0xf0); //                       mov eax, esi
+            }
+            else
+            {
+                method('buffer', slot, ...given);
+            }
             bytes.push(...long ? [0x89, 0xc1] : [0x50]);
             place([0xff, 0x15], iat('ExitProcess'));
             return bytes;
@@ -217,4 +244,23 @@ test('a pointer that cannot be written ends or answers a call alike in the guest
             }
         }
         assert.deepEqual(apart, []);
+    });
+
+test('the write cursor a running program reads round and round never goes back',
+    { timeout: 240_000 }, async()=>{
+        for (const bits of /** @type {const} */ ([32, 64]))
+        {
+            for (const cores of [1, 3])
+            {
+                for (const soundRows of [true, false])
+                {
+                    const { code, answers } = await run(lastCall(bits, 0, [],
+                        soundRows ? 400_000 : 20_000), { cpu: { cores }, audio: { soundRows } });
+                    const where = `${bits} bits, ${cores} executors, soundRows ${soundRows}`;
+                    assert.equal(code, 0, `${where}: went back ${code} times`);
+                    assert.ok(!soundRows || answers.cursors > 300_000,
+                        `${where}: ${answers.cursors} answered in the guest`);
+                }
+            }
+        }
     });

@@ -160,6 +160,9 @@ export function createAudioModule(){
                     run: config?.run,
                     // A process beside another on the same output, not in its place.
                     beside: config?.beside === true,
+                    now: config?.now,
+                    divergence: (detail, severity)=>
+                        config?.divergence?.('audio', detail, severity),
                 });
                 // What this process held on an output another stands on too goes
                 // with it; one replaced leaves its slots to its successor's sweep,
@@ -212,6 +215,8 @@ export function createAudioModule(){
                 guest,
                 allocate,
                 free,
+                // The counter the guest carries a cursor on by, where it answers for itself.
+                ...config?.readTimeStamp ? { readClock: config.readTimeStamp } : {},
                 now: config?.now ?? (()=>Date.now()),
                 publishInterface: config?.publishInterface ?? (()=>0),
                 signal: config?.signal,
@@ -445,7 +450,12 @@ export function createAudioModule(){
                 {
                     buffer.detachDevice()?.close();
                 }
-                if (sounding && !buffer.device)
+                // A device that stands still plays no voice: the program's clock does.
+                if (buffer.device && mixer?.standing())
+                {
+                    buffer.detachDevice()?.close();
+                }
+                if (sounding && !buffer.device && !mixer?.standing())
                 {
                     attachVoice(buffer);
                 }

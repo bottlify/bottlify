@@ -38,7 +38,7 @@
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
-import { SETTLE_FRAMES, Use } from '../../cache/scratch.js';
+import { RESERVE_BYTES, SETTLE_FRAMES, Use } from '../../cache/scratch.js';
 import { bufferKind, createHeldBy, inGuestAlone } from '../internal/held-by.js';
 import { writeRange } from '../../../system/port.js';
 import { floatBits } from '../../../system/floats.js';
@@ -3701,7 +3701,7 @@ export function createRenderer(options){
         throw new TypeError('a renderer is handed its scratches and holds in the run\'s cache');
     }
     const rooms = { rows: scratchOf('d3d/rows'), widened: scratchOf('d3d/widened'),
-        decoded: scratchOf('d3d/decoded'), managed: scratchOf('d3d/managed') };
+        decoded: scratchOf('d3d/decoded') };
     const passing = Object.values(rooms);
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
@@ -6239,18 +6239,38 @@ export function createRenderer(options){
             frame.commands.push({ kind: 'upload', surface, ...upload, key });
             return;
         }
-        const data = read(dumpBytes);
-        backend.uploadTexture({
+        /** @param {Uint8Array} data @param {number} top @param {number} tall */
+        const send = (data, top, tall)=>backend.uploadTexture({
             texture: surface.texture,
             format: upload.format,
             mipLevel: upload.mipLevel,
             width: upload.width,
-            height: upload.height,
+            height: tall,
             data,
-            ...(upload.layer || upload.x || upload.y ? { origin: { x: upload.x ?? 0,
-                y: upload.y ?? 0, z: upload.layer ?? 0 } } : {}),
+            ...(upload.layer || upload.x || top ? { origin: { x: upload.x ?? 0,
+                y: top, z: upload.layer ?? 0 } } : {}),
             ...(upload.depth ? { depthOrArrayLayers: upload.depth } : {}),
         });
+        const top = upload.y ?? 0;
+        // Rows of blocks, or of texels, as they lie in guest memory.
+        const deep = isCompressed(format) ? 4 : 1;
+        const stride = deep === 4 ? surfaceBytes(format, width, 4)
+            : pitch ?? surfacePitch(format, width);
+        const lies = (native && stride === width * info.bytesPerPixel) || keepsBlocks;
+        if (length <= RESERVE_BYTES || capture || upload.depth
+            || (lies && guest.contiguous(address, length)))
+        {
+            send(read(dumpBytes), top, height);
+            return;
+        }
+        // In bands of whole rows: a full cache has room for one where it has none for the level.
+        const tall = Math.max(1, Math.floor(RESERVE_BYTES * height / length / deep)) * deep;
+        for (let row = 0; row < height; row += tall)
+        {
+            const part = Math.min(tall, height - row);
+            send(texelsFrom(address + row / deep * stride, format, width, part, pitch, native,
+                output, keepsBlocks), top + row, part);
+        }
     };
 
     /**
@@ -6365,18 +6385,30 @@ export function createRenderer(options){
         // Bytes that are guest memory's alone: what a draw's processor reads of them it is sent
         // (`drawn.js` reportProcessorReads), and a strip's restart values are noted as they go
         // up. A buffer with no watch says of a large unlock only by comparing what changed.
-        const system = inGuestAlone(buffer) && options.watchWrites
-            && typeof buffer.base === 'number';
+        const watched = Boolean(options.watchWrites) && typeof buffer.base === 'number';
+        /** @param {boolean} alone */
+        const gpuOf = alone=>backend.createDynamicBuffer({
+            size: buffer.length,
+            usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
+                | dumpCopySource,
+            label: index ? 'indices' : 'vertices',
+            ...(alone ? { gpuOnly: true } : {}),
+        });
+        let system = watched && inGuestAlone(buffer);
+        let gpu = gpuOf(system);
+        if (!system && !index && watched && !gpu.roomed())
+        {
+            // Dynamic vertices the cache has no room to gather the writes of are sent from guest
+            // memory too, in more writes: a draw is told what it reads of them all the same.
+            // Not indices: the processor reads them of more draws than say so (`drawn.js`).
+            backend.releaseDynamicBuffer?.(gpu);
+            system = true;
+            gpu = gpuOf(true);
+        }
         const made = {
             system,
             kind: bufferKind(buffer.pool, buffer.usage),
-            gpu: backend.createDynamicBuffer({
-                size: buffer.length,
-                usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
-                    | dumpCopySource,
-                label: index ? 'indices' : 'vertices',
-                ...(system ? { source: ()=>rooms.managed.bytes(buffer.length) } : {}),
-            }),
+            gpu,
             held: null,
             /** Where such an index buffer names WebGPU's restart value, in order. @type {number[]} */
             restarts: [],
@@ -6406,27 +6438,44 @@ export function createRenderer(options){
         return made;
     };
 
+    /** Where the walk of `noteRestarts` begins, in indices. */
+    let restartsFrom = 0;
     /**
-     * `[from, to)` of a buffer out of guest memory, which alone has it, laid at its place in the
-     * room all such buffers are sent from, in the whole words the queue takes.
+     * The restart values in a run of 16-bit indices, `length` bytes at `from` of `bytes`, which
+     * is `at` bytes into the walk.
      *
-     * @param {any} buffer @param {number} from @param {number} to
+     * @param {number[]} restarts @param {number} at @param {Uint8Array} bytes
+     * @param {number} [from] @param {number} [length]
      */
-    const systemBytes = (buffer, from, to)=>{
-        const start = from & ~3;
-        const end = Math.min(alignUp(to), buffer.length);
-        const room = rooms.managed.bytes(buffer.length);
-        guest.snapshot(buffer.base + start, end - start, room.subarray(start, end));
-        return room;
+    const restartIn16 = (restarts, at, bytes, from = 0, length = bytes.length)=>{
+        for (let k = 0; k < length; k += 2)
+        {
+            if (bytes[from + k] === 0xff && bytes[from + k + 1] === 0xff)
+            {
+                restarts.push(restartsFrom + (at + k) / 2);
+            }
+        }
+        return restarts;
+    };
+    /** The same of 32-bit ones. @type {typeof restartIn16} */
+    const restartIn32 = (restarts, at, bytes, from = 0, length = bytes.length)=>{
+        for (let k = 0; k < length; k += 4)
+        {
+            if (bytes[from + k] === 0xff && bytes[from + k + 1] === 0xff
+                && bytes[from + k + 2] === 0xff && bytes[from + k + 3] === 0xff)
+            {
+                restarts.push(restartsFrom + (at + k) / 4);
+            }
+        }
+        return restarts;
     };
     /**
      * The restart values among the indices of `[from, to)`, whole ones, as they go up: a strip
      * was looked through for one at every draw.
      *
-     * @param {any} buffer @param {Uint8Array} bytes  the buffer's from its start
-     * @param {number} from @param {number} to
+     * @param {any} buffer @param {number} from @param {number} to
      */
-    const noteRestarts = (buffer, bytes, from, to)=>{
+    const noteRestarts = (buffer, from, to)=>{
         const restarts = /** @type {number[]} */ (bufferFor(buffer).restarts);
         const size = buffer.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
         let left = 0;
@@ -6439,19 +6488,14 @@ export function createRenderer(options){
             }
         }
         const others = left;
-        for (let at = from; at + size <= to; at += size)
-        {
-            if (bytes[at] === 0xff && bytes[at + 1] === 0xff
-                && (size === 2 || (bytes[at + 2] === 0xff && bytes[at + 3] === 0xff)))
-            {
-                restarts[left++] = at / size;
-            }
-        }
         if (restarts.length !== left)
         {
             restarts.length = left;
         }
-        if (others > 0 && left > others)
+        restartsFrom = from / size;
+        guest.foldRuns(buffer.base + from, to - from - (to - from) % size,
+            size === 2 ? restartIn16 : restartIn32, restarts);
+        if (others > 0 && restarts.length > others)
         {
             restarts.sort((a, b)=>a - b);
         }
@@ -6500,13 +6544,16 @@ export function createRenderer(options){
      * @param {any} buffer @param {any} gpu @param {number} from @param {number} to
      */
     const sendSystem = (buffer, gpu, from, to)=>{
-        const room = systemBytes(buffer, from, to);
+        // Whole words, straight from guest memory: no room is asked for on the way.
+        const start = from & ~3;
+        const end = Math.min(alignUp(to), buffer.length);
         if (buffer.format !== undefined)
         {
-            noteRestarts(buffer, room, from & ~3, Math.min(alignUp(to), buffer.length));
+            noteRestarts(buffer, start, end);
         }
-        gpu.unlock(gpu.lock(from, to - from, liveDump?.bufferLocks === 'rename'
-            ? LockFlags.RENAME : LockFlags.NOOVERWRITE));
+        gpu.replace(new GuestSpan(guest, buffer.base + start, end - start), 0, end - start,
+            start, liveDump?.bufferLocks === 'rename' ? LockFlags.RENAME
+                : LockFlags.NOOVERWRITE);
     };
 
     /**
@@ -10907,7 +10954,7 @@ export function createRenderer(options){
         const from = base + lowest * stride;
         const to = Math.min(base + (highest + 1) * stride, source.length);
         const range = !(to > from) ? new Uint8Array(0)
-            : entry.system ? systemBytes(source, from, to).subarray(from, to)
+            : entry.system ? new GuestSpan(guest, source.base + from, to - from)
                 : entry.gpu.bytes(from, to - from);
         return scratchVertices.gather(range, order, stride, lowest);
     };
@@ -11104,7 +11151,7 @@ export function createRenderer(options){
             {
                 return;
             }
-            entry.gpu.unlock(entry.gpu.lock(0, buffer.length, LockFlags.DISCARD), 0, 0);
+            entry.gpu.discard();
         },
 
         /**

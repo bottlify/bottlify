@@ -341,17 +341,16 @@ export const GL_BOUND = Object.freeze({
 });
 
 /**
- * A byte a name of each kind, set where a routine binds it, which may make the object: the
- * host hands out no such name (`glGen*`). A name past them is found by the object alone.
+ * Each array's last pointer call, by its bit in `GL_BLOCK.ARRAYS`: which call (`KIND`), its
+ * arguments, and the array buffer bound then. Zeroes where the host has said the state since.
  */
-export const GL_NAMES = Object.freeze({
-    TEXTURES: { at: PAGE, most: 16384 },
-    BUFFERS: { at: PAGE + 16384, most: 4096 },
-    PROGRAMS: { at: PAGE + 20480, most: 4096 },
+export const GL_POINTERS = Object.freeze({
+    AT: GL_BOUND.END, COUNT: 18, WORDS: 8, ARGUMENTS: 1, BUFFER: 7,
+    KIND: Object.freeze({ VERTEX: 1, NORMAL: 2, COLOR: 3, TEXTURE: 4, GENERIC: 5 }),
 });
 
 /** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */
-export const GL_PROOFS = PAGE + 24576;
+export const GL_PROOFS = PAGE;
 
 /**
  * Each array's bit in `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`: a generic
@@ -560,8 +559,9 @@ export const DEVICE_RING_BYTES = 1024 * 1024;
 /**
  * How long the host waits for a routine to let the device's lock go before it
  * takes it anyway: a routine holds it for some instructions, and only one
- * whose thread faulted inside it -- through a pointer of the program's --
- * never lets it go.
+ * whose thread stopped inside it keeps it. One that faulted never comes back;
+ * one that waits for its frame (the cpu layer's `roomLater`) does, and then
+ * ends its record and clears the lock, whoever holds it by then.
  */
 export const HELD_WAIT_MS = 200;
 export const COMMAND_SLACK = 20 * 1024;

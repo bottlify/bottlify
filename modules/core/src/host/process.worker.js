@@ -35,6 +35,7 @@ import { publishResult } from '../process/result.js';
 import { memoryRefused } from '../process/memories.js';
 import { createApp } from '../app.js';
 import { bufferReaching, joined } from '@bottlify/cellar';
+import { ListedProcesses } from '../system/process-directory.js';
 import { askSystem, remoteSystem } from '../system-link.js';
 import { createSharedViews } from '../layers/win32/kernel32/shared-views.js';
 import { linkSide } from '../system/run-link.js';
@@ -95,6 +96,7 @@ const heapNow = ()=>{
  *     display?: number | null, options: any, run?: any,
  *     windowCells?: import('../layers/win32/user32/manager.js').WindowCells | null,
  *     objectNames?: import('../system/object-names.js').NameMemory | null,
+ *     processes?: { at: number } | null,
  *     records?: string | null, cache: import('../layers/cache/module.js').Joined,
  *     knobs?: Record<string, any> | null }} start
  * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
@@ -192,7 +194,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
     const system = { ...remoteSystem(ask, handlers, link, volumeKept, windowCells,
-        start.objectNames, here),
+        start.objectNames, here,
+        start.processes && new ListedProcesses(start.processes, here)),
     // Views of one section or file agree among the processes on this thread.
     sharedViews: createSharedViews(here) };
     // A wait on another process's object ended there: its word comes in
