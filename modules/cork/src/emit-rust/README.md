@@ -20,6 +20,7 @@ and the JavaScript emits it.
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
 | `integer.rs`, `flags.rs` | the integer instructions |
+| `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 
 ## Adding a layer
 

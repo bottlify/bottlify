@@ -28,10 +28,14 @@ mod form;
 mod integer;
 mod memory;
 mod module;
+mod packed;
 mod plan;
 mod region;
 mod shape;
+mod simd;
 mod sites;
+// An operation matched by its range is named nowhere else.
+#[allow(dead_code)]
 #[rustfmt::skip]
 mod tables;
 mod told;

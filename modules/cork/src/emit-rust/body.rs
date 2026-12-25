@@ -13,6 +13,7 @@ pub const I32: u8 = 0x7f;
 pub const I64: u8 = 0x7e;
 pub const F32: u8 = 0x7d;
 pub const F64: u8 = 0x7c;
+pub const V128: u8 = 0x7b;
 pub const EMPTY: u8 = 0x40;
 
 /// The opcodes the slice writes.
@@ -451,5 +452,35 @@ impl Body {
 
     pub fn f64(&mut self, value: f64) -> &mut Self {
         self.byte(0x44).raw(&value.to_bits().to_le_bytes())
+    }
+
+    /// A vector operation, by its number after the prefix.
+    pub fn simd(&mut self, opcode: u32) -> &mut Self {
+        self.byte(0xfd).u32(opcode)
+    }
+
+    /// One on a lane.
+    pub fn lane(&mut self, opcode: u32, lane: u8) -> &mut Self {
+        self.simd(opcode).byte(lane)
+    }
+
+    /// The bytes of two vectors by their numbers, 16 on the second's.
+    pub fn shuffle(&mut self, bytes: &[u8; 16]) -> &mut Self {
+        self.simd(13).raw(bytes)
+    }
+
+    pub fn v128(&mut self, bytes: &[u8; 16]) -> &mut Self {
+        self.simd(12).raw(bytes)
+    }
+
+    /// A vector's load or store, or a lane's.
+    pub fn vector(&mut self, opcode: u32, align: u32, offset: u32, lane: Option<u8>)
+        -> &mut Self
+    {
+        self.simd(opcode).u32(align).u32(offset);
+        match lane {
+            Some(lane) => self.byte(lane),
+            None => self,
+        }
     }
 }

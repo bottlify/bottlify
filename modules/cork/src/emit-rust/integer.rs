@@ -153,6 +153,7 @@ impl Emitter<'_> {
                 self.finish_write(dst, offset, false);
             }
             op if X87.contains(&op) => self.emit_x87(live),
+            op if SIMD.contains(&op) => self.emit_simd(live),
             _ => self.nope(crate::Why::Operation, one.op as u32),
         }
     }
@@ -310,7 +311,7 @@ impl Emitter<'_> {
     }
 
     /// Readies a write: a store is looked at for code and its address pushed.
-    fn begin_write(&mut self, operand: &Operand) -> u32 {
+    pub fn begin_write(&mut self, operand: &Operand) -> u32 {
         if operand.kind != MEM {
             return 0;
         }
@@ -318,7 +319,7 @@ impl Emitter<'_> {
         self.access_address(operand)
     }
 
-    fn finish_write(&mut self, operand: &Operand, offset: u32, exact: bool) {
+    pub fn finish_write(&mut self, operand: &Operand, offset: u32, exact: bool) {
         if operand.kind == REG {
             self.write_reg(operand, exact);
         } else {
@@ -664,7 +665,7 @@ impl Emitter<'_> {
     }
 
     /// Ends the record for flags written to the word, those in `mask` cleared there.
-    fn eager_write(&mut self, mask: u32) {
+    pub fn eager_write(&mut self, mask: u32) {
         let left = ARITH_FLAGS & !mask & !(self.current().u as u32);
         if left & self.flags_after == 0 {
             self.b.i32(0).set(local::KIND);

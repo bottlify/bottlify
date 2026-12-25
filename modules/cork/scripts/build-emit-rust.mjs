@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as table from '../src/decode/table.js';
 import { QUICK_BYTES, RUNTIME_HELPERS } from '../src/helpers.js';
+import { SIMD } from '../src/wasm/simd.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
 const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
@@ -49,6 +50,33 @@ const LAYERS = {
         'fucomi', 'fucomip', 'fcmovb', 'fcmove', 'fcmovbe', 'fcmovu', 'fcmovnb', 'fcmovne',
         'fcmovnbe', 'fcmovnu', 'fxam', 'fwait', 'fnop', 'fnclex', 'fninit', 'fldcw', 'fnstsw',
         'fnstcw', 'fnstenv', 'fnsave', 'fldenv', 'frstor'],
+    // Its ranges are matched by place: the float forms are ps, pd, ss and sd in each family.
+    simd: [...['add', 'sub', 'mul', 'div', 'sqrt', 'min', 'max', 'cmp', 'round'].flatMap(name=>
+        ['ps', 'pd', 'ss', 'sd'].map(form=>name + form)),
+    'movaps', 'movups', 'movapd', 'movupd', 'movdqa', 'movdqu', 'lddqu', 'movntps', 'movntpd',
+    'movntdq', 'movntdqa', 'movss', 'movsd', 'movlps', 'movlpd', 'movhps', 'movhpd', 'movd', 'movq',
+    'movddup', 'movsldup', 'movshdup', 'haddps', 'haddpd', 'hsubps', 'hsubpd', 'addsubps',
+    'addsubpd', 'stmxcsr', 'ldmxcsr', 'rsqrtps', 'rsqrtss', 'rcpps', 'rcpss', 'comiss', 'ucomiss',
+    'comisd', 'ucomisd', 'movmskps', 'movmskpd', 'cvtsi2ss', 'cvtsi2sd', 'cvttss2si', 'cvtss2si',
+    'cvttsd2si', 'cvtsd2si', 'cvtss2sd', 'cvtsd2ss', 'cvtdq2ps', 'cvtps2pd', 'cvtpd2ps',
+    'cvtdq2pd', 'cvttps2dq', 'cvtps2dq', 'cvttpd2dq', 'cvtpd2dq', 'andps', 'andpd', 'pand',
+    'orps', 'orpd', 'por', 'xorps', 'xorpd', 'pxor', 'andnps', 'andnpd', 'pandn', 'shufps',
+    'shufpd', 'unpcklps', 'unpcklpd', 'unpckhps', 'unpckhpd', 'paddb', 'paddw', 'paddd', 'paddq',
+    'paddsb', 'paddsw', 'paddusb', 'paddusw', 'psubb', 'psubw', 'psubd', 'psubq', 'psubsb',
+    'psubsw', 'psubusb', 'psubusw', 'pcmpeqb', 'pcmpeqw', 'pcmpeqd', 'pcmpgtb', 'pcmpgtw',
+    'pcmpgtd', 'pmullw', 'pminub', 'pmaxub', 'pminsw', 'pmaxsw', 'pavgb', 'pavgw', 'pmaddwd',
+    'packsswb', 'packuswb', 'packssdw', 'pmulhw', 'pmulhuw', 'pmuludq', 'psadbw', 'punpcklbw',
+    'punpcklwd', 'punpckldq', 'punpcklqdq', 'punpckhbw', 'punpckhwd', 'punpckhdq', 'punpckhqdq',
+    'psllw', 'pslld', 'psllq', 'psrlw', 'psrld', 'psrlq', 'psraw', 'psrad', 'pslldq', 'psrldq',
+    'pmovmskb', 'pextrw', 'pinsrw', 'pshufd', 'pshuflw', 'pshufhw', 'maskmovdqu', 'pshufb',
+    'phaddw', 'phaddd', 'phaddsw', 'phsubw', 'phsubd', 'phsubsw', 'pmaddubsw', 'psignb', 'psignw',
+    'psignd', 'pmulhrsw', 'pabsb', 'pabsw', 'pabsd', 'palignr', 'pblendvb', 'blendvps',
+    'blendvpd', 'blendps', 'blendpd', 'pblendw', 'ptest',
+    ...['pmovsx', 'pmovzx'].flatMap(name=>['bw', 'bd', 'bq', 'wd', 'wq', 'dq']
+        .map(form=>name + form)),
+    'pmuldq', 'pcmpeqq', 'pcmpgtq', 'packusdw', 'pminsb', 'pminsd', 'pminuw', 'pminud', 'pmaxsb',
+    'pmaxsd', 'pmaxuw', 'pmaxud', 'pmulld', 'phminposuw', 'dpps', 'dppd', 'mpsadbw', 'pextrb',
+    'pextrd', 'extractps', 'pinsrb', 'pinsrd', 'insertps'],
 };
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */
@@ -62,6 +90,9 @@ const FIXED_SIZES = [2, 4, 8, 10, 28, 108];
 const FIXED = ['AL', 'CL', 'AX', 'DX', 'eAX', 'EAX', 'ECX', 'EDX'];
 const CLASSES = { E: 1, M: 2, G: 3, Z: 4, O: 7, V: 0xa, P: 0xa, W: 0xb, Q: 0xb, U: 0xc, N: 0xc,
     S: 0xd, X: 0xf, Y: 0xf };
+
+/** MMX's forms, by the bit past the size. */
+const MMX_FORM = /^[PQN]/;
 
 /** An operand form as a byte: its class above, its size or place below. @param {string} form */
 function formCode(form){
@@ -113,7 +144,7 @@ function formCode(form){
     {
         throw new Error(`build-emit-rust: no code for the operand form ${form}`);
     }
-    return kind << 4 | width;
+    return kind << 4 | (MMX_FORM.test(form) ? 8 : 0) | width;
 }
 
 /** @param {any} entry */
@@ -199,7 +230,9 @@ export function tablesOf(){
         {
             const { op, forms, flags: { r, w, u }, faults, cc = 255 } = entry;
             const codes = [0, 1, 2].map(k=>(forms[k] === undefined ? 0 : formCode(forms[k])));
-            at = 2 + entries.push(`    Entry { op: ${opOf(op, entry.cc)}, n: ${forms.length},`
+            // The string compares' implied operands past the third are left out: the JavaScript's.
+            const n = Math.min(forms.length, 3);
+            at = 2 + entries.push(`    Entry { op: ${opOf(op, entry.cc)}, n: ${n},`
                 + ` forms: [${codes}], modrm: ${needsModrm(entry)}, r: ${r}, w: ${w}, u: ${u},`
                 + ` faults: ${FAULTS.indexOf(faults)}, cc: ${cc} },`) - 1;
         }
@@ -245,6 +278,12 @@ export function tablesOf(){
             + `core::ops::Range<u16> = ${MINE.indexOf(ops[0])}..${
                 MINE.indexOf(ops[0]) + ops.length};`),
         `/// The operations below this one are emitted here.\npub const MINE: u16 = ${MINE.length};`,
+        '',
+        "/// The vector operations by their number after wasm's prefix (`wasm/simd.js`).",
+        'pub mod simd {',
+        ...Object.entries(SIMD).map(([name, code])=>`    pub const ${
+            name.replaceAll(/(?<=[a-z0-9])[A-Z]/g, '_$&').toUpperCase()}: u32 = ${code};`),
+        '}',
         '',
         `pub static ENTRIES: [Entry; ${entries.length}] = [\n${entries.join('\n')}\n];\n`,
         rows('GROUPS', groups, 8), rows('PREFIXED', prefixed, 4), rows('BY_MOD', byMod, 2),

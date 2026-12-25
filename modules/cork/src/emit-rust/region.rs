@@ -9,8 +9,8 @@
 //! out, and what is filled in once the whole is known.
 
 use crate::arena::{Arena, Vek, T};
-use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY, F32, F64,
-    I32, I64, LOAD, LOAD_8U, STORE, STORE_8};
+use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY,
+    F32, F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128};
 use crate::config::Config;
 use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
@@ -22,6 +22,7 @@ use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
+use crate::simd::SimdState;
 use crate::tables::*;
 use crate::x87::{self, X87State};
 use crate::{form, sites, told, Why};
@@ -43,6 +44,8 @@ pub mod local {
     pub const ADDR: u32 = 21;
     pub const T64: u32 = 22;
     pub const COUNT: u32 = 24;
+    pub const F0: u32 = 25;
+    pub const F1: u32 = 26;
     /// Two doubles for a result's rounding.
     pub const D0: u32 = 27;
     pub const D1: u32 = 28;
@@ -54,6 +57,8 @@ pub mod local {
     pub const X87_STATUS: u32 = 34;
     pub const X87_CONTROL: u32 = 35;
     pub const X87_DIRTY: u32 = 36;
+    /// Three scratch vectors.
+    pub const VECTORS: u32 = 37;
 }
 
 /// The locals a function has only once something asks for one.
@@ -78,7 +83,8 @@ pub mod lazy {
     pub const SCRATCH_I64: usize = 14;
     pub const SCRATCH_F32: usize = 15;
     pub const SCRATCH_F64: usize = 16;
-    pub const COUNT: usize = 17;
+    pub const SCRATCH_V128: usize = 17;
+    pub const COUNT: usize = 18;
 }
 
 /// The return stack, in the state page.
@@ -157,7 +163,7 @@ const WIDEST: i64 = 16;
 const PARAMS: u32 = 6;
 /// The parameter a placed function takes its process's range in.
 pub const RANGE: u32 = 5;
-/// The locals after the parameters: the last three would hold vectors.
+/// The locals after the parameters: the last three hold vectors where the code names them.
 const LOCALS: [u8; 34] = [I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32,
     I32, I64, I64, I32, F32, F32, F64, F64, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32, I32];
 /// The record's locals, and where its words lie in the state block.
@@ -297,6 +303,8 @@ enum Fix {
     Tails,
     /// The x87 registers written.
     X87,
+    /// The vector registers written before a call.
+    Vectors(i32),
     Frames,
     Fixed,
     StackEntry,
@@ -468,6 +476,7 @@ pub struct Emitter<'a> {
     pub access_used: bool,
     pub streams: LoopPlan,
     pub x87: X87State,
+    pub simd: SimdState,
 
     // The summary.
     instructions: u32,
@@ -507,6 +516,7 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
         e.relaxed.t.address(), e.relaxed.n as u32, starts.t.address(), starts.n as u32,
     ];
     out[2..2 + words.len()].copy_from_slice(&words);
+    out[38] = e.x87.fused;
     keep(&formed, out);
     (Why::Emitted, 0)
 }
@@ -899,6 +909,8 @@ impl<'a> Emitter<'a> {
                 region.blocks[i] = sited.blocks[layout.edges.order[i]];
             }
         }
+        // Their locals are in the order of the code as it was formed.
+        let simd = SimdState::of(&sited);
         let x87 = X87State::of(x87::plan_of(arena, &region, &cfg));
         let sources = describe_accesses(arena, &region);
         let heads = if layout.looped { layout.loops } else { T::none() };
@@ -1007,6 +1019,7 @@ impl<'a> Emitter<'a> {
             access_used: false,
             streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0 },
             x87,
+            simd,
             instructions: 0,
             loops: 0,
             folds: 0,
@@ -1035,6 +1048,7 @@ impl<'a> Emitter<'a> {
             // ebx's: its parameter carries the range.
             self.locals.push(I32);
         }
+        self.begin_simd();
         self.begin_x87(copies);
         self.lazy = [-1; lazy::COUNT];
         self.byte_locals = [-1; 4];
@@ -1123,6 +1137,7 @@ impl<'a> Emitter<'a> {
                 lazy::SCRATCH_I64 => I64,
                 lazy::SCRATCH_F32 => F32,
                 lazy::SCRATCH_F64 => F64,
+                lazy::SCRATCH_V128 => V128,
                 _ => I32,
             }) as i32;
         }
@@ -1195,6 +1210,11 @@ impl<'a> Emitter<'a> {
     fn branch(&mut self, id: u32) {
         let depth = self.depth_of(id);
         self.b.br(depth);
+    }
+
+    /// Whether what is written here is on every later way through the block.
+    pub fn straight(&self) -> bool {
+        self.controls.n == self.block_depth
     }
 
     // --- The registers.
@@ -1343,7 +1363,7 @@ impl<'a> Emitter<'a> {
         self.close();
         self.defer(Fix::Tails);
         if self.cfg.hash {
-            self.store_x87();
+            self.store_wide(-1);
             self.defer(Fix::Store { regs: Regs::Uncarried, chained: true, site: -1, point: -1 });
             self.transfer(function);
             self.defer(Fix::Store { regs: Regs::All, chained: true, site: -1, point: -1 });
@@ -1351,10 +1371,13 @@ impl<'a> Emitter<'a> {
         } else {
             self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point: -1 });
             self.store_ip();
-            self.store_x87();
+            self.store_wide(-1);
         }
         self.b.get(local::T0);
         self.fill_deferred();
+        for which in self.scratch_named() {
+            self.locals[(local::VECTORS - PARAMS) as usize + which] = V128;
+        }
         let locals = self.locals;
         self.module.function(self.arena, locals.items(), self.b);
     }
@@ -1396,7 +1419,7 @@ impl<'a> Emitter<'a> {
         }
         self.charge();
         self.x87_normalise();
-        self.store_x87();
+        self.store_wide(-1);
         self.b.place();
         let point = self.note_point(Stores::Return, false);
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site: -1, point });
@@ -1430,7 +1453,7 @@ impl<'a> Emitter<'a> {
             after: self.arena.table(1, 0), reloads: 0, previous: self.last_site[block],
         }) as i32;
         self.last_site[block] = site;
-        self.store_x87();
+        self.store_wide(site);
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site, point: -1 });
         self.push_state().i32(next as u32 as i32);
         self.b.at(STORE, self.cfg.state + call_stack::NEXT);
@@ -1448,6 +1471,7 @@ impl<'a> Emitter<'a> {
         self.close();
         self.at_state(call_stack::BUDGET).set(local::BUDGET);
         self.defer(Fix::Load { regs: Regs::None, record: true, site });
+        self.load_vectors();
         self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::All, record: false, site });
         if !self.cfg.flat {
@@ -1641,13 +1665,21 @@ impl<'a> Emitter<'a> {
         self.deferred.push((at as u32, fix));
     }
 
-    /// Stores the x87 where the state goes back to its block.
-    fn store_x87(&mut self) {
+    /// Stores the vectors and the x87 where the state goes back to its block, at a call's `site`
+    /// those written before it.
+    fn store_wide(&mut self, site: i32) {
         if self.x87.active {
             self.defer(Fix::X87);
-            self.x87_epilogue();
         } else {
             self.b.place();
+        }
+        if site < 0 {
+            self.store_vectors(|_| true);
+        } else {
+            self.defer(Fix::Vectors(site));
+        }
+        if self.x87.active {
+            self.x87_epilogue();
         }
     }
 
@@ -1666,6 +1698,7 @@ impl<'a> Emitter<'a> {
         self.b.at(LOAD_8U, offset).i32(1).op(op::OR).at(STORE_8, offset).end();
         self.b.i32(1).global_set(self.cfg.entered);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
+        self.load_vectors();
         self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::Uncarried, record: false, site: -1 });
         if !self.cfg.flat {
@@ -1779,7 +1812,7 @@ impl<'a> Emitter<'a> {
         let shared = if tails.n > 0 { tails.n as u32 + 1 } else { 0 };
         let windows = self.plan_fixup_locals();
         let marks = main.hints.n + main.calls.n + self.deferred.n + 256;
-        let room = main.size + 64 * self.deferred.n + 128 * self.region.blocks.len()
+        let room = main.size + 192 * self.deferred.n + 128 * self.region.blocks.len()
             + 4096 + 128 * self.fixed_frames.n
             + if self.x87.active { 1024 * (self.deferred.items().iter()
                 .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
@@ -1836,6 +1869,10 @@ impl<'a> Emitter<'a> {
                     self.fill_kinds(&kinds);
                 }
                 Fix::X87 => self.x87_store(|local| main.writes(local)),
+                Fix::Vectors(site) => {
+                    let Site { block, written, .. } = self.sites[site as usize];
+                    self.store_vectors(|local| (written | on_entry[block]) & bit(local) != 0);
+                }
                 Fix::Load { regs, record, site } => self.fill_load(&main, regs, record, site),
                 Fix::Store { regs, chained, site, point } =>
                     self.fill_store(&main, regs, chained, site, point, on_entry),
@@ -3409,6 +3446,7 @@ impl<'a> Emitter<'a> {
             self.plans[which].begin(index);
         }
         self.stack_run = None;
+        self.forget_lows();
         self.start_bytes(index);
         if self.stack_proofs[index] && !self.stack_rebased {
             self.load_stack_delta();
@@ -3430,6 +3468,7 @@ impl<'a> Emitter<'a> {
             self.access_used = false;
             self.shared = false;
             if i + 1 == count && block.exit.kind != Kind::Fallthrough {
+                self.settle_lows(true);
                 self.freeze_kill();
             }
             self.b.place();
@@ -3474,6 +3513,7 @@ impl<'a> Emitter<'a> {
             self.mem_plan = MemPlan::None;
             self.slot = 0;
             if self.dead {
+                self.forget_lows();
                 return false;
             }
             if self.stale_check {
@@ -3487,6 +3527,7 @@ impl<'a> Emitter<'a> {
                 self.close();
             }
         }
+        self.settle_lows(true);
         if self.loops_onto_itself(index) {
             self.bring_bytes(index);
         }
@@ -3742,6 +3783,8 @@ impl<'a> Emitter<'a> {
         if emptied && self.cfg.hash && !known {
             self.clear_record();
         }
+        // The block's way on still owes them.
+        self.settle_lows(false);
         self.pay_bytes();
         if known {
             if emptied && self.cfg.hash {

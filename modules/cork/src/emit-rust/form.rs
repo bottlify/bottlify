@@ -9,7 +9,7 @@
 //! read from.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL};
+use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, MM, NONE, REG, REL};
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::tables::*;
 use crate::Why;
@@ -650,6 +650,7 @@ impl Former {
 pub fn outside(one: &Ins) -> bool {
     let kind = one.ops[0].kind;
     match one.op {
+        _ if one.names(MM) => true,
         IMUL => one.n == 1,
         PUSH | POP => kind == MEM || one.narrow,
         CALL | JMP | RET | JCC => one.narrow || one.rep && one.op != RET,
