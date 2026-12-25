@@ -4096,6 +4096,11 @@ async function startApp(options, onFailure){
     }
     // The Windows of the run, and why this one.
     events.emit('windows', chosenWindows);
+    /** What of a user's folders is not where this Windows has it (`profile-links.js`).
+     * @type {string[]} */
+    const folders = [];
+    events.on('divergence', (/** @type {any} */ { api, detail })=>
+        void (api === 'profile' && folders.push(detail)));
     /** @type {any[]} */
     const requested = [];
 
@@ -5086,7 +5091,8 @@ async function startApp(options, onFailure){
          * them: this one's, the graphics worker's, each process worker's.
          */
         async report(){
-            const made = { ...await current.report(), windows: chosenWindows };
+            const made = { ...await current.report(), windows: { ...chosenWindows,
+                ...folders.length > 0 ? { folders } : {} } };
             if (!watchingBuffers())
             {
                 return made;

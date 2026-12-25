@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { linkProfiles, movedFolders } from './profile-links.js';
+import { linkProfiles, linkedFolders } from './profile-links.js';
 import { testPageFile } from './page-file.fixture.js';
 import { filesystemModule } from '../layers/filesystem/module.js';
 import { logHost } from '../layers/log/testing.fixture.js';
@@ -49,7 +49,7 @@ const walk = (fs, path, depth = 0)=>{
 test('no folder is linked inside another, on any Windows, here or there', ()=>{
     for (const windows of [XP, SEVEN, TEN])
     {
-        const folders = movedFolders(windows);
+        const { linked: folders } = linkedFolders(windows);
         assert.ok(folders.length >= 5, `${windows.name} has ${folders.length}`);
         for (const side of /** @type {const} */ (['here', 'there']))
         {
@@ -72,7 +72,11 @@ test('files stay where they lie and are under the new names too, each once in a 
     assert.deepEqual(walk(fs, OLD).sort(), saves.map(path=>`${OLD}\\${path}`).sort());
     // The folders Windows promises are there through the links as well.
     assert.deepEqual(shellFolderDirectories(SEVEN).filter(path=>!fs.stat(path)), []);
-    assert.deepEqual([link(), said], [[], []], 'a second start changes nothing');
+    const pictures = `${NEW}\\Pictures does not show the files of `
+        + `${OLD}\\My Documents\\My Pictures, which are in ${NEW}\\Documents\\My Pictures`;
+    assert.deepEqual(said, [pictures]);
+    assert.deepEqual([link(), said], [[], [pictures, pictures]],
+        'a second start changes nothing, and says it again');
 
     fs.removeDirectory(`${NEW}\\AppData\\Roaming`);
     assert.equal(walk(fs, OLD).length, saves.length, 'a link removed leaves the files');

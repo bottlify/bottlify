@@ -1312,7 +1312,13 @@ export function createOverlay({
             {
                 throw fsError(ErrorCode.DIRECTORY_NOT_EMPTY, `"${node.path}" is not empty`);
             }
+            const link = tagOf(node) !== 0;
             forget(node);
+            if (link)
+            {
+                // The session keeps links, and no directory for itself.
+                changed(node.path, 'removed');
+            }
         },
 
         /**

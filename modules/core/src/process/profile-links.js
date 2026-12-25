@@ -21,8 +21,7 @@ const within = (path, folder)=>path.toLowerCase().startsWith(`${folder.toLowerCa
 
 /**
  * The folders of a user, and those all users share, that lie elsewhere under the other layout:
- * where this Windows has each, and where the other one has it. One inside another of them, here
- * or there, is left out: that one's link reaches its files, or a walk would count them twice.
+ * where this Windows has each, and where the other one has it.
  *
  * @param {import('../layers/win32/kernel32/versions.js').WindowsVersion} windows
  * @returns {{ here: string, there: string }[]}
@@ -35,14 +34,31 @@ export function movedFolders(windows){
             || within(theirs[name], theirs['Common AppData'])))
         .map(name=>({ here: ours[name], there: theirs[name] }));
     const roots = new Set([other.profiles.user, other.profiles.allUsers, other.profiles.public]);
-    const folders = all.filter(({ there })=>!roots.has(there));
-    return folders.filter(one=>!folders.some(({ here, there })=>
-        within(one.there, there) || within(one.here, here)));
+    return all.filter(({ there })=>!roots.has(there));
 }
 
 /**
- * Links the folders a volume has under the other layout alone. A folder with files of its own
- * under this one's name stays as it is: both have files then, which is said.
+ * Those that get a link, and those left out, which lie inside another there and not here: the
+ * pictures of `My Documents`, a folder apart since Vista. `by` is where the files are found here.
+ *
+ * @param {import('../layers/win32/kernel32/versions.js').WindowsVersion} windows
+ */
+export function linkedFolders(windows){
+    const folders = movedFolders(windows);
+    const linked = folders.filter(one=>!folders.some(({ here, there })=>
+        within(one.there, there) || within(one.here, here)));
+    const inside = folders.flatMap(one=>{
+        const around = linked.find(({ there })=>within(one.there, there));
+        return !around || linked.some(({ here })=>within(one.here, here)) ? []
+            : [{ ...one, by: `${around.here}${one.there.slice(around.there.length)}` }];
+    });
+    return { linked, inside };
+}
+
+/**
+ * Links the folders a volume has under the other layout alone, one inside another of them left
+ * out: that one's link reaches its files, and a walk would count them twice. A folder with
+ * files of its own under this one's name stays as it is: both have files then, which is said.
  *
  * @param {any} filesystem  its volumes laid
  * @param {import('../layers/win32/kernel32/versions.js').WindowsVersion} windows
@@ -62,7 +78,8 @@ export function linkProfiles(filesystem, windows, said){
         filesystem.removeDirectory(path);
     };
     const linked = [];
-    for (const { here, there } of movedFolders(windows))
+    const { linked: folders, inside } = linkedFolders(windows);
+    for (const { here, there } of folders)
     {
         // Where the path leads, a link on the way taken: a folder that is one is no place of files.
         const theirs = filesystem.stat(there);
@@ -88,6 +105,14 @@ export function linkProfiles(filesystem, windows, said){
             filesystem.createDirectory(directory);
         }
         linked.push(here);
+    }
+    for (const { here, there, by } of inside)
+    {
+        const found = filesystem.stat(there);
+        if (found?.directory && !found.reparseTag && holds(there))
+        {
+            said(`${here} does not show the files of ${there}, which are in ${by}`);
+        }
     }
     return linked;
 }
