@@ -1367,6 +1367,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-caller-after-wait.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks",
+   "command": "node tools/checks/check-caller-after-wait.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-caller-after-wait.test.js"
+   ],
+   "parts": [
+    "tools/checks/caller-after-wait-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",
@@ -1415,6 +1429,20 @@
    "command": "node tools/checks/check-gl-state-writes.mjs",
    "tests": [
     "tools/checks/check-gl-state-writes.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/check-export-releases.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Is every function Windows has only since a later release dated, so that no earlier Windows is given it?",
+   "command": "node tools/checks/check-export-releases.mjs",
+   "tests": [
+    "tools/checks/check-export-releases.test.js"
+   ],
+   "parts": [
+    "tools/checks/export-releases.json"
    ]
   },
   {

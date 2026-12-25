@@ -108,7 +108,7 @@ test('the main thread pinned to the first processor runs on another executor, th
     + ' mask does not name', { timeout: 900_000 }, async()=>{
     // No executor closed as idle: main waits on a slow machine past the time a spare
     // one is kept, and another then plays its processor.
-    const app = await createApp({ executable: buildProgram(2),
+    const app = await createApp({ windows: 'auto', executable: buildProgram(2),
         cpu: { cores: 3, executorNeed: { closeAfter: Infinity } } });
     try
     {

@@ -42,6 +42,7 @@ function setup({ long = false, sizes = {}, ordinalsOf = {} } = {}){
                         size: 0x1000 + request.exports.length * 16,
                         entryPoint: request.entryPoint ? base + 0x800 : 0,
                         addressOf: (/** @type {string} */ export_)=>at.get(export_) ?? null,
+                        ownAddressOf: (/** @type {string} */ export_)=>at.get(export_) ?? null,
                         addressOfOrdinal: (/** @type {number} */ ordinal)=>{
                             const entry = request.exports.find((/** @type {any} */ one,
                                 /** @type {number} */ index)=>

@@ -488,7 +488,7 @@ export function createLibraryLoader(deps){
      * @param {any} held @param {any} [thread]  Whose call lets go of it.
      * @returns {number | Promise<number>}
      */
-    const releaseLibrary = (held, thread = kernel.currentThread())=>
+    const releaseLibrary = (held, thread = bridge.callerThread())=>
         inOrder(thread, locked=>release(held, thread, locked));
 
     /**
@@ -680,7 +680,7 @@ export function createLibraryLoader(deps){
         // library's entry point has to run on -- the dependencies' entry points
         // too, which are loaded after awaits, when the thread on the processor
         // is any other.
-        const asked = thread ?? kernel.currentThread();
+        const asked = thread ?? bridge.callerThread();
         return inOrder(asked, locked=>load(requested, flags, asked, importer, search, locked));
     };
 
@@ -993,6 +993,17 @@ export function createLibraryLoader(deps){
                         if (absent.length > 0)
                         {
                             return refuse(`it imports ${absent.join(', ')}`);
+                        }
+
+                        // Nor one that imports a function of a later Windows'.
+                        const later = imports.flatMap(({ dll, entries })=>entries.filter(
+                            ({ name: imported })=>imported !== null && !given.has(dll)
+                                && moduleUnderContext(dll)?.isLater?.(imported)).map(
+                            ({ name: imported })=>`${dll}!${imported}`));
+                        if (later.length > 0)
+                        {
+                            errors.set(key, ERROR_PROC_NOT_FOUND);
+                            return refuse(`this Windows has no ${later.join(', ')}`);
                         }
 
                         // Binding cannot wait: their code first.
