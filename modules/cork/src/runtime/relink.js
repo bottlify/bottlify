@@ -569,11 +569,7 @@ export function createRelink(state){
             {
                 continue;
             }
-            let fresh = record.crossed ?? 0;
-            for (const slot of record.slots)
-            {
-                fresh += entries.takeHeat(slot);
-            }
+            const fresh = (record.crossed ?? 0) + entries.takeHeat(record.slots);
             record.crossed = 0;
             record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;
         }
@@ -927,9 +923,10 @@ export function createRelink(state){
      * the ones new to it, and the calls it is to stop sampling -- kept from one
      * step to the next while forming them all in one would hold the thread past
      * `holdMs`.
-     * @type {Map<RegionRecord, { targets: Map<number, number[]>,
-     *     added: Map<number, number[]>, quiet: Set<number> }>}
+     * @typedef {{ targets: Map<number, number[]>, added: Map<number, number[]>,
+     *     quiet: Set<number> }} Wanted
      */
+    /** @type {Map<RegionRecord, Wanted>} */
     const reformsWanted = new Map();
     /** When the first of them may be formed (`reformAfter`), by what was retired. */
     let reformsRipe = 0;
@@ -942,6 +939,30 @@ export function createRelink(state){
     const ripeAt = record=>(gainsBy(record) ? record.reformAfter ?? 0 : Infinity);
     /** @param {RegionRecord} record */
     const ripe = record=>rt.corkRetired >= ripeAt(record);
+    /** Those to form again now, as `findRipe` left them. @type {RegionRecord[]} */
+    const ripeNow = [];
+    /** @param {Wanted} _wanted @param {RegionRecord} record */
+    const noteRipe = (_wanted, record)=>{
+        if (!regions.has(record))
+        {
+            reformsWanted.delete(record);
+        }
+        else if (ripe(record))
+        {
+            ripeNow.push(record);
+        }
+        else
+        {
+            reformsRipe = Math.min(reformsRipe, ripeAt(record));
+        }
+    };
+    /** Which of `reformsWanted` are due, and when the next of the rest is. By a call each:
+     * hundreds wait through a load, and taken from the Map in pairs each made 230 bytes a step. */
+    const findRipe = ()=>{
+        ripeNow.length = 0;
+        reformsRipe = Infinity;
+        reformsWanted.forEach(noteRipe);
+    };
 
     /**
      * The callees a region could not take, by call, with why: kept by it and the one that
@@ -1030,11 +1051,8 @@ export function createRelink(state){
             return false;
         }
         const wanted = reformsWanted;
-        let ready = 0;
-        for (const record of wanted.keys())
-        {
-            ready += ripe(record) ? 1 : 0;
-        }
+        findRipe();
+        let ready = ripeNow.length;
         for (const site of callsDue)
         {
             if (ready >= settings.batchRegions)
@@ -1150,21 +1168,24 @@ export function createRelink(state){
         // step. Formed in one call, a batch of them held the thread for thirty milliseconds.
         const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         let tried = 0;
-        reformsRipe = Infinity;
-        for (const [record, { targets, added, quiet }] of wanted)
+        findRipe();
+        for (let i = 0; i < ripeNow.length; i++)
         {
-            if (!regions.has(record))
-            {
-                wanted.delete(record);
-                continue;
-            }
-            if (!ripe(record) || tried > 0 && performance.now() >= until)
+            const record = ripeNow[i];
+            if (tried > 0 && performance.now() >= until)
             {
                 reformsRipe = Math.min(reformsRipe, ripeAt(record));
                 continue;
             }
-            tried++;
+            const of = wanted.get(record);
             wanted.delete(record);
+            if (of === undefined || !regions.has(record))
+            {
+                // Gone as one before it was formed.
+                continue;
+            }
+            const { targets, added, quiet } = of;
+            tried++;
             const one = formedAnew(record, { targets: [...targets], added: [...added],
                 worth: quiet.size > 0, stops: record.stops, bases: record.bases },
             { copies: record.copies === true, sites: [...added.keys(), ...quiet],
