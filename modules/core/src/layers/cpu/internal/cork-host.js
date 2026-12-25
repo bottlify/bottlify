@@ -1063,6 +1063,11 @@ export function createCorkHost(config){
     const forcedRegisters = new Int32Array(8);
     const readForcedRegisters = ()=>Array.from(forcedRegisters);
     const reg64 = long ? new BigUint64Array(stateBuffer, layout.regs, 16) : null;
+    /** @param {string} name */
+    const unknownRegister = name=>new Error(
+        `Unknown register "${name}"${long ? '' : ' (32-bit)'}`);
+    /** The same by dwords, the low one of each first. */
+    const regHalves = long ? new Int32Array(stateBuffer, layout.regs, 32) : null;
     /** A general register's low dword, either mode's. @param {number} index */
     const regLow = index=>(reg64 === null ? reg32[index] >>> 0
         : Number(reg64[index] & 0xffffffffn));
@@ -1237,11 +1242,14 @@ export function createCorkHost(config){
         do {
             if (entryWords === 2)
             {
-                const entry = Atomics.load(/** @type {BigInt64Array} */ (frameTable()), frame);
-                const flags = entry & BigInt(FRAME_ENTRY_BITS);
-                if ((Number(flags) & FRAME_AWAY) === 0 || frames === null)
+                // One load, as another thread puts a new entry in whole; a number from there, as
+                // the delta is whole frames below 2^53, its flags the dword's part under them.
+                const entry = Number(Atomics.load(
+                    /** @type {BigInt64Array} */ (frameTable()), frame));
+                const delta = Math.floor(entry / 0x10000);
+                if ((entry - delta * 0x10000 & FRAME_AWAY) === 0 || frames === null)
                 {
-                    return Number(entry - flags) / 0x10000;
+                    return delta;
                 }
             }
             else
@@ -1938,6 +1946,11 @@ export function createCorkHost(config){
     const counts = (caller = 'other')=>callers[caller] ??= [0, 0];
     const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
+    /** `map` of frames asked for again as room is made (`roomFor`).
+     * @param {NonNullable<typeof frames>} opened @param {number} first @param {number} end
+     * @param {number} wanted */
+    const mapLater = (opened, first, end, wanted)=>roomFor(wanted,
+        ()=>opened.map(first * 0x10000, (end - first) * 0x10000));
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
@@ -1983,12 +1996,11 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const map = ()=>opened.map(first * 0x10000, (end - first) * 0x10000);
         /** @type {ReturnType<typeof roomFor>} */
-        let answer = map();
+        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         if (answer === 'later')
         {
-            answer = roomFor(wanted, map);
+            answer = mapLater(opened, first, end, wanted);
         }
         if (answer !== 'ok')
         {
@@ -2983,15 +2995,16 @@ export function createCorkHost(config){
     // machine instructions a guest one). In 4 GiB the quadword read is the cheaper
     // (calls8 0.2 % fewer machine instructions an iteration).
     const eip = !long ? ()=>blockView.getUint32(inBlock.eip, true) >>> 0
-        : !spaced ? ()=>Number(blockView.getBigUint64(inBlock.eip, true))
-            : ()=>blockView.getUint32(inBlock.eip, true)
-                + blockView.getUint32(inBlock.eip + 4, true) * 2 ** 32;
+        : ()=>blockView.getUint32(inBlock.eip, true)
+            + blockView.getUint32(inBlock.eip + 4, true) * 2 ** 32;
     /** @param {number} value */
     const setEip = value=>{
         if (long)
         {
             // Whole: a space's code may lie past 4 GiB.
-            blockView.setBigUint64(inBlock.eip, BigInt(value < 0 ? value >>> 0 : value), true);
+            const at = value < 0 ? value >>> 0 : value;
+            blockView.setUint32(inBlock.eip, at, true);
+            blockView.setUint32(inBlock.eip + 4, at / 2 ** 32, true);
         }
         else
         {
@@ -3901,15 +3914,7 @@ export function createCorkHost(config){
             tierInstalled = true;
             runtime.interpretWith?.(tier.entry(), tier.entered);
         }
-        if (long)
-        {
-            // Whole: a space's code may lie past 4 GiB.
-            blockView.setBigUint64(inBlock.eip, BigInt(address), true);
-        }
-        else
-        {
-            blockView.setUint32(inBlock.eip, address >>> 0, true);
-        }
+        setEip(address);
         lastStart = address;
         if (jumpedIn)
         {
@@ -4608,21 +4613,37 @@ export function createCorkHost(config){
         }
     };
 
+    /** ST(0) for a result, and whether the place was taken: a stack overflow. */
+    const pushed = ()=>{
+        const top = (block[inBlock.x87Top] - 1) & 7;
+        const empty = block[inBlock.x87Empty];
+        const occupied = (empty >>> top & 1) === 0;
+        block[inBlock.x87Top] = top;
+        block[inBlock.x87Empty] = empty & ~(1 << top);
+        if (occupied)
+        {
+            const status = blockView.getUint16(inBlock.x87Status, true);
+            blockView.setUint16(inBlock.x87Status, status | 0x201, true);
+        }
+        dropExact(1 << top);
+        return { at: x87At(top), occupied };
+    };
     const fpu = {
         /** @param {number} value */
         setResult(value){
-            const top = (block[inBlock.x87Top] - 1) & 7;
-            const empty = block[inBlock.x87Empty];
-            const occupied = (empty >>> top & 1) === 0;
-            block[inBlock.x87Top] = top;
-            block[inBlock.x87Empty] = empty & ~(1 << top);
-            if (occupied)
-            {
-                const status = blockView.getUint16(inBlock.x87Status, true);
-                blockView.setUint16(inBlock.x87Status, status | 0x201, true);
-            }
-            blockView.setFloat64(x87At(top), occupied ? -Infinity : value, true);
-            dropExact(1 << top);
+            const { at, occupied } = pushed();
+            blockView.setFloat64(at, occupied ? -Infinity : value, true);
+        },
+        /** The same by the double's two words, a NaN's bits kept. @param {number} low @param {number} high */
+        setWords(low, high){
+            const { at, occupied } = pushed();
+            blockView.setUint32(at, occupied ? 0 : low, true);
+            blockView.setUint32(at + 4, occupied ? 0xfff00000 : high, true);
+        },
+        /** ST(index)'s two words. @param {number} index @returns {[number, number]} */
+        getWords(index){
+            const at = x87At(block[inBlock.x87Top] + index);
+            return [blockView.getUint32(at, true), blockView.getUint32(at + 4, true)];
         },
         /** @param {number} index */
         get(index){
@@ -5334,9 +5355,37 @@ export function createCorkHost(config){
             const index = REGISTERS64.indexOf(name);
             if (reg64 === null || index === -1)
             {
-                throw new Error(`Unknown register "${name}"${reg64 === null ? ' (32-bit)' : ''}`);
+                throw unknownRegister(name);
             }
             return reg64[index];
+        },
+        /**
+         * Half of a long-mode register, a signed dword: a call's arguments are read by it, as
+         * a quadword read whole is a bigint, and its two halves four more.
+         *
+         * @param {string} name  rax..r15 @param {boolean} high
+         */
+        readRegHalf(name, high){
+            const index = REGISTERS64.indexOf(name);
+            if (regHalves === null || index === -1)
+            {
+                throw unknownRegister(name);
+            }
+            return regHalves[index * 2 + (high ? 1 : 0)];
+        },
+        /**
+         * A long-mode register by its two dwords, as a call's answer is written: no bigint made.
+         *
+         * @param {string} name  rax..r15 @param {number} low @param {number} high
+         */
+        writeRegHalves(name, low, high){
+            const index = REGISTERS64.indexOf(name);
+            if (regHalves === null || index === -1)
+            {
+                throw unknownRegister(name);
+            }
+            regHalves[index * 2] = low;
+            regHalves[index * 2 + 1] = high;
         },
         /** @param {string} name @param {bigint} value */
         writeReg64(name, value){
@@ -5348,7 +5397,7 @@ export function createCorkHost(config){
             const index = REGISTERS64.indexOf(name);
             if (reg64 === null || index === -1)
             {
-                throw new Error(`Unknown register "${name}"${reg64 === null ? ' (32-bit)' : ''}`);
+                throw unknownRegister(name);
             }
             reg64[index] = BigInt.asUintN(64, value);
         },

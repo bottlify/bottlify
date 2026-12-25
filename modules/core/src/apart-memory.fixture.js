@@ -58,12 +58,22 @@ export async function apartMemory({ engine, bits = 32, base = 0x40000000, frames
             host.placed(base + (frame - 1) * FRAME) + FRAME, 'the frames lie apart');
     }
     const log = await testLog();
+    /** @type {number[]} */
+    const asked = [];
+    /** @param {number} at @param {number} length @param {any[]} more */
+    const readPhysical = (at, length, ...more)=>{
+        asked.push(length);
+        return host.readPhysical(at, length, ...more);
+    };
     const memory = await memoryModule.create({ run }, /** @type {any} */ ({
-        requireApi: (/** @type {string} */ name)=>(name === 'cpu' ? cpuForMemory(host) : log) }));
+        requireApi: (/** @type {string} */ name)=>(name === 'cpu'
+            ? cpuForMemory({ ...host, readPhysical }) : log) }));
     memory.register({ name: 'program', base, size: frames * FRAME, kind: 'heap', access: 'rw' });
     let next = base + frames * FRAME / 2;
     return {
         run, host, memory, base,
+        /** The lengths asked of it as one view, which is a copy of frames apart. */
+        asked,
         /** The program's memory as graphics reads and writes it. */
         guest: memory.port(long ? 8 : 4),
         /** Room for what the engine keeps of it, in its later half. @param {number} bytes */

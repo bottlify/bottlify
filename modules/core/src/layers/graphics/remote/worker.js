@@ -26,6 +26,7 @@
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
+ *   leaving()                        the page goes for good: the devices are destroyed
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
  *   memory(id, at, length, number)   root `id`'s guest memory grew: the longer view,
@@ -1358,6 +1359,14 @@ export function serveGraphics(scope, deps){
         },
         ...controls(own),
         ...screenOn.answers,
+        /**
+         * The page goes for good. Its GPU objects are destroyed, which some browsers keep past
+         * the page otherwise; the rest of the run ends with its threads.
+         */
+        leaving(){
+            screenOn.destroy();
+            opened?.then(({ device })=>device.destroy(), ()=>{});
+        },
         /** @param {number} id @param {number} at */
         async client(id, at){
             const here = await run;

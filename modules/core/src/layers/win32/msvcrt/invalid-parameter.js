@@ -40,7 +40,8 @@ export const INVALID_CRUNTIME_PARAMETER = 0xc0000417;
  * in msvcrt.dll's table under `INVALID_PARAMETERS`.
  *
  * @typedef {Object} InvalidParameterWatch
- * @property {(code: number) => void} note  An errno the runtime set.
+ * @property {(code: number, refused?: boolean) => void} note  An errno the runtime set;
+ *     `refused` where it is an argument's fault though not EINVAL, a buffer too small.
  * @property {(runtime: InvalidParameterRuntime, name: string, run: Function)
  *     => (args: number[]) => any} within
  *     `run` as a call through `runtime`'s export `name`: an EINVAL it sets
@@ -74,8 +75,8 @@ export function createInvalidParameterWatch(){
     let current = null;
     return {
         runtime: ()=>current?.runtime.library ?? null,
-        note: code=>{
-            if (code === EINVAL && current)
+        note: (code, refused = code === EINVAL)=>{
+            if (refused && current)
             {
                 current.pending = true;
             }

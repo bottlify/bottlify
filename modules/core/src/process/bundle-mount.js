@@ -24,7 +24,7 @@ import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bu
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
 import { crc32 } from '../system/hash.js';
-import { placesLength } from '../bundle-fetch.js';
+import { placesFrom, placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
 import { keepOriginStorageWithin } from '../storage-budget.js';
 import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
@@ -71,40 +71,51 @@ function arrival(){
 }
 
 /**
- * One attempt at a range, aborted once nothing of it arrived for `stallMs`. Its own end is
- * waited for even then: it may still write into the places, which the next attempt or the
- * run's cache has after it.
+ * One attempt at a range, aborted once nothing of it arrived for `stallMs`; half way there it
+ * is asked for bytes it may hold back. Its own end is waited for even then: it may still write
+ * into the places, which the next attempt or the run's cache has after it.
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch @param {number} offset
  * @param {import('../bundle-fetch.js').Places} places @param {number} stallMs
- * @param {{ filled?: (place: number) => void, left?: AbortSignal }} asked
+ * @param {import('../bundle-fetch.js').FetchWatch & { left?: AbortSignal }} asked
  * @returns {Promise<import('./line-measure.js').RequestTimes>}
  */
-async function unlessStalled(fetch, offset, places, stallMs, { filled, left }){
+async function unlessStalled(fetch, offset, places, stallMs, { filled, version, arrived, left }){
     const stopped = new AbortController();
     const leave = ()=>stopped.abort(left?.reason);
     left?.addEventListener('abort', leave);
     const began = performance.now();
     let last = began;
     let first = 0;
+    /** @type {(() => void) | undefined} */
+    let hear;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     const look = ()=>{
-        const patience = last + stallMs - performance.now();
-        if (patience <= 0)
+        const silent = performance.now() - last;
+        if (silent >= stallMs)
         {
             stopped.abort(new Error(`nothing arrived for ${stallMs} ms`));
             return;
         }
-        timer = setTimeout(look, patience);
+        const half = silent >= stallMs / 2;
+        if (half)
+        {
+            hear?.();
+        }
+        timer = setTimeout(look, (half ? stallMs : stallMs / 2) - silent);
     };
     look();
     try
     {
-        await fetch(offset, places, { signal: stopped.signal, filled,
-            arrived: ()=>{
+        await fetch(offset, places, { signal: stopped.signal, filled, version,
+            asks: how=>{
+                hear = how;
+            },
+            arrived: bytes=>{
                 last = performance.now();
                 first ||= last;
+                arrived?.(bytes);
             } });
         const ended = performance.now();
         return { bytes: placesLength(places), firstMs: (first || ended) - began,
@@ -120,29 +131,18 @@ async function unlessStalled(fetch, offset, places, stallMs, { filled, left }){
     }
 }
 
+/** How much further a range is to be for its line to be one that works, only broken. */
+const STEP_BYTES = 256 << 10;
+
 /**
- * A range fetch that survives the network going away for a moment.
+ * A range fetch that survives the network going away for a moment. A bundle's range is
+ * immutable, so asking again is safe: a failure, bytes short or damaged and an attempt silent
+ * for `retry.stallMs` are all asked for again, in the same places.
  *
- * This belongs to the engine rather than to whoever supplies `fetch`, and the
- * reason is a property of the format rather than a preference: a range of a
- * bundle is immutable, so asking for it again is always safe and always yields
- * the same bytes. Nothing else in the system can say that about a retry.
- *
- * A short read counts as a failure (the source says it, `pour`). A truncated
- * range is the ordinary shape of a glitch -- a proxy closing a connection early
- * answers with fewer bytes and no error at all -- and accepting it would put
- * wrong bytes into a guest's file with nothing downstream in a position to
- * notice.
- *
- * Each wait is jittered downwards. A stall usually strands many blocks at once,
- * and an unjittered backoff would march them all at the same instant into the
- * server that just failed.
- *
- * The bytes go into the places a caller gives (`bundle-fetch.js`), and an
- * attempt that fails leaves them to the next, which fills them whole again.
- *
- * An attempt no byte came from for `retry.stallMs` is stopped, a failure like any other: a
- * connection lost without a word would be waited for for ever.
+ * One that broke is gone on with from its last byte where the source says the file is the one
+ * it was; damaged bytes and another file start again. Attempts are counted in a row: one that
+ * brought the range `STEP_BYTES` further begins the count again. Waits are jittered downwards,
+ * or the many requests a stall strands would all meet the server that failed at once.
  *
  * @param {any} deps
  * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
@@ -162,11 +162,44 @@ export function retryingFetch({ fetch, events, retry }){
         const length = placesLength(places);
         /** @type {any} */
         let failure = null;
+        // How much of the range is in its places, of which version, and the most there ever was.
+        let done = 0;
+        let furthest = 0;
+        /** @type {string | null} */
+        let held = null;
+        let from = 0;
+        const watch = {
+            left: asked.left,
+            version: (/** @type {string | null} */ version)=>{
+                const other = done > 0 && version !== held;
+                held = version;
+                if (other)
+                {
+                    done = 0;
+                    throw new Error('the file is another than the one its bytes came from');
+                }
+            },
+            arrived: (/** @type {number} */ bytes = 0)=>{
+                done += bytes;
+            },
+            filled: asked.filled && ((/** @type {number} */ place)=>{
+                try
+                {
+                    asked.filled?.(from + place);
+                }
+                catch (e){
+                    held = null;
+                    throw e;
+                }
+            }),
+        };
         for (let attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
-                const times = await unlessStalled(fetch, offset, places, stallMs, asked);
+                const left = placesFrom(places, done);
+                from = left.from;
+                const times = await unlessStalled(fetch, offset + done, left.rest, stallMs, watch);
                 // Checked here rather than by the caller so that bytes which
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
@@ -174,6 +207,7 @@ export function retryingFetch({ fetch, events, retry }){
                 const wrong = verify?.();
                 if (wrong)
                 {
+                    held = null;
                     throw new Error(wrong);
                 }
                 return times;
@@ -181,6 +215,13 @@ export function retryingFetch({ fetch, events, retry }){
             catch (e){
                 asked.left?.throwIfAborted();
                 failure = e;
+                // A whole range that failed all the same is no use to go on with.
+                done = held === null || done >= length ? 0 : done;
+                if (done >= furthest + STEP_BYTES)
+                {
+                    furthest = done;
+                    attempt = 1;
+                }
                 if (attempt === attempts)
                 {
                     break;

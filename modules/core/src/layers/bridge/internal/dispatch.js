@@ -6,7 +6,7 @@
 
 import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
+    answerHigh, argumentPlan, longAnswer, readLongArguments, typedArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
@@ -1828,8 +1828,15 @@ class Dispatcher {
             // zero-extended, any other dword sign-extended - a handle of -1 is
             // INVALID_HANDLE_VALUE whole. A quadword answered the 32-bit way,
             // its high half for EDX, is the two halves whole.
-            this.cpu.writeReg64('rax', longAnswer(/** @type {number | bigint} */ (result),
-                this.wideHigh, entry.zeroExtends));
+            if (typeof result === 'bigint')
+            {
+                this.cpu.writeReg64('rax', longAnswer(result, null, false));
+            }
+            else
+            {
+                this.cpu.writeRegHalves('rax', result | 0,
+                    answerHigh(result, this.wideHigh, entry.zeroExtends));
+            }
             return;
         }
         // Asked again rather than reusing `regs`: the handler may have
