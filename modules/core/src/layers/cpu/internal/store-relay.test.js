@@ -455,13 +455,16 @@ test('two executors asking room for one record: one writes it, the other is told
         assert.deepEqual(store.getNow('module'), module);
     });
 
-test('two executors borrow plain records and release inflation rooms after reading', async()=>{
+test('two executors borrow plain records, and inflate the others themselves into rooms the process'
+    + ' gives and has back', async()=>{
     const made = await testCache();
+    // The process's own thread runs the program: it inflates nothing for another.
     const store = createCacheTranslationStore({
         reader: made.reader, persistent: false, persist: ()=>{},
         join: ()=>({ shared: made.keeper.shared }),
         under: prefix=>made.keeper.under(prefix),
-    }, 'translator', recordFrames);
+    }, 'translator', { ...recordFrames,
+        inflateInto: ()=>assert.fail('inflated by the process') });
     const index = made.keeper.shared;
     assert.equal(sharedRecords(store, { shared: { ...index } }), store.records);
     assert.equal(sharedRecords(store, { shared: { ...index, root: index.root + 1 } }), undefined);
@@ -597,7 +600,7 @@ test('a record asked for as the link closes is a miss, compressed or not there',
     const take = ()=>assert.fail('no bytes came');
     assert.equal(await client.store.readCurrent?.('compressed', take), null);
     assert.equal(await client.store.readCurrent?.('absent', take), null);
-    assert.deepEqual(asked, ['inflate', 'warm']);
+    assert.deepEqual(asked, ['scratch', 'warm']);
 });
 
 test('allocation for requesting an inflation room', async t=>{
@@ -609,14 +612,14 @@ test('allocation for requesting an inflation room', async t=>{
     t.after(()=>store.close());
     await store.put('compressed', new Uint8Array(4096).fill(17));
     // Refuse the reservation to isolate the executor's request from the
-    // link and the process that would inflate the record.
-    const refused = Promise.resolve(false);
+    // link and the inflating.
+    const refused = Promise.resolve(-1);
     let last = '';
     /** @param {string} method @param {any[]} args */
     const call = (method, args)=>{
-        assert.equal(method, 'inflate');
-        assert.notEqual(args[1], last);
-        last = args[1];
+        assert.equal(method, 'scratch');
+        assert.notEqual(args[0], last);
+        last = args[0];
         return refused;
     };
     const client = storeClient({ call, tell: ()=>assert.fail() },
@@ -626,7 +629,7 @@ test('allocation for requesting an inflation room', async t=>{
     // The engine charges each awaiting function by its version: the same call and waits
     // alone are the measure.
     let sequence = 0;
-    const bare = async()=>(await call('inflate', ['compressed', `bare/${sequence++}`]) ? 0 : null);
+    const bare = async()=>(await call('scratch', [`bare/${sequence++}`, 4096]) >= 0 ? 0 : null);
     const { heap } = await allocationPerAwait(async()=>{
         assert.equal(await client.store.readCurrent?.('compressed', ()=>0), null);
     }, { calls: 5000, empty: async()=>{
