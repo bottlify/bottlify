@@ -85,7 +85,8 @@ export function createStore(state){
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
-        + (settings.crossTailCalls === false ? 'X' : '')
+        // 'X' was the same with tail calls left that could go into another instance.
+        + (settings.crossTailCalls === false ? 'Y' : '')
         // Cut otherwise, the same code would be taken for the other's.
         + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')

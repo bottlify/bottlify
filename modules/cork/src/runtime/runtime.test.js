@@ -3732,6 +3732,41 @@ test('without tail calls into another instance, a transfer out of the module is 
     assert.equal(inside.left, (await run({}, false)).left, 'no transfer left the module');
 });
 
+test('without tail calls into another instance a guest call is a wasm call into it all the same:'
+    + ' the loop is not gone through, and the answers are the ordinary ones', async t=>{
+    if (!probeFeatures().tailCalls)
+    {
+        t.skip(NO_TAIL_CALLS);
+        return;
+    }
+    /** @param {Record<string, unknown>} config */
+    const run = async config=>{
+        const m = machine({ leafCalls: false, mergeAfter: 0, ...config });
+        m.write(CODE, callLoop(1000));
+        m.setReg(4, 0x80000);
+        for (const entry of [CODE + 14, CODE])
+        {
+            m.runtime.noteHot(entry);
+            assert.equal(await m.runtime.translatePending(), 1, 'a module each');
+        }
+        let left = 0;
+        let exit = m.runtime.run(m.runtime.entryOf(CODE), 1_000_000);
+        for (; exit.kind === 'untranslated' && left < 10_000; left++)
+        {
+            exit = m.runtime.run(m.runtime.entryOf(m.eip()), 1_000_000);
+        }
+        assert.equal(exit.kind, 'halt');
+        return { edx: m.reg(2), ecx: m.reg(1), esp: m.reg(4), counter: m.counter(), left };
+    };
+    const ordinary = await run({});
+    assert.equal(ordinary.edx, 1000);
+    assert.equal(ordinary.left, 0);
+    assert.deepEqual(await run({ crossTailCalls: false }), ordinary);
+    assert.deepEqual(await run({ crossTailCalls: false, callDepth: 1 }), ordinary, 'one deep');
+    const deep = await run({ crossTailCalls: false, dispatch: true });
+    assert.ok(deep.left >= 1000, `a placed module has no such call: ${deep.left}`);
+});
+
 test('a placed module whose regions have all gone gives its range of the table back', async t=>{
     if (!probeFeatures().tailCalls)
     {

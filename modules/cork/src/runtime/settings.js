@@ -159,9 +159,9 @@ export const SETTINGS = {
     // false keeps every tail call inside its own instance, a transfer to a
     // region of another module leaving for this loop, which enters it. iOS
     // 27's JavaScriptCore faults on a tail call into another instance
-    // (WebKit bug 325447) and runs those inside one; with `dispatch` a
-    // module's own regions stay direct tail calls (the host decides,
-    // `withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
+    // (WebKit bug 325447) and runs those inside one. A guest call stays a wasm
+    // call into the other instance (`addGuestCall`), which `dispatch` would take
+    // away (`withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
     crossTailCalls: { kind: 'host', value: true,
         doc: 'HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671):'
             + ' `false` keeps every tail call inside its own instance, as iOS 27, which kills the'
@@ -175,8 +175,7 @@ export const SETTINGS = {
     // 57 % of the frame rate it had with neither when this one alone was on.
     dispatch: { kind: 'host', value: false,
         doc: 'Each module placed in a range of the table, a transfer inside it a direct tail'
-            + ' call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls:'
-            + ' false`, where it is asked for.' },
+            + ' call.' },
     // With `callReturn`, how many wasm calls may wait at once, each the
     // frames of a region function on the host's stack; a deeper call
     // leaves for this loop (`callAndReturn` in emit/integer.js). A host
