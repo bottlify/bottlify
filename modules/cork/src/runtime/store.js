@@ -112,9 +112,22 @@ export function createStore(state){
     const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>{
         const at = (any ? 16 : top) * 16 + (loose ? 1 : 0) + (wrapped === false ? 2 : 0)
             + (flat ? 4 : 0) + (byMap ? 8 : 0);
-        return keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
-            wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+        const place = (entry ^ entry >>> 9 ^ at * 3) & KEYS_KEPT - 1;
+        if (keptEntry[place] !== entry || keptAs[place] !== at + 1)
+        {
+            keptEntry[place] = entry;
+            keptAs[place] = at + 1;
+            keptKeys[place] = keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
+                wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+        }
+        return keptKeys[place];
     };
+    /** The keys last made, by a hash of the entry and the end: a region's is asked before it is
+     * formed, as it is looked up and as it is stored. */
+    const KEYS_KEPT = 1024;
+    const keptEntry = new Uint32Array(KEYS_KEPT), keptAs = new Uint16Array(KEYS_KEPT);
+    /** @type {string[]} */
+    const keptKeys = new Array(KEYS_KEPT).fill('');
     /** The end of a key by the top and the modes it says: a few of them, and five strings were
      * made for each at every ask. @type {string[]} */
     const madeFor = new Array(17 * 16);
@@ -166,24 +179,29 @@ export function createStore(state){
      *     copies?: boolean, summary?: import('./summary.js').RegionSummary | null }} one
      * @returns {import('./cache.js').RegionShape}
      */
-    const shapeOf = one=>({ hash: one.region.hash,
-        ...((precisionAt.get(one.region.entry)?.misses ?? 0) > 0 ? { moved: true } : {}),
-        ...codeShapeOf(one),
-        ...summed(one) });
-    /**
-     * What of a region's shape its code is made of, past its bytes' hash: not where its
-     * entry's precision moved, nor its summary.
-     * @param {Parameters<typeof shapeOf>[0]} one
-     */
-    const codeShapeOf = one=>({
-        ...formationOf(one.region, one.targets),
-        ...(one.wide === true ? { wide: true } : {}),
-        ...(one.narrow === true ? { narrow: true } : {}),
-        ...(one.floats === true ? { floats: true } : {}),
-        ...(one.checked === true ? { checked: true } : {}),
-        ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
-        ...(one.ownWindows === true ? { ownWindows: true } : {}),
-        ...(one.copies === true ? { copies: true } : {}) });
+    const shapeOf = one=>{
+        const { region } = one;
+        storedShape.hash = region.hash;
+        storedShape.moved = (precisionAt.get(region.entry)?.misses ?? 0) > 0;
+        storedShape.targets = one.targets;
+        storedShape.stops = region.stops;
+        storedShape.bases = region.bases;
+        for (let i = 0; i < CODE_FLAGS.length; i++)
+        {
+            storedShape[CODE_FLAGS[i]] = one[CODE_FLAGS[i]] === true;
+        }
+        storedShape.frameFallback = one.frameFallback;
+        storedShape.summary = settings.summaries === false || one.summary === null ? undefined
+            : one.summary ?? summaryOf(/** @type {any} */ (region), one.entryTop);
+        return storedShape;
+    };
+    /** The one shape `shapeOf` answers with, read into a record at once.
+     * @type {import('./cache.js').RegionShape} */
+    const storedShape = { hash: '' };
+    /** What a region's code is compiled as, past its bytes and what forming made of it: not
+     * where its entry's precision moved. */
+    const CODE_FLAGS = /** @type {const} */ (['wide', 'narrow', 'floats', 'checked', 'ownWindows',
+        'copies']);
     /**
      * A relink stores the running record's summary verbatim.
      * @param {import('./state.js').RegionRecord} record
@@ -215,15 +233,20 @@ export function createStore(state){
     /**
      * Whether a record's shape is of the code a running region is: its bytes and what it
      * was formed and compiled with.
-     * @param {import('./cache.js').RegionShape} shape @param {ReturnType<typeof storedOf>} one
+     * @param {import('./cache.js').RegionShape} theirs @param {ReturnType<typeof storedOf>} one
      */
-    const sameCode = (shape, one)=>{
-        const code = /** @type {Record<string, unknown>} */ (codeShapeOf(one));
-        const theirs = /** @type {Record<string, unknown>} */ ({ ...shape, hash: undefined,
-            moved: undefined, summary: undefined });
-        return shape.hash === one.region.hash
-            && Object.keys(theirs).every(name=>same(theirs[name], code[name]))
-            && Object.keys(code).every(name=>name in theirs);
+    const sameCode = (theirs, one)=>{
+        for (let i = 0; i < CODE_FLAGS.length; i++)
+        {
+            if ((theirs[CODE_FLAGS[i]] === true) !== (one[CODE_FLAGS[i]] === true))
+            {
+                return false;
+            }
+        }
+        return theirs.hash === one.region.hash
+            && (theirs.frameFallback ?? 0) === (one.frameFallback ?? 0)
+            && same(theirs.targets, one.targets) && same(theirs.stops, one.region.stops)
+            && same(theirs.bases, one.region.bases);
     };
     /**
      * Of each running region, its record where another executor relinked the same code, else
@@ -302,12 +325,6 @@ export function createStore(state){
         }
         return { waiting, left };
     };
-    /** A region's summary as its record's shape holds it: the formed region's, or
-     * the one a running region's record kept (`RegionRecord.summary`).
-     * @param {{ region: any, entryTop: number, summary?: MaybeSummary }} one  null: none to be
-     *     had */
-    const summed = one=>(settings.summaries === false || one.summary === null ? {}
-        : { summary: one.summary ?? summaryOf(one.region, one.entryTop) });
     /** The runs a batch's bytes are observed in. @type {Int16Array[]} */
     const batchRuns = [];
     /** Those of a region formed alone, which may be while a batch is. @type {Int16Array[]} */
