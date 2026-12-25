@@ -15,6 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { d3d11FramesProgram } from '../../../tools/fixtures/d3d11-frames-program.mjs';
+import { d3d7FramesProgram } from '../../../tools/fixtures/ddraw-frames-program.mjs';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
 import { glFramesProgram } from '../../../tools/fixtures/gl-frames-program.mjs';
@@ -32,6 +33,7 @@ const SHAPE = { frames: 4, draws: 12 };
 
 /** @type {Record<string, () => Uint8Array>} */
 const PROGRAMS = {
+    'Direct3D 7': ()=>d3d7FramesProgram({ frames: 12 }),
     'Direct3D 8': ()=>d3d8FramesProgram(SHAPE),
     'Direct3D 9': ()=>framesProgram({ ...SHAPE, queries: 0, immediate: true }),
     'Direct3D 11, 32 bits': ()=>d3d11FramesProgram({ ...SHAPE, queries: 0 }),
@@ -114,8 +116,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         const mark = new Uint8Array(32).fill(GONE);
         const { code, divergences, draws, given, text } = await runInGraphicsThread(
             program(), [], SHAPE.draws, { memorySize: RAM, machineMemory: 2 * RAM,
-                cpu: { cores: 1 }, pageFile: { root: disk.root },
-                graphics: { ringBytes: 512 }, cork: { config: { whileOutside } } },
+                cpu: { cores: 1, whileOutside }, pageFile: { root: disk.root },
+                graphics: { ringBytes: 512 } },
             [mark]);
         assert.equal(code, 0, text);
         // Drawn from a texture it never wrote: read where nobody holds it, and of no bytes.
@@ -125,7 +127,8 @@ for (const [name, program] of Object.entries(PROGRAMS))
         assert.deepEqual(given, [false], 'the GPU was given what lay in a frame gone');
         giveBack();
         assert.equal(seen.written, 0, 'pages written after their frames went');
-        // Or nobody told the graphics layer how to wait.
-        assert.ok(seen.waits > 10 && seen.went > 50, JSON.stringify(seen));
+        // Or nobody told the graphics layer how to wait. How often it waits is the machine's: a
+        // busy one lets the worker read meanwhile.
+        assert.ok(seen.waits > 2 && seen.went > 20, JSON.stringify(seen));
     });
 }

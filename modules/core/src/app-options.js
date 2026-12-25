@@ -59,18 +59,19 @@
  *           it attaches to the same compiled module and linear memory rather
  *           than instantiate the binary again. Set by `createApp` on a rebuilt
  *           machine and not something a caller supplies.
- * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames.
+ * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames. What the
+ *           program is given past it lies in the page file.
  * @property {number} [machineMemory]
- *           The machine's memory in bytes: what lies in the guest's memory, every
- *           process of the run together, as Windows' processes share its RAM - the
- *           guests' memories and the run's cache's segments. A process's frames are
+ *           The machine's memory in bytes: what every process of the run is given
+ *           together, in memory and in the page file, as Windows' processes share its
+ *           commit limit, and the run's cache's segments. A process's frames are
  *           given only within it; a frame past it has the run's cache let
  *           cold bodies go first, and where that makes no room is the guest's
  *           allocation refused, said as a loss; a process asked for while it is
  *           full waits for others to end. It is the limit of the machine's account
  *           (`createRunAccount`); the engine's own parts and the translator's
- *           modules take nothing of it (`tabMemory`). Unset, the bottle's
- *           `memorySize`.
+ *           modules take nothing of it (`tabMemory`). Unset, the RAM
+ *           and the page file.
  * @property {number} [tabMemory]
  *           The tab's memory in bytes: what the shell holds outside the guest's
  *           memory - the engine's own parts and the translator's modules, which let
@@ -259,6 +260,7 @@
  *           stretch?: boolean,
  *           outlived?: { space: (at: number, page: number, pages: number) => void,
  *               thread: (id: number) => void },
+ *           whileOutside?: (space: any) => void,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -280,7 +282,8 @@
  *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
  *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           `outlived`, a process's in a worker of its own: told what the run's thread ends
- *           for it where it is killed (`process/outlived.js`).
+ *           for it where it is killed (`process/outlived.js`). `whileOutside`, a gate's: told
+ *           as a thread leaves its section of the program's frames for a wait (`cork-host.js`).
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.

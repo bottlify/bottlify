@@ -170,6 +170,24 @@ const executorAt = (remotes, index)=>{
     return null;
 };
 
+/**
+ * Each executor's epoch in its place of `counts`; one gone counts none, as one never there.
+ * Asked at a buffer's every unmap, so by index: a `for of` makes an object a step.
+ *
+ * @param {{ index: number, epoch?: () => number }[]} remotes @param {number[]} counts
+ */
+export const epochsOf = (remotes, counts)=>{
+    for (let at = 0; at < counts.length; at++)
+    {
+        counts[at] = 0;
+    }
+    for (let at = 0; at < remotes.length; at++)
+    {
+        counts[remotes[at].index] = remotes[at].epoch?.() ?? 0;
+    }
+    return counts;
+};
+
 /** @param {any[]} remotes */
 const retiredBy = remotes=>{
     let total = 0;
@@ -717,10 +735,10 @@ export function createCpuModule(){
                         ran > 0 ? (cork.retired - last.retired) / ran * 1e6 : 0);
                     frameCounters.set(0, CORK_AT + 4, (cork.translateMs - last.translateMs) * 1e6);
                     frameCounters.set(0, CORK_AT + 5, leaves - last.leaves);
-                    state.corkFrame = {
-                        instructions, retired: cork.retired, translateMs: cork.translateMs,
-                        leaves,
-                    };
+                    last.instructions = instructions;
+                    last.retired = cork.retired;
+                    last.translateMs = cork.translateMs;
+                    last.leaves = leaves;
                 }
                 frameCounters.set(0, FRAME_INTERPRETED, state.worstInterpreted);
                 frameCounters.set(0, FRAME_INTERPRETED + 1, state.worstInterpretedAt);
@@ -736,9 +754,9 @@ export function createCpuModule(){
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
                 memorySize: config?.memorySize ?? defaultMemorySize(),
-                // What the guest may be given of it in all: the program's RAM
-                // (`CorkHostConfig.ramLimit`).
-                ramLimit: config?.ramLimit,
+                // What the guest may be given in all: the RAM and the page file
+                // (`CorkHostConfig.commitLimit`).
+                commitLimit: config?.commitLimit,
                 // A space as large as the RAM or larger (`CorkHostConfig.space`), each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
@@ -1103,15 +1121,7 @@ export function createCpuModule(){
                         return bytes / 4096;
                     },
                     // One list, filled again: the clock reads it at once.
-                    epochs: ()=>{
-                        // An executor gone counts none, as one never there.
-                        epochCounts.fill(0);
-                        for (const remote of state.remotes)
-                        {
-                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                        }
-                        return epochCounts;
-                    },
+                    epochs: ()=>epochsOf(state.remotes, epochCounts),
                 }, forLife);
             };
 
@@ -1177,7 +1187,8 @@ export function createCpuModule(){
                     }
                     const hostConfig = {
                         memorySize: settings.memorySize,
-                        ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
+                        ...settings.commitLimit === undefined ? {}
+                            : { commitLimit: settings.commitLimit },
                         ...settings.space === undefined ? {} : { space: settings.space },
                         ...settings.run === undefined ? {} : { run: settings.run },
                         trapPort: settings.trapPort,
@@ -1247,6 +1258,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
+                        whileOutside: config?.whileOutside,
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
                         cacheIndex: ()=>cache.join()?.shared,

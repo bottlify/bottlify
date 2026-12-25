@@ -30,6 +30,7 @@ import { portOver } from '../layers/memory/pointers.fixture.js';
 import { imageKind, parsePe, readExports, readImports } from '../layers/loader/internal/pe.js';
 import { syntheticImage } from '../layers/loader/internal/synthetic-image.fixture.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
+import { liesIn } from '../system/buffer-now.js';
 
 /** What lies past the image in the file: a self-extractor's archive, 8 MiB. */
 const ARCHIVE = 8 << 20;
@@ -713,7 +714,7 @@ test('a mutable child file is read directly into one Cellar range and kept past 
     const sync = readImageNow(filesystem, 'child.exe', true, run);
     assert.ok(sync instanceof CapturedProgram);
     assert.equal(closes, 1);
-    assert.equal(sync.result().buffer, run.memory.buffer);
+    assert.ok(liesIn(sync.result(), run.memory));
     assert.deepEqual(sync.result(), image);
     sync.dispose();
     now = false;
@@ -730,7 +731,7 @@ test('a mutable child file is read directly into one Cellar range and kept past 
     assert.ok(file instanceof CapturedProgram);
     assert.equal(closes, 3);
     assert.equal(fetched, 1);
-    assert.equal(file.result().buffer, run.memory.buffer);
+    assert.ok(liesIn(file.result(), run.memory));
     assert.deepEqual(file.result(), image);
     file.dispose();
     now = false;
@@ -759,7 +760,7 @@ test('capturing a mutable executable never stages the file in a host array', asy
                 : await readProgramImage(filesystem, null, path, 'x86', true, null, run);
             assert.ok(captured instanceof CapturedProgram);
             assert.equal(run.count(), 1);
-            assert.equal(captured.result().buffer, run.memory.buffer);
+            assert.ok(liesIn(captured.result(), run.memory));
             assert.equal(captured.used, file.length);
             assert.equal(captured.result().at(-1), 0x5a);
             captured.dispose();

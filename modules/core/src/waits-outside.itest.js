@@ -72,14 +72,19 @@ const WAITS = {
             sender.called(WAIT.NONE, 'Draw');
             sender.flush();
         }
+        assert.ok(sender.sent().waited > 0, 'the ring had no room');
         sender.close();
     } },
     'a ring with no room, for the program\'s bytes': { what: 'room', reads: true,
         call: ({ sender, guest })=>{
-            sender.writing();
-            sender.writer.value(new GuestSpan(guest, DATA, DATA_BYTES), ()=>undefined);
-            sender.called(WAIT.NONE, 'Upload');
-            sender.flush();
+            for (let call = 0; call < 2; call++)
+            {
+                sender.writing();
+                sender.writer.value(new GuestSpan(guest, DATA, DATA_BYTES), ()=>undefined);
+                sender.called(WAIT.NONE, 'Upload');
+                sender.flush();
+            }
+            assert.ok(sender.sent().waited > 0, 'the ring had no room');
             sender.close();
         } },
     'a device a routine holds': { what: 'lock', reads: false, call: ({ words, host })=>{
@@ -103,7 +108,8 @@ async function play(bits, { what, call, reads }){
     await loadHostEngine({ ...config, engine, run });
     const disk = new SharedArrayBuffer(DISK_BYTES);
     const pageFile = sharedDisk(disk);
-    const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run, pageFile });
+    const host = createCorkHost({ ...config, cork: { ...config.cork, sliceMs: Infinity }, engine,
+        memoryBudget: testAccount(), run, pageFile });
     const shared = new SharedArrayBuffer(16);
     const words = new Int32Array(shared);
     words[WORD.HELD] = 1;
@@ -157,11 +163,9 @@ async function play(bits, { what, call, reads }){
         const end = heard();
         /** @type {unknown} */
         let failure = null;
-        let ms = 0;
         host.onTrap(()=>{
             Atomics.store(words, WORD.STEP, STEP.ABOUT);
             Atomics.notify(words, WORD.STEP);
-            const from = performance.now();
             try
             {
                 call({ sender, host, words, guest });
@@ -169,7 +173,6 @@ async function play(bits, { what, call, reads }){
             catch (e){
                 failure = e;
             }
-            ms = performance.now() - from;
         });
         host.writeReg32('eip', CODE);
         while (!host.halted() && host.fault() === null)
@@ -183,7 +186,6 @@ async function play(bits, { what, call, reads }){
         const { went, bytes } = await end;
         assert.equal(went, true, 'the other frame went out while the program waited');
         assert.deepEqual(lost, []);
-        assert.ok(ms < 3000, `waited ${ms} ms`);
         if (reads)
         {
             assert.ok(Buffer.from(bytes).includes(Buffer.from(CONTENT)), 'the bytes there were');

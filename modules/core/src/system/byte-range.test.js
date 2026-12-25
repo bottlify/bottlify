@@ -41,3 +41,23 @@ test('a range cannot allocate or retain bytes without a run', ()=>{
     assert.equal(range.at, -1);
     assert.equal(range.result().length, 0);
 });
+
+test('room refused where a range lies is an answer: the range moves with its bytes, no error made',
+    async()=>{
+        const run = await trackedRun();
+        /** @type {number[]} */
+        const refused = [];
+        const full = { ...run, growIfRoom(/** @type {number} */ at, /** @type {number} */ bytes){
+            refused.push(bytes);
+            return -1;
+        }, grow: ()=>assert.fail('an error made at each refusal') };
+        const range = new ByteRange(full);
+        range.store(Uint8Array.of(1, 2, 3, 4));
+        const before = range.at;
+        range.reserve(12);
+        assert.deepEqual(refused, [12]);
+        assert.notEqual(range.at, before);
+        assert.deepEqual([...range.result()], [1, 2, 3, 4]);
+        range.dispose();
+        run.close();
+    });

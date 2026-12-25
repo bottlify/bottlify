@@ -513,7 +513,8 @@ test('what a relink let go unrun comes back with no caller formed later, but whe
         for (const worker of [false, true])
         {
             const m = machine({ store: memoryTranslationStore(), leafCalls: false, worker,
-                translators: worker ? 1 : 0, relinkAfter: 1, relinkQuiet: 1000 });
+                translators: worker ? 1 : 0, relinkAfter: 1, relinkQuiet: 1000,
+                relinkUnrun: false });
             try
             {
                 m.write(LOOP, [0xb9, ...le32(1000), 0x49, 0x75, 0xfd, 0xf4]);

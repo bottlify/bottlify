@@ -706,15 +706,20 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                     }
                 }
             }
+            const number = words.getUint32(at, true);
+            back.letGo();
             received.presented = (received.presented ?? 0) + 1;
-            presented = words.getUint32(at, true);
+            presented = number;
             lender?.played();
-            letPass(presented);
-            on.presented?.(presented);
+            letPass(number);
+            on.presented?.(number);
         }
         else if (kind === KIND.VALUE)
         {
-            receive(replies.value(buffer, length, start));
+            const said = replies.value(buffer, length, start);
+            // What is done of it may wait for what comes after it.
+            back.letGo();
+            receive(said);
         }
         else if (kind === KIND.WRITE_BACK && !ended)
         {
@@ -786,7 +791,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         {
             flush();
         }
-        if (!lender?.leavingSent())
+        // Heard from inside what is heard, the played side says nothing more.
+        if (!lender?.leavingSent() || back.taking())
         {
             return false;
         }
@@ -996,6 +1002,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         fence(){
             try
             {
+                if (back.taking())
+                {
+                    // The word it would wait for lies behind the one being heard.
+                    on.divergence?.('graphics', 'a call made as the graphics worker is heard'
+                        + ' hands over what could not be lent: the program goes on over bytes it'
+                        + ' may not have read', 'loss');
+                    return;
+                }
                 waitFenced(askFence());
             }
             finally

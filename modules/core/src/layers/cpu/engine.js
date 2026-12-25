@@ -265,9 +265,6 @@ export function engineContractProblem(engineModule, url){
  *     than the translator's own (`CACHE_VERSION`), which leaves every store of a lower one
  *     as a miss.
  *     Default: the translator's.
- * @property {(space: { host: any, frames: any, pages: any, memory: WebAssembly.Memory }) => void}
- *     [whileOutside]  A gate's: told each time this thread left its section of the space's
- *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {boolean} [traceStore]      A diagnostic: every store key put and missed, in the
  *     diagnostics' `storeTrace`.
  * @property {number} [batchRegions]     Regions per wasm module. Default 32.
@@ -371,7 +368,7 @@ export function engineContractProblem(engineModule, url){
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
- *     they are let go to the store. Default false.
+ *     they are let go to the store. Default true.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without
  *     forming it; false: formed as its record says, then compared.
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside
@@ -1002,6 +999,9 @@ export function engineContractProblem(engineModule, url){
  *     lie in the run's memory, for a translator to read.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
+ * @property {(at: number, end: number, interpreted: number, ran: number, eip: number) => void}
+ *     [noteSlice]  With `timings`: a slice from `at` to `end` (`performance.now`), its
+ *     instructions no translation ran, all of them, and where it began.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
  * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
  *     and test future stack stores, even when the lower block switched first.

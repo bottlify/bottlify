@@ -163,7 +163,8 @@ const MAP_READ = 0x01;
  *     hold?: import('../../cache/scratch.js').Hold,
  *     run?: Promise<import('./lending.js').BorrowerRun
  *         & import('../opengl/matrix.js').MatrixRun
- *         & { memory: WebAssembly.Memory, parent?: import('@bottlify/cellar').Link,
+ *         & { memory: WebAssembly.Memory, pages?: import('@bottlify/cellar').Pages,
+ *             parent?: import('@bottlify/cellar').Link,
  *             link?: import('@bottlify/cellar').MemoryHandle['link'] }>,
  *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture; `clockAt` opens
@@ -194,6 +195,12 @@ export function serveGraphics(scope, deps){
     let display = null;
     /** The memory of the run this thread joined, for a place told on the link. @type {WebAssembly.Memory | null} */
     let runMemory = null;
+    /**
+     * The run's account of pages, which a cache's reader asks for room that must be had.
+     *
+     * @type {import('@bottlify/cellar').Pages | undefined}
+     */
+    let runPages;
     /** @type {Promise<{ device: any, backend: any, adapter: any }> | null} */
     let opened = null;
     /** Where frames go: back to the program's thread as pictures, or nowhere. */
@@ -907,7 +914,7 @@ export function serveGraphics(scope, deps){
         // Direct3D 8 and 9's uploads waiting for their frame), under names of
         // its own it lets go of when it ends.
         const texelCache = options.cacheLink
-            ? channelSpace(options.cacheLink, options.cacheLink) : null;
+            ? channelSpace(options.cacheLink, options.cacheLink, { pages: runPages }) : null;
         // What the root keeps between calls (its scratches) and for an
         // object's life (a Direct3D 10 resource's bytes), held under its
         // names: the worker waits for that room on the keeper's thread. The
@@ -921,7 +928,8 @@ export function serveGraphics(scope, deps){
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
             holds: (/** @type {string} */ name, /** @type {number} */ length,
-                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
+                /** @type {boolean | undefined} */ whole,
+                /** @type {number | undefined} */ least)=>rooms.hold(name, length, whole, least),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;
@@ -1307,7 +1315,7 @@ export function serveGraphics(scope, deps){
             backendRooms.releaseAll();
             letGoHeld();
             backendCache?.close();
-            backendCache = channelSpace(space, space);
+            backendCache = channelSpace(space, space, { pages: runPages });
         },
         ...controls(own),
         ...screenOn.answers,
@@ -1494,6 +1502,7 @@ export function serveGraphics(scope, deps){
     }
     run?.then(here=>{
         runMemory = here.memory;
+        runPages = here.pages;
         display = here.parent ?? null;
         display?.serve().catch(e=>console.error(`graphics worker: the run's link stopped: ${
             errorText(e)}`)).finally(()=>{

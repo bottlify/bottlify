@@ -609,6 +609,7 @@ export function createModules(state){
             unrun.clear();
         }
         records.forEach(({ entry })=>unrun.add(entry));
+        rt.stretches?.event(`let go never entered, ${records.length} regions`);
         letGo(records);
     };
     /**
@@ -629,6 +630,7 @@ export function createModules(state){
         {
             retire(key);
         }
+        rt.stretches?.event(`let go, ${records.length} regions, ${held.bytes} bytes`);
         letGo(records);
         counts.evictions++;
         counts.evictedRegions += records.length;

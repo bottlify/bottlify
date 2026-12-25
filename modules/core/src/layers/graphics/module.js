@@ -360,11 +360,11 @@ const DISPLAY_RAMP = 'display';
  *
  * @param {any} cache
  * @returns {{ scratch: (name: string) => import('../cache/scratch.js').Scratch,
- *     hold: (name: string, length: number, whole?: boolean) =>
+ *     hold: (name: string, length: number, whole?: boolean, least?: number) =>
  *         import('../cache/scratch.js').Held }}
  */
 const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
-    hold: (name, length, whole)=>cache.hold(name, length, whole) });
+    hold: (name, length, whole, least)=>cache.hold(name, length, whole, least) });
 
 /** The graphics layer's module for one graph; see `bringLayers`. */
 export function createGraphicsModule(){

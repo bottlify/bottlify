@@ -6,13 +6,12 @@
 
 /**
  * The program's memory as a played device reads it: the RAM in place, never a copy, each
- * byte from the newest lend over it (`lending.js`), else the RAM. A call's own lends are
- * read by their number where Cellar's borrower says they lie (`begin`), not where their
- * range lies now: once a claim stashed one, the program may free its frame and get the
- * range back elsewhere before the call is played. Lends made ahead are read by place
- * (`expect`, `readInto`, `viewOf`). A call's lends are done once the device has its own
- * copy of them (`tookIn`) or the call is played, or given back unread (`release`); the
- * pages stay held meanwhile (`fence.js`).
+ * byte from the newest lend over it (`lending.js`), else the RAM. A lend is read by its number
+ * where Cellar's borrower says it lies (`begin`), never where its range lies now: once a claim
+ * stashed one, its frame may go to the disk, or the range be another frame's, before it is
+ * read. A call's lends are done once the device has its own copy of them (`tookIn`) or the call
+ * is played, or given back unread (`release`); one made ahead of its call waits for the call
+ * that reads it. The pages stay held meanwhile (`fence.js`).
  */
 
 import { IN_PLACE } from '@bottlify/cellar';
@@ -32,17 +31,25 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const { lends, placed, stamps } = borrower;
     // Kept from call to call and emptied, as `over` keeps its: a call makes nothing here.
     /**
-     * The lends the call being played was given, by their guest range, oldest first:
-     * where each one's bytes lie once a read began it (`NOT_BEGUN` before; an offset of
-     * the lending's memory, the stash, or `IN_PLACE`).
+     * The lends the call being played may read, by their guest range, oldest first - those it was
+     * given, and those made ahead of it that no call has read. `where`, where its bytes lie
+     * once a read began it (`NOT_BEGUN` before; an offset of the stash, or `IN_PLACE`);
+     * `in`, whether the device took its bytes in (`brought`); `ahead`, one no call was given;
+     * `read`, whether a read of the call's reached it. The first `takenCount` hold a lend.
      *
-     * Records kept from call to call, the first `takenCount` the call's; `in`, whether
-     * the device took its bytes in (`brought`).
-     *
-     * @type {{ lend: number, address: number, length: number, where: number, in: boolean }[]}
+     * @type {{ lend: number, address: number, length: number, where: number, in: boolean,
+     *     ahead: boolean, read: boolean }[]}
      */
     const taken = [];
     let takenCount = 0;
+    /** The first of `taken` that ends with the call: none before it was read or given to it. */
+    let endsFrom = Infinity;
+    /**
+     * How many lends lie over the frames of each of `COVERS` places, a frame's place its number's
+     * low bits: a level loaded and not drawn yet keeps its lend, and a read of anything else must
+     * not look at each of hundreds.
+     */
+    const covers = new Uint32Array(COVERS);
     // The two lists below are written over with a count: an array emptied by its length
     // gives its storage back, and grew a new one at the next call.
     /** Ranges the call being played reads in place, not lent: a start and an end each. @type {number[]} */
@@ -52,31 +59,6 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const unlentIn = [];
     /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
     const reach = [];
-    let reachCount = 0;
-    /** The guest address of the range `lentWhole` looks at, for `reachRun`. */
-    let reachFrom = 0;
-    /**
-     * What the borrower's `over` answers, kept from call to call: three numbers a lend,
-     * the lend and its place and length in the lending's memory.
-     *
-     * @type {number[]}
-     */
-    const over = [];
-    /**
-     * The lends over one run of `lentWhole`'s range into `reach`, by guest address: the
-     * run lies together, so a place within it is its guest address.
-     *
-     * @param {number} place @param {number} offset @param {number} take
-     */
-    const reachRun = (place, offset, take)=>{
-        const count = place >= 0 ? lends.over(place, take, over) : 0;
-        for (let k = 0; k < count; k++)
-        {
-            const from = reachFrom + offset + over[3 * k + 1] - place;
-            reach[reachCount++] = from;
-            reach[reachCount++] = from + over[3 * k + 2];
-        }
-    };
     /** Whether a read of no memory was said: once a root. */
     let saidMissing = false;
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
@@ -93,19 +75,6 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             lends.release(lend);
             throw e;
         }
-    };
-
-    /**
-     * A lend told to the borrower, by its guest range.
-     *
-     * @param {number} lend @param {number} address @param {number} length
-     */
-    const tell = (lend, address, length)=>{
-        if (!lends.expect(lend))
-        {
-            throw notLent(lend, address, length, 'not lent', lends.figures());
-        }
-        markLend(lend, address, length);
     };
 
     /**
@@ -143,7 +112,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         {
             const one = taken[t];
             const end = one.address + one.length;
-            if (!one.in && one.address < to && end > from)
+            if (!one.in && !one.ahead && one.address < to && end > from)
             {
                 out[count++] = Math.max(one.address, from) - from;
                 out[count++] = Math.min(end, to) - from;
@@ -162,8 +131,34 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         return count;
     };
 
-    /** A lend the call was given, done: begun by a read, or given back unread. @param {{ lend: number, where: number }} one */
+    /** Lend `one` counted into `covers`, or out of it.
+     * @param {typeof taken[number]} one @param {1 | -1} by */
+    const cover = (one, by)=>{
+        const last = Math.floor((one.address + one.length - 1) / FRAME);
+        for (let frame = Math.floor(one.address / FRAME); frame <= last; frame++)
+        {
+            covers[frame % COVERS] += by;
+        }
+    };
+    /** Whether a lend may lie over `[address, address + length)`: false, none does.
+     * @param {number} address @param {number} length */
+    const mayReach = (address, length)=>{
+        const first = Math.floor(address / FRAME);
+        const last = Math.min(Math.floor((address + length - 1) / FRAME), first + COVERS - 1);
+        for (let frame = takenCount > 0 ? first : last + 1; frame <= last; frame++)
+        {
+            if (covers[frame % COVERS] > 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /** Lend `one` done: begun by a read, or given back unread.
+     * @param {typeof taken[number]} one */
     const endTaken = one=>{
+        cover(one, -1);
         if (one.where === NOT_BEGUN)
         {
             lends.release(one.lend);
@@ -174,39 +169,63 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         }
     };
 
+    /** What a call leaves for another: made ahead, and no read of its reached it.
+     * @param {typeof taken[number]} one */
+    const readOrGiven = one=>!one.ahead || one.read;
     /**
-     * The lends told over one run of the memory done, unless one of them reaches past it.
+     * The lends `ends` says done, each where the others stay in their order: the records of
+     * those that go are the next ones'.
      *
-     * @param {number} place @param {number} _ @param {number} take
+     * @template T
+     * @param {(one: typeof taken[number], a: T, b: T) => boolean} ends @param {T} a @param {T} b
+     * @param {number} [first]  the first of them asked
      */
-    const letGoRun = (place, _, take)=>{
-        const count = place >= 0 ? lends.over(place, take, over) : 0;
-        for (let k = 0; k < count; k++)
+    const endWhere = (ends, a, b, first = 0)=>{
+        let kept = Math.min(first, takenCount);
+        endsFrom = Infinity;
+        for (let t = kept; t < takenCount; t++)
         {
-            if (over[3 * k + 1] < place || over[3 * k + 1] + over[3 * k + 2] > place + take)
+            const one = taken[t];
+            if (ends(one, a, b))
             {
-                return;
+                endTaken(one);
+                continue;
+            }
+            taken[t] = taken[kept];
+            endsFrom = Math.min(endsFrom, readOrGiven(one) ? kept : Infinity);
+            taken[kept++] = one;
+        }
+        takenCount = kept;
+    };
+    /** @param {typeof taken[number]} one @param {number} from @param {number} to */
+    const reaches = (one, from, to)=>one.address < to && one.address + one.length > from;
+    /** @param {typeof taken[number]} one @param {number} from @param {number} to */
+    const aheadReaches = (one, from, to)=>one.ahead && reaches(one, from, to);
+    /**
+     * Whether lends made after lend `one`, one of them or several, hold all of it: no byte of it
+     * is read then, as each is taken from the newest over it. Only one the newest reaches is
+     * asked: `[from, to)` is its range.
+     *
+     * @param {typeof taken[number]} one @param {number} from @param {number} to
+     */
+    const aheadHidden = (one, from, to)=>{
+        let at = one.address;
+        const end = at + one.length;
+        for (let moved = aheadReaches(one, from, to); moved && at < end;)
+        {
+            moved = false;
+            for (let t = takenCount - 1; t >= 0 && taken[t] !== one; t--)
+            {
+                const newer = taken[t];
+                if (newer.address <= at && newer.address + newer.length > at)
+                {
+                    at = newer.address + newer.length;
+                    moved = true;
+                }
             }
         }
-        for (let k = 0; k < count; k++)
-        {
-            lends.release(over[3 * k]);
-        }
+        return at >= end;
     };
-
-    /**
-     * The lends told over one run of the memory given back.
-     *
-     * @param {number} place @param {number} _ @param {number} take
-     */
-    const letGoAll = (place, _, take)=>{
-        const count = place >= 0 ? lends.over(place, take, over) : 0;
-        for (let k = 0; k < count; k++)
-        {
-            lends.release(over[3 * k]);
-        }
-    };
-
     /**
      * The device has a copy of its own of `[base, base + length)` and reads it here no more
      * during this call: the lends inside the range are done now, not once the call is played.
@@ -219,42 +238,43 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     const tookIn = (base, length)=>{
         const from = wholeAddress(base);
         const to = from + length;
+        if (!mayReach(from, length))
+        {
+            return;
+        }
         for (let t = 0; t < takenCount; t++)
         {
             const one = taken[t];
             const end = one.address + one.length;
-            if (one.address < to && end > from && (!one.in || one.address < from || end > to))
+            if (one.address < to && end > from
+                && ((!one.in && !one.ahead) || one.address < from || end > to))
             {
                 return;
             }
         }
-        let kept = 0;
-        for (let t = 0; t < takenCount; t++)
-        {
-            const one = taken[t];
-            if (one.address < to && one.address + one.length > from)
-            {
-                endTaken(one);
-                continue;
-            }
-            taken[t] = taken[kept];
-            taken[kept++] = one;
-        }
-        takenCount = kept;
-        eachRun(from, length, letGoRun, undefined);
+        endWhere(reaches, from, to);
     };
 
-    /** Whether a lend the call was given reaches `[address, address + length)`. @param {number} address @param {number} length */
+    /**
+     * Whether a lend reaches `[address, address + length)`, which the call reads now: one made
+     * ahead that does is done with it, though a newer lend over it is what is read.
+     *
+     * @param {number} address @param {number} length
+     */
     const reachesTaken = (address, length)=>{
-        for (let t = 0; t < takenCount; t++)
+        let reached = false;
+        const count = mayReach(address, length) ? takenCount : 0;
+        for (let t = 0; t < count; t++)
         {
             const one = taken[t];
             if (one.address < address + length && one.address + one.length > address)
             {
-                return true;
+                reached = true;
+                one.read = true;
+                endsFrom = Math.min(endsFrom, t);
             }
         }
-        return false;
+        return reached;
     };
 
     /**
@@ -307,22 +327,16 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      * @param {number} address @param {Uint8Array} out @param {number} from
      */
     const copyRun = (place, offset, take, address, out, from)=>{
-        // The index must begin every earlier lend this read reaches, even
-        // under a newer one. Otherwise finish leaves it out for the next call.
-        const indexed = place >= 0 && takenCount > 0 && lends.over(place, take, over) > 0;
-        if (indexed)
-        {
-            lends.readInto(place, take, out, from + offset);
-        }
         const start = address + offset;
         const past = start + take;
+        const newest = reachesTaken(start, take) ? takenCount - 1 : -1;
         for (let at = start; at < past;)
         {
             // The newest lend covering this byte owns the run until it ends
             // or a newer one starts. Read only the gaps from the frame.
             let end = past;
             let source = -1;
-            for (let t = takenCount - 1; t >= 0; t--)
+            for (let t = newest; t >= 0; t--)
             {
                 const one = taken[t];
                 if (one.address > at)
@@ -352,7 +366,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                         + ' reads lie in no memory of the program: read as zeros');
                 }
             }
-            else if (!indexed)
+            else
             {
                 lends.readInto(place + (at - start), end - at, out, into);
             }
@@ -382,11 +396,11 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      * @param {number} address @param {number} length
      */
     const runAt = (address, length)=>{
-        const given = takenCount > 0 && reachesTaken(address, length);
+        const given = reachesTaken(address, length);
         if (!given || takenInPlace(address, length))
         {
             const place = placed(address, length);
-            if (place >= 0 && lends.over(place, length, over) === 0)
+            if (place >= 0)
             {
                 return place;
             }
@@ -420,10 +434,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         {
             return borrower.memory(at + length).subarray(at, at + length);
         }
-        // Lends made ahead alone: the newest of them, where it holds the range.
-        const place = takenCount > 0 && reachesTaken(address, length) ? -1
-            : placed(address, length);
-        return (place >= 0 ? lends.viewOf(place, length) : null) ?? copyOf(address, length);
+        return copyOf(address, length);
     };
 
     /**
@@ -476,8 +487,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      */
     const scalarAt = (signed, length)=>{
         const address = wholeAddress(signed);
-        const place = takenCount > 0 && reachesTaken(address, length) ? -1
-            : placed(address, length);
+        const place = reachesTaken(address, length) ? -1 : placed(address, length);
         if (place < 0)
         {
             return window(signed, length);
@@ -518,6 +528,22 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         ownWrite(address, scalars[length]);
     };
 
+    /** @param {number} lend @param {number} address @param {number} length @param {boolean} ahead */
+    const add = (lend, address, length, ahead)=>{
+        const one = taken[takenCount] ??= { lend: 0, address: 0, length: 0, where: 0, in: false,
+            ahead: false, read: false };
+        endsFrom = ahead ? endsFrom : Math.min(endsFrom, takenCount);
+        takenCount++;
+        one.lend = lend;
+        one.address = address;
+        one.length = length;
+        one.where = NOT_BEGUN;
+        one.in = false;
+        one.ahead = ahead;
+        one.read = false;
+        cover(one, 1);
+    };
+
     return {
         /**
          * A lend the call about to be played was given: read through, newest of all,
@@ -526,21 +552,12 @@ export function createInPlace({ borrower, forward, takesIn = false }){
          * @param {number} lend @param {number} address @param {number} length
          */
         take(lend, address, length){
-            // Read by its number (`whereOf`), not told to the borrower's index of lends,
-            // which finds a lend by where its range lies.
             const at = wholeAddress(address);
             if (!takesIn)
             {
                 markLend(lend, at, length);
             }
-            const one = taken[takenCount] ??= { lend: 0, address: 0, length: 0, where: 0,
-                in: false };
-            takenCount++;
-            one.lend = lend;
-            one.address = at;
-            one.length = length;
-            one.where = NOT_BEGUN;
-            one.in = false;
+            add(lend, at, length, false);
         },
         /**
          * A block of memory given to a new object of the played device. What an earlier one
@@ -550,31 +567,21 @@ export function createInPlace({ borrower, forward, takesIn = false }){
          * @param {number} address @param {number} length
          */
         renewed(address, length){
-            eachRun(wholeAddress(address), length, letGoAll, undefined);
+            const from = wholeAddress(address);
+            endWhere(aheadReaches, from, from + length);
         },
         /**
-         * A lend made ahead of the call that reads it, whichever that is: read where
-         * the memory is read, begun by the first read that reaches it.
+         * A lend made ahead of the call that reads it, whichever that is: begun by the first
+         * read that reaches it.
          *
          * @param {number} lend @param {number} address @param {number} length
          */
         ahead(lend, address, length){
             const at = wholeAddress(address);
-            tell(lend, at, length);
-            // An older lend wholly under this one is read by nothing from here on, as a
-            // read takes each byte from the newest lend over it: given back, not left
-            // holding its slot and its copy for good.
-            const place = placed(at, length);
-            const count = place < 0 ? 0 : lends.over(place, length, over);
-            for (let k = 0; k < count; k++)
-            {
-                const older = over[3 * k];
-                if (older !== lend && over[3 * k + 1] >= place
-                    && over[3 * k + 1] + over[3 * k + 2] <= place + length)
-                {
-                    lends.release(older);
-                }
-            }
+            markLend(lend, at, length);
+            add(lend, at, length, true);
+            // One wholly under newer ones is given back, not left holding its slot and its copy.
+            endWhere(aheadHidden, at, at + length);
         },
         /**
          * A range the call about to be played reads in place, not lent: it was fenced.
@@ -600,7 +607,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
          */
         lentWhole(signed, length){
             const address = wholeAddress(signed);
-            reachCount = 0;
+            let reachCount = 0;
             for (let k = 0; k < unlentCount; k += 2)
             {
                 if (unlent[k] < address + length && unlent[k + 1] > address)
@@ -609,9 +616,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                     reach[reachCount++] = unlent[k + 1];
                 }
             }
-            reachFrom = address;
-            eachRun(address, length, reachRun, undefined);
-            for (let t = 0; t < takenCount; t++)
+            const count = mayReach(address, length) ? takenCount : 0;
+            for (let t = 0; t < count; t++)
             {
                 const one = taken[t];
                 if (one.address < address + length && one.address + one.length > address)
@@ -638,10 +644,10 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         },
         /**
          * The call played: the lends its reads began done, and those it was given that
-         * no read reached given back unread, so none holds its slot for nothing.
+         * no read reached given back unread, so none holds its slot for nothing. One made
+         * ahead that it did not read stays for the call that does.
          */
         unlend(){
-            lends.finish();
             for (let u = 0; u < unlentCount; u += 2)
             {
                 if (takesIn && !unlentIn[u])
@@ -649,16 +655,15 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                     stamps.mark(unlent[u], unlent[u + 1] - unlent[u]);
                 }
             }
-            for (let t = 0; t < takenCount; t++)
+            for (let t = endsFrom; t < takenCount; t++)
             {
                 const one = taken[t];
-                if (takesIn && !one.in)
+                if (takesIn && !one.in && !one.ahead)
                 {
                     stamps.mark(one.address, one.length);
                 }
-                endTaken(one);
             }
-            takenCount = 0;
+            endWhere(readOrGiven, 0, 0, endsFrom);
             unlentCount = 0;
         },
         tookIn,
@@ -708,6 +713,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
 
 /** A frame of the memory: a span lies together in it within one. */
 const FRAME = 0x10000;
+
+/** Places the frames lends lie over are counted at: 32 MiB of addresses apart. */
+const COVERS = 512;
 
 /** A page of the memory: what a lend is made of. */
 const PAGE = 0x1000;
