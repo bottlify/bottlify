@@ -254,6 +254,7 @@ export function createTranslators(state){
         profileCalls: table !== null && settings.callTargets === true,
         callReturn: table !== null && settings.callReturn === true,
         crossTailCalls: settings.crossTailCalls !== false,
+        exitKinds: formOptions.exitKinds,
         resume: resumable,
         firstCallBytes: settings.firstCallBytes,
         precise: settings.precise === true,

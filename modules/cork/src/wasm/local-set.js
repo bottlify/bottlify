@@ -134,6 +134,22 @@ export class LocalSet {
             | (this.length > 1 ? (words[this.at + 1] & 0xff00) << 16 : 0);
     }
 
+    /** The locals of such a word added. @param {number} bits */
+    addState(bits){
+        const upper = bits >>> 24 << 8;
+        if (this.length < (upper === 0 ? 1 : 2))
+        {
+            this.grow(upper === 0 ? 1 : 2);
+        }
+        const words = chunkAt(this.chunk);
+        words[this.at] |= bits & 0xffffff;
+        if (upper !== 0)
+        {
+            words[this.at + 1] |= upper;
+        }
+        return this;
+    }
+
     /** @param {number} local */
     has(local){
         const word = local >>> 5;

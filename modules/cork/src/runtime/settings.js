@@ -21,7 +21,7 @@
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
-import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
+import { COLD_REACH, EXIT_KINDS, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
 /**
  * @typedef {Object} Setting
@@ -453,6 +453,9 @@ export const SETTINGS = {
         doc: 'How long a page is left to the interpreter, twice as long each time it is left'
             + ' again.' },
     maxRegionBlocks: { kind: 'test', value: REGION_BLOCKS, doc: 'Blocks of the largest region.' },
+    longExitKinds: { kind: 'test', value: EXIT_KINDS,
+        doc: 'In long mode, the groups of stores a region\'s ways out share, each way taking the'
+            + ' least that holds what it needs: fewer are less wasm and more stores.' },
     // Its blocks are `formRegion`'s own bound.
     leafBytes: { kind: 'test', value: LEAF_BYTES, doc: 'Bytes of a leaf callee formed in.' },
     // `coldBranch` in region.js: a small function with a far error path is
@@ -561,8 +564,10 @@ export const DEFAULTS = valuesOf(SETTINGS);
  * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
  * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
  */
-/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number }>} */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0 } };
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
+ *     longExitKinds?: number }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
+    longExitKinds: 2 } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
