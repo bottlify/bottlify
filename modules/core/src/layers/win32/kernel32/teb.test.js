@@ -605,6 +605,16 @@ test('a 64-bit thread block is laid out as GS reaches it, its pointers quadwords
     assert.equal(quad(memory, teb + TEB64.THREAD_ID), 7);
     assert.equal(quad(memory, teb + TEB64.TLS_POINTER), tls);
     assert.equal(quad(memory, teb + TEB64.PEB), blocks.peb);
+    // Wine's process.c test_SuspendProcessState, as at 32 bits; WinDbg's offsets.
+    assert.deepEqual([TEB64.REAL_CLIENT_ID, TEB64.STATIC_UNICODE_STRING,
+        TEB64.STATIC_UNICODE_BUFFER], [0x7d8, 0x1258, 0x1268]);
+    assert.equal(quad(memory, teb + TEB64.REAL_CLIENT_ID), 0x1234);
+    assert.equal(quad(memory, teb + TEB64.REAL_CLIENT_ID + 8), 7);
+    assert.equal(memory.view.getUint32(teb + TEB64.STATIC_UNICODE_STRING, true), 522 << 16);
+    assert.equal(quad(memory, teb + TEB64.STATIC_UNICODE_STRING + 8),
+        teb + TEB64.STATIC_UNICODE_BUFFER);
+    assert.equal(memory.view.getBigInt64(blocks.peb + PEB64.CRITICAL_SECTION_TIMEOUT, true),
+        -30n * 24n * 3600n * 10_000_000n);
     // The array's slots are pointers too: the image's copy at slot 3, the
     // others zero, in all their eight bytes.
     const copy = quad(memory, tls + 3 * 8);

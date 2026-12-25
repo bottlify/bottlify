@@ -172,7 +172,11 @@ export function createFakeGuest(size = 1 << 22, pointerSize = 4){
                     handler = ()=>object.addRef();
                     break;
                 case 'release':
-                    handler = ()=>object.release();
+                    // As the bridge has it: what the object owes the program comes first.
+                    handler = async()=>{
+                        await (object.refCount === 1 ? object.lastRelease?.() : undefined);
+                        return object.release();
+                    };
                     break;
                 default:
                     handler = ([, ...args])=>method.invoke(object, args);
