@@ -26,7 +26,7 @@ const COMPARED = /[\w)\]]\??\.buffer\s*[!=]==\s*[\w.()[\]$]*[\w)\]]\.buffer\b/;
 
 /** How many places a file may have, one where not said, and why each is right.
  * @type {Record<string, { places: number, why: string }>} */
-const ALLOWED = Object.fromEntries([
+const ALLOWED = Object.fromEntries(/** @type {[string, string, number?][]} */ ([
     ['modules/core/src/system/port.js',
         'a false no copies the same bytes over themselves'],
     ['modules/core/src/layers/cpu/internal/cork-host.js',
@@ -61,7 +61,7 @@ const ALLOWED = Object.fromEntries([
         'a view kept for one buffer, made again for another'],
     ['modules/cork/src/wasm/encoder.js',
         'two views cut from one'],
-].map(([file, why, places = 1])=>[file, { places, why }]));
+]).map(([file, why, places = 1])=>[file, { places, why }]));
 
 /** The lines of `code` that compare two buffers, from 1. @param {string} code */
 export const comparedIn = code=>code.split('\n')
