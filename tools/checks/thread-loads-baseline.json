@@ -94,6 +94,7 @@
   "core/src/layers/win32/advapi32/registry.js",
   "core/src/layers/win32/advapi32/tokens.js",
   "core/src/layers/win32/advapi32/wow64-registry.js",
+  "core/src/layers/win32/after-wait.js",
   "core/src/layers/win32/cabinet/cabinet.js",
   "core/src/layers/win32/cabinet/lzx.js",
   "core/src/layers/win32/common/known-folders.js",

@@ -1367,6 +1367,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-caller-after-wait.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "What a call goes on with after a wait does not ask whose call it is, nor call a handler that does; what is there already only shrinks",
+   "command": "node tools/checks/check-caller-after-wait.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-caller-after-wait.test.js"
+   ],
+   "parts": [
+    "tools/checks/caller-after-wait-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",
