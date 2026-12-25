@@ -1182,7 +1182,8 @@ const keepOf = at=>({ mask: at & 0xff, top: at > 0xff });
  * @property {number} relaxedReads  status-word reads through which a module that is not
  *     `precise` lets the program see what it does not keep (`readsRelaxed`)
  * @property {boolean} tracksExact  the region has a quadword `fild` and a quadword `fistp` or
- *     `fisttp`, and no MMX: the pair copies eight bytes, which a double does not hold
+ *     `fisttp`, or one of them whose other lies in another region (`quadwordCrosses`), and no
+ *     MMX: the pair copies eight bytes, which a double does not hold
  * @property {number} exact  the x87 locals, by their index 0-7 (which an exchange moves with
  *     the value), holding what a quadword `fild` of this block loaded and nothing has written
  *     since: the integer itself is in the local's `shadow`
@@ -1384,7 +1385,8 @@ export function instructionFacts(region, leaveOut){
     }
     return { mm, xmm, fixed, fixedReads, ret, controlWritten,
         hasMmx: mm.length > 0 && !leaveOut.has('mmx'),
-        active: active && !leaveOut.has('x87'), exact: load && store };
+        active: active && !leaveOut.has('x87'), exact: load && store,
+        halfExact: load !== store };
 }
 
 /** @param {Instruction} instruction */
@@ -1392,6 +1394,60 @@ const quadwordLoad = ({ op, operands })=>op === 'fild' && operands[1].size === 8
 /** @param {Instruction} instruction */
 const quadwordStore = ({ op, operands })=>(op === 'fistp' || op === 'fisttp')
     && operands[0].size === 8;
+
+/**
+ * Whether a quadword may be loaded in this region and stored in another, or the other way: one
+ * still held as a block ends, or one stored that its block found in the register. Where the
+ * region has but one half of the pair and it does not cross, as in a float made an integer, no
+ * mark is kept: every x87 instruction would pay for it.
+ *
+ * @param {import('../region.js').Region} region @param {(StackState | null)[]} states
+ */
+function quadwordCrosses({ blocks }, states){
+    for (let i = 0; i < blocks.length; i++)
+    {
+        let state = states[i];
+        // The registers that hold a quadword loaded here, and those that may hold one from before.
+        let held = 0;
+        let before = 0xff;
+        for (const instruction of state === null ? [] : blocks[i].instructions)
+        {
+            if (!isX87(instruction))
+            {
+                continue;
+            }
+            const { top, slot } = /** @type {StackState} */ (state);
+            const { op, operands } = instruction;
+            const first = 1 << slot[top];
+            if (quadwordStore(instruction) && (before & first) !== 0)
+            {
+                return true;
+            }
+            const writes = exactWrites(instruction, top, slot);
+            const gone = writes === null ? 0xff : writes.written | writes.popped;
+            // A copy of a register takes with it what that holds.
+            const from = op === 'fld' && operands[1].kind === 'x87'
+                ? 1 << slot[top + Number(operands[1].reg) & 7]
+                : (op === 'fst' || op === 'fstp') && operands[0].kind === 'x87' ? first : 0;
+            const to = from === 0 ? 0 : /** @type {{ written: number }} */ (writes).written;
+            const copied = (held & from) !== 0 ? to : 0;
+            const kept = (before & from) !== 0 ? to : 0;
+            held = held & ~gone | copied | (quadwordLoad(instruction)
+                ? /** @type {{ written: number }} */ (writes).written : 0);
+            before = before & ~gone | kept;
+            state = step(instruction, /** @type {StackState} */ (state));
+            if (state === null)
+            {
+                break;
+            }
+        }
+        if (held !== 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 /**
  * The plan borrows its successor table for the lifetime of both functions.
@@ -1418,8 +1474,8 @@ export function analyseX87(region, leaveOut, entryTop, checked, callReturn = fal
     }
     const { hasMmx, controlWritten } = use;
     const paths = successorTable(region, index);
-    const tracksExact = !hasMmx && use.exact;
     const { states, cut, ends, guarded } = trackRegion(region, entryTop, callReturn, true, paths);
+    const tracksExact = !hasMmx && (use.exact || use.halfExact && quadwordCrosses(region, states));
     const { known: shapes, needs } = hasMmx
         ? { known: region.blocks.map(()=>NOTHING), needs: [] }
         : planStack(region, states, cut, !checked, paths, callReturn);
@@ -2495,12 +2551,39 @@ function x87MoveTo(e, to, floats = false){
             MOVED_FROM[to.slot[k]] = from.slot[k];
         }
     }
-    moveCycles(e, count, false, x.temp);
+    moveCycles(e, count, AS_DOUBLES, x.temp);
     if (floats)
     {
         // Every float of the permutation, the ones the target holds among them.
-        moveCycles(e, count, true, floatTempOf(e, 0));
+        moveCycles(e, count, AS_FLOATS, floatTempOf(e, 0));
     }
+    if (x.dyn >= 0)
+    {
+        moveExact(e, count);
+    }
+}
+
+/**
+ * Moves the exact quadwords and their marks with the registers of `MOVED`: left behind, a
+ * quadword loaded before an exchange was stored after a way out as its double.
+ *
+ * @param {E} e @param {number} count
+ */
+function moveExact(e, count){
+    const { b, x87: x } = e;
+    moveCycles(e, count, AS_QUADWORDS, e.lazyLocal(ValType.i64, 'scratch'));
+    let moved = 0;
+    for (let n = 0; n < count; n++)
+    {
+        moved |= 1 << MOVED[n];
+    }
+    b.localGet(x.dyn).i32const(~moved).op(I32.and);
+    for (let n = 0; n < count; n++)
+    {
+        b.localGet(x.dyn).i32const(MOVED_FROM[MOVED[n]]).op(I32.shrU).i32const(1).op(I32.and)
+            .i32const(MOVED[n]).op(I32.shl).op(I32.or);
+    }
+    b.localSet(x.dyn);
 }
 
 /** `x87MoveTo`'s permutation, written over by each: the destination locals in order, and
@@ -2508,20 +2591,19 @@ function x87MoveTo(e, to, floats = false){
 const MOVED = [0, 0, 0, 0, 0, 0, 0, 0];
 const MOVED_FROM = [0, 0, 0, 0, 0, 0, 0, 0];
 
-/**
- * x87 local k's f64 local, or with `floats` its f32 one.
- *
- * @param {E} e @param {boolean} floats @param {number} k
- */
-const movedLocal = (e, floats, k)=>(floats ? singleOf(e, k) : e.x87.base + k);
+/** The locals an x87 register has, each a set `moveCycles` moves. */
+const AS_DOUBLES = 0, AS_FLOATS = 1, AS_QUADWORDS = 2;
+
+/** @param {E} e @param {number} set @param {number} k */
+const movedLocal = (e, set, k)=>(set === AS_DOUBLES ? e.x87.base + k
+    : set === AS_FLOATS ? singleOf(e, k) : e.x87.shadow[k]);
 
 /**
- * Moves the locals of `MOVED`, each cycle through `temp`: the f64 locals, or with
- * `floats` the f32 ones.
+ * Moves the locals of `MOVED`, one set of them, each cycle through `temp`.
  *
- * @param {E} e @param {number} count @param {boolean} floats @param {number} temp
+ * @param {E} e @param {number} count @param {number} set @param {number} temp
  */
-function moveCycles(e, count, floats, temp){
+function moveCycles(e, count, set, temp){
     const { b } = e;
     let done = 0;
     for (let n = 0; n < count; n++)
@@ -2532,7 +2614,7 @@ function moveCycles(e, count, floats, temp){
             continue;
         }
         // Walk the cycle: save start, then dest <- source along it.
-        b.localGet(movedLocal(e, floats, start)).localSet(temp);
+        b.localGet(movedLocal(e, set, start)).localSet(temp);
         let dest = start;
         for (;;)
         {
@@ -2540,10 +2622,10 @@ function moveCycles(e, count, floats, temp){
             done |= 1 << dest;
             if (source === start)
             {
-                b.localGet(temp).localSet(movedLocal(e, floats, dest));
+                b.localGet(temp).localSet(movedLocal(e, set, dest));
                 break;
             }
-            b.localGet(movedLocal(e, floats, source)).localSet(movedLocal(e, floats, dest));
+            b.localGet(movedLocal(e, set, source)).localSet(movedLocal(e, set, dest));
             dest = source;
         }
     }

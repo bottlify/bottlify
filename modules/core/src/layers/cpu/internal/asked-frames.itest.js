@@ -53,8 +53,8 @@ const KINDS = {
     'pushed from a group\'s memory': at=>[0x0f, 0x10, ...at(1), 0xff, ...at(6), 0x8f, ...at(0)],
     'SSE': at=>[0x0f, 0x10, ...at(1), 0x0f, 0x11, ...at(1), 0xf3, 0x0f, 0x6f, ...at(2), 0x66, 0x0f,
         0xd6, ...at(1), 0x0f, 0x16, ...at(1)],
-    // No quadword: one loaded whole and left with is a double's from then on, in every mode.
-    'x87': at=>[0xdb, ...at(0), 0xdb, ...at(3), 0xdf, ...at(0), 0xdf, ...at(3), 0xdb, ...at(5),
+    // A quadword loaded and stored among them, the two in different regions after a leave.
+    'x87': at=>[0xdf, ...at(5), 0xdf, ...at(7), 0xdf, ...at(0), 0xdf, ...at(3), 0xdb, ...at(5),
         0xdb, ...at(7)],
     'x87 state': at=>[0x9b, 0xd9, ...at(7), 0xd9, ...at(5)],
     // Two windows of one register, the later in the next frame at times.

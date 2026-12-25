@@ -357,6 +357,8 @@ const EMITTED = {
     311: '4f9a2de6d64d4681',
     // A region that keeps missing the run asks where the page lies; none of these does.
     312: '4f9a2de6d64d4681',
+    // A quadword on the x87 stack is exact across regions and exchanges; none of these has one.
+    313: '4f9a2de6d64d4681',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

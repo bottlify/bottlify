@@ -366,6 +366,37 @@ test('a quadword fild stored by a quadword fistp or fisttp copies all eight byte
     assert.equal(full.status() & 0x41, 0x41, 'IE and SF');
 });
 
+test('a quadword loaded in one region and stored in another keeps all eight bytes', ()=>{
+    // Each half a region of its own, as where a run once left between them.
+    const NEXT = CODE + 0x100;
+    const FILD = [0xdf, 0x2d, 0x00, 0x20, 0, 0];     // fild qword [DATA]
+    const FISTP = [0xdf, 0x3d, 0x08, 0x20, 0, 0];    // fistp qword [DATA+8]
+    const KEPT = { nothing: [], 'fld1; fxch st1': [0xd9, 0xe8, 0xd9, 0xc9],
+        'fld st0; fstp st1': [0xd9, 0xc0, 0xdd, 0xd9], 'fst st3; fld st3': [0xdd, 0xd3, 0xd9, 0xc3],
+        'jmp $+2': [0xeb, 0] };
+    const ROUNDED = { 'fchs; fchs': [0xd9, 0xe0, 0xd9, 0xe0],
+        // fstp qword [DATA+16]; fld qword [DATA+16]: equal as doubles, and no quadword.
+        'by memory': [0xdd, 0x1d, 0x10, 0x20, 0, 0, 0xdd, 0x05, 0x10, 0x20, 0, 0] };
+    const value = 0x0123456789abcdefn, rounded = 0x0123456789abcdf0n;
+    const quad = new Uint8Array(8);
+    new DataView(quad.buffer).setBigInt64(0, value, true);
+    for (const [cases, want] of /** @type {const} */ ([[KEPT, value], [ROUNDED, rounded]]))
+    {
+        for (const [name, middle] of Object.entries(cases))
+        {
+            for (const [first, second] of [[[...FILD, ...middle], FISTP],
+                [FILD, [...middle, ...FISTP]]])
+            {
+                const r = run(first, { data: [...quad] });
+                r.m.write(NEXT, [...second, 0xf4]);
+                assert.equal(r.m.runProgram(NEXT).kind, 3);
+                assert.equal(r.view.getBigInt64(r.m.layout.ramBase + DATA + 8, true), want,
+                    `${name}, ${first.length > FILD.length ? 'by the first' : 'by the second'}`);
+            }
+        }
+    }
+});
+
 /**
  * The partial remainders the architecture defines, worked out in integers:
  * [ST0, ST1, fprem's remainder and quotient mod 8, fprem1's]. The first is a
