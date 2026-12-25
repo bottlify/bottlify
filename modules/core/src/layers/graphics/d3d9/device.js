@@ -54,6 +54,7 @@ import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
+import { createFilled } from '../internal/recorded.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { TargetPictures } from '../internal/target-pictures.js';
 import {
@@ -715,7 +716,10 @@ export function createDirect3D9(options = {}){
     const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
+    const filled = createFilled();
     const root = {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
@@ -969,6 +973,7 @@ export function createDirect3D9(options = {}){
                     DeviceType: creation.DeviceType ?? D3DDEVTYPE.HAL,
                     hFocusWindow: creation.hFocusWindow ?? 0,
                     BehaviorFlags: behaviourFlags,
+                    filled: filled.leave,
                 }, extended);
             // A device holds a reference on the object that made it, which it
             // gives back when it goes: a program may release that object at
@@ -1012,7 +1017,7 @@ export const EX_SURFACE_USAGE = D3DUSAGE.RESTRICTED_CONTENT | D3DUSAGE.RESTRICT_
  * @param {import("./validity.js").PresentParameters} parameters
  * @param {DeviceCaps} caps
  * @param {HeldServices} services
- * @param {CreationParameters & { direct3D: any }} identity
+ * @param {CreationParameters & { direct3D: any, filled?: (sent: Promise<void>) => void }} identity
  * @param {boolean} [extended]
  */
 function createDeviceObject(parameters, caps, services, identity, extended = false){
@@ -1254,6 +1259,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            filled: identity.filled,
             storeCount: services.storeCount,
             verifyDynamic: services.verifyDynamic === true,
             compressedTextures: caps.compressedTextures,

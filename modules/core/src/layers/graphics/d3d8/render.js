@@ -90,6 +90,7 @@ import {
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
@@ -1615,6 +1616,8 @@ export function createUniformArena(floats, hold){
             }
             outgrown.length = 0;
         },
+        /** What its frame has taken. */
+        bytes: ()=>taken * 4,
         /** Every generation let go of: the device went. */
         release(){
             this.reset();
@@ -3440,6 +3443,8 @@ const CLEAR_STRIDE = 20;
  *     did, because the region is either there or not at each cut.
  * @property {(block: number, measurement: number, count: number) => void} [storeCount]
  *     writes a count into its query's block in guest memory, as soon as the GPU has it
+ * @property {(sent: Promise<void>) => void} [filled]  given the sending of a recording that
+ *     held its fill
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count has come back
  * @property {((api: string, detail: string, severity?: 'loss')=>void) | null} [divergence]
  *     Where "this call succeeded and did not do all of what it promises" goes;
@@ -4025,6 +4030,8 @@ export function createRenderer(options){
     const figures = { draws: 0, gpuFrames: 0, gpuMs: 0, last: null };
     const pipelineWaits = createPipelineWaits();
     const counters = {
+        // The frames sent in their middle, their recording full (`sendFilled`).
+        filled: 0,
         frames: 0,
         clears: 0,
         /**
@@ -6235,6 +6242,7 @@ export function createRenderer(options){
                 texelStore.fill(key, length, read);
             }
             (frame.texels ??= []).push(key);
+            frame.bytes += length;
             frame.commands.push({ kind: 'upload', surface, ...upload, key });
             return;
         }
@@ -7127,12 +7135,26 @@ export function createRenderer(options){
                 scissor: /** @type {{ x: number, y: number, width: number, height: number } | null} */ (null),
                 arena,
                 texels: null,
+                // The bytes of its texels, and the backend's count of what was let go of so far.
+                bytes: 0, aside: backend.frames?.aside ?? 0,
                 drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined), parked: false,
                 // Replays of it still to come, and whether it goes once they are over.
                 replays: 0, leaving: false,
             };
         }
         return recording;
+    };
+    /**
+     * Asked before a draw, a clear or a copy records anything: a recording that holds its fill,
+     * as of a program that never presents, is sent in a frame of its own that shows nothing.
+     */
+    const sendFilled = ()=>{
+        if (recording && recording.commands.length * COMMAND_BYTES + recording.arena.bytes()
+            + recording.bytes + (backend.frames?.aside ?? 0) - recording.aside > RECORDING_BYTES)
+        {
+            counters.filled++;
+            options.filled?.(renderer.submit());
+        }
     };
 
     /**
@@ -11506,6 +11528,7 @@ export function createRenderer(options){
          * @returns {boolean}
          */
         copySurface(source, rect, destination, point){
+            sendFilled();
             if (!onGpu(source) || !onGpu(destination))
             {
                 return false;
@@ -11570,6 +11593,7 @@ export function createRenderer(options){
          * @returns {boolean}
          */
         copyDepth(source, destination){
+            sendFilled();
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
             if (from === into || from.width !== into.width || from.height !== into.height
@@ -11611,6 +11635,7 @@ export function createRenderer(options){
          * @returns {boolean}
          */
         stretchSurface(source, rect, destination, destRect, linear){
+            sendFilled();
             if (!onGpu(destination))
             {
                 return false;
@@ -11842,6 +11867,7 @@ export function createRenderer(options){
          * @param {RenderModel['scissor']} [scissor]  Only a D3D9 Clear under the scissor test.
          */
         clear(model, rects, flags, color, z, stencil, count = rects?.length ?? 0, scissor){
+            sendFilled();
             const target = describe(model.renderTarget);
             const rect = model.viewport.rect;
             if ((!rects?.length && !(rect.width > 0 && rect.height > 0)) || drawsNowhere(model))
@@ -12022,6 +12048,7 @@ export function createRenderer(options){
          * @param {number} primitiveCount
          */
         drawPrimitive(model, type, startVertex, primitiveCount){
+            sendFilled();
             const stream = model.stream;
             countShape(model, 'primitive', 0);
             const count = vertexCountOf(type, primitiveCount);
@@ -12086,6 +12113,7 @@ export function createRenderer(options){
          * @param {number} [numVertices]
          */
         drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex, numVertices){
+            sendFilled();
             const stream = model.stream;
             countShape(model, 'indexed', minIndex ?? 0);
             const format = indexFormatOf(model.indices.format);
@@ -12241,6 +12269,7 @@ export function createRenderer(options){
          * @param {number} stride
          */
         drawPrimitiveUp(model, type, primitiveCount, vertexData, stride){
+            sendFilled();
             counters.shapes.up++;
             const count = vertexCountOf(type, primitiveCount);
             const fill = fillOf(model, type);
@@ -12281,6 +12310,7 @@ export function createRenderer(options){
             model, type, numVertices, primitiveCount, indexData, indexFormat, vertexData, stride,
         )
         {
+            sendFilled();
             counters.shapes.indexedUp++;
             const format = indexFormatOf(indexFormat);
             if (!format)
@@ -12625,6 +12655,7 @@ export function createRenderer(options){
                         uploads: uploadsOf(own) } : {};
                 })(),
                 skipped: { ...counters.skipped },
+                filled: counters.filled,
                 cascade: {
                     ...counters.cascade,
                     truncations: [...counters.cascade.truncations],
