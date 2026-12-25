@@ -72,7 +72,7 @@ import {
     lockedFor, LockedReads, packVertices, indexBounds, scanIndices, ScannedIndices, topologyOf,
     vertexRange,
 } from './gpu-layout.js';
-import { indexKind } from './kept-ranges.js';
+import { KEPT_FRAMES, indexKind } from './kept-ranges.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
 import { createGlCompute, createGlMemory } from './gpu-compute.js';
@@ -6894,6 +6894,22 @@ export function createGpuRenderer(services){
             keptSpareBytes -= oldest.size;
             backend.releaseDynamicBuffer?.(oldest);
         }
+        buffer.sparedIn = stats.frames;
+    };
+    /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
+    const releaseSpares = ()=>{
+        let stay = 0;
+        for (const buffer of keptSpares)
+        {
+            if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
+            {
+                keptSpares[stay++] = buffer;
+                continue;
+            }
+            keptSpareBytes -= buffer.size;
+            backend.releaseDynamicBuffer?.(buffer);
+        }
+        keptSpares.length = stay;
     };
 
     /**
@@ -9154,6 +9170,10 @@ export function createGpuRenderer(services){
             const recording = cutOff(context);
             newest = recording;
             stats.frames++;
+            if (stats.frames % KEPT_FRAMES === 0)
+            {
+                releaseSpares();
+            }
             if (dumpDraws)
             {
                 dumpLine(recording, `frame ${stats.frames - 1}: draws=${recording.drawCount}`

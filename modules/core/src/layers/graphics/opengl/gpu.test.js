@@ -21,7 +21,7 @@ import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
-import { KEPT_BYTES, localKeep } from './kept-ranges.js';
+import { KEPT_BYTES, KEPT_FRAMES, localKeep } from './kept-ranges.js';
 import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
@@ -639,6 +639,42 @@ for (const [name, shorter] of /** @type {[string, number][]} */ ([['their size',
             assert.equal(gpu.of('drawIndexed').length, ranges);
         });
 }
+
+test('the device buffers of client ranges no draw reads any more are given back', async()=>{
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{} });
+    const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+    const memory = { guest: portOver(new Uint8Array(0x20000)) };
+    memory.guest.contiguous = ()=>null;
+    const keep = localKeep(memory.guest, null);
+    /** @type {any} */
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory, gpu: renderer,
+        divergence: ()=>{}, keep });
+    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+    for (let n = 0; n < 8; n++)
+    {
+        context.glDrawElements(GL.TRIANGLES, 1024 + n * 512, GL.UNSIGNED_INT, 0x10000);
+    }
+    const held = ()=>gpu.calls.filter(call=>call.op === 'createBuffer'
+        && /^gl-kept-client-range/.test(call.descriptor.label ?? '')
+        && !call.createBuffer.destroyed).length;
+    const swap = async(/** @type {number} */ times)=>{
+        for (let k = 0; k < times; k++)
+        {
+            renderer.present(context);
+            keep.frame();
+            await renderer.settled();
+        }
+    };
+    await swap(1);
+    assert.ok(held() >= 8);
+    await swap(3 * KEPT_FRAMES);
+    assert.equal(held(), 0);
+});
 
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();
