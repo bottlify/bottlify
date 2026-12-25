@@ -10,7 +10,7 @@
 use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, OF, REG, REL};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
-use crate::form::Block;
+use crate::shape::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
 use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed};
 use crate::tables::*;

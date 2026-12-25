@@ -16,14 +16,14 @@ use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
-use crate::form::{self, guest_of, Block, Kind, Region, SITE};
 use crate::memory::{reads_alone, stores_any};
 use crate::integer::StackRun;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan};
+use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::tables::*;
-use crate::Why;
+use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
 pub mod local {
@@ -499,7 +499,7 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
 pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: T<u8>,
     copies: bool, out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    let formed = match form::read_formed(arena, words, code) {
+    let formed = match told::read_formed(arena, words, code) {
         Ok(region) => region,
         Err(why) => return why,
     };
@@ -538,7 +538,7 @@ fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied
     -> Result<Made<'a>, (Why, u32)>
 {
     let index = Index::over(arena, formed.blocks);
-    let region = form::sited(arena, formed, index);
+    let region = sites::sited(arena, formed, index);
     if region.blocks.items().iter().map(|block| block.count as usize).sum::<usize>() > CODE_MOST {
         return Err((Why::Room, formed.entry));
     }

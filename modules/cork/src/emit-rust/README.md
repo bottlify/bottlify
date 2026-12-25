@@ -14,7 +14,9 @@ and the JavaScript emits it.
 | `body.rs` | a function's bytes, with the peepholes of `Body` in `wasm/encoder.js` |
 | `config.rs` | what a module is emitted under: the options and the addresses, as words |
 | `decode.rs`, `tables.rs` | the decoder; its tables are generated from `decode/table.js` |
-| `form.rs`, `edges.rs` | a region as told or formed, copies of callees, edges and loops |
+| `shape.rs` | what a region is: its blocks, ways out and tables |
+| `form.rs`, `told.rs` | a region formed here, or told by JavaScript |
+| `sites.rs`, `edges.rs` | copies of callees for the loops that call them, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
 | `integer.rs`, `flags.rs` | the integer instructions |

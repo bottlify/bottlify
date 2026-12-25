@@ -9,7 +9,7 @@
 //! `emit/region.js`).
 
 use crate::arena::{Arena, Vek, T};
-use crate::form::{Block, Kind, Region, SITE};
+use crate::shape::{Block, Kind, Region, SITE};
 
 pub const JUMP: u8 = 1;
 pub const FLAGS: u8 = 2;

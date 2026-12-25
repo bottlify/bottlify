@@ -30,8 +30,11 @@ mod memory;
 mod module;
 mod plan;
 mod region;
+mod shape;
+mod sites;
 #[rustfmt::skip]
 mod tables;
+mod told;
 
 use arena::{Arena, T};
 use core::ptr::{addr_of, addr_of_mut};
