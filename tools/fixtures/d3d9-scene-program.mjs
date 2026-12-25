@@ -7,10 +7,12 @@
 /**
  * A Direct3D 9 program shaped like a game's scene, where `d3d9-frames-program.mjs` is shaped like
  * its transport: every frame a pass into a texture and one onto the back buffer, each of draws
- * by shader out of vertex and index buffers. One draw in `KINDS` kinds: its vertices written into
+ * by shader out of vertex and index buffers. One draw in `kinds` kinds: its vertices written into
  * a dynamic buffer under a lock or lying in a managed one, its pair of textures out of eight with
  * levels of detail of their own, its sampler states, and its constants changed, fractions among
  * them; its blend by a constant, a stencil, a scissor, one kind counted by an occlusion query.
+ * `kinds`, `textures` and `materials` make it a level's: a hundred draws, no two of one pair of
+ * textures, by many pixel shaders, as a game's walls and props are.
  * Frames without end, or `frames` and ExitProcess(0); a step's number where a call failed.
  *
  *     node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]
@@ -72,25 +74,30 @@ const BY_FACTOR = 14;
 const OCCLUSION = 9;
 /** The kind an occlusion query counts, asked and not waited for. */
 const QUERIED = 7;
-const TEXTURES = 8;
 const LEVELS = 4;
-/** Kinds of draw, and the quads the dynamic buffer holds. */
-const KINDS = 12;
+
+/** `PIXEL_SHADER` with a constant of its own defined, which makes it another. @param {number} k */
+const materialShader = k=>[PIXEL_SHADER[0], 0x05000051, 0xa00f0001, floatBits(k), 0, 0, 0,
+    ...PIXEL_SHADER.slice(1)];
 
 /**
- * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean }} [shape]
- *     `draws` a pass, by the whole `KINDS`
+ * @param {{ frames?: number, draws?: number, reserve?: number, high?: boolean,
+ *     kinds?: number, textures?: number, materials?: number }} [shape]
+ *     `draws` a pass, by the whole `kinds`: the quads the dynamic buffer holds too; `materials`,
+ *     how many pixel shaders the draws go round
  * @returns {Uint8Array}
  */
 export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
-    high = false } = {})
+    high = false, kinds = 12, textures: count = 8, materials = 1 } = {})
 {
-    const textures = Array.from({ length: TEXTURES }, (_, k)=>`texture${k}`);
+    const textures = Array.from({ length: count }, (_, k)=>`texture${k}`);
+    const shaders = Array.from({ length: materials }, (_, k)=>`ps${k}`);
     const pointers = ['window', 'direct3d', 'device', 'back', 'scene', 'sceneTexture', 'moving',
-        'still', 'indices', 'vs', 'ps', 'query', ...textures];
+        'skins', 'still', 'indices', 'vs', 'query', ...shaders, ...textures];
     return widthProgram(32, {
         reserve,
         high,
+        room: 0x4000 + kinds * 0xc00 & ~0xfff,
         imports: { 'USER32.dll': ['CreateWindowExA'], 'KERNEL32.dll': ['ExitProcess'],
             'D3D9.dll': ['Direct3DCreate9'] },
         text: { staticClass: 'STATIC' },
@@ -99,8 +106,9 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             // A back buffer of X8R8G8B8 and a depth buffer of D24S8.
             present: dwords(WIDTH, HEIGHT, 22, 1, 0, 0, 1, 0, 1, 1, 75, 0, 0, 0x80000000),
             vertexCode: dwords(...VERTEX_SHADER),
-            pixelCode: dwords(...PIXEL_SHADER),
-            constants: KINDS * 16,
+            ...Object.fromEntries(shaders.map((name, k)=>[`${name}Code`,
+                dwords(...materialShader(k))])),
+            constants: kinds * 16,
             locked: 8,
             samples: 4,
             box: dwords(4, 4, 40, 20),
@@ -147,12 +155,14 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             at('sceneTexture'), 0);
         w.method('sceneTexture', texture('GetSurfaceLevel'), [0, at('scene')]);
         checked();
-        made('CreateVertexBuffer', KINDS * 4 * STRIDE, DYNAMIC | WRITE_ONLY, 0, DEFAULT_POOL,
+        made('CreateVertexBuffer', kinds * 4 * STRIDE, DYNAMIC | WRITE_ONLY, 0, DEFAULT_POOL,
             at('moving'), 0);
-        made('CreateVertexBuffer', KINDS * 4 * STRIDE, WRITE_ONLY, 0, MANAGED, at('still'), 0);
+        made('CreateVertexBuffer', kinds * 4 * STRIDE, DYNAMIC | WRITE_ONLY, 0, DEFAULT_POOL,
+            at('skins'), 0);
+        made('CreateVertexBuffer', kinds * 4 * STRIDE, WRITE_ONLY, 0, MANAGED, at('still'), 0);
         made('CreateIndexBuffer', 12, WRITE_ONLY, INDEX16, MANAGED, at('indices'), 0);
         fill('indices', 0, [0x00010000, 0x00020002, 0x00030001], 0);
-        for (let kind = 0; kind < KINDS; kind++)
+        for (let kind = 0; kind < kinds; kind++)
         {
             fill('still', kind * 4 * STRIDE, VERTICES, 0);
         }
@@ -167,24 +177,28 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
         });
         made('CreateQuery', OCCLUSION, at('query'));
         made('CreateVertexShader', at('vertexCode'), at('vs'));
-        made('CreatePixelShader', at('pixelCode'), at('ps'));
+        shaders.forEach(name=>made('CreatePixelShader', at(`${name}Code`), at(name)));
 
         w.label('frame');
+        if (materials > 1)
+        {
+            // Held locked while the frame is drawn, as a level's skinned vertices are.
+            w.method('skins', buffer('Lock'), [0, 0, at('locked'), DISCARD]);
+        }
         for (const target of ['scene', 'back'])
         {
             device('SetRenderTarget', 0, held(target));
             device('Clear', 0, 0, 7, 0xff102030, { float: floatBits(1) }, 0);
             device('BeginScene');
             device('SetVertexShader', held('vs'));
-            device('SetPixelShader', held('ps'));
             device('SetFVF', FORMAT);
             device('SetIndices', held('indices'));
             device('SetRenderState', SOURCE_BLEND, BY_FACTOR);
             device('SetRenderState', TARGET_BLEND, BY_FACTOR + 1);
             device('SetScissorRect', at('box'));
-            w.store('draws', 0, draws / KINDS);
+            w.store('draws', 0, draws / kinds);
             w.label(target);
-            for (let kind = 0; kind < KINDS; kind++)
+            for (let kind = 0; kind < kinds; kind++)
             {
                 const moves = kind % 2 === 0;
                 if (moves)
@@ -196,22 +210,25 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
                     kind % 4 < 2 ? 0 : kind * 4 * STRIDE, STRIDE);
                 // A fraction that differs from draw to draw.
                 const constant = 'constants';
-                w.store(constant, kind * 16, floatBits(kind / KINDS));
+                // A level's states and samplers are its materials', each of many pairs of textures.
+                const sampled = materials > 1 ? kind % materials : kind;
+                w.store(constant, kind * 16, floatBits(kind / kinds));
                 device('SetVertexShaderConstantF', 0, at(constant), 1);
                 device('SetPixelShaderConstantF', 0, at(constant), 1);
-                device('SetTexture', 0, held(textures[kind % TEXTURES]));
+                device('SetPixelShader', held(shaders[kind % materials]));
+                device('SetTexture', 0, held(textures[kind % count]));
                 device('SetTexture', 1, held(target === 'back' && kind === 5 ? 'sceneTexture'
-                    : textures[(kind * 3 + 1) % TEXTURES]));
-                device('SetSamplerState', 0, MIN_FILTER, 1 + (kind >> 2) % 2);
+                    : textures[(kind * 3 + 1) % count]));
+                device('SetSamplerState', 0, MIN_FILTER, 1 + (sampled >> 2) % 2);
                 device('SetSamplerState', 0, MAG_FILTER, 2);
                 device('SetSamplerState', 0, MIP_FILTER, 2);
-                device('SetSamplerState', 1, LOD_BIAS, floatBits(kind % 3 / 4));
+                device('SetSamplerState', 1, LOD_BIAS, floatBits(sampled % 3 / 4));
                 // Three kinds in four blended by a constant of their own, half behind a stencil.
-                device('SetRenderState', ALPHA_BLEND, Number(kind % 4 !== 0));
-                device('SetRenderState', BLEND_FACTOR, 0x40404040 + kind * 0x01010101);
-                device('SetRenderState', STENCIL, kind % 2);
-                device('SetRenderState', STENCIL_REFERENCE, kind);
-                device('SetRenderState', SCISSOR_TEST, Number(kind % 6 === 5));
+                device('SetRenderState', ALPHA_BLEND, Number(sampled % 4 !== 0));
+                device('SetRenderState', BLEND_FACTOR, 0x40404040 + sampled * 0x01010101);
+                device('SetRenderState', STENCIL, sampled % 2);
+                device('SetRenderState', STENCIL_REFERENCE, sampled);
+                device('SetRenderState', SCISSOR_TEST, Number(sampled % 6 === 5));
                 if (kind === QUERIED)
                 {
                     w.method('query', slotIn(IDIRECT3DQUERY9_SLOTS, 'Issue'), [2]);
@@ -228,6 +245,10 @@ export function d3d9SceneProgram({ frames = 0x7fffffff, draws = 60, reserve = 0,
             w.jump('jnz', target);
             device('SetTexture', 1, 0);
             device('EndScene');
+        }
+        if (materials > 1)
+        {
+            w.method('skins', buffer('Unlock'), []);
         }
         device('Present', 0, 0, 0, 0);
         w.add('frames', -1);
