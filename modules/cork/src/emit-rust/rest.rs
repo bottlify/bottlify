@@ -503,11 +503,6 @@ impl Emitter<'_> {
     fn bit(&mut self, one: &Ins, live: bool) {
         let (dst, which, size) = (&one.ops[0], &one.ops[1], one.size);
         let bits = size as i32 * 8;
-        if one.op == BT && live {
-            // A branch may take its bit from where it was left (`fuseBitTest`).
-            self.nope(crate::Why::Form, one.op as u32);
-            return;
-        }
         if dst.kind == MEM && which.kind != IMM {
             self.emit_address(dst);
             self.read_op(which);
@@ -525,7 +520,10 @@ impl Emitter<'_> {
         }
         self.read_op(dst);
         self.b.set(local::T1);
-        if live {
+        if one.op == BT && live && self.fuse_bit() {
+            self.b.get(local::T1).get(local::COUNT).op(op::SHR_U).i32(1).op(op::AND)
+                .set(self.carry_bit as u32);
+        } else if live {
             self.eager_write(CF);
             self.b.get(local::T1).get(local::COUNT).op(op::SHR_U).i32(1).op(op::AND);
             self.or_flag(CF);

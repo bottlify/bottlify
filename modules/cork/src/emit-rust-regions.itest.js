@@ -18,7 +18,7 @@ import { rustEmitter } from './emit-rust-regions.js';
 import { emitFirstBy } from './emit/region.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
-import { batchOptions, BIT_TEST, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
+import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
@@ -119,7 +119,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         {
             emitFirstBy(null);
         }
-        assert.deepEqual([...told.why.keys()].filter(why=>why !== BIT_TEST), []);
-        assert.equal(told.taken.regions + (told.why.get(BIT_TEST) ?? 0), X87_SEEDS);
+        assert.deepEqual([...told.why], []);
+        assert.equal(told.taken.regions, X87_SEEDS);
         assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
     });
