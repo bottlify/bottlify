@@ -37,6 +37,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
+import { isDraw, whyLeft } from './draws-left.js';
 import { GL_COMMANDS } from './commands.js';
 import { OTHER_NAMES, PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
@@ -468,7 +469,14 @@ function once(processor, name, one){
 
     direct.table[name].handler(values);
     poison();
+    const guest = wordsAt(processor);
+    const reason = isDraw(name) ? whyLeft(name, values, guest,
+        guest.u32(TEBS[0] + TEB_GL_CONTEXT)) : null;
     const trapped = processor.run(name, values, 0);
+    if (reason !== null && (reason === 'not known') !== (trapped === null))
+    {
+        wrong.push(`${where}: ${trapped ? 'left' : 'taken'}, and the reason is ${reason}`);
+    }
     if (trapped)
     {
         ring.table[name].handler(trapped);
@@ -538,6 +546,10 @@ function once(processor, name, one){
     }
     return { wrong, taken: trapped === null };
 }
+
+/** The program's memory by its words. @param {ReturnType<typeof machine>} processor */
+const wordsAt = processor=>({ u32: (/** @type {number} */ at)=>new DataView(
+    processor.host.readPhysical(at, 4).slice().buffer).getUint32(0, true) });
 
 /**
  * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or
@@ -1550,7 +1562,7 @@ for (let part = 0; part < PARTS; part++)
  *
  * @param {Step[]} steps
  * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string>,
- *     doubts: any, repeats: { left: number, forgotten: number } }}
+ *     doubts: any, repeats: { left: number, forgotten: number }, drawsLeft: any }}
  */
 function sequence(steps){
     const processor = machine();
@@ -1645,7 +1657,8 @@ function sequence(steps){
     }
     return { wrong, answers: answers[1], trapped, taken,
         doubts: ring.opengl.diagnostics().doubts,
-        repeats: ring.opengl.diagnostics().repeats };
+        repeats: ring.opengl.diagnostics().repeats,
+        drawsLeft: ring.opengl.diagnostics().drawsLeft };
 }
 
 /** A float's bytes, as a getter writes it. @param {number[]} values */
@@ -2834,3 +2847,26 @@ test('a context that comes to share programs has its own of no name, and what it
     assert.deepEqual(wrong, []);
     assert.equal(answers.at(-3), 1, 'they share');
 });
+
+test('the report says why each draw was left to the host, a ring full too',
+    ()=>{
+        const draw = { ring: 'glDrawElements', args: [GL.TRIANGLES, 8190, GL.UNSIGNED_SHORT,
+            'data'], data: new Uint8Array(16380) };
+        // As long as fits a record, with nothing for the drawing side to do.
+        const filler = { ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 16384, 'data'],
+            data: new Uint8Array(16384) };
+        const { wrong, trapped, drawsLeft } = sequence([{ make: drawable() },
+            { ring: 'glBufferDataARB',
+                args: [GL.ARRAY_BUFFER, 16384, 0, GL.STATIC_DRAW] }, { host: 'glFlush' },
+            ...new Array(63).fill(filler), draw,
+            { ...draw, args: [GL.TRIANGLES, 8196, GL.UNSIGNED_SHORT, 'data'],
+                data: new Uint8Array(16392) },
+            { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
+            { make: drawable({ client: true }) }, { host: 'glFlush' }, draw]);
+        assert.deepEqual(wrong, []);
+        assert.equal(trapped, 3);
+        assert.deepEqual(drawsLeft, {
+            'glDrawElements: the ring full': { calls: 1, elements: 8190 },
+            'glDrawElements: more indices than a record takes': { calls: 1, elements: 8196 },
+            'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
+    });
