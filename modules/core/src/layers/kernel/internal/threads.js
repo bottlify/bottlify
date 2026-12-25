@@ -2531,7 +2531,10 @@ export function createScheduler(options){
                 sharedTime.elsewhereRetired += ended.instructions;
                 ran = on.thread;
                 instructions += ended.instructions;
-                if (on.thread.awaitingHost === true)
+                // Stopped by an answer and ready, no wait of its own ended: its call ended the
+                // program, or the turn, and the run loop is to look.
+                if (on.thread.awaitingHost === true || ended.stopped === true
+                    && isReady(on.thread) && !on.thread.stoodWoken)
                 {
                     heldInAnswer = true;
                 }
@@ -3243,7 +3246,7 @@ export function createScheduler(options){
     /**
      * As a call into the host ends, not amid it, whose answer may be unwritten: the threads it
      * made ready start on executors that idle, those the turn would send there, while the thread
-     * that woke them runs on. One left here ends a turn longer than a quantum. Left to the turn's
+     * that made it runs on. One left here ends a turn longer than a quantum. Left to the turn's
      * end, a worker handed a job of 0.1 ms stood 250 us before each beside an idle executor.
      */
     const startWoken = ()=>{
@@ -3273,6 +3276,8 @@ export function createScheduler(options){
             }
         }
         emptied(woken);
+        // What the guest's polls read: left at one who has gone, each of them called the host.
+        publishReady();
         if (left && (longTurn || soloShared))
         {
             longTurn = false;
