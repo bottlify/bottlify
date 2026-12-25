@@ -733,6 +733,12 @@ export function createCorkHost(config){
     // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
+    const toldOutside = corkConfig?.whileOutside ?? null;
+    /** `wait` with `whileOutside` told first. @template T @param {() => T} wait */
+    const toldBefore = wait=>()=>{
+        toldOutside?.({ host, frames, pages: spacePages, memory: framesMemory });
+        return wait();
+    };
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
     // machine's, or the guest's own, the instructions it retired (`virtualNow`).
     const virtualClock = corkConfig?.clock === 'virtual';
@@ -5928,7 +5934,8 @@ export function createCorkHost(config){
          * @param {() => T} wait
          * @returns {T}
          */
-        outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
+        outsideFrames: wait=>(section === null ? wait()
+            : section.outside(toldOutside === null ? wait : toldBefore(wait))),
         /**
          * The bytes the run may still commit to programs: its limit less what they hold and what
          * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
@@ -6048,6 +6055,37 @@ export function createCorkHost(config){
         unpinRun: (low, high)=>{
             const start = Math.floor(low / 65536) * 65536;
             frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
+        },
+        /**
+         * Pins the frames of [low, high) for a while, each brought back where it is out: what
+         * another thread is to read there while this one waits for it outside its section, where
+         * any other frame may go. A frame none can bring back is left out and counted.
+         *
+         * @param {number} low @param {number} high
+         * @returns {{ missing: number, letGo: () => void }}
+         */
+        keepFrames(low, high){
+            /** @type {number[]} */
+            const kept = [];
+            let missing = 0;
+            let room = true;
+            const end = frames === null ? 0 : high;
+            for (let at = Math.floor(low / 0x10000) * 0x10000; at < end; at += 0x10000)
+            {
+                const pin = ()=>/** @type {NonNullable<typeof frames>} */ (frames).pin(at, 0x10000);
+                const first = pin();
+                // Refused room once, the next is not waited for: each such wait is a second.
+                /** @type {ReturnType<typeof pin> | 'filling' | { refused: string }} */
+                const answer = first === 'later' && room ? roomFor(1, pin) : first;
+                if (answer === 'ok')
+                {
+                    kept.push(at);
+                    continue;
+                }
+                room = room && typeof answer === 'string';
+                missing++;
+            }
+            return { missing, letGo: ()=>kept.forEach(at=>frames?.release(at, 0x10000)) };
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
