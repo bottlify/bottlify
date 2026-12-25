@@ -80,6 +80,7 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeEntryHash,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
@@ -1040,6 +1041,7 @@ function describeCork(cork, say){
             + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
+    say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
