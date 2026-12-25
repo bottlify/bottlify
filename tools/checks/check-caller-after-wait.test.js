@@ -19,6 +19,16 @@ test('what runs after an await does not ask whose call it is', ()=>{
     };`), ['4 currentThread']);
 });
 
+test('nor what a loop does, once a round of it has waited', ()=>{
+    assert.deepEqual(places(`const f = async(host, all)=>{
+        const [first] = [host.callerThread()];
+        for (const one of all)
+        {
+            await host.addRef(one, host.callerThread());
+        }
+    };`), ['5 callerThread']);
+});
+
 test('nor what is handed to then, through the functions it calls', ()=>{
     assert.deepEqual(places(`const make = kernel32=>{
         const look = next=>{
