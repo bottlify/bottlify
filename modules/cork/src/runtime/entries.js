@@ -323,7 +323,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     let lastEip = -1;
     let lastTop = -1;
     let lastEntry = -1;
-    const entered = { fn: /** @type {EntryFunction} */ (()=>0), label: 0 };
+    const entered = { fn: /** @type {EntryFunction} */ (()=>0), label: 0,
+        table: -1 };
     /** @param {number} row */
     const removeRow = row=>{
         const eip = get(row, EIP), slot = get(row, SLOT) | 0;
@@ -521,8 +522,8 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         eipOf: index=>get(rowOf(index), EIP),
         /** @param {number} index */
         topOf: index=>topOf(rowOf(index)),
-        /** The host enters it once more: its function and label, in one record written over
-         * by the next. @param {number} index */
+        /** The host enters it once more: its function, label and table index, in one record
+         * written over by the next. @param {number} index */
         enter(index){
             const row = index & ROW_OF;
             const words = pages[row >>> ROWS_SHIFT];
@@ -535,6 +536,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             words[at | HEAT]++;
             entered.fn = fn;
             entered.label = words[at | MARKS] & 0xffff;
+            entered.table = words[at | TABLE] | 0;
             return entered;
         },
         /** How often the host entered it since the last reading. @param {number} index */

@@ -25,6 +25,7 @@ import { machine, translateUntil, untilTranslatorsLoaded } from '../testing/seed
 import { random } from '../testing/sequences.js';
 import { createRuntimeRunner64 } from '../testing/runtime-runner64.js';
 import { codeMapSteps } from './code-map.js';
+import { memoryTranslationStore } from './cache.js';
 import { CODE_MAPS, SCAN_HOT, SCAN_TAKEN, codeMapKey } from './code-maps.js';
 
 const BASE = 0x100000, STACK = 0xf0000, SIZE = 0x10000;
@@ -236,6 +237,59 @@ test('a function not on the x87 stack is formed from its start at any top, one o
         {
             await m.runtime.flush();
         }
+    });
+
+/**
+ * A program's hot code met as it runs, middles before their function's start, translated with a
+ * store and its image's map, or none yet.
+ * @param {ReturnType<typeof functionProgram>} program @param {Record<string, unknown>} config
+ * @param {boolean} mapped
+ */
+async function started({ code, data, map, places }, config, mapped){
+    const m = machine(config);
+    mapped && m.runtime.imageMapped?.(imageOf(BASE, ()=>map, new Int32Array(64)));
+    m.write(BASE + CODE, [...code]);
+    m.write(BASE + DATA, [...data]);
+    const middles = [...places].filter(([name])=>name.includes('.'));
+    for (let i = 0; i < middles.length; i += 4)
+    {
+        for (const [, at] of middles.slice(i, i + 4))
+        {
+            m.runtime.noteHot(BASE + CODE + at, 0, 64);
+        }
+        for (let turn = 0; turn < 12; turn++)
+        {
+            await m.runtime.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 0));
+        }
+    }
+    const { heldBytes, cacheHits } = /** @type {any} */ (m.runtime.diagnostics());
+    await m.runtime.flush();
+    return { heldBytes, cacheHits };
+}
+
+test('what is stored before an image has its map is not taken for what is formed by it',
+    async()=>{
+        const rules = { functionStarts: true, functionStops: true };
+        const [late, ready] = [{ heldBytes: 0, cacheHits: 0 }, { heldBytes: 0, cacheHits: 0 }];
+        let without = 0;
+        for (const seed of [1, 2, 3, 4, 5, 6])
+        {
+            const program = functionProgram(seed, 32, BASE, [0xf4]);
+            const store = memoryTranslationStore();
+            const kept = { ...rules, store, bundleId: 'x' };
+            await started(program, { store, bundleId: 'x' }, false);
+            // Formed with no map there, it is what a run without the rules keeps.
+            without += (await started(program, kept, false)).cacheHits;
+            add(await started(program, kept, true), late);
+            add(await started(program, { ...rules, store: memoryTranslationStore(),
+                bundleId: 'x' }, true), ready);
+            assert.ok((await started(program, kept, true)).cacheHits > 0, 'and by it, by it');
+        }
+        assert.ok(without > 0);
+        assert.equal(late.cacheHits, 0);
+        assert.ok(late.heldBytes < 1.03 * ready.heldBytes,
+            `${late.heldBytes} bytes held, ${ready.heldBytes} with the map there from the first`);
     });
 
 test('a region stops for enough code left to others alone, and takes a short tail in again',

@@ -52,7 +52,7 @@ function readSlot(view, at, index){
 }
 
 /** Pairs that lie one after another, as a map. @param {ArrayLike<number>} pairs */
-function mapOf(pairs){
+export function mapOf(pairs){
     /** @type {Map<number, number>} */
     const map = new Map();
     for (let i = 0; i < pairs.length; i += 2)

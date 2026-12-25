@@ -16,18 +16,17 @@
 
 import { CallStack } from '../emit/calls.js';
 import { TIER_SLOT } from '../emit/region.js';
-import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
-import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
 import { createRegionFacts } from './region-facts.js';
 import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
 import { Tables, basesOf, closeFramesPastRam, placedLayout, tablesSize } from './layout.js';
 import { CACHE_VERSION } from './cache.js';
+import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
 import { sharedStoreOf } from './shared-modules.js';
 
@@ -79,20 +78,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     /** The host clock for a diagnostic timing, or zero when timings are off. */
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
         ? ()=>performance.now() : ()=>0;
-    /** How a region is formed, the same on this thread, in a batch and in a relink. */
-    const formOptions = { maxBlocks: settings.maxRegionBlocks, leafCalls: settings.leafCalls,
-        leafBytes: settings.leafBytes, formDepth: settings.formDepth,
-        coldReach: settings.coldReach,
-        // Long mode's code formed as long mode's, the shared emitter's own cuts in it.
-        ...layout.bits === 64 ? { mode: MODE_64 } : {},
-        // A space's import slots past 4 GiB are not checked as a call through one runs.
-        ...layout.space !== undefined ? { slotHelpers: false } : {},
-        // The dictionary's functions formed as what they do (`emit/crt.js`), or
-        // none; a list of entries in place of the dictionary is a test's.
-        ...settings.helpers === true || settings.helpers === undefined
-            ? settings.helpersAlso === undefined ? {}
-                : { helpers: [...RUNTIME_HELPERS, ...settings.helpersAlso.map(routineHelper)] }
-            : { helpers: settings.helpers } };
+    const formOptions = formOptionsOf(settings, layout);
+    const formedAs = formingKey(formOptions, layout);
     /** The same on this thread, which emits only what it forms again with records
      * (`withRecords`), so it forms without them. */
     const formHere = { ...formOptions, records: false };
@@ -235,7 +222,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
      * them (`sharedStoreOf`). */
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
-        read, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
+        read, settings, cacheVersion, clock, formOptions, formedAs, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, counterWord, profiling,
         transfersCounted, sharesStore };
@@ -294,6 +281,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [byHash]  kept in the store under its bytes' hash too (`storeKey`)
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
+ * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
+ *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
  *     (`emitRegion`); without, they have no entry (`facts.closed`)

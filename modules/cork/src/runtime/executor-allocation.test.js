@@ -48,8 +48,8 @@ for (const bits of [32, 64])
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
             unrunStops: 0, askedBefore: 0, byFunction: { stops: 0, stopped: 0 } },
         entries: { holderAt: absent }, facts,
-        seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
-        loose: false };
+        seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere,
+        formedAs: '', read, loose: false };
     const store = createStore(Object.assign(state, createByFunction(state)));
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
@@ -130,7 +130,8 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
     const state = { settings: { store: { get: async()=>bytes } }, found: {},
         emitLayout: { ramSize: 1 << 20 }, leaveOut: new Set(), counts: { askedBefore: 0 },
         entries: { entryOf: ()=>-1 }, recordOf: new Map(), translatable: seen, inFlight,
-        loose: false, mapped: false, readsChecked: false, formHere: {} };
+        loose: false, mapped: false, readsChecked: false, formHere: {},
+        byMap: false, formsByMap: ()=>state.byMap };
     const store = createStore(state);
     await Promise.resolve();
     const step = ()=>/** @type {import('./state.js').Forming} */ ({ batch, known: new Map() });
@@ -173,6 +174,7 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         state.loose = (turn & 4) !== 0;
         state.mapped = (turn & 8) !== 0;
         state.readsChecked = (turn & 16) !== 0;
+        state.byMap = (turn & 2) !== 0;
     }
     assert.ok(asked.length > 64 * 8);
 });

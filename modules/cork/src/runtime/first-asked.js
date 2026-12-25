@@ -80,7 +80,7 @@ export function createFirstAsked(state){
     /** How a region made at an address now is compiled, the x87 parts for one that has some.
      * @param {number} eip @param {number} entryTop */
     const compiledNow = (eip, entryTop)=>({ ...precisionNow(eip, entryTop),
-        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
+        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped, byMap: rt.formsByMap(eip),
         checked: !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop)) });
 
     /** A candidate as the batch carries it until it is formed; one that runs and is formed
@@ -101,7 +101,9 @@ export function createFirstAsked(state){
                 stubs.add(page);
             }
         }
-        const fresh = compiledNow(-1, 0);
+        // A callee the translator adds is formed by the maps it is told of here, and no later one.
+        const mapped = rt.byRules ? rt.imageScans.told() : [];
+        const fresh = { ...compiledNow(-1, 0), mapped };
         return { fresh, request: {
             jobs: metas.map(one=>{
                 const { entry } = one.region;
@@ -151,7 +153,7 @@ export function createFirstAsked(state){
      * @param {import('./first-batch.js').Formed} formed
      * @returns {{ metas: any[], batch: import('./emit-built.js').BuiltBatch }}
      */
-    const formedApart = (metas, fresh, store, batch, { firsts, stops })=>{
+    const formedApart = (metas, { mapped, ...fresh }, store, batch, { firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);
         const known = kept.length;
         const results = batch.results.slice(0, known);
@@ -225,7 +227,11 @@ export function createFirstAsked(state){
             region.stops = first.stops;
             region.bases = first.bases;
             const as = meta ?? fresh;
-            kept.push({ ...as, ...compiledFlags(as, first.x87), first: false, region,
+            const address = entry + (emitLayout.codeBase ?? 0);
+            kept.push({ ...as, ...compiledFlags(as, first.x87),
+                byMap: meta === undefined ? mapped.some((/** @type {any} */ image)=>
+                    address >= image.from && address < image.end) : meta.byMap === true,
+                first: false, region,
                 entryTop, cached: null, stamp: stamp(region.pages), waited: false });
             results.push(result);
         });

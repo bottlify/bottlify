@@ -255,6 +255,8 @@ Object.freeze(SAID_IN_BODY);
  * released body's buffer. */
 const NONE = new Uint8Array(0);
 const NO_LOCALS = new Int32Array(0);
+/** @type {number[]} */
+const NO_HINTS = [];
 /** Standalone bodies live outside translation scopes. @param {number} words */
 const localWords = words=>new Int32Array(words);
 /** A reserved function's body until it is written: `unreachable`. */
@@ -401,7 +403,7 @@ export class Body {
         /** @type {Int32Array} */
         this.touched = NO_LOCALS;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
-        this.hints = [];
+        this.hints = NO_HINTS;
         /** Where the functions its calls name are written, in bytes, `called` of them: a list of
          * the spare ones from its first call on, what is past them stale. */
         this.calls = NOWHERE;
@@ -505,9 +507,18 @@ export class Body {
         }
     }
 
+    /** A body with no such branch, as most small ones, has no list. @param {number} at */
+    hint(at){
+        if (this.hints === NO_HINTS)
+        {
+            this.hints = [];
+        }
+        this.hints.push(at);
+    }
+
     /** The next instruction, an `if` or a `br_if`, is a branch rarely taken. */
     unlikely(){
-        this.hints.push(this.size);
+        this.hint(this.size);
         return this;
     }
 
@@ -556,7 +567,7 @@ export class Body {
         this.setEnd = -1;
         this.constantEnd = -1;
         this.pushEnd = -1;
-        this.hints = [];
+        this.hints = NO_HINTS;
         this.calls = spareCalls(this.calls);
         this.called = 0;
         this.ranged = false;
@@ -709,7 +720,7 @@ export class Body {
         }
         while (source.spanHint < hints.length && hints[source.spanHint] < end)
         {
-            this.hints.push(hints[source.spanHint++] + shift);
+            this.hint(hints[source.spanHint++] + shift);
         }
         while (source.spanCall < source.called && calls[source.spanCall] < end)
         {
@@ -733,9 +744,9 @@ export class Body {
         if (immediates !== undefined)
         {
             this.reserve(immediates.length);
-            for (const value of immediates)
+            for (let k = 0; k < immediates.length; k++)
             {
-                this.buffer[this.size++] = value;
+                this.buffer[this.size++] = immediates[k];
             }
         }
         return this;
@@ -744,6 +755,27 @@ export class Body {
     /** A SIMD instruction by its number in the 0xfd space. @param {number} opcode */
     simd(opcode){
         return this.byte(0xfd).u32(opcode);
+    }
+
+    /** A vector operation on one lane. @param {number} opcode @param {number} lane */
+    simdLane(opcode, lane){
+        return this.byte(0xfd).u32(opcode).byte(lane);
+    }
+
+    /** The bytes of two vectors by their numbers, 16 on the second's.
+     * @param {ArrayLike<number>} bytes */
+    shuffle(bytes){
+        return this.byte(0xfd).u32(13).sixteen(bytes);
+    }
+
+    /** @param {ArrayLike<number>} bytes */
+    sixteen(bytes){
+        this.reserve(16);
+        for (let k = 0; k < 16; k++)
+        {
+            this.buffer[this.size++] = bytes[k];
+        }
+        return this;
     }
 
     /**
@@ -856,11 +888,11 @@ export class Body {
         }
         if (this.memory64 === null)
         {
-            return this.frameSlot().load('i32', { offset: frames.at }).i32const(~FRAME_ENTRY_BITS)
+            return this.frameSlot().loadAt('i32', frames.at).i32const(~FRAME_ENTRY_BITS)
                 .byte(0x71).byte(0x6a);
         }
         // i64.and, i64.add
-        this.frameSlot().load('i64', { offset: frames.at }).i64const(~FRAME_ENTRY_BITS)
+        this.frameSlot().loadAt('i64', frames.at).i64const(~FRAME_ENTRY_BITS)
             .byte(0x83).byte(0x7c);
         return this.space === null || this.space.low ? this
             : this.localGet(this.space.whole).i64const(HIGH_HALF).byte(0x83).byte(0x7c);
@@ -1248,6 +1280,18 @@ export class Body {
         return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
     }
 
+    /** `loadV128({ offset })` with no options object made (`loadAt`). @param {number} offset */
+    loadV128At(offset){
+        this.widened(undefined, false, false);
+        return this.byte(0xfd).u32(SIMD_LOAD).memarg(4, offset, undefined);
+    }
+
+    /** `storeV128({ offset })` so. @param {number} offset */
+    storeV128At(offset){
+        this.widened(ValType.v128, false, false);
+        return this.byte(0xfd).u32(SIMD_STORE).memarg(4, offset, undefined);
+    }
+
     /** A placed `value` is where the process's range lies, past it by its offset.
      * @param {number | Placed} value */
     i32const(value){
@@ -1345,7 +1389,7 @@ export class Body {
         {
             throw new Error('encoder: a v128 constant is sixteen bytes');
         }
-        return this.byte(0xfd).u32(12).op(lanes[0], [...lanes].slice(1));
+        return this.byte(0xfd).u32(12).sixteen(lanes);
     }
 
     /** The bytes written so far, a copy. */

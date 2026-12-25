@@ -70,8 +70,8 @@ export const SETTINGS = {
         doc: 'Where the process\'s record of code shared between its executors lies, and which'
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
-        doc: 'The browser\'s wasm engine by name, where some defaults are its own (`BY_ENGINE` in'
-            + ' settings.js): `\'JavaScriptCore\'` has regions of 32 blocks at most.' },
+        doc: 'The browser\'s wasm engine by name, where a default is its own:'
+            + ' `\'JavaScriptCore\'` has shorter regions.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -292,6 +292,11 @@ export const SETTINGS = {
     emptyCalls: { kind: 'debug', value: true,
         doc: '`false` enters a function that does nothing rather than returning from it in'
             + ' the transfer.' },
+    // From JavaScript a quadword is a bigint, an object: four at every entry (`addDoorstep`
+    // in emit/helpers.js).
+    doorstep: { kind: 'debug', value: true,
+        doc: '`false` hands a long-mode region its registers from JavaScript rather than by a'
+            + ' wasm function that reads them.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
     // run (`addGuestCall` in emit/calls.js).
@@ -344,7 +349,8 @@ export const SETTINGS = {
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
     madeLog: { kind: 'debug', value: false,
         doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
-            + ' was, and the addresses met most often under each reason (`made-log.js`).' },
+            + ' was, the addresses met most often under each reason, and each region made here'
+            + ' with its time (`made-log.js`).' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -533,7 +539,7 @@ function valuesOf(table){
 }
 
 /** The defaults, made once: a runtime takes a copy of them under its host's keys. */
-const DEFAULTS = valuesOf(SETTINGS);
+export const DEFAULTS = valuesOf(SETTINGS);
 
 /**
  * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm

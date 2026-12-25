@@ -126,17 +126,6 @@ function optionsOf(text){
     return lastHash;
 }
 
-/** Pairs, one after another. @param {Iterable<[number, number]>} pairs */
-function flatOf(pairs){
-    /** @type {number[]} */
-    const flat = [];
-    for (const pair of pairs)
-    {
-        flat.push(pair[0], pair[1]);
-    }
-    return flat;
-}
-
 /**
  * Many regions in one module, one function each: a call from one region into
  * another of the same module is a call within one compiled module, and V8's
@@ -313,8 +302,8 @@ function emitJobs(count, jobAt, layout, features, options, replay = undefined){
                 copiesIndex = translation.copiesIndex;
                 const { privateLabels } = translation;
                 built = {
-                    labels: flatOf(translation.labels),
-                    ...privateLabels ? { privateLabels: flatOf(privateLabels) } : {},
+                    labels: translation.labels,
+                    ...privateLabels ? { privateLabels } : {},
                     cut: listOf(translation.cut),
                     closed: listOf(translation.closed),
                     entryTop: translation.entryTop,

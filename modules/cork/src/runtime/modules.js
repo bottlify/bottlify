@@ -83,6 +83,8 @@ export function createModules(state){
     const { counts, refused } = rt;
     /** The runtime's own work as a clock, in milliseconds (`WORK_INSTRUCTIONS_PER_MS`). */
     const workMs = ()=>rt.corkRetired / WORK_INSTRUCTIONS_PER_MS;
+    /** Whether regions are entered through a doorstep (`addDoorstep`). */
+    const enters = layout.bits === 64 && table !== null && settings.doorstep !== false;
     /**
      * What every region module is given: the runtime's memory, table and host calls, `Math`'s
      * functions, and the helpers, a module of their own over this memory. One object for all,
@@ -90,20 +92,24 @@ export function createModules(state){
      * @type {{ env: Record<string, WebAssembly.ImportValue> } | null}
      */
     let given = null;
-    /** @param {() => WebAssembly.Instance} linked  the module's own instance, once it is made */
-    const importsOf = linked=>{
+    const allImports = ()=>{
         if (given === null)
         {
             const helpers = new WebAssembly.Module(
-                /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory)));
+                /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory,
+                    enters)));
             given = { env: { memory, rdtsc: imports.rdtsc ?? (()=>{}), ...mathImports(),
                 trap: /** @type {WebAssembly.ImportValue} */ (imports.trap),
-                ...new WebAssembly.Instance(helpers, { env: { memory } }).exports,
+                ...new WebAssembly.Instance(helpers,
+                    { env: { memory, ...enters ? { table } : {} } }).exports,
                 ...table ? { table } : {}, ...baseGlobals } };
         }
-        return rt.transferChecks
-            ? { env: { ...given.env, checkTransfer: rt.transferChecks.hook(linked) } } : given;
+        return given;
     };
+    /** @param {() => WebAssembly.Instance} linked  the module's own instance, once it is made */
+    const importsOf = linked=>(rt.transferChecks
+        ? { env: { ...allImports().env, checkTransfer: rt.transferChecks.hook(linked) } }
+        : allImports());
     /** @type {number[]} table indices of dropped regions, reused where modules are not
      * placed: a placed module's range is its own until its last region goes (`placeModule`) */
     const freeTable = [];
@@ -785,6 +791,9 @@ export function createModules(state){
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
         moduleLives: ()=>(tellsCollected ? { ...lives } : null),
+        /** Long mode's way into a region by its place in the table, or null (`enterRegion`). */
+        doorstep: ()=>(enters ? /** @type {(label: number, budget: number, index: number) => number} */
+            (allImports().env.enter) : null),
         bindFunction,
         releaseFunction,
         placedLive,

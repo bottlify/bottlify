@@ -29,7 +29,7 @@
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
-import { MADE, belowFourGiB, fixedEnd, inFrame, placedAddress, takeFrame, takeFrames }
+import { MADE, belowFourGiB, fixedEnd, inFrame, placedIn, takeFrame, takeFrames }
     from './memory.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
@@ -322,7 +322,7 @@ function chkstk64(e, instruction){
     const rax = registerLocal(e, RAX);
     b.i32const(-1).localSet(Local.addr);
     // The limit's address, its quadword below 4 GiB and on one page.
-    atState(e.context, b).load('i64', { offset: /** @type {number} */ (e.layout.gsBase) })
+    atState(e.context, b).loadAt('i64', /** @type {number} */ (e.layout.gsBase))
         .i64const(0x10n).op(I64.add).localTee(Local.t64).i64const(32n).op(I64.shrU).op(I64.eqz)
         .localGet(Local.t64).op(I64.wrap).localTee(Local.t0)
         .i32const(4095).op(I32.and).i32const(4096 - 8).op(I32.leU).op(I32.and);
@@ -862,7 +862,7 @@ function leaveIf(e, instruction){
  */
 function guestAddress(e, local){
     e.b.localGet(local);
-    inFrame(e, local, ()=>placedAddress(e));
+    placedIn(e, local);
 }
 
 /**

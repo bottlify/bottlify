@@ -22,6 +22,8 @@ const CODE = 0x400000;
 /** Eight bytes of `inc eax` and a ret, on a page of its own. */
 const ROUTINE = 0x410000;
 const STACK = 0x608000;
+/** The stack holds a frame of more than 64 KiB. */
+const STACK_LOW = 0x5e0000;
 const CLOSED = 0x700000;
 /** Another stack. */
 const OTHER = 0x800000;
@@ -38,19 +40,23 @@ const LEAVING = {
     'a block before': { 32: '89fceb00', 64: '4889fceb00' },
     // xchg esp, edi; test eax, eax; jz +0.
     'by an exchange': { 32: '87fc85c07400', 64: '4887fc85c07400' },
+    // xchg ebp, edi; mov esp, ebp; xchg ebp, edi: as a function lets its frame go.
+    'off ebp': { 32: '87ef89ec87ef', 64: '4887ef4889ec4887ef' },
 };
 
 /** A process in one run, its code, stack and another stack backed.
- * @param {32 | 64} bits @param {object} cork */
-async function machine(bits, cork){
+ * @param {32 | 64} bits @param {object} cork
+ * @param {string[]} [told]  what the journal gets of its stack's stores */
+async function machine(bits, cork, told = []){
     const memory = await createMemory({ memory: { hot: 2 ** 27, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, memorySize: RAM,
         ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 }, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: STACK, closedBelow: 0x10000,
-        stack: [0x600000, 0x610000], pageFile: testPageFile(),
+        stack: [STACK_LOW, 0x610000], pageFile: testPageFile(),
+        onStacksTested: (/** @type {string} */ said)=>told.push(said),
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
             clock: 'virtual', ...cork } });
-    for (const [from, to] of [[CODE, CODE + 0x20000], [0x600000, 0x610000],
+    for (const [from, to] of [[CODE, CODE + 0x20000], [STACK_LOW, 0x610000],
         [OTHER, OTHER + 0x10000]])
     {
         assert.ok(h.back(from, to));
@@ -66,7 +72,9 @@ async function machine(bits, cork){
  * @param {boolean} [named]  the target's frame is named the thread's stack, as a fiber's is
  */
 async function run(bits, leave, store, target, cork, named = false){
-    const { h, memory } = await machine(bits, cork);
+    /** @type {string[]} */
+    const told = [];
+    const { h, memory } = await machine(bits, cork, told);
     try
     {
         // mov esi, eight nops; mov ebp, esp; leave; store; mov esp, ebp; call ROUTINE; hlt
@@ -108,7 +116,7 @@ async function run(bits, leave, store, target, cork, named = false){
             seen.push({ fault, eax: h.readReg32('eax'), esp: h.readReg32('esp') });
         }
         const { retired = 0, stackLeft = 0 } = h.corkDiagnostics() ?? {};
-        return { seen, translated: retired, stackLeft };
+        return { seen, translated: retired, stackLeft, told };
     }
     finally
     {
@@ -156,11 +164,14 @@ test('a stack the host names is the thread\'s: esp there has no store tested, an
     {
         for (const named of [true, false])
         {
-            const { seen, translated, stackLeft } = await run(bits, LEAVING['in the block'][bits],
-                STORES[0][bits], OTHER + 0x8000, {}, named);
+            const { seen, translated, stackLeft, told } = await run(bits,
+                LEAVING['in the block'][bits], STORES[0][bits], OTHER + 0x8000, {}, named);
             assert.equal(seen[3].eax, bits === 64 ? 4 : 8);
             assert.ok(translated > 0);
             assert.equal(stackLeft, named ? 0 : 1, `${bits} bits, named ${named}`);
+            assert.deepEqual(told, named ? [] : ['every store through esp is tested from now on:'
+                + ` esp 0x808000 off its thread's stack, 0x5e0000..0x610000, at 0x${
+                    (CODE + (bits === 64 ? 16 : 9)).toString(16)}`], 'said once, and where');
         }
     }
 });
@@ -234,3 +245,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.ok(translated.stackLeft === 1 && translated.handed > 0, 'by way of the host');
     });
 }
+
+test('a frame of more than 64 KiB is let go on the stack, and no store is tested for it',
+    async()=>{
+        for (const bits of /** @type {const} */ ([32, 64]))
+        {
+            const { seen, translated, stackLeft } = await run(bits, LEAVING['off ebp'][bits],
+                STORES[0][bits], STACK - 0x18000, {});
+            assert.equal(seen[3].eax, bits === 64 ? 4 : 8);
+            assert.ok(translated > 0);
+            assert.equal(stackLeft, 0);
+        }
+    });

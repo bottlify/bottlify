@@ -321,10 +321,12 @@ const EMITTED = {
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
     // At 64 bits a block tests a pointer's alignment once; flat, accesses off one sum of registers
-    // take their displacement in the instruction; a module imports the functions it calls.
+    // take their displacement in the instruction.
+    275: '9aa13d57947d0bd1',
+    // A module imports the functions it calls and no other.
     276: '77859eddab2783c2',
     // Flat code holds esp to its thread's stack where it moves it, not to the run.
-    277: 'c9503045d40d546e',
+    277: '176ceb2f97bee55d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

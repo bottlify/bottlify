@@ -2713,6 +2713,17 @@
    ]
   },
   {
+   "path": "tools/lib/made-twice.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What one executor of a process translated that another had made already, and why it was not taken, for game.mjs",
+   "command": "",
+   "tests": [
+    "tools/lib/made-twice.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/run-report.mjs",
    "category": "lib",
    "kind": "library",

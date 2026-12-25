@@ -27,6 +27,7 @@ import { translatesLong } from '../emit/integer.js';
 import { pageFlagsAt, writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { interpret64 } from '../interp64.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 import { knownOnly, looseAsked } from './asked.js';
 
 /**
@@ -93,7 +94,7 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
             env: { memory, ...mathImports(), ...helpers, trap: ()=>0, rdtsc: ()=>0 },
         });
         const unit = { fn: /** @type {Function} */ (instance.exports.region),
-            labels: new Map(translation.labels) };
+            labels: mapOf(translation.labels) };
         regions.set(entry, unit);
         stats.regions++;
         return unit;
