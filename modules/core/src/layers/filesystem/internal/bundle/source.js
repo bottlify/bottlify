@@ -70,6 +70,8 @@ export const BLOCK_MISS = 'BLOCK_MISS';
  *     put: import('../memory-store.js').Put, at: number) => boolean} DeviceRead
  */
 
+/** What `stat` tells of any directory. */
+const DIRECTORY = Object.freeze({ directory: true, size: 0 });
 /** The path separator, named so it is not confused with an escape. */
 const SEPARATOR = String.fromCharCode(92);
 
@@ -227,11 +229,21 @@ export function createBundleSource({
         `${lacking.length} block(s) of "${path}" are not resident yet`)),
     { code: BLOCK_MISS, blocks: lacking });
 
-    /** The files asked for last, by the path asked: a read of one asks for it each time.
-     * @type {ReturnType<typeof createRecent<string, any>>} */
+    /** What was asked for last, by the path asked, and what `stat` tells of it: a read of a
+     * file asks for both each time.
+     * @type {ReturnType<typeof createRecent<string, { file: import('./format.js').BundleFile
+     *     | undefined, told: Readonly<import('../memory-store.js').StoredStat> | null }>>} */
     const recent = createRecent(4);
     /** @param {string} path */
-    const fileAt = path=>recent.get(path) ?? recent.keep(path, byPath.get(foldName(path)));
+    const look = path=>{
+        const name = foldName(path);
+        const file = byPath.get(name);
+        return recent.keep(path, { file, told: file
+            ? Object.freeze({ directory: false, size: file.size })
+            : directories.has(name) ? DIRECTORY : null });
+    };
+    /** @param {string} path */
+    const fileAt = path=>(recent.get(path) ?? look(path)).file;
 
     const source = {
         unplaced,
@@ -239,14 +251,7 @@ export function createBundleSource({
         list: ()=>entries.map(entry=>({ ...entry })),
 
         /** @param {string} path */
-        stat(path){
-            const file = fileAt(path);
-            if (file)
-            {
-                return { directory: false, size: file.size };
-            }
-            return directories.has(foldName(path)) ? { directory: true, size: 0 } : null;
-        },
+        stat: path=>(recent.get(path) ?? look(path)).told,
 
         /**
          * Serves a read from resident blocks, each block's part handed to

@@ -540,6 +540,21 @@ test('a read of blocks that are here makes a view a block, and nothing else', as
     assert.ok(bytes / reads < 160, `${(bytes / reads).toFixed(0)} bytes a read`);
 });
 
+test('a file asked after again is told by one answer: a load asks at every read', async()=>{
+    const { source } = await mount();
+    const paths = ['Game\\Ramp.dat', 'Game\\Data\\Notes.txt', 'Game\\Save', 'Game\\Missing.dat'];
+    const told = paths.map(path=>source.stat(path));
+    assert.deepEqual(told.map(one=>one && one.directory), [false, false, true, null]);
+    for (const [at, path] of paths.entries())
+    {
+        assert.equal(source.stat(path), told[at], path);
+    }
+    // Four are kept; one asked for again after others is told the same.
+    ['a', 'b', 'c', 'd'].forEach(path=>assert.equal(source.stat(path), null));
+    assert.deepEqual(source.stat(paths[0]), told[0]);
+    assert.throws(()=>{ /** @type {any} */ (told[0]).size = 1; }, TypeError, 'no reader changes it');
+});
+
 test('a relocated directory appears where it is mapped, outside the prefix', async()=>{
     const bundle = await open();
     const source = createBundleSource({
