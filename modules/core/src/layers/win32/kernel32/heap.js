@@ -19,6 +19,7 @@
  * about.
  */
 
+import { NumberQueue } from '../../../system/number-queue.js';
 import { countOf, pointerArg, sizeOf, wholeAddress } from '../common/pointers.js';
 import { createGlobalMemory, MOVEABLE_USER_FLAGS } from './moveable.js';
 import { IMAGE_ALLOCATION_PROTECT, imageLayout } from './image-protection.js';
@@ -29,7 +30,7 @@ import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import {
     CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
-    heapReAllocCode, heapSizeCode,
+    heapReAllocCode, heapSizeCode, zeroedTo,
 } from './guest-heap.js';
 import {
     bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode, heapFreeLongCode,
@@ -528,7 +529,13 @@ export function createAddressIndex(){
             }
             const at = Math.max(runOf(block.address), 0);
             const run = runs[at];
-            run.splice(after(run, block.address), 0, block);
+            // Moved by hand here and in `remove`: a splice answers an array each time.
+            let to = run.length;
+            for (const place = after(run, block.address); to > place; to--)
+            {
+                run[to] = run[to - 1];
+            }
+            run[to] = block;
             if (run.length > ADDRESS_RUN * 2)
             {
                 runs.splice(at + 1, 0, run.splice(ADDRESS_RUN));
@@ -545,7 +552,11 @@ export function createAddressIndex(){
             const held = after(run, address) - 1;
             if (held >= 0 && run[held].address === address)
             {
-                run.splice(held, 1);
+                for (let to = held + 1; to < run.length; to++)
+                {
+                    run[to - 1] = run[to];
+                }
+                run.pop();
                 if (run.length === 0)
                 {
                     runs.splice(at, 1);
@@ -680,13 +691,13 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const compacted = map=>{
         /** @type {Map<number, T | null>} */
         const kept = new Map();
-        for (const [key, value] of map)
-        {
+        // Not by its entries: each would be an array, of tens of thousands.
+        map.forEach((value, key)=>{
             if (value !== null)
             {
                 kept.set(key, value);
             }
-        }
+        });
         return kept;
     };
     const forget = ()=>{
@@ -769,14 +780,21 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * left its bytes (`stale`) -- cleaned now for a block the program reads at
      * once, and from then on arena as fresh as any.
      *
-     * @param {number} start @param {number} end @param {boolean} reserving
+     * @param {HeapBlock} block  told so @param {number} start @param {number} end
+     * @param {boolean} reserving
      */
-    const settled = (start, end, reserving)=>{
-        const recycledTo = Math.min(end, Math.max(start, handedTo));
-        if (uncleaned.length === 0)
+    const settle = (block, start, end, reserving)=>{
+        block.recycledTo = Math.min(end, Math.max(start, handedTo));
+        block.fresh = start >= handedTo;
+        if (uncleaned.length > 0)
         {
-            return { fresh: start >= handedTo, recycledTo };
+            settleStale(block, start, end, reserving);
         }
+    };
+    /** `settle` where a gone process left bytes somewhere: a road of its own, for its lists.
+     * @param {HeapBlock} block @param {number} start @param {number} end
+     * @param {boolean} reserving */
+    const settleStale = (block, start, end, reserving)=>{
         const { at, inside } = staleIn(start, end);
         /** @type {{ from: number, to: number }[]} */
         const left = [];
@@ -805,11 +823,16 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             }
             uncleaned.splice(at, inside.length, ...kept);
         }
-        return { fresh: start >= handedTo && left.length === 0, recycledTo,
-            ...left.length > 0 ? { stale: left } : {} };
+        if (left.length > 0)
+        {
+            block.fresh = false;
+            block.stale = left;
+        }
     };
     /** What the free spans hold, kept as they change: a program asks every frame. */
     let freeBytes = 0;
+    /** Spans taken out, for the next put in: every free made one or more. @type {FreeSpan[]} */
+    const spareSpans = [];
 
     /** @param {number} spanBase @param {number} spanSize */
     const insert = (spanBase, spanSize)=>{
@@ -822,7 +845,12 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         const part = spanBase < split ? 0 : 1;
         const bins = parts[part];
         const bin = binOf(spanSize);
-        const span = { base: spanBase, size: spanSize, bin, at: bins[bin].length, part };
+        const span = spareSpans.pop() ?? { base: 0, size: 0, bin: 0, at: 0, part: 0 };
+        span.base = spanBase;
+        span.size = spanSize;
+        span.bin = bin;
+        span.at = bins[bin].length;
+        span.part = part;
         bins[bin].push(span);
         byBase.set(spanBase, span);
         byEnd.set(spanBase + spanSize, span);
@@ -830,7 +858,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         freeBytes += spanSize;
     };
 
-    /** @param {FreeSpan} span */
+    /** What it says of itself stands until the next `insert`. @param {FreeSpan} span */
     const remove = span=>{
         const bin = parts[span.part][span.bin];
         const last = /** @type {FreeSpan} */ (bin.pop());
@@ -843,6 +871,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         byEnd.set(span.base + span.size, null);
         liveSpans--;
         freeBytes -= span.size;
+        spareSpans.push(span);
         forget();
     };
 
@@ -891,8 +920,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         let lowest = null;
         for (; bin < BINS; bin++)
         {
-            for (const one of bins[bin])
+            for (let at = 0; at < bins[bin].length; at++)
             {
+                const one = bins[bin][at];
                 if (one.size >= need && (lowest === null || one.base < lowest.base))
                 {
                     lowest = one;
@@ -914,9 +944,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * Whole free frames a heap's block left, still backed, the oldest first: the next block
      * of a heap placed on one uses it, any other has it given back first, so a view or a
      * reservation finds its frames as before.
-     * @type {Set<number>}
      */
-    const kept = new Set();
+    const kept = new NumberQueue();
     // Frames given back, neighbours together: one `unback` a run, not one a frame.
     let runFrom = 0;
     let runTo = 0;
@@ -938,14 +967,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     };
     /** Gives back the kept frames past `bound`, the oldest first. @param {number} bound */
     const keepTo = bound=>{
-        for (const frame of kept)
+        while (kept.size > bound)
         {
-            if (kept.size <= bound)
-            {
-                break;
-            }
-            kept.delete(frame);
-            giveFrame(frame);
+            giveFrame(kept.shift());
         }
         giveRun();
     };
@@ -1097,9 +1121,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             insert(end, spanEnd - end);
         }
 
-        const held = settled(start, end, reserving);
+        const block = { address: start, size: bytes, capacity, owner, fresh: false, recycledTo: 0 };
+        settle(block, start, end, reserving);
         handedTo = Math.max(handedTo, end);
-        placed({ address: start, size: bytes, capacity, owner, ...held });
+        placed(block);
         liveBlocks++;
         return start;
     };
@@ -1182,12 +1207,14 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                 insert(end, spanEnd - end);
             }
             // Kept from the program, it reads nothing there: nothing to clean.
-            const before = settled(start, end, reserving || held);
+            const block = { address: start, size: bytes, capacity, owner, fresh: false,
+                recycledTo: 0 };
+            settle(block, start, end, reserving || held);
             if (!held)
             {
                 handedTo = Math.max(handedTo, end);
             }
-            placed({ address: start, size: bytes, capacity, owner, ...before });
+            placed(block);
             liveBlocks++;
             return true;
         },
@@ -1713,12 +1740,12 @@ export function createHeapFunctions(host){
      * Recycled memory is the case that has to be cleared, and it is the one
      * that matters: without it one allocation's data leaks into the next.
      *
-     * @param {number} address @param {number} length
+     * @param {number} address @param {number} length  To the end of its last pointer (`zeroedTo`).
      */
     const zeroHandedOver = (address, length)=>{
         if (!allocator.block(address)?.fresh)
         {
-            zero(address, length);
+            zero(address, zeroedTo(length, guest.pointerSize));
         }
     };
     /**
@@ -2540,7 +2567,7 @@ export function createHeapFunctions(host){
         {
             if (zeroTail && wanted > previous)
             {
-                zero(address + previous, wanted - previous);
+                zero(address + previous, zeroedTo(wanted, guest.pointerSize) - previous);
             }
             return address;
         }
@@ -2557,7 +2584,7 @@ export function createHeapFunctions(host){
         guest.copy(moved, address, kept);
         if (zeroTail && wanted > kept)
         {
-            zero(moved + kept, wanted - kept);
+            zero(moved + kept, zeroedTo(wanted, guest.pointerSize) - kept);
         }
         allocator.free(address);
         return moved;

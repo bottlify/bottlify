@@ -2,7 +2,7 @@
  "on": {
   "cellar": "2.0.0",
   "commit": "70ff01c51",
-  "node": "v24.22.3"
+  "node": "v24.24.0"
  },
  "scenarios": {
   "threads": {
@@ -213,7 +213,6 @@
      "bitBlt modules/core/src/layers/graphics/gdi/blit.js": 92.6,
      "call modules/core/src/layers/bridge/internal/callback.js": 222,
      "callGuest modules/core/src/layers/bridge/module.js": 26.4,
-     "callProcedure modules/core/src/layers/win32/user32/windows.js": 58.6,
      "chain modules/core/src/layers/bridge/internal/parking.js": 67.8,
      "channelsOf modules/core/src/layers/graphics/gdi/channels.js": 74,
      "clientOrigin modules/core/src/layers/win32/user32/frame.js": 58.5,
@@ -299,7 +298,6 @@
      "surfaces modules/core/src/layers/win32/user32/windows.js": 176,
      "takeNext modules/core/src/layers/win32/user32/windows.js": 23.5,
      "transform modules/core/src/layers/win32/gdi32/functions.js": 105,
-     "translated modules/core/src/layers/win32/user32/unicode.js": 41.3,
      "translatorReady modules/cork/src/runtime/translators.js": 47.2,
      "turn cellar/src/bell.js": 120,
      "updateOf modules/core/src/layers/win32/user32/paint.js": 10.4,
@@ -342,7 +340,6 @@
      "blitRows modules/core/src/layers/graphics/gdi/words.js": 133,
      "call modules/core/src/layers/bridge/internal/callback.js": 209,
      "callGuest modules/core/src/layers/bridge/module.js": 24.9,
-     "callProcedure modules/core/src/layers/win32/user32/windows.js": 66.4,
      "chain modules/core/src/layers/bridge/internal/parking.js": 64.2,
      "channelsOf modules/core/src/layers/graphics/gdi/channels.js": 77,
      "clientOrigin modules/core/src/layers/win32/user32/frame.js": 63.9,
@@ -350,7 +347,6 @@
      "clientSize modules/core/src/layers/win32/user32/frame.js": 59.3,
      "clipAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 65.4,
      "clipOf modules/core/src/layers/win32/gdi32/drawing.js": 108,
-     "clipped modules/core/src/layers/graphics/gdi/context.js": 46.7,
      "clipped.x modules/core/src/layers/graphics/gdi/context.js": 142,
      "compose modules/core/src/layers/graphics/gdi/screen.js": 1350,
      "contextOn modules/core/src/layers/win32/user32/paint.js": 46.1,
@@ -359,7 +355,6 @@
      "createContext modules/core/src/layers/win32/gdi32/functions.js": 299,
      "createPattern modules/core/src/layers/graphics/gdi/brush.js": 231,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 110,
-     "defWindowProc modules/core/src/layers/win32/user32/windows.js": 44.3,
      "defaultFor modules/core/src/layers/win32/user32/windows.js": 91.2,
      "destroyContext modules/core/src/layers/win32/gdi32/functions.js": 56.8,
      "dibSurface modules/core/src/layers/graphics/gdi/dib.js": 413,
@@ -368,7 +363,6 @@
      "drawnAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 247,
      "endSleep cellar/src/bell.js": 51.8,
      "enter modules/core/src/layers/bridge/internal/callback.js": 135,
-     "everyKept modules/core/src/layers/kernel/internal/sync-words.js": 80.7,
      "expandRow modules/core/src/layers/graphics/webgpu/internal/presenter.js": 141,
      "finish modules/core/src/layers/bridge/internal/callback.js": 31.1,
      "flushPending modules/core/src/layers/graphics/webgpu/internal/presenter.js": 67.4,
@@ -436,7 +430,6 @@
      "suspended modules/core/src/layers/bridge/internal/callback.js": 60.2,
      "takeNext modules/core/src/layers/win32/user32/windows.js": 12.9,
      "transform modules/core/src/layers/win32/gdi32/functions.js": 810,
-     "translated modules/core/src/layers/win32/user32/unicode.js": 44.8,
      "translatorReady modules/cork/src/runtime/translators.js": 38.8,
      "turn cellar/src/bell.js": 111,
      "updateOf modules/core/src/layers/win32/user32/paint.js": 8.22,
@@ -733,9 +726,11 @@
   "d3d11": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 84.4,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 14200,
+     "(anonymous) modules/core/src/layers/graphics/seam/d3d11.js": 72.2,
      "(no JS caller)": 225,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 450,
+     "DrawIndexed modules/core/src/layers/graphics/d3d10/device.js": 3760,
      "Map modules/core/src/layers/graphics/d3d10/resources.js": 47.2,
      "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 36,
      "RSSetViewports modules/core/src/layers/graphics/d3d10/pipeline.js": 144,
@@ -751,8 +746,13 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 118,
      "lookAsync cellar/src/bell.js": 90.5,
      "make modules/core/src/layers/graphics/d3d10/commands.js": 11.7,
-     "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 75.7,
+     "map modules/core/src/layers/graphics/seam/d3d11.js": 195,
+     "mapInto modules/core/src/layers/graphics/seam/d3d10.js": 132,
+     "mappedOf modules/core/src/layers/graphics/seam/d3d10.js": 73.3,
+     "past modules/core/src/layers/graphics/d3d10/pipeline.js": 26.5,
+     "pendingReadback modules/core/src/layers/graphics/d3d10/render.js": 109,
      "presented modules/core/src/layers/graphics/seam/d3d10.js": 279,
+     "readsTarget modules/core/src/layers/graphics/d3d10/pipeline.js": 5820,
      "run modules/core/src/process/controller.js": 1340,
      "serveLoop cellar/src/link.js": 12.5,
      "set modules/core/src/system/small.js": 156,
@@ -760,9 +760,13 @@
      "shown modules/core/src/layers/graphics/seam/d3d10.js": 72.8,
      "sleepOver cellar/src/bell.js": 40.6,
      "sleptAsync cellar/src/bell.js": 64.2,
+     "subarray modules/core/src/system/byte-source.js": 2850,
+     "subresourceExtent modules/core/src/layers/graphics/d3d10/device.js": 2920,
      "tell cellar/src/wake.js": 7.41,
      "turn cellar/src/bell.js": 197,
-     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 392
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 392,
+     "unmapStorage modules/core/src/layers/graphics/d3d10/render.js": 5750,
+     "updateSubresource modules/core/src/layers/graphics/d3d10/render.js": 5300
     },
     "numbers": 1400,
     "waits": 1.11,
@@ -770,10 +774,11 @@
    },
    "graphics": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 91.1,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 14300,
      "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 523,
      "(no JS caller)": 534,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 452,
+     "DrawIndexed modules/core/src/layers/graphics/d3d10/device.js": 3850,
      "Map modules/core/src/layers/graphics/d3d10/resources.js": 66.3,
      "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 32,
      "RSSetViewports modules/core/src/layers/graphics/d3d10/pipeline.js": 126,
@@ -786,15 +791,21 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 355,
      "lookAsync cellar/src/bell.js": 92.2,
      "map modules/core/src/layers/graphics/d3d10/render.js": 182,
+     "pendingReadback modules/core/src/layers/graphics/d3d10/render.js": 52.9,
      "rasterize modules/core/src/layers/graphics/d3d10/render.js": 7210,
+     "readsTarget modules/core/src/layers/graphics/d3d10/pipeline.js": 5730,
      "record modules/core/src/layers/graphics/d3d10/render.js": 1440,
      "replay modules/core/src/layers/graphics/d3d10/render.js": 7070,
      "set modules/core/src/system/small.js": 136,
      "sleptAsync cellar/src/bell.js": 29.8,
      "submit modules/core/src/layers/graphics/d3d10/render.js": 887,
      "subresourceBytes modules/core/src/layers/graphics/d3d10/render.js": 193,
+     "subresourceExtent modules/core/src/layers/graphics/d3d10/device.js": 2870,
      "turn cellar/src/bell.js": 621,
-     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 384
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 384,
+     "unmapStorage modules/core/src/layers/graphics/d3d10/render.js": 5640,
+     "updateSubresource modules/core/src/layers/graphics/d3d10/render.js": 5190,
+     "view modules/core/src/layers/graphics/d3d8/commands.js": 6240
     },
     "numbers": 728
    }
