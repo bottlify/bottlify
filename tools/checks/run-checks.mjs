@@ -32,6 +32,7 @@ export const CHECKS = [
         + ' --known tools/checks/wide-addresses-high.json',
     'tools/checks/check-tools-types.mjs',
     'tools/checks/check-view-lengths.mjs',
+    'tools/checks/check-walked-loops.mjs',
     'tools/checks/check-float-copies.mjs',
     'tools/bench/stand.mjs --work',
     'tools/checks/check-wide-addresses.mjs',

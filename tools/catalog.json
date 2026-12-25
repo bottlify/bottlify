@@ -1723,6 +1723,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-walked-loops.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "The list of loops that go through a Map or a Set, which the build leaves as they are written, is what the types say",
+   "command": "node tools/checks/check-walked-loops.mjs [--write]",
+   "tests": [
+    "tools/checks/check-walked-loops.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/copy-inventory.mjs",
    "category": "checks",
    "kind": "check",

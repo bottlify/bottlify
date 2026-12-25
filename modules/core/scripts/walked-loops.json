@@ -1,0 +1,861 @@
+{
+ "core/src/app.js": [
+  "blockHolders",
+  "logLevels",
+  "modules.all()",
+  "new Set([current, ...standing,\n            ...[...serving].map(line=>line.current)])",
+  "reachable",
+  "servicesAcross",
+  "serving",
+  "standing",
+  "target === null ? [] : processes.values()"
+ ],
+ "core/src/bundle-saved.js": [
+  "saved.bodies"
+ ],
+ "core/src/com-link.js": [
+  "local"
+ ],
+ "core/src/host/keeper.js": [
+  "processes"
+ ],
+ "core/src/host/page-link.js": [
+  "value"
+ ],
+ "core/src/host/pool/pool.js": [
+  "entry.loans",
+  "processes"
+ ],
+ "core/src/host/remote.js": [
+  "handlers.get(name) ?? []",
+  "listening",
+  "pending"
+ ],
+ "core/src/layers/audio/dmusic/player.js": [
+  "voices"
+ ],
+ "core/src/layers/bridge/com-seam.js": [
+  "this.pointers"
+ ],
+ "core/src/layers/bridge/internal/dispatch.js": [
+  "this.hooksByName"
+ ],
+ "core/src/layers/bridge/internal/vtable.js": [
+  "heldAtZero",
+  "ids"
+ ],
+ "core/src/layers/cache/store.js": [
+  "saved.bodies"
+ ],
+ "core/src/layers/cpu/internal/cork-host.js": [
+  "here",
+  "knownImages",
+  "rangePins",
+  "sourced"
+ ],
+ "core/src/layers/cpu/internal/stretch.js": [
+  "backedFrames(host)",
+  "this.ends",
+  "unmet"
+ ],
+ "core/src/layers/filesystem/internal/handles.js": [
+  "open",
+  "tables"
+ ],
+ "core/src/layers/filesystem/internal/iso/build.js": [
+  "placed"
+ ],
+ "core/src/layers/filesystem/internal/page-file.js": [
+  "working"
+ ],
+ "core/src/layers/filesystem/internal/tree.js": [
+  "among",
+  "marked",
+  "node.body.names",
+  "numbered"
+ ],
+ "core/src/layers/filesystem/internal/volume-link.js": [
+  "OPERATIONS",
+  "READS"
+ ],
+ "core/src/layers/filesystem/module.js": [
+  "state.drives"
+ ],
+ "core/src/layers/graphics/d3d10/render.js": [
+  "counts ? counting : NO_VIEWS",
+  "occluding.size > 0 ? occluding : NO_VIEWS"
+ ],
+ "core/src/layers/graphics/d3d10/shader-fixtures.js": [
+  "components"
+ ],
+ "core/src/layers/graphics/d3d10/streamout.js": [
+  "slots"
+ ],
+ "core/src/layers/graphics/d3d10/wgsl.js": [
+  "maskComponents(dest.mask)",
+  "routes"
+ ],
+ "core/src/layers/graphics/d3d7/device.js": [
+  "renderStates",
+  "stageStatesFor(stage)",
+  "textures",
+  "transforms"
+ ],
+ "core/src/layers/graphics/d3d7/legacy.js": [
+  "blendSet"
+ ],
+ "core/src/layers/graphics/d3d8/device.js": [
+  "stateBlocks"
+ ],
+ "core/src/layers/graphics/d3d8/render.js": [
+  "frequencies",
+  "lockedBySize",
+  "madeBuffers",
+  "released",
+  "releasedBuffers",
+  "roster",
+  "touched"
+ ],
+ "core/src/layers/graphics/d3d8/stateblock.js": [
+  "block.clipPlanes",
+  "block.lights",
+  "block.renderStates",
+  "block.stageStates",
+  "block.streams",
+  "block.textures",
+  "block.transforms",
+  "constants"
+ ],
+ "core/src/layers/graphics/d3d9/device.js": [
+  "pooled"
+ ],
+ "core/src/layers/graphics/d3d9/stateblock.js": [
+  "bools",
+  "floats",
+  "ints",
+  "record.clipPlanes",
+  "record.lights",
+  "record.streamFrequencies",
+  "record.streams",
+  "record.transforms"
+ ],
+ "core/src/layers/graphics/d3d9/wgsl.js": [
+  "defined",
+  "definedBools",
+  "definedInts",
+  "semantics",
+  "vertexInputs"
+ ],
+ "core/src/layers/graphics/d3dcompiler/dxbc-write.js": [
+  "text"
+ ],
+ "core/src/layers/graphics/d3dcompiler/fx-compile.js": [
+  "text"
+ ],
+ "core/src/layers/graphics/d3dcompiler/sm4-backend.js": [
+  "life"
+ ],
+ "core/src/layers/graphics/d3dcompiler/sm4-build.js": [
+  "mark.known"
+ ],
+ "core/src/layers/graphics/ddraw/objects.js": [
+  "depthFillWatchers",
+  "pixelWatchers",
+  "surfaces"
+ ],
+ "core/src/layers/graphics/gdi/screen.js": [
+  "windows"
+ ],
+ "core/src/layers/graphics/internal/block-sizes.js": [
+  "sizes"
+ ],
+ "core/src/layers/graphics/internal/sharing.js": [
+  "mutex.waiters"
+ ],
+ "core/src/layers/graphics/opengl/arb-program.js": [
+  "explicitAttribs"
+ ],
+ "core/src/layers/graphics/opengl/arb-wgsl.js": [
+  "(dst.mask)"
+ ],
+ "core/src/layers/graphics/opengl/attributes.js": [
+  "bits"
+ ],
+ "core/src/layers/graphics/opengl/context-arrays.js": [
+  "held"
+ ],
+ "core/src/layers/graphics/opengl/context-framebuffers.js": [
+  "fbo.attachments",
+  "fbo?.attachments ?? []"
+ ],
+ "core/src/layers/graphics/opengl/context-glsl.js": [
+  "choices"
+ ],
+ "core/src/layers/graphics/opengl/context-interface.js": [
+  "stage.builtins ?? []"
+ ],
+ "core/src/layers/graphics/opengl/context-programs.js": [
+  "bindings"
+ ],
+ "core/src/layers/graphics/opengl/context-queries.js": [
+  "active",
+  "streams"
+ ],
+ "core/src/layers/graphics/opengl/context-uniform-buffers.js": [
+  "TARGETS"
+ ],
+ "core/src/layers/graphics/opengl/context.js": [
+  "values"
+ ],
+ "core/src/layers/graphics/opengl/exports.js": [
+  "contexts",
+  "tebsOf"
+ ],
+ "core/src/layers/graphics/opengl/extensions.js": [
+  "new Set([...Object.values(GL_EXTENSIONS).flat(),\n        ...PENDING_VERSION_FUNCTIONS, ...UNANNOUNCED_FUNCTIONS])"
+ ],
+ "core/src/layers/graphics/opengl/glsl-check.js": [
+  "MATRIX_ORDERS",
+  "PACKINGS"
+ ],
+ "core/src/layers/graphics/opengl/glsl-link.js": [
+  "ends",
+  "fn.calls",
+  "fn.uses",
+  "uniformRoots",
+  "unit.builtins ?? []",
+  "unit.initCalls",
+  "unit.initUses"
+ ],
+ "core/src/layers/graphics/opengl/glsl-versions.js": [
+  "keywords"
+ ],
+ "core/src/layers/graphics/opengl/glsl-wgsl.js": [
+  "linked.uses",
+  "used"
+ ],
+ "core/src/layers/graphics/opengl/level-spill.js": [
+  "spilledOf"
+ ],
+ "core/src/layers/graphics/opengl/proofs.js": [
+  "new Set(Object.values(PROOFS))"
+ ],
+ "core/src/layers/graphics/opengl/root.js": [
+  "places"
+ ],
+ "core/src/layers/graphics/opengl/spirv-glsl.js": [
+  "cases",
+  "module.imports"
+ ],
+ "core/src/layers/graphics/opengl/spirv-module.js": [
+  "groups.get(o[0]) ?? []"
+ ],
+ "core/src/layers/graphics/opengl/wgl.js": [
+  "current",
+  "windows"
+ ],
+ "core/src/layers/graphics/remote/client-link.js": [
+  "listeners"
+ ],
+ "core/src/layers/graphics/remote/connect.js": [
+  "lentTo"
+ ],
+ "core/src/layers/graphics/remote/d3d7.js": [
+  "devices",
+  "state.claimed",
+  "this.#watchers"
+ ],
+ "core/src/layers/graphics/remote/replay.js": [
+  "counters",
+  "crossers",
+  "levels",
+  "offsets"
+ ],
+ "core/src/layers/graphics/remote/wire.js": [
+  "item"
+ ],
+ "core/src/layers/graphics/remote/worker.js": [
+  "group.ends"
+ ],
+ "core/src/layers/graphics/seam/d3d10.js": [
+  "rings"
+ ],
+ "core/src/layers/graphics/seam/d3d11.js": [
+  "deferredMaps.get(target)?.values() ?? []"
+ ],
+ "core/src/layers/graphics/seam/d3d7.js": [
+  "madeShadows"
+ ],
+ "core/src/layers/graphics/seam/d3dlegacy.js": [
+  "aggregates.get(surface)?.values() ?? []"
+ ],
+ "core/src/layers/graphics/seam/ddraw.js": [
+  "exclusiveHolders",
+  "roots"
+ ],
+ "core/src/layers/graphics/seam/focus.js": [
+  "entry.devices"
+ ],
+ "core/src/layers/graphics/seam/privatedata.js": [
+  "store?.values() ?? []"
+ ],
+ "core/src/layers/graphics/seam/shadow.js": [
+  "levels",
+  "touched.renderStates ?? []",
+  "touched.samplerStates ?? []",
+  "touched.stageStates ?? []",
+  "touched.transforms ?? []"
+ ],
+ "core/src/layers/graphics/vulkan/device.js": [
+  "pool.buffers"
+ ],
+ "core/src/layers/graphics/webgpu/backend.js": [
+  "caches"
+ ],
+ "core/src/layers/graphics/webgpu/internal/device-answers.js": [
+  "owed"
+ ],
+ "core/src/layers/graphics/webgpu/ledger.js": [
+  "from"
+ ],
+ "core/src/layers/graphics/webgpu/loss.js": [
+  "hearing"
+ ],
+ "core/src/layers/input/router.js": [
+  "pressed"
+ ],
+ "core/src/layers/kernel/internal/sync.js": [
+  "objects",
+  "threads"
+ ],
+ "core/src/layers/kernel/internal/threads.js": [
+  "homed"
+ ],
+ "core/src/layers/loader/internal/resources.js": [
+  "entries(node)"
+ ],
+ "core/src/layers/loader/internal/synth.js": [
+  "table"
+ ],
+ "core/src/layers/log/internal/journal.js": [
+  "counts"
+ ],
+ "core/src/layers/log/internal/metrics.js": [
+  "accounts",
+  "layers",
+  "tables"
+ ],
+ "core/src/layers/media/internal/decoder.js": [
+  "mine"
+ ],
+ "core/src/layers/media/internal/ijl.js": [
+  "strings"
+ ],
+ "core/src/layers/memory/internal/page-holds.js": [
+  "readers"
+ ],
+ "core/src/layers/win32/advapi32/cred.js": [
+  "text"
+ ],
+ "core/src/layers/win32/advapi32/crypto.js": [
+  "prov.children"
+ ],
+ "core/src/layers/win32/advapi32/functions.js": [
+  "nodesUnder(hive.open(key, name))"
+ ],
+ "core/src/layers/win32/advapi32/registry.js": [
+  "ROOT_NAMES",
+  "from.keys",
+  "from.values",
+  "machine ? listOf(machine) : []"
+ ],
+ "core/src/layers/win32/advapi32/tokens.js": [
+  "head[2].matchAll(/\\(([^)]*)\\)/g)"
+ ],
+ "core/src/layers/win32/comctl32/trackbar.js": [
+  "marks"
+ ],
+ "core/src/layers/win32/common/scan-windows.js": [
+  "scanWindows(memory, address, unit)"
+ ],
+ "core/src/layers/win32/crypt32/certificates.js": [
+  "values"
+ ],
+ "core/src/layers/win32/d3dx10/pump.js": [
+  "items"
+ ],
+ "core/src/layers/win32/d3dx9/effect-binary.js": [
+  "objectUsers"
+ ],
+ "core/src/layers/win32/d3dx9/effect.js": [
+  "fixedEntries"
+ ],
+ "core/src/layers/win32/d3dx9/hlsl-backend-legacy.js": [
+  "held"
+ ],
+ "core/src/layers/win32/d3dx9/hlsl-build.js": [
+  "mark.known"
+ ],
+ "core/src/layers/win32/d3dx9/hlsl-ctab.js": [
+  "typeAt"
+ ],
+ "core/src/layers/win32/d3dx9/hlsl-lower.js": [
+  "carried",
+  "changing",
+  "new Set([...yes.env.keys(), ...no.env.keys()])"
+ ],
+ "core/src/layers/win32/d3dx9/shader-asm.js": [
+  "text"
+ ],
+ "core/src/layers/win32/devenum/devenum.js": [
+  "displayName(filter)"
+ ],
+ "core/src/layers/win32/dsetup/redistributable.js": [
+  "cabinetFiles(bytes)",
+  "inf",
+  "inside"
+ ],
+ "core/src/layers/win32/dwrite/functions.js": [
+  "faceData",
+  "held"
+ ],
+ "core/src/layers/win32/gdi32/drawing.js": [
+  "points"
+ ],
+ "core/src/layers/win32/gdi32/functions.js": [
+  "stock"
+ ],
+ "core/src/layers/win32/gdi32/metafiles.js": [
+  "recording"
+ ],
+ "core/src/layers/win32/gdiplus/image.js": [
+  "WIC_NAME",
+  "items"
+ ],
+ "core/src/layers/win32/jscript/builtins-core.js": [
+  "text"
+ ],
+ "core/src/layers/win32/jscript/dispatch.js": [
+  "o.ownNames()"
+ ],
+ "core/src/layers/win32/jscript/interpreter.js": [
+  "o.ownNames()"
+ ],
+ "core/src/layers/win32/jscript/objects.js": [
+  "this.props"
+ ],
+ "core/src/layers/win32/kernel32/actctx.js": [
+  "key.toUpperCase()"
+ ],
+ "core/src/layers/win32/kernel32/code-arena.js": [
+  "given"
+ ],
+ "core/src/layers/win32/kernel32/collation.js": [
+  "expanded"
+ ],
+ "core/src/layers/win32/kernel32/critical.js": [
+  "queues"
+ ],
+ "core/src/layers/win32/kernel32/debug-events.js": [
+  "waiting"
+ ],
+ "core/src/layers/win32/kernel32/environment.js": [
+  "text.matchAll(/%([^%]*)%/g)"
+ ],
+ "core/src/layers/win32/kernel32/files.js": [
+  "live"
+ ],
+ "core/src/layers/win32/kernel32/fls.js": [
+  "blocks"
+ ],
+ "core/src/layers/win32/kernel32/format-message.js": [
+  "text"
+ ],
+ "core/src/layers/win32/kernel32/guest-heap.js": [
+  "held",
+  "owned",
+  "touched"
+ ],
+ "core/src/layers/win32/kernel32/heap.js": [
+  "heaps"
+ ],
+ "core/src/layers/win32/kernel32/iocp.js": [
+  "associations",
+  "ports"
+ ],
+ "core/src/layers/win32/kernel32/manifest.js": [
+  "raw"
+ ],
+ "core/src/layers/win32/kernel32/mapping.js": [
+  "views"
+ ],
+ "core/src/layers/win32/kernel32/named-objects.js": [
+  "names()"
+ ],
+ "core/src/layers/win32/kernel32/pipes.js": [
+  "pipe.instances",
+  "table",
+  "waitedOn"
+ ],
+ "core/src/layers/win32/kernel32/pool.js": [
+  "owner.gathers ?? []"
+ ],
+ "core/src/layers/win32/kernel32/process-policy.js": [
+  "job.limits",
+  "job.processes"
+ ],
+ "core/src/layers/win32/kernel32/process.js": [
+  "host.allThreads()",
+  "host.allThreads?.() ?? [host.currentThread()]"
+ ],
+ "core/src/layers/win32/kernel32/processor.js": [
+  "kernel.threads('walk')"
+ ],
+ "core/src/layers/win32/kernel32/resource-update.js": [
+  "strings"
+ ],
+ "core/src/layers/win32/kernel32/routine-frames.js": [
+  "this.slots"
+ ],
+ "core/src/layers/win32/kernel32/shared-data.js": [
+  "PROCESSOR_FEATURES"
+ ],
+ "core/src/layers/win32/kernel32/shared-views.js": [
+  "frames",
+  "list",
+  "section.views"
+ ],
+ "core/src/layers/win32/kernel32/utf7.js": [
+  "'\\0\\t\\n\\r \\'(),-./:?'"
+ ],
+ "core/src/layers/win32/lazy-libraries.js": [
+  "all",
+  "made"
+ ],
+ "core/src/layers/win32/mfplat/attributes.js": [
+  "items"
+ ],
+ "core/src/layers/win32/module.js": [
+  "system?.processTables?.values() ?? []"
+ ],
+ "core/src/layers/win32/msi/archive.js": [
+  "persistentTables(other)"
+ ],
+ "core/src/layers/win32/msi/database-writer.js": [
+  "compound?.root.children.values() ?? []",
+  "streams"
+ ],
+ "core/src/layers/win32/msi/database.js": [
+  "raw",
+  "written"
+ ],
+ "core/src/layers/win32/msi/products.js": [
+  "targets"
+ ],
+ "core/src/layers/win32/msi/record.js": [
+  "text.replace(/^-/, '')"
+ ],
+ "core/src/layers/win32/msi/removal.js": [
+  "keys"
+ ],
+ "core/src/layers/win32/msi/rollback.js": [
+  "folders"
+ ],
+ "core/src/layers/win32/msi/session.js": [
+  "parseCommandLine(commandLine)",
+  "recorded?.sharedWith ? components.values() : []"
+ ],
+ "core/src/layers/win32/msi/transform.js": [
+  "loaded.streams",
+  "mine",
+  "oldRows",
+  "payloads",
+  "streamWrites",
+  "streams"
+ ],
+ "core/src/layers/win32/msvcrt/convert.js": [
+  "' \\t\\n\\v\\f\\r+-.0123456789eEdD'"
+ ],
+ "core/src/layers/win32/msvcrt/io.js": [
+  "table"
+ ],
+ "core/src/layers/win32/msvcrt/paths.js": [
+  "host.getenv?.(variable) ?? ''"
+ ],
+ "core/src/layers/win32/msvcrt/startup.js": [
+  "line"
+ ],
+ "core/src/layers/win32/msvcrt/time.js": [
+  "new Set([host.addressOf?.(name) ?? 0, cellOf(name)])"
+ ],
+ "core/src/layers/win32/msxml/dom.js": [
+  "nodesByPointer"
+ ],
+ "core/src/layers/win32/ntdll/atoms.js": [
+  "table"
+ ],
+ "core/src/layers/win32/ntdll/environment.js": [
+  "text.matchAll(/%([^%]+)%/g)"
+ ],
+ "core/src/layers/win32/ntdll/query.js": [
+  "loadOrder(guest, block, layout)"
+ ],
+ "core/src/layers/win32/ole32/datacache.js": [
+  "name"
+ ],
+ "core/src/layers/win32/ole32/ole2.js": [
+  "`${text}\\0`"
+ ],
+ "core/src/layers/win32/ole32/propset.js": [
+  "section.names"
+ ],
+ "core/src/layers/win32/ole32/remote.js": [
+  "endpoints",
+  "listening",
+  "proxyAt",
+  "running"
+ ],
+ "core/src/layers/win32/programs/msiexec.js": [
+  "kinds === '' ? DEFAULT_LOG : kinds",
+  "letters.toLowerCase()",
+  "match[2]"
+ ],
+ "core/src/layers/win32/programs/regfile.js": [
+  "`${listed}${last}`.matchAll(/[0-9a-f]+/gi)"
+ ],
+ "core/src/layers/win32/script/guest-dispatch.js": [
+  "referentOf"
+ ],
+ "core/src/layers/win32/setupapi/diskspace.js": [
+  "list.files"
+ ],
+ "core/src/layers/win32/setupapi/functions.js": [
+  "INNATE",
+  "inf.sections"
+ ],
+ "core/src/layers/win32/setupapi/inf.js": [
+  "options.strings ?? []"
+ ],
+ "core/src/layers/win32/shlwapi/functions.js": [
+  "text"
+ ],
+ "core/src/layers/win32/urlmon/monikers.js": [
+  "urlOf()"
+ ],
+ "core/src/layers/win32/user32/directory.js": [
+  "endpoints",
+  "owners"
+ ],
+ "core/src/layers/win32/user32/keys.js": [
+  "KEYS",
+  "LAYOUT",
+  "WITH_CONTROL"
+ ],
+ "core/src/layers/win32/user32/manager.js": [
+  "listeners"
+ ],
+ "core/src/layers/win32/user32/mdi.js": [
+  "state.ids"
+ ],
+ "core/src/layers/win32/user32/messages.js": [
+  "hotKeys"
+ ],
+ "core/src/layers/win32/user32/objects.js": [
+  "controlCopies"
+ ],
+ "core/src/layers/win32/user32/system.js": [
+  "SPI_PLACES",
+  "SPI_STRUCTURES",
+  "SPI_STRUCTURE_PLACES"
+ ],
+ "core/src/layers/win32/user32/windows.js": [
+  "attachedInput.get(at) ?? []",
+  "kernelWaits"
+ ],
+ "core/src/layers/win32/wininet/functions.js": [
+  "doomed",
+  "handles",
+  "text"
+ ],
+ "core/src/layers/win32/winmm/player.js": [
+  "clips"
+ ],
+ "core/src/layers/win32/wsock32/transport.js": [
+  "views"
+ ],
+ "core/src/process/beside.js": [
+  "lentBeside",
+  "windowsAcross"
+ ],
+ "core/src/process/bundle-mount.js": [
+  "asked",
+  "sent"
+ ],
+ "core/src/process/module-table.js": [
+  "all"
+ ],
+ "core/src/process/outlived.js": [
+  "spaces"
+ ],
+ "core/src/process/run-cache.js": [
+  "mine",
+  "served"
+ ],
+ "core/src/process/system-host.js": [
+  "unfinished"
+ ],
+ "core/src/steam/redist.js": [
+  "cabinetFiles(cabinet)"
+ ],
+ "core/src/storage-budget.js": [
+  "caches",
+  "saved.bodies"
+ ],
+ "core/src/system/buffers.js": [
+  "entries",
+  "held",
+  "holder.list()",
+  "holders"
+ ],
+ "core/src/system/enumerations.js": [
+  "items"
+ ],
+ "core/src/system/registry.js": [
+  "names",
+  "selection"
+ ],
+ "core/src/system/small.js": [
+  "this"
+ ],
+ "core/src/system/translator-loans.js": [
+  "waiting"
+ ],
+ "cork/src/emit/memory.js": [
+  "pages"
+ ],
+ "cork/src/emit/region.js": [
+  "list",
+  "this.fixedFrames",
+  "this.mmLocals",
+  "this.mmWritten",
+  "this.rejoins",
+  "this.xmmLocals",
+  "this.xmmWritten"
+ ],
+ "cork/src/runtime/batch-rooms.js": [
+  "lent"
+ ],
+ "cork/src/runtime/block-profile.js": [
+  "formed",
+  "regions",
+  "stops"
+ ],
+ "cork/src/runtime/code-writes.js": [
+  "leftEntries.get(page) ?? []",
+  "notes",
+  "on",
+  "pageKeys.get(page) ?? []",
+  "volatileUntil"
+ ],
+ "cork/src/runtime/compiled-ahead.js": [
+  "new Set(names.flatMap(one=>[one, copiesOf(one)]))"
+ ],
+ "cork/src/runtime/copies.js": [
+  "held",
+  "regions",
+  "ways"
+ ],
+ "cork/src/runtime/diagnostics.js": [
+  "held",
+  "records",
+  "regions",
+  "rt.regions",
+  "spansOf(record)"
+ ],
+ "cork/src/runtime/emit-built.js": [
+  "pairs"
+ ],
+ "cork/src/runtime/entered.js": [
+  "records",
+  "spansOf(record)",
+  "weights"
+ ],
+ "cork/src/runtime/forming.js": [
+  "buckets[b]",
+  "leftElsewhere",
+  "reachesOf(region)",
+  "region.refused"
+ ],
+ "cork/src/runtime/gone-regions.js": [
+  "records"
+ ],
+ "cork/src/runtime/image-scans.js": [
+  "new Set([Math.max(needed, LENT_LEAST), needed])"
+ ],
+ "cork/src/runtime/modules.js": [
+  "from",
+  "placedLive"
+ ],
+ "cork/src/runtime/publish.js": [
+  "met",
+  "pages",
+  "region.pages"
+ ],
+ "cork/src/runtime/queue.js": [
+  "seen"
+ ],
+ "cork/src/runtime/regions.js": [
+  "touched"
+ ],
+ "cork/src/runtime/relink.js": [
+  "callsDue",
+  "copiesWanted",
+  "from.toward",
+  "keys",
+  "new Set([...hotIn, ...coldIn])",
+  "pageSets",
+  "placedLive",
+  "records",
+  "set",
+  "wanted"
+ ],
+ "cork/src/runtime/runtime.js": [
+  "exitTargets"
+ ],
+ "cork/src/runtime/shared-modules.js": [
+  "held"
+ ],
+ "cork/src/runtime/store.js": [
+  "byModule",
+  "regions",
+  "takenHere"
+ ],
+ "cork/src/runtime/stored-blocks.js": [
+  "map"
+ ],
+ "cork/src/runtime/summary.js": [
+  "named ?? []",
+  "pages"
+ ],
+ "cork/src/runtime/transfer-checks.js": [
+  "rt.heldModules.get(instance)?.records ?? []"
+ ],
+ "cork/src/runtime/variants.js": [
+  "shapeTargets"
+ ],
+ "cork/src/scan.js": [
+  "image.entries"
+ ],
+ "cork/src/testing/machine.js": [
+  "unit.translation.unsupported"
+ ],
+ "cork/src/testing/x86-corpus.js": [
+  "ran.leftOut"
+ ],
+ "cork/src/wasm/encoder.js": [
+  "SPARE"
+ ],
+ "cork/src/wasm/local-set.js": [
+  "locals"
+ ]
+}

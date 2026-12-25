@@ -12,27 +12,33 @@
  * sources keep the forms that read well; a bundle has `list[0]` and a count in their place, and
  * makes nothing for either.
  *
- * What is no array - a Map, a Set, a generator - is told as it runs and gone through as it was.
- * The test stands in each loop: one function asked by all of them, V8 no longer sees what a loop
- * goes through, and makes the answers it had learnt to do without. One thing is apart: a loop
- * left early does not close its iterator. A generator that ends something in a `finally` is no
+ * A loop over a Map or a Set is left as it is: V8 makes nothing for it once compiled, and an answer
+ * an element for one that asks what it has. They are known by the types (`walked-loops.json`,
+ * written by `tools/checks/check-walked-loops.mjs`). Any other asks, so that one not on the list
+ * goes through a Map as it did. One thing is apart: such a loop, left early, does not close its
+ * iterator. A generator that ends something in a `finally` is no
  * loop's here (the test says so of the whole tree).
  */
 
+import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { $list } from '../src/system/lists.js';
+import { $isList, $list } from '../src/system/lists.js';
 
 /** What rewritten code calls, by its name, on one line. */
-const HELPERS = Object.fromEntries([$list].map(one=>
+const HELPERS = Object.fromEntries([$isList, $list].map(one=>
     [one.name, String(one).replace(/\s+/g, ' ')]));
+
+/** The loops through what is no array, by file and by what stands after `of`. */
+/** @type {Record<string, string[]>} */
+const WALKED = JSON.parse(readFileSync(new URL('./walked-loops.json', import.meta.url), 'utf8'));
 
 const CONSTANTS = new Set([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword,
     ts.SyntaxKind.NullKeyword]);
 
 /** The functions themselves, for a file that stands alone. @param {string[]} names */
-const inFull = names=>names.map(name=>HELPERS[name]).join(' ');
+const inFull = names=>names.map(name=>HELPERS[name] ?? '').join(' ').trim();
 
 /**
  * The walk of a Map or a Set an expression is: `entries` of `map.entries()`; null for any other,
@@ -49,6 +55,11 @@ export function walkOf(node){
     const { text } = node.expression.name;
     return text === 'values' || text === 'keys' || text === 'entries' ? text : null;
 }
+
+/** Whether an expression is an array by its form: written out, Object's or Array's own answer.
+ * @param {ts.Expression} node */
+const isArray = node=>ts.isArrayLiteralExpression(node) || ts.isCallExpression(node)
+    && /^(?:Object\.(?:keys|values|entries)|Array\.from)$/.test(node.expression.getText());
 
 /** Whether a function is a generator, whose list is taken apart as it is called, not as it runs.
  * @param {ts.Node} node */
@@ -93,6 +104,8 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
     /** @type {Set<string>} */
     const used = new Set();
     const handlers = namedHandlers(source);
+    const walked = WALKED[/(?:core|cork)\/src\/.*$/.exec(file.replaceAll('\\', '/'))?.[0] ?? '']
+        ?? [];
     let made = 0;
     const fresh = (/** @type {string} */ stem)=>`$${stem}${++made}`;
     /** What needs a helper, by its call. @param {string} name @param {string} of */
@@ -294,10 +307,10 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
             return `${keepLines(was, head)}{ ${kind} ${bound};${ts.isBlock(statement)
                 ? text(statement).slice(1) : `${anew(statement)} }`}`;
         };
-        const walk = walkOf(node.expression);
+        const walk = walkOf(node.expression) ?? (walked.includes(node.expression.getText(source))
+            ? 'values' : null);
         if (walk !== null)
         {
-            // A Map's or a Set's own walk, which V8 makes nothing for once compiled.
             if (!ts.isArrayBindingPattern(name))
             {
                 return null;
@@ -306,12 +319,21 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
             return looped(`for (const ${item} of ${anew(node.expression)})`, item,
                 walk === 'entries');
         }
-        const [list, steps, at, step] = ['l', 's', 'i', 'r'].map(fresh);
+        const [list, at] = [fresh('l'), fresh('i')];
         // In its parentheses: `in` is not read as an operator in a loop's head.
-        return looped(`for (let ${list} = (${anew(node.expression)}), ${steps} = Array.isArray(${
-            list}) || ArrayBuffer.isView(${list}) ? null : ${list}[Symbol.iterator](), ${
-            at} = 0, ${step}; ${steps} === null ? ${at} < ${list}.length : !(${step} = ${
-            steps}.next()).done; ${at}++)`, `${steps} === null ? ${list}[${at}] : ${step}.value`);
+        const given = `let ${list} = (${anew(node.expression)})`;
+        if (isArray(node.expression))
+        {
+            return looped(`for (${given}, ${at} = 0; ${at} < ${list}.length; ${at}++)`,
+                `${list}[${at}]`);
+        }
+        const [steps, step] = [fresh('s'), fresh('r')];
+        // A script on its own has what it calls at its end, a constant too late for its first loop.
+        const iterator = helpers === inFull ? 'Symbol.iterator' : '$iterator';
+        used.add('$isList').add(iterator);
+        return looped(`for (${given}, ${steps} = $isList(${list}) ? 0 : ${list}[${iterator}](), ${
+            at} = 0, ${step}; ${steps} ? !(${step} = ${steps}.next()).done : ${at} < ${
+            list}.length; ${at}++)`, `${steps} ? ${step}.value : ${list}[${at}]`);
     };
 
     /** A node written anew, or null where it stays as `text` has it. @param {ts.Node} node */

@@ -260,6 +260,8 @@ test('a loop through a Map makes nothing once compiled, as in the source', async
 });
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+/** @type {Record<string, string[]>} */
+const walked = JSON.parse(readFileSync(new URL('./walked-loops.json', import.meta.url), 'utf8'));
 const SOURCES = globSync('{core,cork}/src/**/*.js', { cwd: ROOT })
     .filter(name=>!/test|fixture/.test(name));
 
@@ -287,6 +289,7 @@ test('no list of the tree goes by an iterator in a bundle, and all of it still p
                 && node.initializer !== undefined
             || ts.isForOfStatement(node) && !node.awaitModifier
                 && walkOf(node.expression) === null
+                && !walked[file]?.includes(node.expression.getText())
                 && ts.isVariableDeclarationList(node.initializer));
         assert.ok(!left, file);
     }
