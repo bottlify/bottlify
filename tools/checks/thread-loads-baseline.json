@@ -891,6 +891,7 @@
   "core/src/layers/graphics/glu/tess.js",
   "core/src/layers/graphics/internal/block-sizes.js",
   "core/src/layers/graphics/internal/buffer-words.js",
+  "core/src/layers/graphics/internal/by-size.js",
   "core/src/layers/graphics/internal/guest-records.js",
   "core/src/layers/graphics/internal/guest-span.js",
   "core/src/layers/graphics/internal/guest-text.js",
