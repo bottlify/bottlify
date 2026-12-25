@@ -101,3 +101,22 @@ test('a start over a store that has it all is relinked by its regions, as one th
             await m.runtime.flush();
         }
     });
+
+test('new code that never stops coming puts a relink off no longer than its wait', async()=>{
+    for (const relinkWait of [2e5, 1e12])
+    {
+        // Each new region well within the quiet asked for.
+        const { m, comeTo, step, figures } = program({ relinkQuiet: 1e9, relinkWait });
+        for (let i = 0; i < 2 * COUNT; i++)
+        {
+            await comeTo(i);
+            for (let again = 0; again < 40; again++)
+            {
+                await comeTo(i % 40);
+            }
+            await step(1);
+        }
+        assert.equal(figures().relinks > 0, relinkWait < 1e9, `a wait of ${relinkWait}`);
+        await m.runtime.flush();
+    }
+});
