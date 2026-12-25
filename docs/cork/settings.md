@@ -137,7 +137,7 @@ default is the product's.
 | `relinkQuiet` | 2^30 | Instructions of translated code since the last batch module before the running regions are gathered. |
 | `relinkWait` | 2^32 | Instructions of translated code a relink that has enough waits for such a quiet; then it begins without one. |
 | `deadShare` | 0.25 | The share of a gathered module's functions no region has any more from which on its other regions are gathered anew without them, the program quiet (0: never). |
-| `idleShare` | 0 | The share of a module's functions that were not entered lately from which on, held for `coldMs`, those that were are gathered into another and the module is let go, the program quiet (0: never; JavaScriptCore: 0.6). |
+| `idleShare` | 0 | The share of a module's functions that were not entered lately from which on, held for `coldMs`, those that were are gathered into another and the module is let go, once the program reaches next to no new code (0: never; JavaScriptCore: 0.6). |
 | `lightenEvery` | 2^26 | Translated instructions between two looks for such modules. |
 | `relinkRegions` | 512 | Regions in each gathered module. |
 | `relinkLive` | 40 | Regions the program runs in a module a relink builds, and so moved at once. |

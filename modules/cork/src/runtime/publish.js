@@ -458,6 +458,7 @@ export function createPublish(state, onPublished){
             // a relink lets go of what was not entered yet, and each return asked for another.
             regionsGathered++;
         }
+        counts.madeFirst += one.replaces === undefined && !returned ? 1 : 0;
         const spans = rt.madeLog === null ? [] : rt.facts.spans(record.facts);
         rt.madeLog?.published({ entry: eip, spans, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
             hash: region.hash, form: formOf(record), again: one.replaces !== undefined,

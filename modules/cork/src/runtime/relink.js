@@ -870,6 +870,23 @@ export function createRelink(state){
     const DEAD_LEAST = 16;
     /** What was retired at the last look for them (`lightenEvery`). */
     let deadAt = 0;
+    /** First regions of code made for the first time in `coldMs` of work, past which the program
+     * still reaches new code: a level Doom 3 stands in makes a dozen a minute, its load hundreds
+     * a second. */
+    const CALM_REGIONS = 16;
+    /** Since when fewer came, and how many there were then. */
+    let calmSince = 0, calmFrom = 0;
+    /** Whether the program has settled in the code it has. What a load leaves idle is let go
+     * after it: while it runs, what is built anew only comes beside what it is built of. */
+    const settled = ()=>{
+        const now = rt.workMs();
+        if (counts.madeFirst - calmFrom > CALM_REGIONS)
+        {
+            calmSince = now;
+            calmFrom = counts.madeFirst;
+        }
+        return now - calmSince >= settings.coldMs;
+    };
     /**
      * The regions of a module that run, where the rest of it is worth letting go (`idleShare`);
      * null for one held not long enough to tell, or of too little.
@@ -896,12 +913,18 @@ export function createRelink(state){
     const lightenStep = store=>{
         if (!(settings.deadShare > 0 || settings.idleShare > 0)
             || codeShared !== null && settings.codeByBytes
-            || rt.corkRetired - deadAt < settings.lightenEvery || !relinkQuiet()
+            || rt.corkRetired - deadAt < settings.lightenEvery
             || !translatorReady() && settings.worker !== false)
         {
             return false;
         }
         deadAt = rt.corkRetired;
+        const calm = store !== null && settings.idleShare > 0 && settled();
+        const quiet = relinkQuiet();
+        if (!calm && !quiet)
+        {
+            return false;
+        }
         const began = performance.now();
         /** @type {RegionRecord[]} */
         const chunk = [];
@@ -913,9 +936,9 @@ export function createRelink(state){
         for (const held of rt.heldModules.values())
         {
             const { functions, records } = held;
-            const running = store === null ? null : runningOf(held);
+            const running = calm ? runningOf(held) : null;
             const gone = functions - records.size;
-            const lasting = running ?? (settings.deadShare > 0
+            const lasting = running ?? (quiet && settings.deadShare > 0
                 && gone >= settings.deadShare * functions
                 && [...records].every(record=>record.linked) ? [...records] : []);
             if (lasting.length === 0 || chunk.length + lasting.length > settings.relinkRegions)

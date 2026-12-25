@@ -514,7 +514,7 @@ export const SETTINGS = {
     idleShare: { kind: 'test', value: 0,
         doc: 'The share of a module\'s functions that were not entered lately from which on, held'
             + ' for `coldMs`, those that were are gathered into another and the module is let go,'
-            + ' the program quiet (0: never; JavaScriptCore: 0.6).' },
+            + ' once the program reaches next to no new code (0: never; JavaScriptCore: 0.6).' },
     lightenEvery: { kind: 'test', value: 2 ** 26, shown: '2^26',
         doc: 'Translated instructions between two looks for such modules.' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
