@@ -264,6 +264,20 @@ test('a queued frame takes no address and replaces the previous picture in a bur
     assert.equal(draws, 1, 'the surface still owns its address');
 });
 
+test('rows read of the memory and rows gathered in the target, by turns, leave nothing', async()=>{
+    const guest = new Uint8Array(0x1000);
+    const out = new Uint8Array(0x1000);
+    const palette = new Array(256).fill(0x336699);
+    for (const bitCount of [8, 16, 32])
+    {
+        const made = await bytesPerCall(()=>{
+            expandRow(guest, 64, bitCount, palette, out, 0x100, 0);
+            expandRow(out, 64, bitCount, palette, out, 0x200, 0x100);
+        });
+        assert.ok(made < 4, `${made} bytes two rows of ${bitCount} bits`);
+    }
+});
+
 test('a burst keeps only the last surface and the machine it belongs to', async()=>{
     const presenter = createPresenter({ scratches: testScratch, schedule: ()=>{} });
     const child = presenter.attach({ backend: ()=>assert.fail(),
