@@ -2087,13 +2087,10 @@
   "set"
  ],
  "modules/cork/src/runtime/store.js": [
-  "accepted",
   "compileStored",
-  "fetchCandidate",
   "lookUpOn",
   "recordMissing",
   "regionOfRecord",
-  "sameCode",
   "storedModule",
   "summaryKept"
  ],

@@ -579,7 +579,7 @@ export function engineContractProblem(engineModule, url){
  *     where the cache has none, false where another writer's room for the key is out (one at
  *     a time). Optional: an executor's put then crosses its link as bytes.
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string,
- *     framed?: Uint8Array }) => Promise<void>} put
+ *     framed?: Uint8Array }) => Promise<void> | void} put  Nothing where it is done already.
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then
  *     empty. `needs` names the record this one's code is in (a region's batch module): a

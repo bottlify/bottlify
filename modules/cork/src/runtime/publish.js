@@ -41,6 +41,8 @@ import { usesX87 } from './variants.js';
 
 /** @type {RegionRecord[]} */
 const NONE = [];
+/** A record the store did not take is made again by the next run: the store says so itself. */
+const notKept = ()=>{};
 
 /** @param {Record<string, number>} counted @param {string} label */
 const tally = (counted, label)=>{
@@ -140,6 +142,8 @@ export function createPublish(state, onPublished){
     /** @param {import('./summary.js').RegionSummary} summary */
     const markCode = summary=>eachPiece(summary, 0, SUMMARY_PARTS, markPiece);
 
+    /** The entries of the region being published, as they are made. @type {number[]} */
+    const slotsNow = [];
     /**
      * Stamps a built or stored region and publishes every block start as an
      * entry: its function out of the instance of the module that holds it.
@@ -248,7 +252,7 @@ export function createPublish(state, onPublished){
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, slots: [], table: -1,
+            entry: region.entry, slots: [], table: -1, blocksSent: false,
             facts: rt.facts.put(summary, words, at),
             entryTop: one.entryTop, hash: region.hash,
             linked: (words[at + FLAGS] & LINKED) !== 0,
@@ -317,6 +321,7 @@ export function createPublish(state, onPublished){
             }
         }
         const fn = bindFunction(record, instance, exportOf(words, at));
+        let kept = 0;
         for (let i = labels; i < labelsEnd; i += 2)
         {
             const start = words[i];
@@ -359,11 +364,13 @@ export function createPublish(state, onPublished){
             const owner = recordOf.get(slot);
             if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
             {
-                record.slots.push(slot);
+                slotsNow[kept++] = slot;
                 recordOf.set(slot, record);
                 entries.hold(slot, record.facts);
             }
         }
+        // At its length: an array grown by a push has room for seventeen.
+        record.slots = slotsNow.slice(0, kept);
         onPublished?.(words, labels, labelsEnd);
         // A cut block start has no entry here: an address the runtime must
         // answer for with a region of its own at the machine's top, so a miss
@@ -742,7 +749,7 @@ export function createPublish(state, onPublished){
         trace('put', one);
         store.put(storeKey(one), packWords(words, at,
             { moduleKey: key, options, shape: shapeOf(one) }, cacheVersion),
-        key === undefined ? undefined : { needs: key }).catch(()=>{});
+        key === undefined ? undefined : { needs: key })?.catch(notKept);
         counts.storeMs += clock() - storeAt;
     };
 
@@ -900,8 +907,8 @@ export function createPublish(state, onPublished){
                 cacheVersion), key === undefined ? undefined : { needs: key });
             // Read before the record is put over.
             const summary = rt.summaryKept(one);
-            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
-                .then(left, ()=>{});
+            const put = (summary instanceof Promise ? summary.then(again)
+                : Promise.resolve(again(summary))).then(left, notKept);
             if (codeShared !== null)
             {
                 relinkPuts.push(put);
@@ -947,8 +954,9 @@ export function createPublish(state, onPublished){
         const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
-        for (const { one, words, at, instance, source, bytes, relink } of waiting)
+        for (let i = 0; i < waiting.length; i++)
         {
+            const { one, words, at, instance, source, bytes, relink } = waiting[i];
             if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
@@ -1153,8 +1161,9 @@ export function createPublish(state, onPublished){
         // size, ten milliseconds for one of five megabytes.
         /** @type {Waiting[] | null} */
         const waiting = rt.holding() ? [] : null;
-        for (const one of formed)
+        for (let i = 0; i < formed.length; i++)
         {
+            const one = formed[i];
             if (one.cached === null)
             {
                 continue;
@@ -1204,19 +1213,30 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, cover(coverKeys(waiting.map(({ one })=>one))));
+            publishLater(waiting, cover(coverKeys(formed, true)));
         }
-        const unbuilt = formed.filter(one=>one.cached === null && one.first !== true);
-        const firsts = formed.filter(one=>one.first === true);
-        // Built as the region's precision and the shape tests now say, whatever
-        // they said when formed.
-        for (const one of unbuilt)
+        /** Those to be made; those a translator forms first, past them. @type {any[]} */
+        const unbuilt = [];
+        /** @type {any[]} */
+        let firsts = NONE;
+        for (let i = 0; i < formed.length; i++)
         {
-            Object.assign(one, precisionFlags(one.region, one.entryTop));
-            one.loose = rt.loose;
-            one.wrapped = !rt.readsChecked;
-            one.flat = !rt.mapped;
-            one.checked = checkedAt(one.region, one.entryTop);
+            const one = formed[i];
+            if (one.first === true)
+            {
+                (firsts = firsts === NONE ? [] : firsts).push(one);
+            }
+            else if (one.cached === null)
+            {
+                // Built as the region's precision and the shape tests now say, whatever
+                // they said when formed.
+                Object.assign(one, precisionFlags(one.region, one.entryTop));
+                one.loose = rt.loose;
+                one.wrapped = !rt.readsChecked;
+                one.flat = !rt.mapped;
+                one.checked = checkedAt(one.region, one.entryTop);
+                unbuilt.push(one);
+            }
         }
         const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
         if (firsts.length > 0 && translator?.words === undefined)
@@ -1227,16 +1247,17 @@ export function createPublish(state, onPublished){
         }
         if (translator !== null)
         {
+            const metas = firsts.length === 0 ? unbuilt : [...unbuilt, ...firsts];
             // Keep the entries covered until publication, even while the worker is busy.
             /** @type {Pending} */
-            const pending = { id: ++workerRequest, metas: [...unbuilt, ...firsts], store,
+            const pending = { id: ++workerRequest, metas, store,
                 at: performance.now(),
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
                 ...rt.postingAlone
-                    ? { ahead: [...unbuilt, ...firsts].map((_, at)=>`r${at}`) } : {},
-                covers: cover(coverKeys([...unbuilt, ...firsts])) };
+                    ? { ahead: metas.map((_, at)=>`r${at}`) } : {},
+                covers: cover(coverKeys(metas)) };
             for (const one of unbuilt)
             {
                 one.waited = true;
@@ -1251,9 +1272,9 @@ export function createPublish(state, onPublished){
                 one.formedRegion = undefined;
                 releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.
-                for (const start of one.region.entries)
+                for (let i = 0; i < starts.length; i++)
                 {
-                    noteWay(start, 'sent');
+                    noteWay(starts[i], 'sent');
                 }
             }
             const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads

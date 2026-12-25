@@ -5094,7 +5094,9 @@ export class RegionEmitter extends Reused {
             {
                 b.i32const(TransferPath.back).i32const(this.region.entry).localGet(Local.eip);
                 this.x87.active ? b.localGet(Local.x87Top) : b.i32const(-1);
-                b.i32const(address).i64const(this.entryLabel(label)).call(this.context.check.hook);
+                // With the label its own top: a module may hold the region at several.
+                b.i32const(address).i64const(BigInt(this.entryLabel(label))
+                    | BigInt(this.entryTop) << 32n).call(this.context.check.hook);
             }
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)

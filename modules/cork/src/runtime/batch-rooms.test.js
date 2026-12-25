@@ -134,7 +134,7 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                     assert.equal(record.buffer, batch.module.buffer, 'packed in place');
                     const store = stores[name] ??= createCacheTranslationStore(cache, name,
                         recordFrames, said);
-                    rooms.readUntil(batch.module, store.put('module', record));
+                    rooms.readUntil(batch.module, Promise.resolve(store.put('module', record)));
                     rooms.readUntil(batch.module, turn().then(turn).then(()=>{
                         late.push(hashOf(record));
                     }));
