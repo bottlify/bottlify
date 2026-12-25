@@ -2010,9 +2010,14 @@ test('of a routine\'s callers the one that misses the run goes to the table, the
         }
         assert.equal(h.corkDiagnostics().tabled, 0);
         await loop(3, 0x410000);
-        // That caller, and the routine's own region where it was called from the interpreter.
+        // That caller, once more with ways into its loop, which the interpreter met, and the
+        // first, whose region has the routine's entry for calls from there.
         const gone = h.corkDiagnostics().tabled;
-        assert.ok(gone === 1 || gone === 2, `${gone} regions`);
+        assert.ok(gone >= 1 && gone <= 3, `${gone} regions`);
+        const byTable = (/** @type {number} */ k)=>((h.cork().recordOf(
+            h.cork().entryOf(0x20000 + k * 0x40 + 5, 0))?.frameFallback ?? 0) & 4) !== 0;
+        assert.ok(byTable(3));
+        assert.deepEqual([2, 4, 5, 6, 7, 8].filter(byTable), []);
         for (let k = 1; k <= 8; k++)
         {
             await loop(k, 0x400000);
