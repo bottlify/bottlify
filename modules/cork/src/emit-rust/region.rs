@@ -3864,18 +3864,14 @@ impl<'a> Emitter<'a> {
     /// Calls the host with eax, the state whole in the state block and taken back after it, and
     /// goes on past the instruction unless the host put the program elsewhere.
     pub fn call_host(&mut self) {
-        if self.x87.active {
-            // The handler may leave another stack than the code after it is for.
-            self.nope(Why::Shape, self.current().eip);
-            return;
-        }
-        const END_TURN: i32 = 2;
         let next = self.current().next();
         self.charge();
         self.b.i32(next as i32).set(local::EIP);
+        self.x87_normalise();
         let point = if self.cfg.hash { self.note_point(Stores::Full, false) } else { -1 };
         self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point });
         self.store_ip();
+        self.store_x87();
         self.b.get(local::BUDGET).set(local::ORIGIN);
         self.store_state(local::BUDGET, ORIGIN);
         self.b.i32(0).set(local::MMX_TOUCHED).i32(0).set(local::STALE);
@@ -3883,13 +3879,30 @@ impl<'a> Emitter<'a> {
         self.b.get(eax).call(self.cfg.trap).set(local::T1);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
         self.pending = None;
+        self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::All, record: false, site: -1 });
         if !self.cfg.flat {
             self.load_stack_delta();
             self.defer(Fix::Frames);
         }
+        if self.x87.active {
+            // The handler may leave another stack than the code after it is compiled for.
+            self.x87_reloaded();
+            self.leave_from_host();
+            self.dead = true;
+            return;
+        }
         self.b.get(local::T1);
         self.open_guard(name::ANY);
+        self.leave_from_host();
+        self.close();
+        let block = self.layout.edges.get(next as u64);
+        self.check_frames_past(next as u64, Fix::StackHost(block));
+    }
+
+    /// Leaves for where the host's handler left EIP, the turn ended if it answered so in T1.
+    fn leave_from_host(&mut self) {
+        const END_TURN: i32 = 2;
         self.at_state(EIP).set(local::EIP);
         self.b.get(local::T1).i32(END_TURN).op(op::EQ);
         self.open_if(name::ANY, EMPTY);
@@ -3899,9 +3912,6 @@ impl<'a> Emitter<'a> {
         self.b.at(STORE, origin).i32(0).set(local::BUDGET);
         self.close();
         self.exit_dynamic(exit::UNTRANSLATED);
-        self.close();
-        let block = self.layout.edges.get(next as u64);
-        self.check_frames_past(next as u64, Fix::StackHost(block));
     }
 
     /// The block an address of the current block's own copy is.

@@ -165,6 +165,8 @@ struct Former {
     predicted_bytes: usize,
     /// A leaf's far branch was seen taken often.
     heated: bool,
+    /// The import stubs calls were formed through: an address, a length.
+    stubs: Vek<[u32; 2]>,
 }
 
 impl Former {
@@ -602,30 +604,45 @@ impl Former {
         true
     }
 
-    /// A call's target: a runtime helper or an import's stub is formed otherwise than the slice
-    /// has it.
-    fn look_at_callee(&mut self, call: &Ins) {
+    /// `call` as the region has it: through the import's slot where it calls a stub that jumps
+    /// there, at its own place and of its length.
+    fn look_at_callee(&mut self, call: Ins) -> Ins {
         let operand = &call.ops[0];
         if operand.kind == MEM && operand.base < 0 && operand.index < 0 {
             self.look_at_slot(operand.value, call.eip);
         }
         if operand.kind != REL {
-            return;
+            return call;
         }
         let target = operand.value;
         if !self.translatable(target) {
-            return;
+            return call;
         }
         self.look_at_helper(target, call.eip);
-        if let Decoded::One(jump) = self.decode(target) {
-            if jump.op == JMP && jump.ops[0].kind == MEM && jump.ops[0].base < 0
-                && jump.ops[0].index < 0 {
-                self.nope(Why::Forming, call.eip);
-            }
+        let Decoded::One(jump) = self.decode(target) else { return call };
+        let slot = &jump.ops[0];
+        if jump.op != JMP || jump.narrow || slot.kind != MEM || slot.size != 4 || slot.base >= 0
+            || slot.index >= 0 {
+            return call;
         }
-        if !call.narrow {
-            self.decode(target);
+        if jump.odd || slot.fs {
+            // Through a segment, or an address cut short: not told apart here.
+            self.nope(Why::Forming, call.eip);
+            return call;
         }
+        self.look_at_slot(slot.value, call.eip);
+        if call.narrow {
+            return call;
+        }
+        let bytes = slot.value.to_le_bytes();
+        let through = decode(&mut |address| match address.wrapping_sub(call.eip) {
+            0 => 0xff,
+            1 => 0x15,
+            at => bytes[(at as usize).wrapping_sub(2) % 4],
+        }, call.eip);
+        let Decoded::One(through) = through else { return call };
+        self.stubs.push([target, jump.length as u32]);
+        Ins { length: call.length, stub: true, ..through }
     }
 
     /// Whether the function at `target` is one the JavaScript forms as what it amounts to.
@@ -876,7 +893,7 @@ impl Former {
                 self.set_exit(exit, Kind::Cut, eip, &[]);
                 return true;
             }
-            let one = match self.decode(eip) {
+            let mut one = match self.decode(eip) {
                 Decoded::One(one) => one,
                 Decoded::Refused if self.alone => {
                     self.set_exit(exit, Kind::Refused, eip, &[]);
@@ -901,7 +918,7 @@ impl Former {
                 return false;
             }
             if one.op == CALL {
-                self.look_at_callee(&one);
+                one = self.look_at_callee(one);
             }
             // Two instructions of zeros in a row are a page's fill, not code.
             if one.length == 2 && self.zeros(eip) {
@@ -1212,6 +1229,7 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         predicted_blocks: 0,
         predicted_bytes: 0,
         heated: false,
+        stubs: arena.list(INSTRUCTION_LIMIT / 5),
         candidate: entry,
     };
     // Row 0 is no start, and exit 0 the one a leaf's instructions are looked at with.
@@ -1256,6 +1274,17 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         let table = f.tables[k];
         lanes.code(&mut f, table.address, table.address + 4 * table.count);
     }
+    // Each stub once, by its address: its bytes decide the code as the region's own do.
+    let stubs = f.stubs.t.items_mut();
+    stubs[..f.stubs.n].sort_unstable();
+    let mut last = None;
+    for k in 0..f.stubs.n {
+        let [at, length] = f.stubs[k];
+        if last.replace(at) != Some(at) {
+            lanes.byte(0x48);
+            lanes.code(&mut f, at, at + length);
+        }
+    }
     let mut pages: Vek<u32> = arena.list(2 * BLOCK_LIMIT);
     let mut span = |start: u32, end: u32| {
         if end > start {
@@ -1263,6 +1292,7 @@ pub fn form(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, asked: Asked, a
         }
     };
     blocks.items().iter().for_each(|block| span(block.start as u32, block.end as u32));
+    f.stubs.items().iter().for_each(|&[at, length]| span(at, at + length));
     f.tables.items().iter().for_each(|table| span(table.address, table.address + 4 * table.count));
     pages.items().iter().for_each(|&page| add_page(&mut f.reads, page));
     merge(&mut f.spans);
