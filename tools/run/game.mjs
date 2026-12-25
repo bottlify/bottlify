@@ -61,6 +61,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -1536,6 +1537,7 @@ function describe(result, context, calls, symbols){
     say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
+    say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
@@ -2603,6 +2605,7 @@ export async function game(options){
         });
     }
     mkdirSync(REPORTS_DIR, { recursive: true });
+    const machine = watchMachine();
 
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
@@ -3562,6 +3565,7 @@ the run as it stands: ${path}`;
             delete result.translations;
         }
 
+        result.machine = await machine.end();
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,
