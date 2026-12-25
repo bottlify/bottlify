@@ -568,6 +568,12 @@ export function tallyLook(e, kind, whole, base, eip = e.current.eip){
     const { b } = e; const c = e.context;
     tallyCount(e, kind);
     const A = e.lazyLocal(ValType.i32, 'tallyA'), B = e.lazyLocal(ValType.i32, 'tallyB');
+    // The entry's marks: SEAM (9), CHECK (10), either (11).
+    for (const [bits, col] of [[FRAME_SEAM, 9], [FRAME_CHECK, 10], [FRAME_SEAM | FRAME_CHECK, 11]])
+    {
+        frameSlot(e, whole); loadEntry(e); entryLow(e).i32const(bits).op(I32.and).i32const(0).op(I32.ne).localSet(B);
+        tallyIf(e, kind, col);
+    }
     frameSlot(e, whole); b.i32const(1).op(I32.add).localSet(A);
     const at = tallyBase(e);
     const same = (place, col)=>{
@@ -587,6 +593,14 @@ export function tallyLook(e, kind, whole, base, eip = e.current.eip){
         b.if(EMPTY); tallyCount(e, kind, col); b.i32const(0).localSet(B); b.end();
     }
     tallyIf(e, kind, 4);
+    if (base >= 0 && base < 16)
+    {
+        // Of those with nothing between, the base register's value the same: not written, or to the same.
+        const reg = ()=>{ b.localGet(registerLocal(e, base)); e.width.bits === 64 && b.op(I64.wrap); };
+        atTables(c, b).loadAt('i32', of + 16); reg(); b.op(I32.eq).localGet(B).op(I32.and).localSet(B);
+        tallyIf(e, kind, 12);
+        atTables(c, b); reg(); b.storeAt('i32', of + 16);
+    }
     keep(of);
     for (const which of [0, 1, 2])
     {
