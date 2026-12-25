@@ -30,8 +30,11 @@ mod memory;
 mod module;
 mod plan;
 mod region;
+mod shape;
+mod sites;
 #[rustfmt::skip]
 mod tables;
+mod told;
 mod x87;
 mod x87_plan;
 mod x87_stack;
@@ -105,6 +108,27 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
     let told = T::over(at as *mut u32, words);
     let code = T::over(unsafe { at.add(4 * words) }, bytes);
     let (why, detail) = region::translate_formed(arena, config, told, code, copies != 0, out);
+    out[0] = why as u32;
+    out[1] = detail;
+    out[0]
+}
+
+/// Forms the region at `entry` and emits nothing, as `emit` is given it; answers `Why`, the words
+/// that tell it where the answer has a module, and what is kept of it as `emit` answers it.
+#[no_mangle]
+pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32) -> u32 {
+    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
+    arena.clear();
+    let (why, detail) = match form::form(arena, T::over(from, length), at, entry, true) {
+        Ok(region) => {
+            let words = told::tell(arena, &region);
+            out[2] = words.t.address();
+            out[3] = words.n as u32;
+            region::keep(&region, out);
+            (Why::Emitted, 0)
+        }
+        Err(why) => why,
+    };
     out[0] = why as u32;
     out[1] = detail;
     out[0]

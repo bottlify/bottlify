@@ -18,7 +18,7 @@ use crate::config::Config;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, PF, REG, X87 as ST, ZF};
 use crate::edges::Index;
 use crate::flags::{self, Record};
-use crate::form::{Kind, Region};
+use crate::shape::{Kind, Region};
 use crate::memory::{PLAIN, THROUGH};
 use crate::region::{exit, local, name, Emitter};
 use crate::tables::*;

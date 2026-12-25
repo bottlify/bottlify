@@ -34,7 +34,7 @@ pub const OF: u32 = 1 << 11;
 pub const ARITH_FLAGS: u32 = CF | PF | AF | ZF | SF | OF;
 
 /// An operand: a register and whether its high byte, an address, a value or a target.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Operand {
     pub kind: u8,
     pub size: u8,

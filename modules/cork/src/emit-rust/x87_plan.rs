@@ -11,7 +11,7 @@
 use crate::arena::{Arena, Vek, T};
 use crate::decode::{Ins, Operand, MEM, REL, X87 as ST};
 use crate::edges::{calls_out, returns_of, Edges, Index, Paths, Returns};
-use crate::form::{Kind, Region};
+use crate::shape::{Kind, Region};
 use crate::tables::*;
 use crate::x87_stack::*;
 

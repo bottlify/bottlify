@@ -16,15 +16,15 @@ use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
-use crate::form::{self, guest_of, Block, Kind, Region, SITE};
 use crate::memory::{reads_alone, stores_any};
 use crate::integer::StackRun;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan};
+use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::tables::*;
 use crate::x87::{self, X87State};
-use crate::Why;
+use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
 pub mod local {
@@ -480,7 +480,7 @@ pub struct Emitter<'a> {
 pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: u32,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    let formed = match form::form(arena, code, at, entry) {
+    let formed = match form::form(arena, code, at, entry, false) {
         Ok(region) => region,
         Err(why) => return why,
     };
@@ -505,14 +505,22 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
         wasm.address(), wasm.len() as u32, function, copies.unwrap_or(u32::MAX),
         labels.t.address(), labels.n as u32, e.instructions, e.loops, e.folds, e.proofs(),
         e.relaxed.t.address(), e.relaxed.n as u32, starts.t.address(), starts.n as u32,
+    ];
+    out[2..2 + words.len()].copy_from_slice(&words);
+    keep(&formed, out);
+    (Why::Emitted, 0)
+}
+
+/// What the runtime keeps of a region, in the answer's words past the emitter's.
+pub fn keep(formed: &Region, out: &mut [u32; crate::ANSWER]) {
+    let words = [
         formed.bytes as u32, formed.full as u32, formed.hash[0], formed.hash[1],
         formed.pages.t.address(), formed.pages.n as u32, formed.reads.t.address(),
         formed.reads.n as u32, formed.granted.t.address(), formed.granted.n as u32,
         formed.sources.t.address(), formed.sources.n as u32, formed.source_bytes.address(),
         formed.source_bytes.len() as u32,
     ];
-    out[2..2 + words.len()].copy_from_slice(&words);
-    (Why::Emitted, 0)
+    out[16..16 + words.len()].copy_from_slice(&words);
 }
 
 /// Emits a region JavaScript formed, as `words` tell it, under its module's `config`: the
@@ -520,7 +528,7 @@ pub fn translate(arena: &mut Arena, code: T<u8>, at: u32, entry: u32, ram_size: 
 pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: T<u8>,
     copies: bool, out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    let formed = match form::read_formed(arena, words, code) {
+    let formed = match told::read_formed(arena, words, code) {
         Ok(region) => region,
         Err(why) => return why,
     };
@@ -563,7 +571,7 @@ fn emit_formed<'a>(arena: &'a mut Arena, formed: &Region, config: Config, copied
     -> Result<Made<'a>, (Why, u32)>
 {
     let index = Index::over(arena, formed.blocks);
-    let region = form::sited(arena, formed, index);
+    let region = sites::sited(arena, formed, index);
     if region.blocks.items().iter().map(|block| block.count as usize).sum::<usize>() > CODE_MOST {
         return Err((Why::Room, formed.entry));
     }
