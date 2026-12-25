@@ -12,6 +12,7 @@
  */
 
 import { MSVCR120_SECOND_NAMES } from './second-names.js';
+import { PLAIN_ENVIRONMENT } from './fenv.js';
 import { longLongReadings } from './convert.js';
 import { createMsvcr80Functions } from './msvcr80.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
@@ -65,9 +66,10 @@ export function createMsvcr120Functions(msvcrt, host){
     return createMsvcr80Functions(msvcrt, { ...host, library: 'MSVCR120.dll',
         secondNames: MSVCR120_SECOND_NAMES,
         later: (crt, fail)=>({
-            ...fpu ? createUcrtMathFunctions({ ...host, fpu, errno: code=>{
-                fail(code);
-            } }) : {},
+            ...fpu ? createUcrtMathFunctions({ ...host, fpu,
+                environment: PLAIN_ENVIRONMENT, errno: code=>{
+                    fail(code);
+                } }) : {},
             ...longLongReadings(crt),
             .../** @type {any} */ (crt)[PRINTERS_2013] ?? {},
             __crtSetUnhandledExceptionFilter: cdecl(

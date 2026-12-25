@@ -74,6 +74,7 @@ const PROCESS_DETACH = 0;
 
 /**
  * @typedef {Object} UcrtHost
+ * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {import('../common/guest.js').Guest} guest  At the process's pointer
  *           width: what the handlers, the functions whose code runs in the
  *           guest (`guestEntry`) and the math read and write.
@@ -316,11 +317,12 @@ export function createUcrtbaseFunctions(crt, host){
     /** @type {Record<string, any>} */
     const exports = {
         ...crt,
-        ...host.fpu ? createUcrtMathFunctions({ fpu: host.fpu, errno: code=>{
-            fail(code);
-        }, guest,
-        ...host.readXmm && host.writeXmm ? { readXmm: host.readXmm, writeXmm: host.writeXmm }
-            : {} }) : {},
+        ...host.fpu ? createUcrtMathFunctions({ fpu: host.fpu,
+            setRegisters: host.setRegisters, errno: code=>{
+                fail(code);
+            }, guest,
+            ...host.readXmm && host.writeXmm ? { readXmm: host.readXmm, writeXmm: host.writeXmm }
+                : {} }) : {},
 
         /** Stdin, stdout and stderr are 0, 1 and 2. */
         __acrt_iob_func: {

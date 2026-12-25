@@ -7147,7 +7147,8 @@ export function createWin32Module(){
             const maths = {
                 ...floatResults ? { fpu: { ...floatResults,
                     ...Object.fromEntries(Object.entries(config?.fpu ?? {}).filter(([name])=>
-                        ['controlWord', 'setControlWord', 'mxcsr'].includes(name))) } } : {},
+                        ['controlWord', 'setControlWord', 'statusWord', 'clearExceptions', 'mxcsr',
+                            'setMxcsr'].includes(name))) } } : {},
                 ...cpuRegisters.readXmm && cpuRegisters.writeXmm
                     ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
             };
@@ -7158,7 +7159,7 @@ export function createWin32Module(){
                         narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
                         wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
                     },
-                    ...maths,
+                    ...maths, setRegisters,
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),
                 }));

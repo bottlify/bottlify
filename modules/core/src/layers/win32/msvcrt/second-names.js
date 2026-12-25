@@ -246,6 +246,7 @@ export const UCRTBASE_SECOND_NAMES = names(`
     fdiml fmal fmaxl fminl ilogbl lgammal llrintl llroundl log1pl log2l logbl lrintl lroundl
     nanl nearbyintl nextafterl nexttowardl norml remainderl remquol rintl roundl scalblnl
     scalbnl tgammal truncl
+    strtold wcstold
 `);
 
 /** crtdll.dll's, over msvcrt's table as it is before its own. */
@@ -267,10 +268,12 @@ export const MSVCR80_SECOND_NAMES = [...VISUAL_SECOND_NAMES, '_getdcwd_nolock', 
 
 /** MSVCR120.dll's, C99's maths and numbers among them. */
 export const MSVCR120_SECOND_NAMES = [...VISUAL_SECOND_NAMES, ...names(`
-    _atoll_l _isblank_l _iswblank_l _strtof_l _strtoimax_l _strtoll_l _strtoull_l
-    _strtoumax_l _wcstoimax_l _wcstoll_l _wcstoull_l _wcstoumax_l _wtoll_l acoshl asinhl
-    atanhl cbrtl copysignl exp2l expm1l fmal fmaxl fminl ilogbl log1pl log2l lroundl
-    nearbyintl rintl roundl truncl
+    _atoll_l _isblank_l _iswblank_l _strtof_l _strtoimax_l _strtold_l _strtoll_l _strtoull_l
+    _strtoumax_l _wcstof_l _wcstoimax_l _wcstold_l _wcstoll_l _wcstoull_l _wcstoumax_l
+    _wtoll_l acoshl asinhl atanhl cbrtl copysignl erfcl erfl exp2l expm1l fdiml fmal fmaxl
+    fminl ilogbl lgammal llrintl llroundl log1pl log2l logbl lrintl lroundl nanl nearbyintl
+    nextafterl nexttowardl remainderl remquol rintl roundl scalblnl scalbnl strtold tgammal
+    truncl wcstold
 `)];
 
 /** msvcrt.dll's second names. */
@@ -314,6 +317,12 @@ function sourceOf(name, table){
     if (name.startsWith('_o_') && Object.hasOwn(table, name.slice(3)))
     {
         return { source: name.slice(3), extra: 0 };
+    }
+    // `strtold`, `_wcstold_l`: a long double's reading is a double's.
+    const reading = name.replace(/told(?=$|_l$)/, 'tod');
+    if (reading !== name)
+    {
+        return Object.hasOwn(table, reading) ? { source: reading, extra: 0 } : null;
     }
     if (name.endsWith('_nolock'))
     {

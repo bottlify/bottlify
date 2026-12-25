@@ -29,7 +29,9 @@ import { modffEntry } from './math.js';
 import { scanStandardDecimal } from './convert.js';
 import { EDOM, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
-import { cdecl } from './cdecl.js';
+import { answeringQuad, cdecl } from './cdecl.js';
+import { erf, erfc, lgamma, nextToward, remainderOf, scaled, tgamma } from './c99-math.js';
+import { createEnvironmentFunctions } from './fenv.js';
 import { partsOf, signed } from '../../../system/signature.js';
 
 /**
@@ -38,6 +40,8 @@ import { partsOf, signed } from '../../../system/signature.js';
  * @property {(code: number) => void} errno
  * @property {import('../common/guest.js').Guest} guest  What the handlers and the
  *     routines in the guest read and write, at the process's width.
+ * @property {typeof import('./fenv.js').PLAIN_ENVIRONMENT} [environment]  How its `fenv_t` lies.
+ * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {(index: number) => Uint32Array} [readXmm]
  * @property {(index: number, words: Uint32Array) => void} [writeXmm]
  */
@@ -73,6 +77,9 @@ const UNARY = {
     asinh: Math.asinh,
     atanh: Math.atanh,
     cbrt: Math.cbrt,
+    erf, erfc, lgamma, tgamma,
+    logb: (/** @type {number} */ x)=>(x === 0 ? -Infinity : Number.isFinite(x) ? exponentOf(x)
+        : Math.abs(x)),
 };
 
 /** A finite double as sign, integer significand and binary exponent. @param {number} x */
@@ -155,6 +162,12 @@ function exponentOf(x){
 /** And of two. */
 const BINARY = { fmax: larger, fmin: smaller, copysign: copySign };
 
+/** Of two too, errno told: the positive difference, and the remainder by the nearest quotient. */
+const ANSWERED_BINARY = {
+    fdim: (/** @type {number} */ x, /** @type {number} */ y)=>(x <= y ? 0 : x - y),
+    remainder: (/** @type {number} */ x, /** @type {number} */ y)=>remainderOf(x, y).value,
+};
+
 /**
  * The SSE2 entries of a 32-bit runtime, argument and answer in XMM0 (and
  * `pow`'s and `atan2`'s second argument in XMM1), each but `atan2` with its
@@ -213,7 +226,18 @@ export function createUcrtMathFunctions(host){
         });
         table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x)`, args=>{
             const x = readSingle(args, 0);
-            return answer([x], compute(x));
+            return answer([x], Math.fround(compute(x)));
+        });
+    }
+    for (const [name, compute] of Object.entries(ANSWERED_BINARY))
+    {
+        table[name] = returningDouble(fpu, `double ${name}(double x, double y)`, args=>{
+            const [x, y] = [doubleArg(args, 0), doubleArg(args, 2)];
+            return answer([x, y], compute(x, y));
+        });
+        table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x, float y)`, args=>{
+            const [x, y] = [readSingle(args, 0), readSingle(args, 1)];
+            return answer([x, y], Math.fround(compute(x, y)));
         });
     }
     for (const [name, compute] of Object.entries(BINARY))
@@ -226,23 +250,58 @@ export function createUcrtMathFunctions(host){
 
     table.modff = modffEntry({ fpu, guest: host.guest });
 
-    /**
-     * lround's and lroundf's: rounded half away from zero into a long; a NaN
-     * or a value no long holds answers 0 with EDOM.
-     *
-     * @param {number} x
-     */
-    const roundToLong = x=>{
-        const rounded = roundAway(x);
-        if (!(rounded >= -2147483648 && rounded <= 2147483647))
-        {
-            host.errno(EDOM);
-            return 0;
-        }
-        return rounded | 0;
+    /** @param {number} x @param {number} y @param {number} out */
+    const remainderInto = (x, y, out)=>{
+        const { value, quotient } = remainderOf(x, y);
+        host.guest.set32(out, quotient);
+        return answer([x, y], value);
     };
-    table.lround = cdecl('long lround(double x)', args=>roundToLong(doubleArg(args, 0)));
-    table.lroundf = cdecl('long lroundf(float x)', args=>roundToLong(readSingle(args, 0)));
+    table.remquo = returningDouble(fpu, 'double remquo(double x, double y, int *quo)',
+        args=>remainderInto(doubleArg(args, 0), doubleArg(args, 2), args[4]));
+    table.remquof = returningSingle(fpu, 'float remquof(float x, float y, int *quo)',
+        args=>remainderInto(readSingle(args, 0), readSingle(args, 1), args[2]));
+
+    for (const name of ['scalbn', 'scalbln'])
+    {
+        const type = name === 'scalbn' ? 'int' : 'long';
+        table[name] = returningDouble(fpu, `double ${name}(double x, ${type} exp)`, args=>{
+            const x = doubleArg(args, 0);
+            return answer([x], scaled(x, args[2] | 0));
+        });
+        table[`${name}f`] = returningSingle(fpu, `float ${name}f(float x, ${type} exp)`, args=>{
+            const x = readSingle(args, 0);
+            return answer([x], Math.fround(scaled(x, args[1] | 0)));
+        });
+    }
+
+    /**
+     * nextafter's and nexttoward's step, ERANGE where it lands on zero, a subnormal or, from a
+     * finite number, an infinity (Wine's msvcr120 test_nexttoward).
+     *
+     * @param {number} x @param {number} y @param {boolean} single
+     */
+    const step = (x, y, single)=>{
+        const next = nextToward(x, y, single);
+        const least = single ? 2 ** -126 : 2 ** -1022;
+        if (Number.isFinite(x) && !Number.isNaN(next)
+            && (Math.abs(next) < least || !Number.isFinite(next)))
+        {
+            host.errno(ERANGE);
+        }
+        return next;
+    };
+    for (const name of ['nextafter', 'nexttoward'])
+    {
+        table[name] = returningDouble(fpu, `double ${name}(double x, double y)`,
+            args=>step(doubleArg(args, 0), doubleArg(args, 2), false));
+    }
+    table.nextafterf = returningSingle(fpu, 'float nextafterf(float x, float y)',
+        args=>step(readSingle(args, 0), readSingle(args, 1), true));
+    // The direction is a long double, which keeps what a float would round to x.
+    table.nexttowardf = returningSingle(fpu, 'float nexttowardf(float x, double y)',
+        args=>step(readSingle(args, 0), doubleArg(args, 1), true));
+    table.nan = returningDouble(fpu, 'double nan(const char *input)', ()=>NaN);
+    table.nanf = returningSingle(fpu, 'float nanf(const char *input)', ()=>NaN);
 
     /**
      * rint and nearbyint: to an integer as the control word rounds - SSE's in a
@@ -266,26 +325,65 @@ export function createUcrtMathFunctions(host){
             args=>roundAsSet(readSingle(args, 0)));
     }
 
-    /** strtod's reading, rounded to a float, ERANGE for one past a float's range. */
-    table.strtof = returningSingle(fpu, 'float strtof(const char *str, char **end)',
-        ([text, end])=>{
-            const scanned = wholeAddress(text) === 0 ? null
-                : scanStandardDecimal(host.guest.cstr(text, 1024));
-            if (wholeAddress(end) !== 0)
-            {
-                host.guest.setPtr(end, scanned ? text + scanned.end : text);
-            }
-            const value = Math.fround(scanned?.value ?? 0);
-            // Past a float's range from a finite double; an infinity or a NaN
-            // read as such is none.
-            if (scanned && (scanned.range
+    const answerQuad = answeringQuad(host);
+    /** A rounded value as a 64-bit integer; 0 with EDOM for one it does not hold. */
+    const toQuad = (/** @type {number} */ rounded)=>{
+        if (!(rounded >= -(2 ** 63) && rounded < 2 ** 63))
+        {
+            host.errno(EDOM);
+            return answerQuad(0n);
+        }
+        return answerQuad(BigInt(rounded));
+    };
+    const toLong = (/** @type {number} */ rounded)=>{
+        if (!(rounded >= -(2 ** 31) && rounded < 2 ** 31))
+        {
+            host.errno(EDOM);
+            return 0;
+        }
+        return rounded | 0;
+    };
+    table.lround = cdecl('long lround(double x)', args=>toLong(roundAway(doubleArg(args, 0))));
+    table.lroundf = cdecl('long lroundf(float x)', args=>toLong(roundAway(readSingle(args, 0))));
+    table.lrint = cdecl('long lrint(double x)', args=>toLong(roundAsSet(doubleArg(args, 0))));
+    table.lrintf = cdecl('long lrintf(float x)', args=>toLong(roundAsSet(readSingle(args, 0))));
+    table.llrint = cdecl('long long llrint(double x)',
+        args=>toQuad(roundAsSet(doubleArg(args, 0))));
+    table.llrintf = cdecl('long long llrintf(float x)',
+        args=>toQuad(roundAsSet(readSingle(args, 0))));
+    table.llround = cdecl('long long llround(double x)',
+        args=>toQuad(roundAway(doubleArg(args, 0))));
+    table.llroundf = cdecl('long long llroundf(float x)',
+        args=>toQuad(roundAway(readSingle(args, 0))));
+    Object.assign(table, createEnvironmentFunctions(host));
+
+    /**
+     * strtod's reading, rounded to a float, ERANGE for one past a float's range.
+     *
+     * @param {(at: number, limit: number) => string} read @param {1 | 2} unit
+     */
+    const singleRead = (read, unit)=>(/** @type {number[]} */ [text, end])=>{
+        const scanned = wholeAddress(text) === 0 ? null
+            : scanStandardDecimal(read(text, 1024));
+        if (wholeAddress(end) !== 0)
+        {
+            host.guest.setPtr(end, scanned ? text + scanned.end * unit : text);
+        }
+        const value = Math.fround(scanned?.value ?? 0);
+        // Past a float's range from a finite double; an infinity or a NaN
+        // read as such is none.
+        if (scanned && (scanned.range
                 || Number.isFinite(scanned.value) && !Number.isFinite(value)
                 || value === 0 && scanned.value !== 0))
-            {
-                host.errno(ERANGE);
-            }
-            return value;
-        });
+        {
+            host.errno(ERANGE);
+        }
+        return value;
+    };
+    table.strtof = returningSingle(fpu, 'float strtof(const char *str, char **end)',
+        singleRead(host.guest.cstr, 1));
+    table.wcstof = returningSingle(fpu, 'float wcstof(const wchar_t *str, wchar_t **end)',
+        singleRead(host.guest.wstr, 2));
 
     /** One rounding, of the float's precision for the float form. */
     table.fma = returningDouble(fpu, 'double fma(double x, double y, double z)', args=>
