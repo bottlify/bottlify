@@ -7,7 +7,7 @@
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { GuestSpan, viewOf, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { commandPlacement } from './placement.js';
@@ -1729,9 +1729,10 @@ test('one split command batch resolves objects and updates from the original gue
     const slot = D3D10_COMMANDS.commandSlot('UpdateSubresource');
     const device = {
         /** @param {object} target @param {number} level @param {null} box
-         * @param {GuestSpan} source @param {number} pitch */
-        UpdateSubresource(target, level, box, source, pitch){
+         * @param {any} window @param {number} pitch */
+        UpdateSubresource(target, level, box, window, pitch){
             assert.equal(target, device);
+            const source = viewOf(window);
             assert.ok(source instanceof GuestSpan);
             assert.equal(source.length, pitch);
             assert.deepEqual(captureRecords(source),

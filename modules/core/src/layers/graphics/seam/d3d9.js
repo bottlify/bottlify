@@ -74,7 +74,7 @@ import { capabilityWords } from '../d3d9/caps.js';
 import { D3DCREATE, D3DDEVTYPE, DISPLAY_MODE_FORMATS, EX_SURFACE_USAGE, PALETTE_BYTES }
     from '../d3d9/device.js';
 import { MAX_DECLARATION_LENGTH } from '../d3d9/declaration.js';
-import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
+import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
@@ -2440,10 +2440,7 @@ export function createDirect3D9Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            rects === 0
-                ? null
-                : Array.from({ length: count >>> 0 }, (_, index)=>fields.readStruct(
-                    rects + index * 16, { x1: 0, y1: 4, x2: 8, y2: 12 })),
+            rects === 0 ? null : clearRects(fields, rects, count >>> 0),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */

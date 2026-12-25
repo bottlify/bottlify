@@ -1,8 +1,8 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "e1c50ba5f",
-  "node": "v24.24.0"
+  "commit": "70ff01c51",
+  "node": "v24.22.3"
  },
  "scenarios": {
   "threads": {
@@ -733,11 +733,9 @@
   "d3d11": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 14200,
-     "(anonymous) modules/core/src/layers/graphics/seam/d3d11.js": 72.2,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 84.4,
      "(no JS caller)": 225,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 450,
-     "DrawIndexed modules/core/src/layers/graphics/d3d10/device.js": 3760,
      "Map modules/core/src/layers/graphics/d3d10/resources.js": 47.2,
      "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 36,
      "RSSetViewports modules/core/src/layers/graphics/d3d10/pipeline.js": 144,
@@ -753,13 +751,8 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 118,
      "lookAsync cellar/src/bell.js": 90.5,
      "make modules/core/src/layers/graphics/d3d10/commands.js": 11.7,
-     "map modules/core/src/layers/graphics/seam/d3d11.js": 195,
-     "mapInto modules/core/src/layers/graphics/seam/d3d10.js": 132,
-     "mappedOf modules/core/src/layers/graphics/seam/d3d10.js": 73.3,
-     "past modules/core/src/layers/graphics/d3d10/pipeline.js": 26.5,
-     "pendingReadback modules/core/src/layers/graphics/d3d10/render.js": 109,
+     "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 75.7,
      "presented modules/core/src/layers/graphics/seam/d3d10.js": 279,
-     "readsTarget modules/core/src/layers/graphics/d3d10/pipeline.js": 5820,
      "run modules/core/src/process/controller.js": 1340,
      "serveLoop cellar/src/link.js": 12.5,
      "set modules/core/src/system/small.js": 156,
@@ -767,13 +760,9 @@
      "shown modules/core/src/layers/graphics/seam/d3d10.js": 72.8,
      "sleepOver cellar/src/bell.js": 40.6,
      "sleptAsync cellar/src/bell.js": 64.2,
-     "subarray modules/core/src/system/byte-source.js": 2850,
-     "subresourceExtent modules/core/src/layers/graphics/d3d10/device.js": 2920,
      "tell cellar/src/wake.js": 7.41,
      "turn cellar/src/bell.js": 197,
-     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 392,
-     "unmapStorage modules/core/src/layers/graphics/d3d10/render.js": 5750,
-     "updateSubresource modules/core/src/layers/graphics/d3d10/render.js": 5300
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 392
     },
     "numbers": 1400,
     "waits": 1.11,
@@ -781,11 +770,10 @@
    },
    "graphics": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 14300,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 91.1,
      "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 523,
      "(no JS caller)": 534,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 452,
-     "DrawIndexed modules/core/src/layers/graphics/d3d10/device.js": 3850,
      "Map modules/core/src/layers/graphics/d3d10/resources.js": 66.3,
      "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 32,
      "RSSetViewports modules/core/src/layers/graphics/d3d10/pipeline.js": 126,
@@ -798,21 +786,15 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 355,
      "lookAsync cellar/src/bell.js": 92.2,
      "map modules/core/src/layers/graphics/d3d10/render.js": 182,
-     "pendingReadback modules/core/src/layers/graphics/d3d10/render.js": 52.9,
      "rasterize modules/core/src/layers/graphics/d3d10/render.js": 7210,
-     "readsTarget modules/core/src/layers/graphics/d3d10/pipeline.js": 5730,
      "record modules/core/src/layers/graphics/d3d10/render.js": 1440,
      "replay modules/core/src/layers/graphics/d3d10/render.js": 7070,
      "set modules/core/src/system/small.js": 136,
      "sleptAsync cellar/src/bell.js": 29.8,
      "submit modules/core/src/layers/graphics/d3d10/render.js": 887,
      "subresourceBytes modules/core/src/layers/graphics/d3d10/render.js": 193,
-     "subresourceExtent modules/core/src/layers/graphics/d3d10/device.js": 2870,
      "turn cellar/src/bell.js": 621,
-     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 384,
-     "unmapStorage modules/core/src/layers/graphics/d3d10/render.js": 5640,
-     "updateSubresource modules/core/src/layers/graphics/d3d10/render.js": 5190,
-     "view modules/core/src/layers/graphics/d3d8/commands.js": 6240
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 384
     },
     "numbers": 728
    }

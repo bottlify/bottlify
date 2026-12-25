@@ -291,40 +291,48 @@ export class ClearRecord {
     }
 }
 
+/** The frames a record lies unused before it goes. */
+const IDLE_FRAMES = 16;
+
 /**
- * The records of one kind nobody holds. No more are kept than the larger of the last two frames
- * had: a load's five thousand draws are not held for the scene after it.
+ * The records of one kind nobody holds. What was not taken in `IDLE_FRAMES` frames goes: a load's
+ * five thousand draws are not held for the scene after it, and the frames a program has under way
+ * at once, however many, each find theirs.
  *
  * @template {{ clear: () => void }} T
  */
 class Spares {
     /** @type {T[]} */
     #free = [];
-    /** How many the frame given back before had, and the one being given back. */
-    #before = 0;
-    #now = 0;
+    /** The fewest that lay here since the last went, and the frames since. */
+    #idle = 0;
+    #frames = 0;
 
     take(){
-        return this.#free.pop();
+        const record = this.#free.pop();
+        this.#idle = Math.min(this.#idle, this.#free.length);
+        return record;
     }
 
     /** @param {T} record */
     give(record){
         record.clear();
         this.#free.push(record);
-        this.#now++;
     }
 
-    /** The frame's are all given. */
+    /** A frame is over. */
     settle(){
-        const most = Math.max(this.#now, this.#before);
-        if (this.#free.length > most)
+        if (++this.#frames < IDLE_FRAMES)
         {
-            // The oldest go: the frame's own lie at the end.
-            this.#free.splice(0, this.#free.length - most);
+            return;
         }
-        this.#before = this.#now;
-        this.#now = 0;
+        // The oldest go: the frame's own lie at the end.
+        if (this.#idle > 0)
+        {
+            this.#free.splice(0, this.#idle);
+        }
+        this.#idle = this.#free.length;
+        this.#frames = 0;
     }
 }
 
@@ -343,11 +351,12 @@ export class DrawRecords {
     }
 
     /**
-     * A frame nobody reads any more: its draws and clears go to the next.
+     * What was submitted and nobody reads any more: its draws and clears go to the next.
      *
      * @param {readonly any[]} commands
+     * @param {boolean} [shown]  whether a frame ended with it
      */
-    give(commands){
+    give(commands, shown = true){
         // The first draw last, so that it is taken first: a frame like the one before finds each
         // record's lists as long as it needs them.
         for (let index = commands.length - 1; index >= 0; index--)
@@ -362,8 +371,11 @@ export class DrawRecords {
                 this.#clears.give(command);
             }
         }
-        this.#draws.settle();
-        this.#clears.settle();
+        if (shown)
+        {
+            this.#draws.settle();
+            this.#clears.settle();
+        }
     }
 }
 

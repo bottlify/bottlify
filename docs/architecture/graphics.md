@@ -80,8 +80,8 @@ flowchart TB
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
   made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
-  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
@@ -359,6 +359,9 @@ flowchart TB
   whole pages; one the processor reads the buffers for is made whole. The first call that needs one on this side - a state block made, a
   getter the guest's block does not answer - asks the worker for them all, and that device's ring
   is played whole from then on (`seam/left-out.js`; `d3d9Ring` in the report).
+  A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
+  a pointer that faults is the program's fault there, with nothing left half done. Every version's
+  does so.
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -601,7 +604,10 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  not copied to be kept: the surface it was drawn into is that picture until the backend says it is
+  about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
+  is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another

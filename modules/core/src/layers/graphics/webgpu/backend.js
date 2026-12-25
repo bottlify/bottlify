@@ -142,7 +142,7 @@ function sameOffsets(held, offsets){
  * @returns {any}
  */
 export function createBackend(options){
-    const { device, queue, presentTo } = options;
+    const { device, queue, presentTo, onScreen = null } = options;
     const now = import.meta.BOTTLIFY_DIAGNOSTICS === false ? ()=>0
         : options.now === undefined ? ()=>performance.now() : options.now;
     // A measurement nothing draws by, left out of a production bundle.
@@ -476,6 +476,7 @@ export function createBackend(options){
             if (dying[i].at < dying[i].owner.frames.submits)
             {
                 forgetCarries(dying[i].gpu);
+                onScreen?.overwriting(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -600,7 +601,13 @@ export function createBackend(options){
 
     const uploadTexture = createTextureUploader({
         device,
-        queue,
+        queue: onScreen === null ? queue : /** @type {any} */ ({
+            /** @type {(destination: any, data: any, layout: any, size: any) => void} */
+            writeTexture(destination, data, layout, size){
+                onScreen.overwriting(destination.texture);
+                queue.writeTexture(destination, data, layout, size);
+            },
+        }),
         stagingUsage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
         onUpload: record=>profiler.textureUpload(record),
         // A copy needs an encoder, and there is only ever the frame's. An upload
@@ -744,6 +751,7 @@ export function createBackend(options){
                 view: null, depthSlice: undefined, loadOp: '', storeOp: 'store',
                 clearValue: OPAQUE_BLACK };
             attachment.view = target.view;
+            onScreen?.wrote(target.texture);
             // A slice of a volume is drawn into through a view of it whole.
             attachment.depthSlice = target.depthSlice;
             attachment.loadOp = clearValue ? 'clear' : 'load';
@@ -1209,6 +1217,7 @@ export function createBackend(options){
                 pendingCopies.splice(at, 1)[0].source.buffer.destroy();
             }
         }
+        onScreen?.overwriting(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1281,6 +1290,7 @@ export function createBackend(options){
             // encoder is shared, so an upload mid-frame closes the pass
             // it interrupted rather than corrupting the recording.
             closeCurrentPass();
+            onScreen?.wrote(destination.texture);
             encoder.copyBufferToTexture(source, destination, size);
         },
 
@@ -1304,6 +1314,7 @@ export function createBackend(options){
          */
         copyTexture(source, destination, size){
             closeCurrentPass();
+            onScreen?.wrote(destination.texture);
             encoder.copyTextureToTexture(source, destination, size);
         },
 
@@ -1324,6 +1335,7 @@ export function createBackend(options){
                 size: bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1),
                 usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
             encoder.copyTextureToBuffer(source, { buffer, ...layout }, size);
+            onScreen?.wrote(destination.texture);
             encoder.copyBufferToTexture({ buffer, ...layout }, destination, size);
             stagingBuffers.push(buffer);
         },
@@ -1721,6 +1733,7 @@ export function createBackend(options){
                     list[last++] = carried;
                 }
                 list[last] = commands;
+                onScreen?.submitting(presenting !== null);
                 queue.submit(list);
                 list.fill(null);
             }
@@ -2129,6 +2142,7 @@ export function createBackend(options){
             while (pendingCopies.length > 0)
             {
                 const copy = pendingCopies.shift();
+                onScreen?.wrote(copy.destination.texture);
                 encoder.copyBufferToTexture(copy.source, copy.destination, copy.size);
                 stagingBuffers.push(copy.source.buffer);
             }
@@ -2233,6 +2247,8 @@ export function createBackend(options){
         },
 
         dispose(){
+            // Pictures presented outlive what drew them.
+            onScreen?.overwriting();
             disposed = true;
             carriedFirst = null;
             gpuTimer.dispose();
