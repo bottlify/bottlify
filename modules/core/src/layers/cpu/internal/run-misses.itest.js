@@ -280,6 +280,53 @@ function bothKinds(cork, code){
 
 const SEEDS = 24;
 
+for (const checkReads of [undefined, true])
+{
+    test(`an offset of a quadword past 4 GiB is no address below it, ${checkReads
+        ? 'reads tested' : 'as a program starts'}`, async()=>{
+        const [near, far] = [NEAR + 0x10, ABOVE + NEAR + 0x10];
+        const offset = [...le(near), ...le(1)];
+        // mov eax, [far]; add ebx, eax - and inc eax; mov [far], eax
+        for (const [name, access] of Object.entries({ load: [0xa1, ...offset, 0x01, 0xc3],
+            store: [0xff, 0xc0, 0xa3, ...offset] }))
+        {
+            const left = [];
+            for (const cork of [{ translate: false }, { checkReads }])
+            {
+                const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
+                const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
+                    memorySize: 2 ** 30, bits: 64, space: 2 ** 33, trapPort: PORT,
+                    entryVector: 0x7000, initialStack: START, stack: /** @type {any} */ (
+                        THREAD_STACK), closedBelow: FRAME,
+                    cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1,
+                        worker: false, clock: 'virtual', ...cork } });
+                for (const at of [CODE, NEAR, ABOVE + NEAR, THREAD_STACK[0]])
+                {
+                    assert.ok(h.back(at, at + FRAME));
+                }
+                h.writePhysical(near, Uint8Array.from(le(0x1111)));
+                h.writePhysical(far, Uint8Array.from(le(0x2222)));
+                // L: the access; dec ecx; jnz L; hlt
+                const code = [...access, 0xff, 0xc9];
+                h.writePhysical(CODE, Uint8Array.from([...code, 0x75, -(code.length + 2) & 0xff,
+                    0xf4]));
+                Object.entries({ eax: 5, ebx: 0, ecx: 300, eip: CODE }).forEach(([register, value])=>
+                    h.writeReg32(/** @type {'eax'} */ (register), value));
+                for (let k = 0; k < 100 && !h.halted(); k++)
+                {
+                    h.runSlice(300);
+                    h.cork().noteHot(CODE, 0);
+                    await h.cork().translatePending();
+                }
+                left.push([h.halted(), h.readReg64('rax'), h.readReg64('rbx'),
+                    ...h.readPhysical(near, 4), ...h.readPhysical(far, 4)]);
+                memory.close();
+            }
+            assert.deepEqual(left[1], left[0], name);
+        }
+    });
+}
+
 for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32, true],
     [64, true]]))
 {
@@ -291,8 +338,11 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
             const interpreted = await run(seed, bits, home, { translate: false, flatSpace: false });
             const table = await run(seed, bits, home, { flatSpace: false });
             const flat = await run(seed, bits, home, {});
+            // As a program that met a fault on a closed page runs from then on.
+            const tested = await run(seed, bits, home, { checkReads: true });
             assert.deepEqual(table.left, interpreted.left, `seed ${seed}: at the table`);
             assert.deepEqual(flat.left, interpreted.left, `seed ${seed}: over the run`);
+            assert.deepEqual(tested.left, interpreted.left, `seed ${seed}: its reads tested`);
             assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
                 [false, true, 0], `seed ${seed}`);
             met.tabled += flat.tabled;
