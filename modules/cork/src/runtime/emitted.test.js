@@ -320,6 +320,9 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // At 64 bits a block tests a pointer's alignment once; flat, accesses off one sum of registers
+    // take their displacement in the instruction.
+    275: '9aa13d57947d0bd1',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
