@@ -79,8 +79,8 @@ async function bridge(record = 0){
                 const id = nextTrap++;
                 return { id, address: 0x00900000 + id * 16 };
             },
-            /** @param {any} fn */
             longAnswers: ()=>null,
+            /** @param {any} fn */
             onTrap: fn=>{
                 onTrap = fn;
             },
