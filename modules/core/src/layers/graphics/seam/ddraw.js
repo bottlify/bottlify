@@ -1272,8 +1272,13 @@ export function createDirectDrawSeam(
      */
     const copyRect = (from, to, rect)=>{
         const waiting = pixelsAwaited(from, to);
-        return waiting ? waiting.then(()=>rectCopied(from, to, rect)) : rectCopied(from, to, rect);
+        return waiting ? copyAfter(waiting, from, to, rect) : rectCopied(from, to, rect);
     };
+    /**
+     * @param {Promise<any>} waiting @param {any} from @param {any} to
+     * @param {import('../ddraw/objects.js').Rect} rect
+     */
+    const copyAfter = (waiting, from, to, rect)=>waiting.then(()=>rectCopied(from, to, rect));
     /** @type {(...copy: Parameters<typeof copyRect>) => number} */
     const rectCopied = (from, to, rect)=>{
         const outcome = blt({ memory: pixels, rooms, dest: blitView(to), destRect: rect,

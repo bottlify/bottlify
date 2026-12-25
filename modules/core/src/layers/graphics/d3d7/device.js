@@ -435,9 +435,9 @@ export function createDirect3D7(ddraw, services = {}){
      * @param {any} surface
      * @returns {any | null} the texture adapter, or null for a format the renderer cannot take
      */
-    const textureAdapterFor = surface=>textureAdapters.get(surface) ?? madeTextureAdapter(surface);
+    const textureAdapterFor = surface=>textureAdapters.get(surface) ?? makeTextureAdapter(surface);
     /** Apart from the look each draw makes. @param {any} surface */
-    const madeTextureAdapter = surface=>{
+    const makeTextureAdapter = surface=>{
         const format = d3dFormatOf(surface.pixelFormat);
         if (format === null && renderer)
         {
