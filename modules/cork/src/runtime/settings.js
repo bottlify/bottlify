@@ -398,11 +398,12 @@ export const SETTINGS = {
             + ' has that, and `false`, none ever tested, is no game\'s. What the translator'
             + ' refuses is interpreted an instruction at a time, `interpretedFirst` in the'
             + ' diagnostics by why. All a region reaches is in it, not only what ran.' },
-    emitRust: { kind: 'test', value: /** @type {boolean | 'counted'} */ (false),
+    emitRust: { kind: 'test', value: /** @type {boolean | 'counted' | 'layers'} */ (false),
         doc: 'The trial emitter in Rust asked first for each region a translation worker emits,'
             + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
-            + ' diagnostics). Each worker takes 2 MiB of the run\'s memory for it, touched as'
-            + ' far as a region needs. `\'counted\'`: the JavaScript alone, counted as with it.' },
+            + ' diagnostics). Each worker takes 1 MiB of the run\'s memory for it, touched as'
+            + ' far as a region needs. `\'counted\'`: the JavaScript alone, counted as with it;'
+            + ' `\'layers\'`: what the regions left need counted too, which makes garbage.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },

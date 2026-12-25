@@ -71,8 +71,8 @@ SETS.forEach((set, which)=>{
                 assert.deepEqual(batch.rows, wanted[k].rows, `batch ${k}: the rows`);
                 assert.deepEqual(batch.bodies, wanted[k].bodies, `batch ${k}: the bodies`);
             });
-            // What it has no code for whole: exact x87 state, and an interrupt word.
-            const none = set.precise === true || (set.processors ?? 1) > 1;
+            // What it has no code for whole: exact x87 state.
+            const none = set.precise === true;
             const taken = told.taken.regions;
             assert.ok(none ? taken === 0 : taken >= LEAST * regions.length,
                 `${taken} of ${regions.length} taken`);
@@ -100,7 +100,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
             met.push([told.taken.regions, told.why.get('room') ?? 0]);
             assert.ok(![...told.why.keys()].some(why=>why.startsWith('fault')), [...told.why.keys()]
                 .join(', '));
-        }, batch, [340 << 10, 400 << 10, 600 << 10, 2 << 20]);
+        }, batch, [150 << 10, 200 << 10, 300 << 10, 512 << 10]);
         assert.deepEqual(differences, []);
         assert.equal(refused, 0);
     }
@@ -108,10 +108,11 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
     assert.ok(sum(0) > 0 && sum(1) > 0, `${sum(0)} taken, ${sum(1)} out of room`);
 });
 
-/** Each program the same with the Rust asked first, and every one taken.
+/** Each program the same with the Rust asked first, and every one taken but the locked.
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
- * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own */
-function sameByRust(asked, wanted){
+ * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
+ * @param {number} locked  programs left to the JavaScript for a locked instruction */
+function sameByRust(asked, wanted, locked){
     const { emitter, told } = rustEmitter(memory, 1024);
     emitFirstBy(emitter);
     try
@@ -127,18 +128,26 @@ function sameByRust(asked, wanted){
     {
         emitFirstBy(null);
     }
-    assert.deepEqual([...told.why], []);
-    assert.equal(told.taken.regions, asked.length);
+    assert.ok([...told.why.keys()].every(why=>locked > 0 && why.startsWith('form: ')),
+        [...told.why].join());
+    assert.equal(told.taken.regions, asked.length - locked);
 }
 
-/** What a set of options asks that is the JavaScript's alone: exact x87 state, an interrupt word. */
-const SEEDED = SETS.filter(({ precise, processors = 1 })=>!precise && processors === 1);
+/** Exact x87 state is the JavaScript's alone. */
+const SEEDED = SETS.filter(({ precise })=>!precise);
+
+/** Whether a region has a locked instruction among several executors: the JavaScript's alone.
+ * @param {{ atomic?: boolean }} options @param {import('./region.js').Region} region */
+const asksLock = (options, region)=>options.atomic === true
+    && region.blocks.some(({ instructions })=>instructions.some(({ op, prefixes, operands })=>
+        operands.some(({ kind })=>kind === 'mem') && (prefixes.lock || op === 'xchg')));
 
 test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
     ()=>{
         const sets = SEEDED.map(batchOptions);
         const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', 'narrow', undefined]);
         const met = new Set();
+        let locked = 0;
         const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
             const code = integerProgram(seed + 1, undefined, 0.3 + seed % 7 * 0.1,
                 seed % 3 * 0.1);
@@ -146,6 +155,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
             region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>
                 op[0] === 'f' && met.add(op)));
             const { layout, features, options, job } = sets[seed % sets.length];
+            locked += Number(asksLock(options, region));
             return (floats = seed % 4 > 0)=>{
                 const { module, rows, bodies } = emitBatch([{ region, ...job,
                     copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
@@ -159,7 +169,7 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
         const inFloats = asked.filter((emit, seed)=>
             !emit(false).module.equals(wanted[seed].module)).length;
         assert.ok(inFloats > X87_SEEDS / 8, `${inFloats} programs compute in floats`);
-        sameByRust(asked, wanted);
+        sameByRust(asked, wanted, locked);
         assert.ok(met.size >= 84, `${met.size} of the x87's operations met`);
     });
 
@@ -170,12 +180,14 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
         { defaultNaNNegative: false, armHost: true }];
     const sets = SEEDED.map(batchOptions);
     const met = new Set();
+    let locked = 0;
     const asked = Array.from({ length: SIMD_SEEDS }, (_, seed)=>{
         const code = integerProgram(seed + 1, undefined, seed % 5 === 0 ? 0.2 : 0,
             seed % 4 === 0 ? 0.2 : 0, 0.3 + seed % 7 * 0.1);
         const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
         region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>met.add(op)));
         const { layout, features, options, job } = sets[seed % sets.length];
+        locked += Number(asksLock(options, region));
         return ()=>{
             const { module, rows, bodies } = emitBatch([{ region, ...job, copies: seed % 2 === 0,
                 entryTop: 0, checked: true }], layout, { ...features, simd: true, tailCalls: true,
@@ -184,6 +196,6 @@ test('seeded SSE programs, on hosts of either NaN and either kind: every one tak
         };
     });
     emitFirstBy(null);
-    sameByRust(asked, asked.map(emit=>emit()));
+    sameByRust(asked, asked.map(emit=>emit()), locked);
     assert.deepEqual(VECTOR_OPS.filter(op=>!met.has(op)), []);
 });

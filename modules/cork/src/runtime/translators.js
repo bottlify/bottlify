@@ -662,7 +662,8 @@ export function createTranslators(state){
                 options: fixedOptions, inFlightMs: settings.inFlightMs },
             stored: translator.stored ?? null, ...translator.rust === null ? {}
                 : { rust: { at: translator.rust, bytes: RUST_BYTES,
-                    counts: settings.emitRust === 'counted' } } }, []);
+                    counts: settings.emitRust === 'counted',
+                    layers: settings.emitRust === 'layers' } } }, []);
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that

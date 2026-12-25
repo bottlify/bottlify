@@ -147,6 +147,9 @@ impl Siting {
             let from = block.exit.first as usize;
             let count = block.exit.count as usize;
             let first = self.region.targets.n;
+            if first + count > self.region.targets.t.len() {
+                crate::out_of_room();
+            }
             self.region.targets.n += count;
             for k in 0..count {
                 let target = self.region.targets[from + k];

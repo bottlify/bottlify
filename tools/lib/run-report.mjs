@@ -134,7 +134,8 @@ export function describeEmitters(cork){
         .map(([name, times])=>`${name} ${times}`).join(', ') || 'nothing';
     return [`emitted by the Rust: ${share('regions')}, ${share('bytes')} in ${taken.ms.toFixed(1)}`
         + ` ms; by the JavaScript in ${left.ms.toFixed(1)} ms`,
-    `left, by the layers a region needs: ${listed(layers)}`,
+    `left, by the layers a region needs: ${Object.keys(layers).length === 0 && left.regions > 0
+        ? 'not counted (emitRust: \'layers\')' : listed(layers)}`,
     `left, by the first refusal: ${listed(why)}`];
 }
 
