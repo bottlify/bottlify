@@ -2095,6 +2095,25 @@ test('cores the caller names open before the program starts, automatic ones as t
             .cpu?.eager, false, 'BOTTLIFY_CORES is the suite\'s choice, not the caller\'s');
     });
 
+test('in node, BOTTLIFY_CORES_OPEN says how cores open where the caller does not', ()=>{
+    /** @param {any} cpu @param {string} open */
+    const opened = (cpu, open)=>/** @type {any} */ (withCpuSetup({ cpu },
+        { node: true, named: '2', open })).cpu;
+    for (const cpu of [undefined, { cores: 2 }])
+    {
+        assert.deepEqual(opened(cpu, 'start'), { cores: 2, eager: true });
+        assert.deepEqual(opened(cpu, 'ready'),
+            { cores: 2, eager: false, executorNeed: { opening: 0 } });
+        assert.deepEqual(opened(cpu, ''), { cores: 2, eager: cpu !== undefined });
+    }
+    assert.equal(opened({ cores: 2, eager: true }, 'ready').eager, true, 'the caller said');
+    assert.deepEqual(opened({ cores: 2, eager: false, executorNeed: { opening: 9 } }, 'start'),
+        { cores: 2, eager: false, executorNeed: { opening: 9 } });
+    assert.throws(()=>opened(undefined, 'lazy'), /BOTTLIFY_CORES_OPEN: "lazy" -- start or ready/);
+    assert.equal(withCpuSetup({}, { node: false, processors: 4, open: 'start' }).cpu?.eager, false,
+        'a browser has no such word');
+});
+
 test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
     + ' graphics worker and the browser take, at most two; in node those BOTTLIFY_CORES names',
 ()=>{

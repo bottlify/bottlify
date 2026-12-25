@@ -864,7 +864,7 @@ export const translatorsBeside = (cores, host)=>Math.max(1,
  * milliseconds late, a stall in the middle of a game. Automatic cores stay
  * lazy, so a program of one thread pays for none.
  *
- * @template {{ cpu?: { cores?: number, eager?: boolean } }} T
+ * @template {{ cpu?: { cores?: number, eager?: boolean, executorNeed?: object } }} T
  * @param {T} options
  * @param {CoresHost} [host]  where the run is made (`coresHost`)
  * @returns {T & { cpu?: { cores?: number, eager?: boolean } }}
@@ -885,15 +885,39 @@ export function withCpuSetup(options, host = coresHost()){
         throw new Error(`cpu: ${JSON.stringify(cores)} cores -- a whole number from 1 to`
             + ` ${MAX_EXECUTORS}, as many as an affinity mask has bits`);
     }
-    return { ...options, cpu: { ...options.cpu, cores, eager: options.cpu?.eager ?? named } };
+    const opened = options.cpu?.eager === undefined && options.cpu?.executorNeed === undefined
+        ? coresOpened(host) : {};
+    return { ...options, cpu: { ...options.cpu, cores, eager: options.cpu?.eager ?? named,
+        ...opened } };
+}
+
+/**
+ * How the cores of a run that does not say so open, by `BOTTLIFY_CORES_OPEN` in node: `start`,
+ * all of them before the program starts; `ready`, each as a thread first stands ready with none
+ * free. By the kernel's own rule a program of a few seconds never has a second one, so a suite
+ * run on two cores said nothing of one opened while the program runs.
+ *
+ * @param {CoresHost} host
+ * @returns {{ eager?: boolean, executorNeed?: { opening: number } }}
+ */
+function coresOpened({ node, open }){
+    if (!node || open === undefined || open === '')
+    {
+        return {};
+    }
+    if (open !== 'start' && open !== 'ready')
+    {
+        throw new Error(`BOTTLIFY_CORES_OPEN: ${JSON.stringify(open)} -- start or ready`);
+    }
+    return open === 'start' ? { eager: true } : { eager: false, executorNeed: { opening: 0 } };
 }
 
 export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
 
 /**
  * Where a run is made, as far as its cores go: whether it is node, the cores
- * `BOTTLIFY_CORES` names there, the host's processors and whether its threads
- * can share memory.
+ * `BOTTLIFY_CORES` names there and how they open (`coresOpened`), the host's processors and
+ * whether its threads can share memory.
  *
  * `oneCore`: a phone or Safari, where cores are not chosen for the run. Each
  * core is a worker holding the guest's memory, and JavaScriptCore lets a
@@ -902,8 +926,8 @@ export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
  * and 830 MB holding an untouched 512 MB buffer); a phone has the least memory
  * to give it.
  *
- * @typedef {{ node: boolean, named?: string, processors?: number, oneCore?: boolean }}
- *     CoresHost
+ * @typedef {{ node: boolean, named?: string, open?: string, processors?: number,
+ *     oneCore?: boolean }} CoresHost
  */
 
 /** @returns {CoresHost} */
@@ -911,6 +935,7 @@ export function coresHost(){
     const scope = /** @type {any} */ (globalThis);
     return { node: scope.process?.versions?.node !== undefined,
         named: scope.process?.env?.BOTTLIFY_CORES,
+        open: scope.process?.env?.BOTTLIFY_CORES_OPEN,
         processors: scope.navigator?.hardwareConcurrency,
         oneCore: mobileOrSafari(scope.navigator ?? {}) };
 }
