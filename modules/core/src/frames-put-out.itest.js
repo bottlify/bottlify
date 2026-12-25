@@ -18,8 +18,10 @@ import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 
 const MiB = 1 << 20;
 const RAM = 128 * MiB;
-const BLOCK = 16 * MiB;
-const BLOCKS = 7;
+/** 120 MiB in all, and `SHARE` twice 112: well past what the engine leaves, so that its taking a
+ * few less puts frames out still. */
+const BLOCK = 4 * MiB;
+const BLOCKS = 30;
 const FRAME = 0x10000;
 
 /** @param {number} value */
@@ -95,7 +97,7 @@ test('a program whose memory does not fit beside the engine\'s has it back as it
     }
 });
 
-const SHARE = 52 * MiB;
+const SHARE = 56 * MiB;
 const PASSES = 3;
 /**
  * Two threads, each over a block of its own: every frame's address written in it, then read, as
