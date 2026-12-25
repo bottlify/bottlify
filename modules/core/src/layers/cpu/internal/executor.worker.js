@@ -344,6 +344,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         inGuest = false;
         words.add(Word.EPOCH, 1);
         words.add(Word.RETIRED, retired);
+        words.store(Word.RAN, Math.floor(host.instructionCount() / 1000));
+        words.store(Word.INTERPRETED, Math.floor(host.interpretedSteps() / 1000));
+        words.store(Word.REGIONS, host.regionCount());
         if (reportsAsked.length > 0)
         {
             for (const { resolve, whole } of reportsAsked.splice(0))

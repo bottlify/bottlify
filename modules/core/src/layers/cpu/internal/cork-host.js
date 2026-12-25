@@ -6076,6 +6076,7 @@ export function createCorkHost(config){
         enteredLately: ()=>runtime.enteredLately?.() ?? [],
         /** Asks for a region before it is run. @param {number} entry @param {number} top */
         warm: (entry, top)=>(runtime.warm ? runtime.warm(entry, top) : false),
+        regionCount: ()=>runtime.regionCount?.() ?? 0,
         /** And those it took ready. */
         readyCodeBytes: ()=>runtime.readyCodeBytes?.() ?? 0,
         trapCrossings: ()=>trapCrossings,
