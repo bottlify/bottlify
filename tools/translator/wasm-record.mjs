@@ -18,8 +18,10 @@
  * over will not do for it: its buffers, kept as they grew, held up to half as much again.
  */
 
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Bytes, CODE, sectionsOf } from '../../modules/cork/src/runtime/module-bytes.js';
@@ -183,23 +185,63 @@ function heldBy(modules){
     return held.length === (TURNS + 1) * modules.length ? bytes : NaN;
 }
 
-/** What each of `LESS` holds in the modules themselves, every arm in processes of its own.
- * @param {Uint8Array[]} modules @param {string[]} words  those this was run with */
-function calibrate(modules, words){
+/**
+ * What each of `LESS` holds in the modules themselves. An arm is a process that holds modules and
+ * does no more: one that made them too held what making them left, half a megabyte either way.
+ * @param {Uint8Array[]} modules
+ */
+function calibrate(modules){
     const RUNS = 5;
+    const folder = mkdtempSync(join(tmpdir(), 'wasm-record-'));
     const env = { ...process.env, BUN_JSC_useBBQJIT: '0', BUN_JSC_useOMGJIT: '0' };
-    const held = (/** @type {string} */ kind)=>Array.from({ length: RUNS }, ()=>
-        Number(spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...words,
-            '--less', kind], { encoding: 'utf8', env }).stdout.trim())).sort((a, b)=>a - b);
-    const whole = held('nothing');
-    console.log(`${modules.length} modules hold ${whole.join(' ')} B`);
-    for (const kind of Object.keys(LESS))
+    try
     {
-        const times = modules.reduce((sum, wasm)=>sum + lessOf(wasm, kind).times, 0);
-        const less = held(kind);
-        console.log(`  without ${times} of ${kind}: ${less.join(' ')} B, ${
-            ((whole[RUNS >> 1] - less[RUNS >> 1]) / times).toFixed(1)} B each`);
+        const arms = ['nothing', ...Object.keys(LESS)].map(kind=>{
+            const less = modules.map(wasm=>kind === 'nothing' ? { made: wasm, times: 0 }
+                : lessOf(wasm, kind));
+            const file = join(folder, kind);
+            writeFileSync(file, Buffer.concat(less.flatMap(({ made })=>
+                [Buffer.from(Uint32Array.of(made.length).buffer), made])));
+            return { kind, file, times: less.reduce((sum, one)=>sum + one.times, 0),
+                held: /** @type {number[]} */ ([]) };
+        });
+        for (let k = 0; k < RUNS; k++)
+        {
+            for (const { kind, file, held } of arms)
+            {
+                const { status, stdout, stderr } = spawnSync(process.execPath,
+                    [fileURLToPath(import.meta.url), '--held', file], { encoding: 'utf8', env });
+                if (status !== 0)
+                {
+                    throw new Error(`not measured: without ${kind}, ended with ${status}: ${stderr}`);
+                }
+                held.push(Number(stdout.trim()));
+            }
+        }
+        const [whole, ...others] = arms.map(({ held, ...arm })=>
+            ({ ...arm, held: held.sort((a, b)=>a - b) }));
+        console.log(`${modules.length} modules hold ${whole.held.join(' ')} B`);
+        others.forEach(({ kind, times, held })=>console.log(`  without ${times} of ${kind}: ${
+            held.join(' ')} B, ${((whole.held[RUNS >> 1] - held[RUNS >> 1]) / times).toFixed(1)
+        } B each`));
     }
+    finally
+    {
+        rmSync(folder, { recursive: true });
+    }
+}
+
+/** The modules of a file `calibrate` wrote, each after its length. @param {string} file */
+function modulesOf(file){
+    const all = readFileSync(file);
+    const modules = [];
+    for (let at = 0; at < all.length;)
+    {
+        const length = all.readUInt32LE(at);
+        modules.push(new Uint8Array(all.subarray(at + 4, at + 4 + length)));
+        at += 4 + length;
+    }
+    return modules;
 }
 
 /** The first regions of each image of the stand, as a process of one run has them.
@@ -225,24 +267,23 @@ if (isMain(import.meta.url))
 {
     const { values, positionals } = parseArgs({ allowPositionals: true, options: {
         bits: { type: 'string', default: '32' }, regions: { type: 'string', default: '40' },
-        calibrate: { type: 'boolean', default: false }, less: { type: 'string' } } });
-    if ((values.calibrate || values.less !== undefined) && !('Bun' in globalThis))
+        calibrate: { type: 'boolean', default: false }, held: { type: 'string' } } });
+    if ((values.calibrate || values.held !== undefined) && !('Bun' in globalThis))
     {
         throw new Error('not measured: --calibrate is for a Bun, whose engine it measures');
+    }
+    if (values.held !== undefined)
+    {
+        console.log(heldBy(modulesOf(values.held)));
+        process.exit(0);
     }
     const modules = positionals[0]?.endsWith('.exe')
         ? await programModules(positionals[0], positionals.slice(1))
         : positionals.length > 0 ? positionals.map(file=>new Uint8Array(readFileSync(file)))
             : await standModules(values.bits === '64' ? 64 : 32, Number(values.regions));
-    if (values.less !== undefined)
+    if (values.calibrate)
     {
-        const { less } = values;
-        console.log(heldBy(less === 'nothing' ? modules
-            : modules.map(wasm=>lessOf(wasm, less).made)));
-    }
-    else if (values.calibrate)
-    {
-        calibrate(modules, process.argv.slice(2).filter(word=>word !== '--calibrate'));
+        calibrate(modules);
     }
     else
     {
