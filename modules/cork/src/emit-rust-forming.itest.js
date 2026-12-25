@@ -19,7 +19,7 @@ import { integerProgram } from './testing/integer-programs.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 /** At least so many of the corpus's regions are taken: raised with each layer, never lowered. */
-const TAKEN = 996;
+const TAKEN = 1081;
 const SEEDS = 1000;
 const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut'];

@@ -9,7 +9,7 @@
 //! read from.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Decoded, Ins, IMM, MEM, REG, REL};
+use crate::decode::{decode, Decoded, Ins, Operand, IMM, MEM, NONE, REG, REL};
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::tables::*;
 use crate::Why;
@@ -406,8 +406,6 @@ impl Former {
         if operand.size != 4 || operand.base >= 0 || operand.index < 0 || operand.scale != 4 {
             return false;
         }
-        let plain = |one: &Ins| matches!(one.op, MOV | MOVZX | MOVSX | LEA | ADD | SUB | AND | OR
-            | XOR | INC | DEC | NOT | NEG | SHL | SHR | SAR | IMUL);
         for one in code.items()[..code.len() - 1].iter().rev() {
             let (into, by) = (&one.ops[0], &one.ops[1]);
             if one.op == AND && into.is_reg(4) && into.reg == operand.index && by.kind == IMM {
@@ -415,38 +413,82 @@ impl Former {
                 if count == 0 || count > SWITCH_ENTRIES {
                     return false;
                 }
-                let first = self.table_entries.n as u32;
-                if self.table_entries.n + count as usize > self.table_entries.t.len()
-                    || self.tables.n == self.tables.t.len() {
-                    self.nope(Why::Room, jump.eip);
-                    return false;
-                }
-                for k in 0..count {
-                    let at = operand.value.wrapping_add(4 * k);
-                    let entry = (0..4).fold(0, |entry, byte| {
-                        entry | (self.read(at.wrapping_add(byte)) as u32) << (8 * byte)
-                    });
-                    self.table_entries.push(entry);
-                }
-                self.tables.push(Table { index: operand.index as u8, address: operand.value,
-                    first, count });
-                return true;
+                return self.take_table(jump, count);
             }
-            if !(plain(one) && into.kind == REG && into.reg != operand.index) {
+            if !(plain(one) && into.reg != operand.index) {
                 break;
             }
         }
-        // Bounded by a compare in the block before, or not at all.
+        // Else by a compare in a block that branches here: of the index itself, or of the memory a
+        // `mov` at this block's start loads it from. Writes to other registers may stand between.
         let load = &code[0];
         let loads = code.len() > 1 && load.op == MOV && load.ops[0].is_reg(4)
             && load.ops[0].reg == operand.index && load.ops[1].kind == MEM;
-        let kept = code.items()[loads as usize..code.len() - 1].iter().all(|one| {
-            plain(one) && one.ops[0].kind == REG && one.ops[0].reg != operand.index
-        });
-        if kept && self.blocks.items().iter().any(|block| self.exits[block.exit].kind == Kind::Jcc) {
-            self.nope(Why::Forming, jump.eip);
+        if !preserves(&code.items()[loads as usize..code.len() - 1], operand.index, -1) {
+            return false;
+        }
+        let tested = if loads { load.ops[1] }
+            else { Operand { kind: REG, size: 4, reg: operand.index, ..NONE } };
+        let held = if loads { tested.base } else { operand.index };
+        for k in 0..self.blocks.n {
+            let guard = self.blocks[k];
+            let way = self.exits[guard.exit];
+            let falls = way.next as u32 == block.start;
+            let jumps = way.count > 0 && self.targets[way.first] as u32 == block.start;
+            if way.kind != Kind::Jcc || !falls && !jumps {
+                continue;
+            }
+            let looked = self.ins.t.part(guard.first as usize, guard.count as usize);
+            let last = looked.len() - 1;
+            let Some(at) = (0..last).rev().find(|&at| looked[at].w != 0) else { continue };
+            let compare = &looked[at];
+            let above = match looked[last].cc {
+                ABOVE if falls => 1,
+                NOT_BELOW if falls => 0,
+                NOT_ABOVE if jumps => 1,
+                BELOW if jumps => 0,
+                _ => continue,
+            };
+            if compare.op != CMP || compare.ops[1].kind != IMM {
+                continue;
+            }
+            // An operand's segment is not told apart here.
+            if compare.odd && tested.kind == MEM && compare.ops[0].kind == MEM
+                || loads && load.odd {
+                self.nope(Why::Forming, jump.eip);
+                return false;
+            }
+            if compare.ops[0] != tested
+                || !preserves(&looked.items()[at + 1..last], held, tested.index) {
+                continue;
+            }
+            let count = compare.ops[1].value as u64 + above;
+            if count > 0 && count <= SWITCH_ENTRIES as u64 {
+                return self.take_table(jump, count as u32);
+            }
         }
         false
+    }
+
+    /// The `count` entries of the table a jump goes through, read as data.
+    fn take_table(&mut self, jump: &Ins, count: u32) -> bool {
+        let operand = jump.ops[0];
+        if self.table_entries.n + count as usize > self.table_entries.t.len()
+            || self.tables.n == self.tables.t.len() {
+            self.nope(Why::Room, jump.eip);
+            return false;
+        }
+        let first = self.table_entries.n as u32;
+        for k in 0..count {
+            let at = operand.value.wrapping_add(4 * k);
+            let entry = (0..4).fold(0, |entry, byte| {
+                entry | (self.read(at.wrapping_add(byte)) as u32) << (8 * byte)
+            });
+            self.table_entries.push(entry);
+        }
+        self.tables.push(Table { index: operand.index as u8, address: operand.value, first,
+            count });
+        true
     }
 
     fn form_block(&mut self, start: u32, bytes: &mut usize, bytes_most: usize) {
@@ -613,6 +655,23 @@ pub fn outside(one: &Ins) -> bool {
         CALL | JMP | RET | JCC => one.narrow || one.rep && one.op != RET,
         _ => false,
     }
+}
+
+/// The conditions a switch's bound is tested by, as a `jcc`'s last four bits.
+const BELOW: u8 = 2;
+const NOT_BELOW: u8 = 3;
+const NOT_ABOVE: u8 = 6;
+const ABOVE: u8 = 7;
+
+/// Whether an instruction writes a register and nothing else but flags.
+fn plain(one: &Ins) -> bool {
+    matches!(one.op, MOV | MOVZX | MOVSX | LEA | ADD | SUB | AND | OR | XOR | INC | DEC | NOT | NEG
+        | SHL | SHR | SAR | IMUL) && one.ops[0].kind == REG && !(one.op == IMUL && one.n == 1)
+}
+
+/// Whether instructions write other registers alone.
+fn preserves(code: &[Ins], first: i8, second: i8) -> bool {
+    code.iter().all(|one| plain(one) && one.ops[0].reg != first && one.ops[0].reg != second)
 }
 
 /// Puts the spans in order and joins those that touch.
