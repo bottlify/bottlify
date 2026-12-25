@@ -26,6 +26,21 @@ const longer = (column, length)=>(column.length >= length ? column : new Int32Ar
  * from its start. @type {number[]} */
 const named = [];
 
+/** Whether `text`, its length first, lies at `at`.
+ * @param {Uint8Array} wasm @param {number} at @param {string} text */
+function saysAt(wasm, at, text){
+    if (wasm[at] !== text.length)
+    {
+        return false;
+    }
+    let k = 0;
+    while (k < text.length && wasm[at + 1 + k] === text.charCodeAt(k))
+    {
+        k++;
+    }
+    return k === text.length;
+}
+
 /**
  * A batch's module opened to take its regions' functions from: where each lies, in columns
  * the next module opened takes over, as a relink takes thousands of functions.
@@ -35,7 +50,7 @@ export class ModuleFunctions {
         /** @type {Uint8Array} */
         this.wasm = new Uint8Array(0);
         this.imported = 0;
-        /** The functions it imports, by name. @type {string[]} */
+        /** Where the names of the functions it imports lie. @type {number[]} */
         this.fields = [];
         /** Where each of them is in the module the functions go to. @type {number[]} */
         this.to = [];
@@ -172,7 +187,11 @@ export class ModuleFunctions {
         this.to.length = 0;
         for (const field of this.fields)
         {
-            const index = m.functionFields.indexOf(field);
+            let index = m.functionFields.length - 1;
+            while (index >= 0 && !saysAt(wasm, field, m.functionFields[index]))
+            {
+                index--;
+            }
             if (index < 0)
             {
                 return -1;
@@ -202,7 +221,7 @@ export class ModuleFunctions {
                         : called - imported + m.importedFunctions;
             }
             const whole = this.renumbered(code.at, length, count, hints);
-            m.whole(this.types[at], whole, hints);
+            m.whole(this.types[at], whole, hints, named, count);
         }
         return own;
     }
@@ -265,6 +284,8 @@ export class ModuleFunctions {
                 hints[hint] += grown;
             }
             const before = out;
+            // Read above: where it is written now takes its place, for the module (`whole`).
+            named[k] = out;
             let rest = named[3 * k + 2];
             for (; rest >= 128; rest >>>= 7)
             {

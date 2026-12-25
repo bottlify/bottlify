@@ -981,7 +981,7 @@ test('a module\'s bytes are what they were before the bodies\' buffer changed', 
     }
     hash.update(batchModule(3, 60).toBytes(128));
     assert.equal(hash.digest('hex'),
-        'a393f372e56cc9e87058eb8f6e9bd902e01b9450d602ac2625c3a2cb64db43dd');
+        '5ff30dc40b35157099523902cd69dd5075c17eabb7514acbbeab33750b8b263f');
 });
 
 test('a layout keeps its bytes through chunk growth and other functions until encoding', ()=>{

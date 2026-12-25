@@ -1,22 +1,22 @@
 {
     "32": {
-        "wasm": 7777275,
+        "wasm": 7774311,
         "guest": 237133,
-        "density": 32.797
+        "density": 32.785
     },
     "64": {
-        "wasm": 5567378,
+        "wasm": 5565965,
         "guest": 179610,
-        "density": 30.997
+        "density": 30.989
     },
     "flat 32": {
-        "wasm": 6248285,
+        "wasm": 6245569,
         "guest": 237133,
-        "density": 26.349
+        "density": 26.338
     },
     "flat 64": {
-        "wasm": 4387583,
+        "wasm": 4386171,
         "guest": 179610,
-        "density": 24.428
+        "density": 24.421
     }
 }

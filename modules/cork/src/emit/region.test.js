@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { random } from '../testing/sequences.js';
+import { instructionsOf } from '../../../../tools/lib/wasm-code.mjs';
 import { formRegion, inlineReturns } from '../region.js';
 import { regionModule } from '../region-module.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
@@ -1508,3 +1509,73 @@ test('a loop whose ways part and join charges a turn once down its likeliest way
     // more where it joins; round them the blocks' copies, a block a charge.
     assert.deepEqual(charges, [3, 1, 3, 2, 7, 2, 7, 1]);
 });
+
+test('a function declares a v128 local where its code has a vector instruction, and only there',
+    ()=>{
+        // mov eax, [ebx]; add eax, 1; mov [ebx], eax; ret - and the same after addps xmm0, xmm1.
+        const plain = [0x8b, 0x03, 0x83, 0xc0, 0x01, 0x89, 0x03, 0xc3];
+        for (const [code, vectors] of /** @type {[number[], boolean][]} */ ([[plain, false],
+            [[0x0f, 0x58, 0xc1, ...plain], true]]))
+        {
+            for (const width of [{}, { bits: /** @type {const} */ (64), space: 2 ** 33 }])
+            {
+                const { wasm } = regionModule({ at: 0x1000, code, hash: true, ...width,
+                    hostFeatures: { simd: true, tailCalls: true } });
+                assert.ok(WebAssembly.validate(/** @type {BufferSource} */ (wasm)));
+                const declared = bodiesOf(wasm).map(body=>declares(body, ValType.v128));
+                const used = bodiesOf(wasm).map(body=>[...instructionsOf(body)]
+                    .some(({ op })=>(op / 65536 | 0) === 0xfd));
+                assert.deepEqual(declared, used);
+                assert.equal(used.includes(true), vectors);
+            }
+        }
+    });
+
+/** The functions' bodies of a module, each its locals and then its code. @param {Uint8Array} wasm */
+function bodiesOf(wasm){
+    /** @type {Uint8Array[]} */
+    const bodies = [];
+    for (let at = 8; at < wasm.length;)
+    {
+        const id = wasm[at++];
+        const size = unsignedAt(wasm, at);
+        const end = size.at + size.value;
+        if (id === 10)
+        {
+            for (let next = unsignedAt(wasm, size.at).at; next < end;)
+            {
+                const { at: from, value: length } = unsignedAt(wasm, next);
+                next = from + length;
+                bodies.push(wasm.subarray(from, next));
+            }
+        }
+        at = end;
+    }
+    return bodies;
+}
+
+/** Whether a body declares a local of a type. @param {Uint8Array} body @param {number} type */
+function declares(body, type){
+    let { at, value: runs } = unsignedAt(body, 0);
+    let found = false;
+    for (; runs > 0; runs--)
+    {
+        ({ at } = unsignedAt(body, at));
+        found ||= body[at++] === type;
+    }
+    return found;
+}
+
+/** An unsigned number of a module and where it ends. @param {Uint8Array} bytes @param {number} at */
+function unsignedAt(bytes, at){
+    let value = 0;
+    for (let shift = 0; ; shift += 7)
+    {
+        const byte = bytes[at++];
+        value |= (byte & 0x7f) << shift;
+        if (byte < 0x80)
+        {
+            return { at, value };
+        }
+    }
+}
