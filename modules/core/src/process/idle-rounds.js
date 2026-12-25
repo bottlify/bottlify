@@ -44,14 +44,15 @@ const WAITED_MS = 1;
  * @param {unknown} end  as `RunPacing.wait` answers: Cellar's, or nothing from another wait
  * @param {number | null} deadlineMs  what it was asked to wait at most
  * @param {number} wake  the promise it was handed, by its reason; `WOKEN` with none
+ * @param {boolean} [slept]  it was a sleep and no trip: a page's own timer answers nothing
  */
-export function reasonOf(end, deadlineMs, wake){
+export function reasonOf(end, deadlineMs, wake, slept = true){
     if (deadlineMs !== null && deadlineMs <= 0)
     {
         return ROUND.DUE;
     }
     return end === 'moved' || end === 'handled' ? ROUND.RUNG
-        : end === 'woke' ? wake : end === 'timed-out' ? ROUND.SLEPT : ROUND.TRIP;
+        : end === 'woke' ? wake : end === 'timed-out' || slept ? ROUND.SLEPT : ROUND.TRIP;
 }
 
 /** @param {{ now?: () => number }} [options]  milliseconds, the machine's where none are given */
