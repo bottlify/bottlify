@@ -206,6 +206,10 @@ const SEVERITY = /** @type {Record<string, number>} */ ({
  */
 const UNJOURNALLED = new Set(['unimplemented', 'cursor-moved', 'bundle-fetching']);
 
+/** Where a line of a program's output that has not ended is journalled as it is: joined anew at
+ * each print, it cost the square of its length, half a minute at 60 000 prints. */
+const LINE_MOST = 4096;
+
 /**
  * Every event the run reports also goes to its journal, so that one ordered
  * stream carries the whole story. A consumer that subscribes to a name still
@@ -232,7 +236,13 @@ export function journalEvents(events, into, { shaders = false } = {}){
         if (name === 'output')
         {
             const lines = ((unfinished.get(payload.handle) ?? '') + payload.text).split(/\r?\n/);
-            unfinished.set(payload.handle, /** @type {string} */ (lines.pop()));
+            const rest = /** @type {string} */ (lines.pop());
+            const long = rest.length > LINE_MOST;
+            if (long)
+            {
+                lines.push(rest);
+            }
+            unfinished.set(payload.handle, long ? '' : rest);
             for (const line of lines)
             {
                 outputLine(payload.handle, line);

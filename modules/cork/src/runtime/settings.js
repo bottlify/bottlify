@@ -387,6 +387,9 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    cutStored: { kind: 'test', value: true,
+        doc: 'Regions are cut out of a stored batch while that is less than the batch; `false`'
+            + ' takes each batch whole.' },
     sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
         doc: 'The largest stored module taken whole for a few of its regions because another'
             + ' executor of the process runs it so: the code is then one for both, where regions'

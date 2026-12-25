@@ -442,13 +442,14 @@ export function createForming(state){
 
     /**
      * What a batch of the store's own came to: the hits go, and one whose record was refused is
-     * new work: with them where a batch may go now, else a candidate as before.
+     * new work: with them where a batch may go now and a translator takes it, or work here has no
+     * bound; else a candidate as before, as hundreds emitted here in one call are a long frame.
      *
      * @param {any[]} formed @param {any} store @returns {number} regions published
      */
     const finishStored = (formed, store)=>{
         const goes = [];
-        const beside = !batchMayGo();
+        const beside = !batchMayGo() || holding() && freeTranslator() === null;
         for (const one of formed)
         {
             if (one.cached === null && beside)

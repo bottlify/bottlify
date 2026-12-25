@@ -66,6 +66,11 @@
  *                         only here. The program is packed alone as the local
  *                         bundle wine-<dll>. One test at a time unless --jobs says
  *                         otherwise: each run is a browser of its own
+ *     --engine <e>        jsc: each test on JavaScriptCore, Safari's engine, in a child of
+ *                         Bun's (BUN, or on the PATH) named as Safari is; without it nothing
+ *                         is measured, and that is a failure. v8: the arm beside, node under
+ *                         the same name, or the bottle's size would differ and not the engine
+ *                         alone. The time a test has is 400 s unless --timeout says
  *     --graphics-config <json>  with --browser: the graphics layer's settings, as
  *                         game.mjs takes them (`{"driverRules":"current"}` judges
  *                         Direct3D 8 and 9 by today's drivers, as Wine's tests do)
@@ -87,7 +92,9 @@ import { parsePe, readImports, rvaToFileOffset }
 import { listResources, loadString }
     from '../../modules/core/src/layers/loader/internal/resources.js';
 import { newerLibrary } from '../../modules/core/src/layers/win32/kernel32/versions.js';
+import { runsJavaScriptCore } from '../../modules/core/src/layers/cpu/internal/gc-nudge.js';
 import { isMain } from '../lib/common.mjs';
+import { AS_SAFARI } from './webkit.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
 const LOCAL = new URL('to_install/wine-tests/', ROOT);
@@ -288,6 +295,73 @@ export function parseOutput(text, test, mainProcess){
     return parsed;
 }
 
+/** Copies of a line kept, and copies in a row of a program that prints nothing else. */
+const COPIES_KEPT = 100;
+const COPIES_SPUN = 5000;
+/** The most lines a round of a loop's prints is told by. */
+const ROUND = 4;
+/** Where a line that does not end is taken for one: joined and read anew at each print, it costs
+ * the square of its length. */
+const LINE_MOST = 4096;
+
+/**
+ * What a program prints, as it is kept: lines that come round and round, past `COPIES_KEPT`
+ * times, are counted and not kept. One line 2.8 million times over was 9 GB in the runner, and
+ * the system ended a program beside it.
+ *
+ * @param {(line: string) => void} spins  told once, of the line a program does nothing but print
+ */
+export function createTranscript(spins){
+    /** The lines before, the last first, and how many in a row each is as the one so far back. */
+    const before = /** @type {string[]} */ ([]);
+    const same = new Array(ROUND).fill(0);
+    let rest = '';
+    let left = 0;
+    let told = false;
+    const note = ()=>{
+        const said = left > 0 ? `[${left} more lines as these before, not kept]\n` : '';
+        left = 0;
+        return said;
+    };
+    /** @param {string} line */
+    const kept = line=>{
+        let rounds = 0;
+        for (let back = 0; back < ROUND; back++)
+        {
+            same[back] = before[back] === line ? same[back] + 1 : 0;
+            rounds = Math.max(rounds, same[back] / (back + 1));
+        }
+        before.unshift(line);
+        before.length = Math.min(before.length, ROUND);
+        if (rounds >= COPIES_SPUN && !told)
+        {
+            told = true;
+            spins(line);
+        }
+        if (rounds >= COPIES_KEPT)
+        {
+            left++;
+            return '';
+        }
+        return `${note()}${line}\n`;
+    };
+    return {
+        /** What of `text` is kept: whole lines, the last once it ends. @param {string} text */
+        write(text){
+            const lines = (rest + text).split('\n');
+            rest = /** @type {string} */ (lines.pop());
+            if (rest.length > LINE_MOST)
+            {
+                lines.push(rest);
+                rest = '';
+            }
+            return lines.map(kept).join('');
+        },
+        /** What is left as the program ends. */
+        end: ()=>note() + rest,
+    };
+}
+
 /**
  * @typedef {Object} ChildResult
  * @property {string} output
@@ -296,11 +370,13 @@ export function parseOutput(text, test, mainProcess){
  *     trace?: string } | null} error
  * @property {boolean} killed    ended from outside after the wall budget
  * @property {string | null} died  how the child process ended, when it ended unasked
+ * @property {string | null} [spins]  the line it did nothing but print, and was stopped for
  * @property {number} wallMs
  * @property {string[]} unimplemented
  * @property {string[]} divergences
  * @property {string[]} missing
  * @property {string[]} unresolved
+ * @property {number | null} [translated]  the share of its instructions run translated
  */
 
 /** The exit codes of a process the system refused to start (0xC0000135, 0xC0150002). */
@@ -317,6 +393,7 @@ const NOT_STARTED = new Set([0xc0000135, 0xc0150002, 0xc0000135 | 0, 0xc0150002 
  * `not-loaded` is a program the system refused to start: its manifest names a
  * side-by-side assembly the machine does not have, or a library it imports is
  * nowhere (STATUS_DLL_NOT_FOUND, STATUS_SXS_CANT_GEN_ACTCTX as its exit code).
+ * `spinning` is a program stopped for printing the same over and over (`createTranscript`).
  * `empty` is a program that got to its closing count having checked nothing:
  * every check skipped (a library or class it looks for is not there) or none
  * compiled in. It is not a pass - nothing was held to Windows.
@@ -326,6 +403,10 @@ const NOT_STARTED = new Set([0xc0000135, 0xc0150002, 0xc0000135 | 0, 0xc0150002 
  * @returns {string}
  */
 export function classify(result, parsed){
+    if (result.spins)
+    {
+        return 'spinning';
+    }
     if (result.killed)
     {
         return 'timeout';
@@ -389,9 +470,11 @@ export function classify(result, parsed){
  * @property {string | null} lastSeen
  * @property {ChildResult['error']} error
  * @property {string | null} died
+ * @property {string | null} spins
  * @property {string[]} unimplemented
  * @property {string[]} divergences
  * @property {string[]} missing
+ * @property {number | null} translated  the share of its instructions run translated
  * @property {string} tail       the last lines the program printed
  * @property {string} [windows]  the Windows the machine was
  */
@@ -420,9 +503,11 @@ export function summarise(module, test, result, mainProcess = MAIN_PROCESS){
         lastSeen: parsed.lastSeen,
         error: result.error,
         died: result.died,
+        spins: result.spins ?? null,
         unimplemented: result.unimplemented,
         divergences: result.divergences,
         missing: result.missing,
+        translated: result.translated ?? null,
         tail: result.output.split('\n').slice(-12).join('\n'),
     };
 }
@@ -557,12 +642,20 @@ async function filesUnder(host, guest){
  * run ended from outside still reports how far it got.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string }} settings
+ * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string,
+ *     engine?: 'jsc' | 'v8' }} settings
  */
 async function runChild(exePath, test, settings){
     const send = (/** @type {any} */ message)=>new Promise(resolve=>{
         process.send?.(message, undefined, {}, ()=>resolve(undefined));
     });
+    const transcript = createTranscript(line=>{
+        void send({ type: 'spins', line });
+    });
+    /** @param {string} text */
+    const tell = text=>{
+        text === '' || void send({ type: 'output', text });
+    };
     const { createApp } = await import('../../modules/core/src/app.js');
     const executable = new Uint8Array(await readFile(exePath));
     const name = exePath.split(/[\\/]/).pop() ?? 'test.exe';
@@ -583,6 +676,7 @@ async function runChild(exePath, test, settings){
     let error = null;
     try
     {
+        settings.engine && holdEngine(settings.engine, runsJavaScriptCore());
         app = await createApp({
             executable,
             imagePath,
@@ -595,14 +689,15 @@ async function runChild(exePath, test, settings){
             // the test's own closing count is told from a child's by it.
             processId: MAIN_PROCESS,
             cork: { config: { feed: 'slice', timings: true,
-                worker: true, workerUrl: new URL(
-                    'modules/cork/src/runtime/translator.worker.js', ROOT).href,
+                worker: true, workerUrl: new URL(settings.engine
+                    ? 'tools/run/safari-name.worker.mjs'
+                    : 'modules/cork/src/runtime/translator.worker.js', ROOT).href,
                 ...settings.corkConfig } },
             storage: null,
             ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
         });
-        app.attachLog((/** @type {number} */ stream, /** @type {string} */ text)=>
-            send({ type: 'output', stream, text }));
+        app.attachLog((/** @type {number} */ _stream, /** @type {string} */ text)=>
+            tell(transcript.write(text)));
         app.on('unimplemented', (/** @type {any} */ payload)=>unimplemented.add(payload.import));
         app.on('divergence', (/** @type {any} */ payload)=>
             divergences.add(`${payload.api}: ${payload.detail}`));
@@ -625,6 +720,7 @@ async function runChild(exePath, test, settings){
             trace: thrown.traceText,
         };
     }
+    tell(transcript.end());
     // Waited for: the process exits next, and a message still in the channel
     // when it does is lost.
     await send({
@@ -636,6 +732,8 @@ async function runChild(exePath, test, settings){
         divergences: [...divergences],
         missing: [...missing],
         unresolved: app?.image?.unresolved ?? [],
+        translated: app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
+            ?.metrics?.cork?.translatedShare ?? null,
     });
     try
     {
@@ -648,23 +746,54 @@ async function runChild(exePath, test, settings){
 }
 
 /**
+ * How a child is started for `--engine`, node's own way without one.
+ * @param {'jsc' | 'v8' | undefined} engine
+ * @returns {{ execPath?: string, execArgv?: string[], env?: NodeJS.ProcessEnv }}
+ */
+export function onEngine(engine){
+    const preload = fileURLToPath(new URL('tools/run/safari-name.preload.mjs', ROOT));
+    return !engine ? {} : engine === 'v8' ? { execArgv: ['--import', pathToFileURL(preload).href] }
+        : { execPath: process.env.BUN ?? 'bun', execArgv: ['--preload', preload],
+            env: { ...process.env, ...AS_SAFARI } };
+}
+
+/**
+ * Refuses a child that is not on the engine asked for, or whose engine does not take it for
+ * Safari: it would answer for something else. @param {'jsc' | 'v8'} engine @param {boolean} safari
+ */
+export function holdEngine(engine, safari){
+    const on = 'bun' in process.versions ? 'jsc' : 'v8';
+    if (on !== engine || !safari)
+    {
+        throw new Error(`--engine ${engine}: not measured, this is ${on}${
+            safari ? '' : ' and not named as Safari'}`);
+    }
+}
+
+/** Whether translated code ran in any: on the interpreter alone an engine's own are not seen.
+ * @param {{ translated: number | null }[]} tests */
+export const translatedOn = tests=>tests.some(({ translated })=>(translated ?? 0) > 0.5);
+
+/**
  * Runs one test program in a child process and waits for its result.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object }} settings
+ * @param {{ timeout: number, corkConfig: object, engine?: 'jsc' | 'v8' }} settings
  * @returns {Promise<ChildResult>}
  */
-function runInChild(exePath, test, settings){
+export function runInChild(exePath, test, settings){
     return new Promise(resolve=>{
         const began = performance.now();
         const child = fork(fileURLToPath(import.meta.url),
             ['--child', exePath, test === '' ? '--' : test, JSON.stringify(settings)],
-            { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+            { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], ...onEngine(settings.engine) });
         let output = '';
         let stderr = '';
         /** @type {any} */
         let done = null;
         let killed = false;
+        /** @type {string | null} */
+        let spins = null;
         // The engine's own budget comes first and reports where the guest stood;
         // this one is for a turn that never returns to look at the clock.
         const timer = setTimeout(()=>{
@@ -679,6 +808,11 @@ function runInChild(exePath, test, settings){
             {
                 output += message.text;
             }
+            else if (message.type === 'spins')
+            {
+                spins = message.line;
+                child.kill('SIGKILL');
+            }
             else if (message.type === 'done')
             {
                 done = message;
@@ -691,13 +825,15 @@ function runInChild(exePath, test, settings){
                 exitCode: done?.exitCode ?? null,
                 error: done?.error ?? null,
                 killed,
-                died: done || killed ? null : `child exited ${signal ?? code}: `
+                spins,
+                died: done || killed || spins !== null ? null : `child exited ${signal ?? code}: `
                     + stderr.trim().split('\n').slice(-8).join('\n'),
                 wallMs: done?.wallMs ?? performance.now() - began,
                 unimplemented: done?.unimplemented ?? [],
                 divergences: done?.divergences ?? [],
                 missing: done?.missing ?? [],
                 unresolved: done?.unresolved ?? [],
+                translated: done?.translated ?? null,
             });
         });
     });
@@ -780,10 +916,16 @@ function runInBrowser(bundle, module, test, settings){
                 ? readFileSync(reportPath, 'latin1') : '';
             const stopped = /^stopped: (.*)$/m.exec(report)?.[1] ?? null;
             const exited = stopped ? /^exited with (\d+)$/.exec(stopped) : null;
-            const text = existsSync(output) ? readFileSync(output, 'latin1') : '';
+            let spins = /** @type {string | null} */ (null);
+            const transcript = createTranscript(line=>{
+                spins = line;
+            });
+            const text = existsSync(output)
+                ? transcript.write(readFileSync(output, 'latin1')) + transcript.end() : '';
             rmSync(output, { force: true });
             resolve({
                 output: text,
+                spins,
                 exitCode: exited ? Number(exited[1]) | 0 : null,
                 error: stopped && !exited
                     ? { reason: 'host', message: `${stopped} (${reportPath})` } : null,
@@ -809,7 +951,7 @@ export function parseArgs(argv){
     };
     const flags = new Set(['--winetest', '--preset', '--timeout', '--jobs', '--failures', '--out',
         '--baseline', '--cork-config', '--winetest-url', '--gpu-adapter', '--graphics-config',
-        '--volume', '--windows', '--raw']);
+        '--volume', '--windows', '--raw', '--engine']);
     /** @type {string[]} */
     const specs = [];
     for (let i = 0; i < argv.length; i++)
@@ -824,13 +966,20 @@ export function parseArgs(argv){
         }
     }
     const build = argv.includes('--x64') ? WINETEST.x64 : WINETEST.i386;
+    const engine = value('--engine');
+    if (argv.includes('--engine') && !['jsc', 'v8'].includes(engine ?? '')
+        || engine && argv.includes('--browser'))
+    {
+        throw new Error('--engine is jsc or v8, and not with --browser, which has its own');
+    }
     return {
         build,
         winetest: value('--winetest', fileURLToPath(new URL(build.file, LOCAL))),
         fetch: argv.includes('--fetch'),
         winetestUrl: value('--winetest-url', build.url),
         preset: value('--preset'),
-        timeout: Number(value('--timeout', '120')),
+        engine: /** @type {'jsc' | 'v8' | undefined} */ (engine),
+        timeout: Number(value('--timeout', engine ? '400' : '120')),
         browser: argv.includes('--browser'),
         adapter: value('--gpu-adapter', 'swiftshader') ?? 'swiftshader',
         graphicsWorker: argv.includes('--graphics-worker'),
@@ -1029,7 +1178,7 @@ export function markdown(report, { failures, baseline }){
                 baseline ? ` ${compared(test, earlier.get(key(test)))} |` : ''}`);
     }
 
-    const crashed = report.tests.filter(t=>t.error || t.died);
+    const crashed = report.tests.filter(t=>t.error || t.died || t.spins);
     if (crashed.length > 0)
     {
         lines.push('', '## Where the engine stopped', '');
@@ -1057,6 +1206,10 @@ export function markdown(report, { failures, baseline }){
             if (test.died)
             {
                 lines.push(test.died);
+            }
+            if (test.spins)
+            {
+                lines.push(`it does nothing but print this line: ${test.spins.trim()}`);
             }
             if (test.lastSeen)
             {
@@ -1214,7 +1367,7 @@ async function main(){
     const extracted = new URL(options.build.extracted, LOCAL);
     await mkdir(extracted, { recursive: true });
     const settings = { timeout: options.timeout, corkConfig: options.corkConfig,
-        volume: options.volume, windows: options.windows,
+        volume: options.volume, windows: options.windows, engine: options.engine,
         adapter: options.adapter, graphicsWorker: options.graphicsWorker,
         graphicsConfig: options.graphicsConfig };
     /** @type {Map<string, string>} module -> its bundle, for --browser */
@@ -1287,6 +1440,7 @@ async function main(){
             + ` ${(report.wallMs / 1000).toFixed(1).padStart(6)} s`
             + (report.error
                 ? `  ${report.error.reason}: ${report.error.message.slice(0, 100)}` : '')
+            + (report.spins ? `  spins on the line "${report.spins.trim().slice(0, 120)}"` : '')
             + (report.died ? `  ${report.died.split('\n')[0]}` : ''));
         return report;
     }), options.jobs);
@@ -1306,6 +1460,11 @@ async function main(){
     await writeFile(new URL('report.md', out),
         markdown(report, { failures: options.failures, baseline }));
     console.log(`\nreport: ${fileURLToPath(new URL('report.md', out))}`);
+    if (options.engine && !translatedOn(report.tests))
+    {
+        console.error(`--engine ${options.engine}: NOT MEASURED, no test ran translated code`);
+        process.exitCode = 1;
+    }
     if (options.gate)
     {
         if (!baseline)
@@ -1315,7 +1474,7 @@ async function main(){
         const worse = regressions(report, baseline);
         console.log(worse.length === 0 ? 'gate: nothing got worse than the baseline'
             : `gate: ${worse.length} worse than the baseline\n${worse.join('\n')}`);
-        process.exitCode = worse.length === 0 ? 0 : 1;
+        process.exitCode = worse.length === 0 ? process.exitCode : 1;
     }
 }
 
