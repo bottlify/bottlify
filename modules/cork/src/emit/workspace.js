@@ -269,11 +269,12 @@ export function workspaceBound(){
 /**
  * Leave half a worker range for emission. If a speculative analysis runs
  * out, discard both ends of its allocation and use the ordinary checks.
- * @template T
- * @param {() => T} build
+ * What it is given goes on to it: a closure of each region's is garbage each leaves.
+ * @template T, A, B, C
+ * @param {(a: A, b: B, c: C) => T} build @param {A} [a] @param {B} [b] @param {C} [c]
  * @returns {T | null}
  */
-export function optionalTables(build){
+export function optionalTables(build, a, b, c){
     const bottom = used;
     const end = top;
     const range = epoch;
@@ -282,7 +283,7 @@ export function optionalTables(build){
     limit = Math.min(previous, spent + used + size - top + budget);
     try
     {
-        return build();
+        return build(/** @type {A} */ (a), /** @type {B} */ (b), /** @type {C} */ (c));
     }
     catch (e){
         if (e !== FULL)
