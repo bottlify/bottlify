@@ -41,6 +41,8 @@ import { usesX87 } from './variants.js';
 
 /** @type {RegionRecord[]} */
 const NONE = [];
+/** A record the store did not take is made again by the next run: the store says so itself. */
+const notKept = ()=>{};
 
 /** @param {Record<string, number>} counted @param {string} label */
 const tally = (counted, label)=>{
@@ -742,7 +744,7 @@ export function createPublish(state, onPublished){
         trace('put', one);
         store.put(storeKey(one), packWords(words, at,
             { moduleKey: key, options, shape: shapeOf(one) }, cacheVersion),
-        key === undefined ? undefined : { needs: key }).catch(()=>{});
+        key === undefined ? undefined : { needs: key })?.catch(notKept);
         counts.storeMs += clock() - storeAt;
     };
 
@@ -900,8 +902,8 @@ export function createPublish(state, onPublished){
                 cacheVersion), key === undefined ? undefined : { needs: key });
             // Read before the record is put over.
             const summary = rt.summaryKept(one);
-            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
-                .then(left, ()=>{});
+            const put = (summary instanceof Promise ? summary.then(again)
+                : Promise.resolve(again(summary))).then(left, notKept);
             if (codeShared !== null)
             {
                 relinkPuts.push(put);
@@ -947,8 +949,9 @@ export function createPublish(state, onPublished){
         const named = new Map();
         /** @type {Publishing['compiled']} */
         const compiled = new Map();
-        for (const { one, words, at, instance, source, bytes, relink } of waiting)
+        for (let i = 0; i < waiting.length; i++)
         {
+            const { one, words, at, instance, source, bytes, relink } = waiting[i];
             if (instance !== null || source === undefined || bytes === undefined)
             {
                 continue;
@@ -1153,8 +1156,9 @@ export function createPublish(state, onPublished){
         // size, ten milliseconds for one of five megabytes.
         /** @type {Waiting[] | null} */
         const waiting = rt.holding() ? [] : null;
-        for (const one of formed)
+        for (let i = 0; i < formed.length; i++)
         {
+            const one = formed[i];
             if (one.cached === null)
             {
                 continue;
@@ -1204,7 +1208,7 @@ export function createPublish(state, onPublished){
         }
         if (waiting !== null && waiting.length > 0)
         {
-            publishLater(waiting, cover(coverKeys(waiting.map(({ one })=>one))));
+            publishLater(waiting, cover(coverKeys(formed, true)));
         }
         /** Those to be made; those a translator forms first, past them. @type {any[]} */
         const unbuilt = [];

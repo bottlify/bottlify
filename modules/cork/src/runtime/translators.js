@@ -136,12 +136,17 @@ export function createTranslators(state){
      * has another shape there is cut, and a candidate at its own top is formed
      * once the region is published. One list for them all, made at its length.
      * @param {{ region: import('./summary.js').SummedRegion, entryTop: number,
-     *     first?: boolean }[]} ones
+     *     first?: boolean, cached?: object | null }[]} ones
+     * @param {boolean} [stored]  of those the store answered alone
      */
-    const coverKeys = ones=>{
+    const coverKeys = (ones, stored = false)=>{
         let count = 0;
         for (let i = 0; i < ones.length; i++)
         {
+            if (stored && ones[i].cached === null)
+            {
+                continue;
+            }
             // Not formed yet, what it will hold is known with the answer.
             count += ones[i].first === true ? 1 : startsOf(ones[i].region);
         }
@@ -150,6 +155,10 @@ export function createTranslators(state){
         for (let i = 0, k = 0; i < ones.length; i++)
         {
             const one = ones[i];
+            if (stored && one.cached === null)
+            {
+                continue;
+            }
             if (one.first === true)
             {
                 keys[k++] = keyOf(one.region.entry, one.entryTop);

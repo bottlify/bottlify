@@ -462,7 +462,10 @@ export function createStore(state){
      */
     const accepted = (one, cached, beside = null)=>{
         const stood = one.region.summary === undefined ? null : one.region;
-        const before = stood === null ? null : REFUSALS.map(name=>counts[name]);
+        for (let i = 0; i < REFUSALS.length; i++)
+        {
+            refusedBefore[i] = counts[REFUSALS[i]];
+        }
         const taken = acceptedAs(one, cached, beside);
         if (taken !== null || stood === null)
         {
@@ -486,13 +489,14 @@ export function createStore(state){
         }
         // Formed otherwise than its record says: judged again, and counted once.
         REFUSALS.forEach((name, at)=>{
-            counts[name] = /** @type {number[]} */ (before)[at];
+            counts[name] = refusedBefore[at];
         });
         return acceptedAs(one, cached, beside);
     };
     /** What `acceptedAs` counts a refusal under. */
     const REFUSALS = /** @type {const} */ (['missChanged', 'missBytes', 'missFormedOther',
         'missModes', 'missPrecision', 'missFloats', 'hitsFormedAgain']);
+    const refusedBefore = new Float64Array(REFUSALS.length);
     /**
      * The region a candidate's record stands for, taken without forming it where
      * the record says what publishing asks (`summary.js`) and the bytes are as it
@@ -708,7 +712,7 @@ export function createStore(state){
             if (storedBlocks && length && typeof store.append === 'function'
                 && storedBlocks.size * 2 * StoredBlocks.BYTES < length)
             {
-                store.put(blocksKey(), storedBlocks.bytes().slice()).catch(()=>{});
+                store.put(blocksKey(), storedBlocks.bytes().slice())?.catch(()=>{});
             }
         }
         catch {
@@ -855,12 +859,12 @@ export function createStore(state){
         const key = moduleKey(namespace, batch.module, batch.digest);
         const { module, packed, framed } = batch;
         const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
-            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined).catch(()=>{});
-        rt.batchRooms.readUntil(module, put);
-        if (framed)
+            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined)?.catch(()=>{});
+        if (put !== undefined)
         {
+            rt.batchRooms.readUntil(module, put);
             // Often in another range than the module.
-            rt.batchRooms.readUntil(framed, put);
+            framed && rt.batchRooms.readUntil(framed, put);
         }
         return key;
     };
@@ -1195,14 +1199,20 @@ export function createStore(state){
         known.set(key, cached);
         return cached;
     };
-    /** @param {any} store @param {string} key */
+    /** The record under a key: at once where the store answers so.
+     * @param {any} store @param {string} key */
     const fetchCandidate = (store, key)=>{
-        if (!store.readCurrent)
+        const current = store.readCurrent ? store.readCurrent(key, candidate) : undefined;
+        if (current instanceof Promise)
         {
-            return store.get(key);
+            return fetchedLater(store, key, current);
         }
-        return Promise.resolve(store.readCurrent(key, candidate)).then(current=>
-            current === undefined || current === inline ? store.get(key) : current);
+        return current === undefined || current === inline ? store.get(key) : current;
+    };
+    /** @param {any} store @param {string} key @param {Promise<any>} reading */
+    const fetchedLater = async(store, key, reading)=>{
+        const current = await reading;
+        return current === undefined || current === inline ? store.get(key) : current;
     };
 
     /** A candidate's store key at the top it is entered at, or at any top.
@@ -1264,24 +1274,57 @@ export function createStore(state){
      */
     const askBefore = (step, store, from, answered)=>{
         const keys = keysFrom(step, from, step.asked ??= []);
-        if (keys === null)
+        const waiting = keys === null ? null : answeredNow(step, store, keys);
+        if (waiting === null)
         {
             return false;
         }
-        requestRecords(step, store, keys, answered);
+        requestRecords(step, store, waiting, answered);
         return true;
     };
-    /** @param {Forming} step @param {any} store @param {string[]} keys
+    /**
+     * Notes the records the store answers in this turn, as it does most: a miss told from the
+     * run's cache by this thread. The keys left, with what is under way for each, or null.
+     *
+     * @param {Forming} step @param {any} store @param {string[]} keys
+     * @returns {{ key: string, pending: Promise<any> }[] | null}
+     */
+    const answeredNow = (step, store, keys)=>{
+        /** @type {{ key: string, pending: Promise<any> }[] | null} */
+        let left = null;
+        for (let at = 0; at < keys.length; at++)
+        {
+            const key = keys[at];
+            let answer;
+            try
+            {
+                answer = fetchCandidate(store, key);
+            }
+            catch {
+                answer = null;
+            }
+            if (answer instanceof Promise)
+            {
+                (left ??= []).push({ key, pending: answer });
+            }
+            else
+            {
+                step.known?.set(key, answer ?? null);
+            }
+        }
+        return left;
+    };
+    /** @param {Forming} step @param {any} store
+     * @param {{ key: string, pending: Promise<any> }[]} asked
      * @param {() => void} answered */
-    const requestRecords = (step, store, keys, answered)=>{
+    const requestRecords = (step, store, asked, answered)=>{
         step.asking = true;
         counts.askedBefore++;
-        Promise.all(keys.map(key=>Promise.resolve().then(()=>fetchCandidate(store, key))
-            .catch(()=>null)))
+        Promise.all(asked.map(({ pending })=>pending.catch(()=>null)))
             .then(answers=>{
-                for (let at = 0; at < keys.length; at++)
+                for (let at = 0; at < asked.length; at++)
                 {
-                    step.known?.set(keys[at], answers[at] ?? null);
+                    step.known?.set(asked[at].key, answers[at] ?? null);
                 }
                 step.asking = false;
                 answered();
@@ -1432,7 +1475,7 @@ export function createStore(state){
         {
             return 'done';
         }
-        const keys = lookup.keys ??= formed.map(region=>regionKey(region));
+        const keys = lookup.keys ??= formed.map(regionKey);
         // A store across a link answers the batch's names in one wait - each
         // region's key and its own version's beside it (`storeKey`); any other
         // is asked a name at a time. A name answered before its region was

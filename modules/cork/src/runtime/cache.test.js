@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import {
     CACHE_VERSION, RECORD_ROOM, cacheKeys, memoryTranslationStore, moduleKey, packRegion,
     seedRecords, unpackRegion,
@@ -234,3 +235,18 @@ test('a module made with room before it is packed with its record\'s header ther
         assert.notEqual(packRegion({ ...region, module: tight }, CACHE_VERSION, true).buffer,
             tight.buffer, 'no room, copied');
     });
+
+test('regions of many batches looked up together have their modules\' keys made once', async()=>{
+    const keys = Array.from({ length: 60 }, (_, i)=>`cork/300stS/layout/title.exe/module/${
+        (0x9e3779b1 * (i + 1) >>> 0).toString(16)}-${i}`);
+    const records = keys.map(key=>unpackRegion(packRegion({ module: new Uint8Array(0),
+        labels: [0x401000, 0], cut: [], entryTop: 0, instructions: 1, moduleKey: key })));
+    assert.deepEqual(records.map(record=>record?.moduleKey), keys);
+    const made = await bytesPerCall(()=>{
+        for (let i = 0; i < records.length; i++)
+        {
+            assert.ok(records[i]?.moduleKey !== undefined);
+        }
+    }, { calls: 1000 });
+    assert.ok(made / records.length < 8, `${(made / records.length).toFixed(0)} bytes a record`);
+});

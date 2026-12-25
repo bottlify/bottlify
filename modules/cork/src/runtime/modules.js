@@ -15,6 +15,7 @@ import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { tellsCollected, whenCollected } from './collected.js';
 import { createGoneRegions } from './gone-regions.js';
+import { RowList } from './row-list.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
 
@@ -120,8 +121,8 @@ export function createModules(state){
     const placedOf = new WeakMap();
     /** The placed modules with running regions. @type {Set<Placed>} */
     const placedLive = new Set();
-    /** The running region at each table index. @type {Map<number, RegionRecord>} */
-    const recordAt = new Map();
+    /** The running region at each table index. */
+    const recordAt = new RowList(/** @type {RegionRecord | undefined} */ (undefined));
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
@@ -268,7 +269,7 @@ export function createModules(state){
             return;
         }
         table?.set(index, null);
-        recordAt.delete(index);
+        recordAt.set(index, undefined);
         record.table = -1;
         if (record.module === undefined)
         {
@@ -295,7 +296,7 @@ export function createModules(state){
             if (placed)
             {
                 index = placed.base + Number(name.slice(1));
-                if (index !== record.table && recordAt.has(index))
+                if (index !== record.table && recordAt.get(index) !== undefined)
                 {
                     placed = undefined;
                 }
