@@ -74,6 +74,7 @@ import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS,
     GL_PROOFS, GL_REPEATS } from '../seam/block.js';
 import { verifyWords } from './block-words.js';
 import { keepStore } from '../seam/routines/proof.js';
+import { createDrawsLeft, isDraw } from './draws-left.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { READS_STORES } from './context-arrays.js';
@@ -836,6 +837,7 @@ export function createOpengl(services){
     let ringUnbound = 0;
     /** The calls that wrote a parameter what it held, of rings gone, and how often what the
      * routines kept of them was made unknown (`GL_REPEATS`). */
+    const drawsLeft = createDrawsLeft();
     let repeatsLeft = 0;
     let repeatsForgotten = 0;
     /** The TEB each context's block was written into, while it is current. @type {Map<any, number>} */
@@ -3082,8 +3084,14 @@ export function createOpengl(services){
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
         };
+        const told = isDraw(name) ? (/** @type {number[]} */ args)=>{
+            const context = current();
+            const ring = context && rings.get(context);
+            drawsLeft.note(name, args, ring ? word=>guest.u32(ring.block + word) : null);
+            return taken(args);
+        } : taken;
         const stored = services.remote && READS_STORES.test(name)
-            ? (/** @type {number[]} */ args)=>afterStores(taken, name, args) : taken;
+            ? (/** @type {number[]} */ args)=>afterStores(told, name, args) : told;
         const unread = name === 'glGetError' ? errorUnread : null;
         const made = atOnce[name] = !asks ? stored : args=>{
             const began = performance.now();
@@ -3231,6 +3239,7 @@ export function createOpengl(services){
             ringUnbound,
             repeats: { left: repeatsLeft + leftNow(), forgotten: repeatsForgotten },
             doubts: doubts.report(),
+            drawsLeft: drawsLeft.report(),
             storesAsked: { ...storesFor },
             // Estimated from one call in TIMED_EVERY; a call that waits is
             // timed to the moment it hands back its promise.
