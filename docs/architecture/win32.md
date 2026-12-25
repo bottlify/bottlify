@@ -50,7 +50,7 @@ a window of one made without it brings the code with its first message.
 
 | Where | What lives there |
 | --- | --- |
-| Engine thread (a process's own thread with `concurrency` above 1) | The function tables, image building, the bridge and the handlers |
+| Engine thread (a child's own thread with `concurrency` above 1) | The function tables, image building, the bridge and the handlers |
 | Program memory | The DLL images; the stub table from `0x100000` (16,384 slots of 16 bytes); COM objects and their method tables |
 
 ```mermaid

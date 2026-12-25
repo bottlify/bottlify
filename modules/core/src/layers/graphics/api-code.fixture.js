@@ -8,7 +8,8 @@
 
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 
-/** Every part of the drawing APIs' code. */
+/** Every part of the drawing APIs' code, and what draws OpenGL on a device of this thread. */
 export const bringDrawingApis = async()=>{
-    await Promise.all(Object.values(DRAWING_LIBRARIES).map(({ code })=>apiCode.load(code)));
+    await Promise.all([...Object.values(DRAWING_LIBRARIES).map(({ code })=>apiCode.load(code)),
+        apiCode.load('openglDrawn')]);
 };

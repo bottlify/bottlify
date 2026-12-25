@@ -389,6 +389,26 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
+     * Whether `part` had the body of a piece in the store, waited for where it is cold. A wait
+     * the cache ends with no room is a no as any: there may be some once a piece held is put.
+     *
+     * @param {Piece} piece @param {(body: Uint8Array) => boolean} part
+     */
+    const broughtBack = (piece, part)=>{
+        try
+        {
+            return space.with(piece.key, part, { wait: true }) === true;
+        }
+        catch (e){
+            if (!(e instanceof NoRoom))
+            {
+                throw e;
+            }
+            return false;
+        }
+    };
+
+    /**
      * `read` of a piece that lies in the store. Apart, as the write that is urgent: a function
      * with a closure in it is given a scope at every call by JavaScriptCore.
      *
@@ -402,7 +422,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         };
         // A cold body is brought back for room the pieces being written make
         // as they are put: a body can go to the disk, held memory cannot.
-        while (space.with(piece.key, part, { wait: true }) !== true)
+        while (!broughtBack(piece, part))
         {
             if (space.look(piece.key) !== 'cold' || !putOldest())
             {
@@ -513,7 +533,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         make(length, source){
             const held = source ? copyHeld(source, length) : holdBytes(length);
             /** @type {Piece} */
-            const piece = { key: String(next++), length, bytes: held.bytes, release: held.release,
+            const piece = { key: String(next++), length, bytes: held.bytes,
+                release: ()=>held.release(),
                 kept: false, refs: 1, from: null, pin: 0 };
             working.add(piece);
             newest = piece;
@@ -623,7 +644,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 workingTotal -= piece.length;
             }
             piece.bytes = held.bytes;
-            piece.release = held.release;
+            piece.release = ()=>held.release();
             piece.from = null;
             piece.length = length;
             working.add(piece);

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createMemory } from '@bottlify/cellar';
 import { runPlaces } from './run-places.js';
 
@@ -47,3 +48,48 @@ test('each range beside the frames and the cache, asked and touched, a long one\
         run.pages.count * 65536);
     run.close();
 });
+
+/** The arguments of the call whose bracket opens at `from`. @param {string} source @param {number} from */
+const argumentsAt = (source, from)=>{
+    let depth = 0;
+    for (let at = from; at < source.length; at++)
+    {
+        depth += source[at] === '(' ? 1 : source[at] === ')' ? -1 : 0;
+        if (depth === 0)
+        {
+            return source.slice(from, at);
+        }
+    }
+    return '';
+};
+
+test('each range the engine places in the run is under a name, by which a report says whose it is',
+    ()=>{
+        /** @type {string[]} */
+        const nameless = [];
+        let placed = 0;
+        for (const root of ['../', '../../../cork/src/'])
+        {
+            const at = new URL(root, import.meta.url);
+            for (const file of readdirSync(at, { recursive: true, encoding: 'utf8' }))
+            {
+                if (!file.endsWith('.js')
+                    || /\.(i?test|fixture|preload)\.js$|\btesting\b/.test(file))
+                {
+                    continue;
+                }
+                const source = readFileSync(new URL(file.replaceAll('\\', '/'), at), 'utf8');
+                for (const call of source.matchAll(
+                    /\b(?:run\w*|given)\??\.(?:place|spans)(?=\()/g))
+                {
+                    placed++;
+                    // A name given here, or handed on as the caller gave it.
+                    /\bname\b|, (?:options|as|NAMED|NO_WAIT)$/.test(argumentsAt(source,
+                        call.index + call[0].length))
+                        || nameless.push(`${root}${file}: ${call[0]}`);
+                }
+            }
+        }
+        assert.ok(placed > 40, `${placed} places found`);
+        assert.deepEqual(nameless, []);
+    });

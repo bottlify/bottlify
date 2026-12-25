@@ -38,6 +38,7 @@ mod shape;
 mod simd;
 mod sites;
 mod stops;
+mod strings;
 mod summary;
 // An operation matched by its range is named nowhere else.
 #[allow(dead_code)]

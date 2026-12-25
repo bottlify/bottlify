@@ -95,7 +95,7 @@ class HeldEmf {
     /** @param {{ bytes: Uint8Array, release: () => void }} held */
     constructor(held){
         this.bits = held.bytes;
-        this.release = held.release;
+        this.release = ()=>held.release();
     }
 
     free(){

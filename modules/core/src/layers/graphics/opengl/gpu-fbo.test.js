@@ -216,6 +216,18 @@ test('a GLSL program draws into a texture, upside down, and the window samples i
     assert.ok(sampled, 'the texture is bound for the window\'s draw');
 });
 
+test('a draw into a framebuffer object with no attachments is said to be lost', async()=>{
+    const { gl, divergences, swap } = rig();
+    gl.bindFramebuffer(GL.FRAMEBUFFER, 1, true);
+    const bound = gl.framebufferBoundTo(GL.FRAMEBUFFER);
+    gl.framebufferParameter('glFramebufferParameteri', bound, GL.FRAMEBUFFER_DEFAULT_WIDTH, 16);
+    gl.framebufferParameter('glFramebufferParameteri', bound, GL.FRAMEBUFFER_DEFAULT_HEIGHT, 16);
+    assert.equal(gl.glCheckFramebufferStatus(GL.FRAMEBUFFER), GL.FRAMEBUFFER_COMPLETE);
+    gl.glDrawArrays(GL.TRIANGLE_FAN, 0, 4);
+    await swap();
+    assert.match(divergences.join('\n'), /no attachments ran nothing/);
+});
+
 test('a draw sampling the texture its framebuffer draws into samples black instead', async()=>{
     const r = rig();
     const { gl } = r;

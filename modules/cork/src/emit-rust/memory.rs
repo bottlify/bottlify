@@ -8,13 +8,15 @@
 //! store into code, a frame's delta, the windows' and the streams' tests.
 
 use crate::body::{op, Access, EMPTY, F32, F64, I32, I64, LOAD, LOAD_16U, LOAD_8U, STORE, V128};
-use crate::decode::{Ins, Operand, MEM};
+use crate::decode::{Ins, Operand, MEM, DF};
 use crate::plan::{reads_only, LoopPlan, READS_ONLY};
 use crate::region::{exit, lazy, local, name, Emitter, MemPlan, Pushed, RANGE};
 use crate::Why;
 
 /// The page flags: code there, a write watched for.
-const STORE_FLAGS: i32 = 2 | 4;
+/// The bits that say a frame's bytes are not where its entry points: put out, or trimmed.
+pub const AWAY: i32 = 8 | 16;
+pub const STORE_FLAGS: i32 = 2 | 4;
 const HAS_CODE: i32 = 2;
 const WATCH: i32 = 4;
 const WRITTEN: i32 = 64;
@@ -161,7 +163,7 @@ impl Emitter<'_> {
     }
 
     /// The address on the stack as its frame's place in the table.
-    fn frame_slot(&mut self) {
+    pub fn frame_slot(&mut self) {
         self.b.i32(16).op(op::SHR_U).i32(2).op(op::SHL);
     }
 
@@ -198,8 +200,18 @@ impl Emitter<'_> {
         self.page_flags_apart(access);
     }
 
+    /// The same with the table's place in the index where that is known, on any host.
+    pub fn page_flags_or(&mut self, access: Access) {
+        let table = self.cfg.page_flags;
+        if self.cfg.placed || table & 0xfffff != 0 {
+            self.page_flags_apart(access);
+        } else {
+            self.b.i32(table as i32).op(op::OR).at(access, 0);
+        }
+    }
+
     /// The same past a first look.
-    fn page_flags_apart(&mut self, access: Access) {
+    pub fn page_flags_apart(&mut self, access: Access) {
         self.add_range();
         self.b.at(access, self.cfg.page_flags);
     }
@@ -761,7 +773,11 @@ impl Emitter<'_> {
     /// Pushes whether every byte a loop's streams reach in so many turns may be read and stored
     /// to as they are.
     pub fn emit_stream_window(&mut self, turns: i64) {
-        self.b.i32(0);
+        if self.streams.forward {
+            self.b.get(local::FLAGS).i32(DF as i32).op(op::AND);
+        } else {
+            self.b.i32(0);
+        }
         for k in 0..self.streams.streams.n {
             let stream = self.streams.streams[k];
             let span = (turns - 1) * stream.stride;
@@ -884,8 +900,8 @@ pub fn stores_any(plan: &LoopPlan) -> bool {
 /// Whether a loop's instructions only read memory and count, none left to the host.
 pub fn reads_alone(code: &[Ins]) -> bool {
     use crate::tables::*;
-    code.iter().all(|one| !one.rep && !one.lock && !one.ops.iter().any(|operand| operand.fs)
+    code.iter().all(|one| !one.repeats() && !one.lock && !one.ops.iter().any(|operand| operand.fs)
         && (one.op != IMUL || one.n > 0) && matches!(one.op, MOV | MOVZX | MOVSX | ADD | SUB | ADC | SBB
         | AND | OR | XOR | CMP | TEST | INC | DEC | NEG | NOT | LEA | SHL | SHR | SAR | ROL | ROR | IMUL
-        | JCC))
+        | JCC | LODS | SCAS | CMPS))
 }

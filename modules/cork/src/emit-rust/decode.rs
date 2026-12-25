@@ -88,6 +88,9 @@ pub struct Ins {
     pub faults: u8,
     pub memory: bool,
     pub rep: bool,
+    pub repne: bool,
+    /// A segment's prefix, whichever.
+    pub segmented: bool,
     /// The operand-size prefix.
     pub narrow: bool,
     pub lock: bool,
@@ -114,6 +117,10 @@ impl Ins {
     /// Whether an operand is of a kind.
     pub fn names(&self, kind: u8) -> bool {
         self.operands().iter().any(|operand| operand.kind == kind)
+    }
+
+    pub fn repeats(&self) -> bool {
+        self.rep || self.repne
     }
 
     /// The flags it writes or leaves undefined.
@@ -315,7 +322,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut mmx = text == 0x177;
     let mut main = 0;
     // Its store is at edi, in a segment no operand tells.
-    let mut odd = near || repne || row.op == MASKMOVQ && told;
+    let mut odd = near || repne && !STRINGS.contains(&row.op)
+        || row.op == MASKMOVQ && told;
     for k in 0..row.n as usize {
         let form = row.forms[k];
         let size = sized(form);
@@ -389,10 +397,16 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 Operand { kind: SEG, value: c.modrm() >> 3 & 7, ..NONE }
             }
             0xe => Operand { kind: SEG, ..NONE },
-            0xf => Operand { kind: MEM, size, ..NONE },
+            0xf if form == 0xf0 => Operand { kind: MEM, size, ..NONE },
+            0xf => {
+                // The source by esi takes a segment, the destination by edi none.
+                let source = form & 8 == 0;
+                odd |= segment && source;
+                Operand { kind: MEM, size, base: if source { 6 } else { 7 }, ..NONE }
+            }
             _ => Operand { kind: OTHER, ..NONE },
         };
-        let one = Operand { fs: fs && one.kind == MEM, ..one };
+        let one = Operand { fs: fs && one.kind == MEM && form >> 3 != 0x1f, ..one };
         memory |= one.kind == MEM;
         mmx |= one.kind == MM;
         odd |= matches!(one.kind, OTHER | SEG);
@@ -426,6 +440,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         faults: row.faults,
         memory,
         rep,
+        repne,
+        segmented: told,
         narrow,
         lock,
         stub: false,

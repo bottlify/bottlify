@@ -3089,11 +3089,29 @@ function textureType(texture){
  * @typedef {Object} BindGroupLayoutEntry
  * @property {number} binding
  * @property {number} visibility
- * @property {{ type: string, minBindingSize?: number }} [buffer]
+ * @property {{ type: string, minBindingSize?: number, hasDynamicOffset?: boolean }} [buffer]
  * @property {{ access: string, format: string, viewDimension: string }} [storageTexture]
  * @property {{ sampleType: string, viewDimension: string, multisampled?: boolean }} [texture]
  * @property {{ type: string }} [sampler]
  */
+
+/** The largest constant buffer laid among a frame's: a draw's copy of a larger one costs more than
+ * the group it would save. */
+const LAID_BYTES = 16 << 10;
+
+/**
+ * A stage's entries with its first `most` constant buffers bound at an offset given with each
+ * draw, so that the group that names them is the same wherever their bytes lie.
+ *
+ * @param {BindGroupLayoutEntry[]} entries @param {number} most
+ * @returns {BindGroupLayoutEntry[]}
+ */
+export function constantsAtOffsets(entries, most){
+    let left = most;
+    return entries.map(entry=>(entry.buffer?.type === 'uniform' && entry.binding < BINDING.TEXTURE
+        && (entry.buffer.minBindingSize ?? 0) <= LAID_BYTES && left-- > 0
+        ? { ...entry, buffer: { ...entry.buffer, hasDynamicOffset: true } } : entry));
+}
 
 /**
  * A bind group layout's key: each entry's binding, stages, kind and every
@@ -3108,7 +3126,8 @@ export function layoutKey(entries){
         key += `${binding}:${visibility}:`;
         if (buffer)
         {
-            key += `buffer,${buffer.type},${buffer.minBindingSize};`;
+            key += `buffer,${buffer.type},${buffer.minBindingSize},${
+                buffer.hasDynamicOffset === true};`;
         }
         else if (storageTexture)
         {
@@ -3847,7 +3866,9 @@ export function linkProgram(vs, ps, options = {}){
         if (element.systemValue === SYSTEM_VALUE.POSITION)
         {
             position = true;
-            vsOut.push('    @builtin(position) position: vec4<f32>,');
+            // Invariant, so that one mesh drawn in two passes under two pixel shaders - its depth
+            // first, then its colours at EQUAL - has the same position in both pipelines.
+            vsOut.push('    @builtin(position) @invariant position: vec4<f32>,');
             vsReturn.push(`bitcast<vec4<f32>>(${value})`);
             continue;
         }

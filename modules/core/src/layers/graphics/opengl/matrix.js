@@ -53,7 +53,8 @@ const SPARE_CELLS = 5;
 /**
  * Where a context's matrices are placed: the run's memory as this thread opened it.
  *
- * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @typedef {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} MatrixRun
  */
 
@@ -97,7 +98,7 @@ const SPARE_CELLS = 5;
 export function placeMatrices(run, units){
     const cells = STACK_LIMITS.modelview + STACK_LIMITS.projection
         + units * STACK_LIMITS.texture + SPARE_CELLS;
-    const at = run.place(cells * CELL);
+    const at = run.place(cells * CELL, { name: 'gl' });
     const all = new Float64Array(bufferReaching(run.memory, at + cells * CELL), at, cells * 16);
     let next = 0;
     /** @param {number} count */

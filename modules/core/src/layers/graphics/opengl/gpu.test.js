@@ -17,11 +17,11 @@ import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
 import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
-import { dxt1ToAstc } from '../webgpu/internal/astc.js';
+import { BLOCK_BYTES, blocksToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
-import { KEPT_BYTES, localKeep } from './kept-ranges.js';
+import { KEPT_BYTES, KEPT_FRAMES, localKeep } from './kept-ranges.js';
 import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
@@ -640,6 +640,66 @@ for (const [name, shorter] of /** @type {[string, number][]} */ ([['their size',
         });
 }
 
+test('a client range drawn in every frame is never too old, whatever the device has presented',
+    async()=>{
+        const gpu = createFakeDevice();
+        const backend = createBackend({ scratches: testScratch, device: gpu.device,
+            queue: gpu.queue, presentTo: ()=>{} });
+        const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+            createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+        const memory = { guest: portOver(new Uint8Array(0x20000)) };
+        const keep = localKeep(memory.guest, ()=>1);
+        /** @type {any} */
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
+            gpu: renderer, divergence: ()=>{}, keep });
+        context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+        // Swaps the device shows nothing of: a pixel buffer's, or a window's that is gone.
+        for (let swap = 0; swap < 3 * KEPT_FRAMES; swap++)
+        {
+            context.glDrawElements(GL.TRIANGLES, 1024, GL.UNSIGNED_INT, 0x10000);
+            keep.frame();
+        }
+        assert.equal(keep.figures().aged, 0);
+    });
+
+test('the device buffers of client ranges no draw reads any more are given back', async()=>{
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{} });
+    const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+    const memory = { guest: portOver(new Uint8Array(0x20000)) };
+    memory.guest.contiguous = ()=>null;
+    const keep = localKeep(memory.guest, null);
+    /** @type {any} */
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory, gpu: renderer,
+        divergence: ()=>{}, keep });
+    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+    for (let n = 0; n < 8; n++)
+    {
+        context.glDrawElements(GL.TRIANGLES, 1024 + n * 512, GL.UNSIGNED_INT, 0x10000);
+    }
+    const held = ()=>gpu.calls.filter(call=>call.op === 'createBuffer'
+        && /^gl-kept-client-range/.test(call.descriptor.label ?? '')
+        && !call.createBuffer.destroyed).length;
+    const swap = async(/** @type {number} */ times)=>{
+        for (let k = 0; k < times; k++)
+        {
+            renderer.present(context);
+            keep.frame();
+            await renderer.settled();
+        }
+    };
+    await swap(1);
+    assert.ok(held() >= 8);
+    await swap(3 * KEPT_FRAMES);
+    assert.equal(held(), 0);
+});
+
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();
     const { context } = r;
@@ -837,9 +897,8 @@ test('draws alternating between two states build the pipeline key of each state 
         context.glVertex2f(8, 8);
         context.glEnd();
     };
-    // A game's frame alternates a few states, draw by draw: the key, a
-    // string of a hundred-odd characters, is built for the first draw of
-    // each and named again after.
+    // A game's frame alternates a few states, draw by draw: a pipeline is made for the first
+    // draw of each and found again after.
     for (let i = 0; i < 6; i++)
     {
         if (i % 2 === 0)
@@ -854,8 +913,8 @@ test('draws alternating between two states build the pipeline key of each state 
     }
     await r.swap();
     const diag = r.renderer.diagnostics();
-    assert.equal(diag.keysBuilt, 2, 'one key a state');
-    assert.equal(diag.keysReused, 4, 'the other draws name one already built');
+    assert.deepEqual(diag.pipelinePart, { kept: 0, found: 6, made: 2, held: 2 },
+        'one made a state, the other draws find theirs');
 });
 
 test('a texture environment colour set again unchanged keeps the block; a new one reaches it',
@@ -1343,31 +1402,46 @@ const drawCompressed = async(r, format, block)=>{
 /** A four-stop DXT1 block: its first endpoint the greater. */
 const FOUR_STOP_DXT1 = Uint8Array.of(0x00, 0xf8, 0x1f, 0x00, 0x1b, 0x6c, 0xb1, 0xe4);
 
-test('on a device with ASTC and no BC a DXT1 texture travels as ASTC blocks', async()=>{
-    const r = rig({ astcTextures: true });
-    const surface = await drawCompressed(r, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, FOUR_STOP_DXT1);
-    assert.equal(surface.descriptor.format, 'astc-4x4-unorm');
-    assert.equal(surface.descriptor.usage & r.backend.TextureUsage.RENDER_ATTACHMENT, 0,
-        'a compressed surface never asks for a render attachment');
-    assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
-    const expected = /** @type {Uint8Array} */ (dxt1ToAstc(FOUR_STOP_DXT1, 4, 4));
-    const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
-        && w.bytes.subarray(0, 16).every((/** @type {number} */ byte, /** @type {number} */ at)=>
-            byte === expected[at]));
-    assert.ok(staged, 'the transcoded block travelled through staging');
-    assert.ok(r.gpu.of('copyBufferToTexture').find(c=>c.destination.texture === surface.texture),
-        'and was copied into the ASTC surface');
-    assert.deepEqual(r.renderer.diagnostics().transcoded,
-        { levels: 1, blockBytes: 8, astcBytes: 16 });
-    assert.equal(r.renderer.diagnostics().decoded.levels, 0);
+test('on a device with ASTC and no BC a texture of any S3TC format is of ASTC blocks', async()=>{
+    const alpha = Uint8Array.of(0x10, 0xf0, 0x88, 0xc6, 0xfa, 0x88, 0xc6, 0xfa);
+    const both = new Uint8Array(16);
+    both.set(alpha);
+    both.set(FOUR_STOP_DXT1, 8);
+    for (const [format, kind, block] of
+        /** @type {[number, import('../webgpu/internal/astc.js').BlockKind, Uint8Array][]} */ ([
+            [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 'dxt1', FOUR_STOP_DXT1],
+            [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, 'dxt1', FOUR_STOP_DXT1],
+            [GL.COMPRESSED_RGBA_S3TC_DXT3_EXT, 'dxt3', both],
+            [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, 'dxt5', both],
+        ]))
+    {
+        const r = rig({ astcTextures: true });
+        const surface = await drawCompressed(r, format, block);
+        assert.equal(surface.descriptor.format, 'astc-4x4-unorm');
+        assert.equal(surface.descriptor.usage & r.backend.TextureUsage.RENDER_ATTACHMENT, 0,
+            'a compressed surface never asks for a render attachment');
+        assert.equal(r.gpu.of('writeTexture').length, 0, 'nothing went up decoded');
+        const words = new Uint32Array(4);
+        blocksToAstc(kind, block, 0, words, 0, 1);
+        const expected = new Uint8Array(words.buffer);
+        const staged = r.gpu.of('unmap').find(w=>w.bytes.length >= 16
+            && w.bytes.subarray(0, 16).every((/** @type {number} */ byte,
+                /** @type {number} */ at)=>byte === expected[at]));
+        assert.ok(staged, `${kind}: the transcoded block travelled through staging`);
+        assert.ok(r.gpu.of('copyBufferToTexture').find(c=>
+            c.destination.texture === surface.texture), 'and was copied into the ASTC surface');
+        assert.deepEqual(r.renderer.diagnostics().transcoded,
+            { levels: 1, blockBytes: BLOCK_BYTES[kind], astcBytes: 16 });
+        assert.equal(r.renderer.diagnostics().decoded.levels, 0);
+    }
 });
 
-test('a DXT1 texture with a texel of a block\'s fourth colour, or DXT5, goes up decoded',
+test('a DXT1 texture with a texel of a block\'s fourth colour goes up decoded',
     async()=>{
         const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0x03, 0x00, 0x00, 0x00);
         for (const [format, block] of /** @type {[number, Uint8Array][]} */ ([
             [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, fourth],
-            [GL.COMPRESSED_RGBA_S3TC_DXT5_EXT, new Uint8Array(16).fill(7)],
+            [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, fourth],
         ]))
         {
             const r = rig({ astcTextures: true });
@@ -1998,8 +2072,11 @@ test('a write placed among a frame\'s commands goes straight into cache storage'
         assert.equal(copiesIn(draw), 0, 'whole rows need no intermediate copy');
         assert.deepEqual(saved, [3 * 2 * 4, 5, 8 * 2 * 4, 6]);
         await r.swap();
-        const staged = r.gpu.of('unmap').map((/** @type {any} */ w)=>w.bytes[0]);
-        assert.ok(staged.includes(5) && staged.includes(6), 'both writes went up, staged');
+        // The two share a staging buffer: each copy reads its own bytes, by its offset.
+        const staged = r.gpu.of('copyBufferToTexture').slice(-2).map((/** @type {any} */ copy)=>
+            r.gpu.of('unmap').find((/** @type {any} */ one)=>one.buffer === copy.source.buffer)
+                ?.bytes[copy.source.offset ?? 0]);
+        assert.deepEqual(staged, [5, 6], 'both writes went up, staged, in their order');
     });
 
 test('two overlapping sub-image writes go up in the order written, nothing around them',
@@ -2188,6 +2265,27 @@ function programRig(r){
     context.glEnable(GL.FRAGMENT_PROGRAM_ARB);
     r.words(0x2000, [0, 1, 2]);
 }
+
+test('a program parameter on its way to the GPU keeps a NaN\'s bits', async()=>{
+    const r = rig();
+    programRig(r);
+    // Signalling NaNs: patterns a JavaScript number does not carry.
+    const [local, env] = [[0x7f812345, 0xff800001, 0x7fa00000, 0xffffffff],
+        [0xff800002, 0x7f800003, 0x7f800004, 0xffbfffff]].map(bits=>new Uint32Array(bits));
+    r.context.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1,
+        /** @type {any} */ (new Float32Array(local.buffer)));
+    r.context.glProgramEnvParameter4fARB(GL.VERTEX_PROGRAM_ARB, 2,
+        /** @type {any} */ (new Float32Array(env.buffer)));
+    r.context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    r.renderer.present(r.context);
+    await r.renderer.settled();
+    const sent = r.gpu.of('writeBuffer').map(({ bytes })=>Buffer.from(bytes));
+    for (const given of [local, env])
+    {
+        assert.ok(sent.some(bytes=>bytes.includes(Buffer.from(given.buffer))),
+            [...given].map(word=>word.toString(16)).join());
+    }
+});
 
 /** @param {ReturnType<typeof rig>} r */
 function recordPrograms(r, seed = 41){
@@ -2875,13 +2973,13 @@ test('a repeated draw state generates its source once and reuses it', async()=>{
     const diagnostics = r.renderer.diagnostics();
     // These two draws read the same three indices under the same state --
     // provably the same picture as one draw of six reading them twice over
-    // -- so the draw-joining pass below folds them into one; `prepared` and
-    // `preparedReused` still count generation per draw *attempt*, which is
-    // what this test is about.
+    // -- so the draw-joining pass below folds them into one; the pipeline is
+    // still counted per draw *attempt*, which is what this test is about.
     assert.equal(diagnostics.draws, 1, 'joined into one draw');
     assert.equal(diagnostics.merged, 1);
     assert.equal(diagnostics.prepared, 1, 'the source was generated for the first');
-    assert.equal(diagnostics.preparedReused, 1, 'and the second reused it');
+    assert.deepEqual(diagnostics.pipelinePart, { kept: 1, found: 1, made: 1, held: 1 },
+        'and the second kept it');
 });
 
 test('a changed draw state generates its source again', ()=>{

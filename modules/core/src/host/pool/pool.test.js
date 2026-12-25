@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openWords } from '@bottlify/cellar';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { createTranslatorPool } from './pool.js';
 import { testRun } from '../../layers/cpu/testing.fixture.js';
 
@@ -462,3 +463,13 @@ test('a refused stop retains the loan until a later stop succeeds', async()=>{
     assert.equal(pool.diagnostics().failedStops, 0);
     assert.equal(given.size, 1);
 });
+
+test('a window in which nothing changes makes nothing: it comes twice a second for a whole run',
+    async()=>{
+        const pooled = fakePool();
+        await pooled.add(1, true);
+        await pooled.add(2);
+        await pooled.window(500, [0.5, 0.5]);
+        assert.ok(await bytesPerCall(()=>{ pooled.pool.tick(); }) < 8);
+        await pooled.pool.dispose();
+    });
