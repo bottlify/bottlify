@@ -12,7 +12,8 @@ import { join } from 'node:path';
 import { buildExe } from '../fixtures/make-pe.mjs';
 import {
     WINETEST, baselineWidth, checkNode, checkPackage, classify, createTranscript, extractTest,
-    markdown, parseArgs, parseOutput, regressions, runInChild, summarise, widthOf, windowsOf,
+    holdEngine, markdown, onEngine, parseArgs, parseOutput, regressions, runInChild, summarise,
+    translatedOn, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
 /** @param {Partial<import('./wine-tests.mjs').ChildResult>} [extra] */
@@ -362,4 +363,22 @@ test('a program that prints one line for ever is stopped, and named by the line'
     assert.equal(report.spins, 'spin.c:7: still waiting');
     assert.equal(report.died, null, 'it did not die');
     assert.ok(ran.output.length < 4000, `${ran.output.length} characters kept`);
+});
+
+test('--engine starts the child on that engine under Safari\'s name, and holds it to both', ()=>{
+    assert.deepEqual(onEngine(undefined), {});
+    const jsc = onEngine('jsc');
+    assert.match(jsc.execArgv?.join(' ') ?? '', /^--preload .*safari-name\.preload\.mjs$/);
+    assert.equal(jsc.env?.JSC_useWasmIPIntSIMD, '1');
+    assert.match(onEngine('v8').execArgv?.join(' ') ?? '', /^--import file:.*safari-name/);
+    assert.doesNotThrow(()=>holdEngine('v8', true));
+    assert.throws(()=>holdEngine('jsc', true), /not measured, this is v8$/);
+    assert.throws(()=>holdEngine('v8', false), /not named as Safari/);
+    assert.equal(parseArgs(['--engine', 'jsc', 'msvcrt']).timeout, 400);
+    assert.deepEqual(parseArgs(['--engine', 'jsc', 'msvcrt']).specs, ['msvcrt']);
+    assert.equal(parseArgs(['msvcrt']).timeout, 120);
+    assert.throws(()=>parseArgs(['--engine', 'gecko']), /jsc or v8/);
+    assert.throws(()=>parseArgs(['--engine', 'jsc', '--browser']), /not with --browser/);
+    assert.equal(translatedOn([{ translated: null }, { translated: 0 }]), false);
+    assert.equal(translatedOn([{ translated: 0 }, { translated: 0.99 }]), true);
 });
