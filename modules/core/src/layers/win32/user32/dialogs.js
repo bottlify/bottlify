@@ -52,13 +52,14 @@ import { createTabWalk } from './tabwalk.js';
 import { WHOLE } from '../common/guest.js';
 import { after } from '../common/after.js';
 import { withGuestBlock } from '../common/kept.js';
+import { messageParams, numberOf } from '../common/message.js';
 import {
     DLGC_BUTTON, DLGC_DEFPUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS,
     DLGC_WANTTAB, DLGWINDOWEXTRA, dialogLongs, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
     WM_GETTEXT, WM_SETTEXT,
 } from './controls.js';
 import {
-    lParamOf, lowDword, messageOf, pointerWidth, wholeAddress, wholeAnswer, wholeNumber, wideOf,
+    lowDword, pointerWidth, wholeAddress, wholeNumber,
 } from '../common/pointers.js';
 import { paired } from '../common/text.js';
 import { textAs } from './unicode.js';
@@ -277,7 +278,6 @@ const MAX_INTEGER_RESOURCE = 0x10000;
 /** The longest resource name read out of guest memory. */
 const MAX_RESOURCE_NAME = 256;
 
-/** @typedef {import('../common/pointers.js').WideParams} WideParams */
 
 /**
  * @typedef {Object} DialogHost
@@ -289,9 +289,9 @@ const MAX_RESOURCE_NAME = 256;
  * @property {ReturnType<typeof import('./messages.js').createMessageQueue>} queue
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown, unicode?: boolean, wide?: WideParams) => number | Promise<number>} send
+ *     thread?: unknown, unicode?: boolean) => number | Promise<number>} send
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown, unicode?: boolean, how?: { wide?: WideParams })
+ *     thread?: unknown, unicode?: boolean)
  *     => number | Promise<number | null>} [sendAcross]
  *           SendMessage as a program calls it: to another thread's window it
  *           waits for that thread to take it.
@@ -601,9 +601,9 @@ export function createDialogFunctions(options){
      * @param {number} lParam @param {boolean} [unicode]  whether its text is wide
      * @returns {number | Promise<number | null>}
      */
-    const programSend = (hwnd, message, wParam, lParam, unicode = false)=>
-        (host.sendAcross ?? host.send)(hwnd, message, wParam, lParam, host.callerThread?.(),
-            unicode);
+    const programSend = (hwnd, message, wParam, lParam, unicode = false)=>after(
+        /** @type {any} */ ((host.sendAcross ?? host.send)(hwnd, message, wParam, lParam,
+            host.callerThread?.(), unicode)), numberOf);
 
     /**
      * A control by identifier: the first immediate child of that id, in
@@ -629,14 +629,9 @@ export function createDialogFunctions(options){
         {
             return 0;
         }
-        const { wParam, lParam } = messageOf(args, 3, 4);
-        const wide = wideOf(args, 3, 4, true);
-        const thread = host.callerThread?.();
-        return after(host.sendAcross
-            ? host.sendAcross(control.hwnd, args[2] >>> 0, wParam, lParam, thread, unicode,
-                wide ? { wide } : {})
-            : host.send(control.hwnd, args[2] >>> 0, wParam, lParam, thread, unicode, wide),
-        (/** @type {number | null} */ answer)=>wholeAnswer(answer, wide));
+        const [, , message, wParam, lParam] = args;
+        return (host.sendAcross ?? host.send)(control.hwnd, message, wParam, lParam,
+            host.callerThread?.(), unicode);
     };
 
     /**
@@ -659,8 +654,7 @@ export function createDialogFunctions(options){
     {
         // WM_INITDIALOG's lParam and the CREATESTRUCT's lpCreateParams, whole in a 64-bit process.
         const long = host.guest.pointerSize === 8;
-        const param = long ? lParamOf(initParam) : { lParam: lowDword(initParam), wide: undefined };
-        const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : param.lParam;
+        const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : initParam;
         const thread = caller ?? host.callerThread?.();
         const described = wholeAddress(template) === 0 ? null
             : parseTemplate(wholeAddress(template));
@@ -683,7 +677,7 @@ export function createDialogFunctions(options){
         // procedure, which hands on to DefDlgProc, and its extra bytes, the
         // program's own after the dialog's.
         const ownClass = described.className === null ? null
-            : classNamed(described.className, wholeAddress(instance));
+            : classNamed(described.className, instance);
         if (described.className !== null && !ownClass)
         {
             host.setLastError?.(ERROR_CANNOT_FIND_WND_CLASS);
@@ -708,7 +702,7 @@ export function createDialogFunctions(options){
             | ((described.style & DS_MODALFRAME) !== 0 ? WS_EX_DLGMODALFRAME : 0)
             | (page || (dialogStyle & WS_CHILD) === 0 ? WS_EX_CONTROLPARENT : 0)) >>> 0;
         const menu = (dialogStyle & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : (described.menu
-            ? loadMenu(instance, described.menu) : classMenu(ownClass, wholeAddress(instance)));
+            ? loadMenu(instance, described.menu) : classMenu(ownClass, instance));
         const frame = frameOf(dialogStyle, exStyle, menu !== 0 ? MENU_HEIGHT : 0);
         const width = acrossFor(described.width, cell) + frame.edge * 2;
         const height = downFor(described.height, cell) + frame.edge * 2 + frame.caption
@@ -758,7 +752,7 @@ export function createDialogFunctions(options){
             style: (dialogStyle & ~WS_VISIBLE) >>> 0,
             exStyle,
             parent: parent >>> 0,
-            instance: wholeAddress(instance),
+            instance: instance,
             menu,
             wndProc: ownClass?.wndProc ?? 0,
             extra,
@@ -776,7 +770,7 @@ export function createDialogFunctions(options){
         // its object there and subclasses the procedure has done so before
         // the first message and the dialog's first control.
         const build = ()=>{
-            pointers.set(dialog.extra, DWLP.DLGPROC, wholeAddress(dialogFunc));
+            pointers.set(dialog.extra, DWLP.DLGPROC, dialogFunc);
             // Of the encoding of the call that made the dialog, which
             // Get/SetWindowLong(DWLP_DLGPROC) read and change as a window
             // procedure's.
@@ -828,7 +822,7 @@ export function createDialogFunctions(options){
                     style,
                     exStyle: extended,
                     parent: dialog.hwnd,
-                    instance: wholeAddress(instance),
+                    instance: instance,
                     id: control.id,
                     wndProc: cls ? cls.wndProc : 0,
                     ...placed,
@@ -851,7 +845,7 @@ export function createDialogFunctions(options){
                 // there finds NULL. The ceiling on this.
                 return after(record.wndProc !== 0 ? announce(record, [extended, 0,
                     control.createName, style, placed.x, placed.y, placed.width, placed.height,
-                    dialog.hwnd, control.id, wholeAddress(instance), control.data], false,
+                    dialog.hwnd, control.id, instance, control.data], false,
                 thread) : 0,
                 ()=>createFrom(index + 1));
             };
@@ -871,8 +865,7 @@ export function createDialogFunctions(options){
                 const answered = host.send(dialog.hwnd, WM_INITDIALOG,
                     // The control that takes the focus unless the procedure says
                     // otherwise: the first that stops the Tab key.
-                    nextTabStop(dialog, 0, true)?.hwnd ?? 0, param.lParam, thread, false,
-                    param.wide);
+                    nextTabStop(dialog, 0, true)?.hwnd ?? 0, initParam, thread);
                 return after(answered, ()=>{
                     // A template that said WS_VISIBLE is shown only now, after the
                     // procedure has had its say. A procedure that ended the dialog
@@ -891,7 +884,7 @@ export function createDialogFunctions(options){
             return after(after(createFrom(0), ()=>setFonts()), initialise);
         };
         return after(announce(dialog, [exStyle, 0, 0, dialog.style, x, y, width, height,
-            parent >>> 0, 0, wholeAddress(instance), createParam], false, thread),
+            parent >>> 0, 0, instance, createParam], false, thread),
         (/** @type {number} */ made)=>(made === 0 ? 0 : build()));
     };
 
@@ -1261,7 +1254,7 @@ export function createDialogFunctions(options){
     const dialogBox = (instance, template, parent, dialogFunc, initParam, unicode = false)=>{
         // "If the function fails because the hWndParent parameter is
         // invalid, the return value is zero" (DialogBoxParam's documentation).
-        if ((parent >>> 0) !== 0 && !live(parent >>> 0))
+        if (parent !== 0 && !live(parent))
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
             return 0;
@@ -1289,8 +1282,8 @@ export function createDialogFunctions(options){
         const raw = wholeAddress(name);
         const key = raw < MAX_INTEGER_RESOURCE ? raw : text.read(raw, MAX_RESOURCE_NAME);
         const found = /** @type {{ rva: number } | null} */ (
-            host.findResource?.(wholeAddress(instance), RT_DIALOG, key) ?? null);
-        const base = host.moduleBase?.(wholeAddress(instance)) ?? 0;
+            host.findResource?.(instance, RT_DIALOG, key) ?? null);
+        const base = host.moduleBase?.(instance) ?? 0;
         return found && base !== 0 ? base + found.rva : 0;
     };
 
@@ -1350,7 +1343,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam, flags])=>
                 createDialog(instance, template, parent, dialogFunc, initParam,
-                    (flags >>> 0) === 0),
+                    flags === 0),
         },
         DialogBoxIndirectParamAorW: {
             sig: 'INT_PTR DialogBoxIndirectParamAorW(HINSTANCE hInstance, '
@@ -1358,7 +1351,7 @@ export function createDialogFunctions(options){
                 + 'LPARAM lParamInit, DWORD flags)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam, flags])=>
-                dialogBox(instance, template, parent, dialogFunc, initParam, (flags >>> 0) === 0),
+                dialogBox(instance, template, parent, dialogFunc, initParam, flags === 0),
         },
 
         /**
@@ -1375,7 +1368,7 @@ export function createDialogFunctions(options){
                 const [hwnd, message] = args;
                 const record = windows.get(hwnd >>> 0);
                 return !record ? 0 : host.defDlgProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
+                    hwnd, message, ...messageParams(args[2], args[3], host.guest.pointerSize),
                     ...text.wide ? { unicode: true } : {},
                 }, host.callerThread?.());
             },
@@ -1406,7 +1399,7 @@ export function createDialogFunctions(options){
                 const above = record.parent !== 0 ? record.parent : record.owner ?? 0;
                 const thread = host.callerThread?.();
                 return after(live(above) ? host.enable?.(above, true, thread) ?? 0 : 0,
-                    ()=>after(host.hide?.(hwnd >>> 0, thread) ?? 0, ()=>1));
+                    ()=>after(host.hide?.(hwnd, thread) ?? 0, ()=>1));
             },
         },
 
@@ -1431,7 +1424,7 @@ export function createDialogFunctions(options){
                 {
                     return 0;
                 }
-                return after(programSend(control.hwnd, BM_SETCHECK, check >>> 0, 0), ()=>1);
+                return after(programSend(control.hwnd, BM_SETCHECK, check, 0), ()=>1);
             },
         },
 
@@ -1469,9 +1462,9 @@ export function createDialogFunctions(options){
                     return 0;
                 }
                 const told = host.children(dialog)
-                    .filter(record=>(record.id | 0) >= (first | 0) && (record.id | 0) <= (last | 0))
+                    .filter(record=>(record.id | 0) >= first && (record.id | 0) <= last)
                     .map(record=>programSend(record.hwnd, BM_SETCHECK,
-                        (record.id | 0) === (check | 0) ? BST_CHECKED : BST_UNCHECKED, 0));
+                        (record.id | 0) === check ? BST_CHECKED : BST_UNCHECKED, 0));
                 return told.some(answer=>typeof answer !== 'number')
                     ? Promise.all(told).then(()=>1)
                     : 1;
@@ -1497,7 +1490,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, rect])=>{
                 const dialog = live(hwnd);
-                if (!dialog || wholeAddress(rect) === 0)
+                if (!dialog || rect === 0)
                 {
                     return 0;
                 }
@@ -1505,8 +1498,8 @@ export function createDialogFunctions(options){
                 // by: a program placing a control by hand lands where the
                 // template would have put it.
                 const cell = unitsFor(dialog.dialogFont ?? 0);
-                const units = readRect(guest, wholeAddress(rect));
-                writeRect(guest, wholeAddress(rect), {
+                const units = readRect(guest, rect);
+                writeRect(guest, rect, {
                     left: acrossFor(units.left, cell),
                     top: downFor(units.top, cell),
                     right: acrossFor(units.right, cell),
@@ -1528,7 +1521,7 @@ export function createDialogFunctions(options){
             handler: ([hwnd, id, string], text)=>{
                 const control = controlOf(hwnd, id);
                 return !control ? 0 : after(programSend(control.hwnd, WM_SETTEXT, 0,
-                    wholeAddress(string), text.wide), ()=>1);
+                    string, text.wide), ()=>1);
             },
         },
 
@@ -1544,8 +1537,8 @@ export function createDialogFunctions(options){
             sig: 'UINT GetDlgItemText(HWND hDlg, int nIDDlgItem, LPTSTR lpString, int cchMax)',
             handler: ([hwnd, id, out, max], text)=>{
                 const control = controlOf(hwnd, id);
-                return (max | 0) <= 0 || !host.emptied(out, text.unit) || !control ? 0
-                    : host.askText(control.hwnd, WM_GETTEXT, max | 0, wholeAddress(out), text);
+                return max <= 0 || !host.emptied(out, text.unit) || !control ? 0
+                    : host.askText(control.hwnd, WM_GETTEXT, max, out, text);
             },
         },
 
@@ -1570,9 +1563,9 @@ export function createDialogFunctions(options){
                         ()=>dialogInteger(guest.A.read(at, NUMBER_ROOM), signed !== 0));
                 }), read=>{
                     const value = at === 0 ? null : read;
-                    if (wholeAddress(translatedOut) !== 0)
+                    if (translatedOut !== 0)
                     {
-                        guest.set32(wholeAddress(translatedOut), value === null ? 0 : 1);
+                        guest.set32(translatedOut, value === null ? 0 : 1);
                     }
                     return value ?? 0;
                 });
@@ -1593,7 +1586,7 @@ export function createDialogFunctions(options){
                 {
                     return 0;
                 }
-                const text = String(signed !== 0 ? value | 0 : value >>> 0);
+                const text = String(signed !== 0 ? value | 0 : value);
                 const address = host.allocate(text.length + 1);
                 if (address === 0)
                 {
@@ -1630,7 +1623,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, from, previous])=>{
                 const dialog = live(hwnd);
-                const start = (from >>> 0) === (hwnd >>> 0) ? 0 : from >>> 0;
+                const start = from === hwnd ? 0 : from;
                 if (!dialog || (start === 0 && (previous >>> 0) !== 0))
                 {
                     return 0;
@@ -1650,7 +1643,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, from, previous])=>{
                 const dialog = live(hwnd);
-                const start = (from >>> 0) === (hwnd >>> 0) ? 0 : from >>> 0;
+                const start = from === hwnd ? 0 : from;
                 if (!dialog || (start === 0 && (previous >>> 0) !== 0))
                 {
                     return 0;
@@ -1669,9 +1662,9 @@ export function createDialogFunctions(options){
         IsDialogMessage: {
             text: true,
             sig: 'BOOL IsDialogMessage(HWND hDlg, LPMSG lpMsg)',
-            handler: ([dialog, msg], text)=>isDialogMessage(dialog >>> 0,
-                readMessage(guest, wholeAddress(msg), userLayouts(host.pointerSize), text),
-                wholeAddress(msg)),
+            handler: ([dialog, msg], text)=>isDialogMessage(dialog,
+                readMessage(guest, msg, userLayouts(host.pointerSize), text),
+                msg),
         },
     });
 }

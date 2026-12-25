@@ -15,8 +15,9 @@ import { createWindowFunctions, endEllipsis, lowLevelLayout, watchDispatch } fro
 import { decodeAnsi } from '../kernel32/locale.js';
 import { intersectAreas } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
-import { longCall } from '../common/long-call.fixture.js';
-import { paramsOf } from '../common/pointers.js';
+import { callArguments, longCall } from '../common/long-call.fixture.js';
+import { longAnswer } from '../../bridge/internal/arguments.js';
+import { paramsOf as paramsIn } from '../common/message.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testDirectory } from './directory.fixture.js';
 
@@ -90,14 +91,14 @@ const CW_USEDEFAULT = 0x80000000;
 
 /**
  * Guest memory as a flat array. The real memory layer hands back views onto the
- * same bytes, so this one does too.
+ * same bytes, so this one does too. The handlers' guest has it at `base`.
  */
-function fakeMemory(size = 0x13000, /** @type {4 | 8} */ width = 4){
+function fakeMemory(size = 0x13000, /** @type {4 | 8} */ width = 4, base = 0){
     const bytes = new Uint8Array(size);
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes, width),
+        guest: guestOver(bytes, width, [], 0, base),
         /** @param {number} address @param {number} length */
         // A copy, like the real memory layer: a fake that hands out a window
         // onto its own bytes invents aliasing bugs rather than finding them.
@@ -273,6 +274,7 @@ function paintedHost(fills, presents, clips, scrolls = []){
  * @param {number} [options.processId] The process this user32 is, beside another on the
  *        same directory.
  * @param {4 | 8} [options.pointerSize] 8: a 64-bit process's user32.
+ * @param {number} [options.base] Where the handlers' memory begins.
  * @param {(args: number[], thread: number) => any} [options.waitForObjectsOrInput]
  * @param {(thread: number) => void} [options.inputArrived]
  * @param {(listener: (thread: any) => void) => void} [options.onThreadEnd]
@@ -289,10 +291,10 @@ function setup({
     caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [],
     directory = testDirectory(),
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
-    windowClass, registerProcedure, timeNow, readAt,
+    windowClass, registerProcedure, timeNow, readAt, base,
 } = {})
 {
-    const memory = fakeMemory(memorySize, pointerSize);
+    const memory = fakeMemory(memorySize, pointerSize, base);
     if (readAt)
     {
         const { A } = memory.guest;
@@ -333,7 +335,7 @@ function setup({
     const clips = [];
     /** What GetKeyState answers for a key, as a test holds it. @type {Map<number, number>} */
     const keys = new Map();
-    const queue = createMessageQueue({ ...queueNow ? { now: queueNow } : {},
+    const queue = createMessageQueue({ pointerSize, ...queueNow ? { now: queueNow } : {},
         currentThread: ()=>caller.current, keyState: key=>keys.get(key) ?? 0 });
     /** Every event SendInput and its spellings handed the input layer. @type {any[]} */
     const inputs = [];
@@ -5289,6 +5291,20 @@ test('a GetMessage hook is shown every message retrieved, through the MSG it may
             'the caller sees what the hook left');
     });
 
+test('a GetMessage hook of a 64-bit process is handed its MSG past 4 GiB', ()=>{
+    const base = 0x1_0000_0000;
+    /** @type {number[][]} */
+    const shown = [];
+    const { fns, queue } = setup({ pointerSize: 8, base, hookReply: (entry, args)=>{
+        shown.push(args);
+        return 0;
+    } });
+    fns.SetWindowsHookExA.handler([WH_GETMESSAGE, HOOK_PROC, 0, 1]);
+    queue.post({ hwnd: 0, message: WM_KEYDOWN, wParam: 0x41, lParam: 0x001e0001 });
+    assert.equal(fns.PeekMessageA.handler([base + MSG_BUFFER, 0, 0, 0, PM_REMOVE]), 1);
+    assert.deepEqual(shown, [[0, PM_REMOVE, base + MSG_BUFFER]]);
+});
+
 test('the hook arguments go back when a mouse or activation hook fails', async()=>{
     const error = new Error('failed hook');
     let later = false;
@@ -9192,6 +9208,8 @@ test('a 64-bit program\'s WPARAM and LPARAM reach its procedure whole, by every 
         const [WM_APP, HWND_BROADCAST, WS_POPUP] = [0x8000, 0xffff, 0x80000000];
         /** @type {Record<string, any>} */
         const table = fns;
+        const paramsOf = (/** @type {any} */ message)=>
+            paramsIn(message).map(value=>BigInt.asUintN(64, BigInt(value)));
         const call = (/** @type {string} */ name, /** @type {(number | bigint)[]} */ values)=>
             longCall(table[name], values);
         await call('SendMessageA', [hwnd, WM_APP, W, L]);
@@ -9222,6 +9240,89 @@ test('a 64-bit program\'s WPARAM and LPARAM reach its procedure whole, by every 
         assert.equal(await call('SetMessageExtraInfo', [W]), L);
         assert.equal(await call('GetMessageExtraInfo', []), W);
     });
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`what a ${pointerSize * 8}-bit program sends is what the procedure gets, and its answer`
+        + ' what the sender gets, seeded', async()=>{
+        const directory = testDirectory();
+        /** @type {bigint} */
+        let answer = 1n;
+        const reply = ()=>(pointerSize === 8 && BigInt.asIntN(32, answer) !== answer ? answer
+            : Number(BigInt.asIntN(32, answer)));
+        const sender = setup({ directory, processId: 0x100, pointerSize,
+            caller: { current: { name: 'main', id: 0x104 } } });
+        const { fns, memory, dispatched, queue } = setup({ directory, processId: 0x200,
+            heap: true, pointerSize, reply, caller: { current: { name: 'other', id: 0x204 } } });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 8 ? [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE,
+            0, 0x11, 0, 0x22, 0, 0x33, 0, 0, 0, CLASS_NAME, 0]
+            : [0x0003, WNDPROC, 0, 0, HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const hwnd = await createWindow(fns, memory);
+        const OUT = 0x10700;
+        const bits = pointerSize * 8;
+        /** @param {any} table @param {string} name @param {(number | bigint)[]} values */
+        const call = async(table, name, values)=>{
+            const spec = table[name];
+            const result = await spec.handler(callArguments(spec, values, pointerSize));
+            return BigInt.asUintN(bits, longAnswer(result, null, false));
+        };
+        /** What reached the procedure, as its two registers or stack dwords hold it. */
+        const taken = ()=>{
+            const [w, l] = paramsIn(dispatched.at(-1));
+            return [w, l].map(value=>BigInt.asUintN(bits, BigInt(value)));
+        };
+        let seed = 20261223;
+        const next = ()=>{
+            seed = seed + 0x6d2b79f5 | 0;
+            const mixed = Math.imul(seed ^ seed >>> 15, 1 | seed);
+            return ((mixed ^ mixed >>> 14) >>> 0) / 2 ** 32;
+        };
+        /** @returns {bigint} */
+        const word = ()=>{
+            const pick = Math.floor(next() * 6);
+            const low = BigInt(Math.floor(next() * 2 ** 32));
+            return BigInt.asUintN(bits, pick === 0 ? BigInt(Math.floor(next() * 4)) - 2n
+                : pick === 1 ? low : pick === 2 ? low | 0x80000000n
+                    : pick === 3 ? 0x1_4000_0000n + low : BigInt(Math.floor(next() * 2 ** 32))
+                        << 32n | low);
+        };
+        const WM = 0x8001;
+        for (let n = 0; n < 200; n++)
+        {
+            const [w, l] = [word(), word()];
+            answer = BigInt.asIntN(bits, word());
+            const back = BigInt.asUintN(bits, answer);
+            const label = `${w.toString(16)} ${l.toString(16)}`;
+            for (const suffix of ['A', 'W'])
+            {
+                assert.equal(await call(fns, `SendMessage${suffix}`, [hwnd, WM, w, l]), back,
+                    label);
+                assert.deepEqual(taken(), [w, l], `sent ${label}`);
+                await call(fns, `CallWindowProc${suffix}`, [WNDPROC, hwnd, WM, w, l]);
+                assert.deepEqual(taken(), [w, l], `called ${label}`);
+                assert.equal(await call(fns, `SendMessageTimeout${suffix}`,
+                    [hwnd, WM, w, l, 0, 100, OUT]), 1n);
+                assert.equal(BigInt.asUintN(bits, memory.guest.u64(OUT)), back);
+                // Posted from here and from another process, and dispatched from its MSG.
+                for (const from of [fns, sender.fns])
+                {
+                    assert.equal(await call(from, `PostMessage${suffix}`, [hwnd, WM, w, l]), 1n);
+                    assert.equal(await call(fns, `PeekMessage${suffix}`,
+                        [MSG_BUFFER, hwnd, 0, 0, PM_REMOVE]), 1n);
+                    await call(fns, `DispatchMessage${suffix}`, [MSG_BUFFER]);
+                    assert.deepEqual(taken(), [w, l], `posted ${label}`);
+                }
+                assert.equal(await call(sender.fns, `SendNotifyMessage${suffix}`,
+                    [hwnd, WM, w, l]), 1n);
+                await call(fns, `PeekMessage${suffix}`, [MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+                assert.deepEqual(taken(), [w, l], `sent from another process ${label}`);
+            }
+        }
+        assert.equal(queue.peek({ hwnd, first: WM, last: WM, remove: false }), null);
+    });
+}
 
 test('window lists reuse a snapshot until a field or the layout changes', ()=>{
     const { fns, hwnd, service, memory } = withWindow();

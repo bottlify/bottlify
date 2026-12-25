@@ -30,7 +30,6 @@
 
 import { threadIdOf } from './messages.js';
 import { afterWait } from '../after-wait.js';
-import { wholeAddress } from '../common/pointers.js';
 
 export const WINEVENT_OUTOFCONTEXT = 0x0000;
 export const WINEVENT_SKIPOWNTHREAD = 0x0001;
@@ -174,30 +173,30 @@ export function createWinEventHooks(host, { windowThread, later }){
                 + 'DWORD idThread, DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([min, max, module, proc, process, thread, flags])=>{
-                if ((min >>> 0) > (max >>> 0))
+                if (min > max)
                 {
                     host.setLastError?.(ERROR_INVALID_HOOK_FILTER);
                     return 0;
                 }
-                if (wholeAddress(proc) === 0)
+                if (proc === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_FILTER_PROC);
                     return 0;
                 }
-                if ((flags & WINEVENT_INCONTEXT) !== 0 && wholeAddress(module) === 0)
+                if ((flags & WINEVENT_INCONTEXT) !== 0 && module === 0)
                 {
                     host.setLastError?.(ERROR_HOOK_NEEDS_HMOD);
                     return 0;
                 }
-                if ((thread >>> 0) !== 0 && host.threadExists && !host.threadExists(thread >>> 0))
+                if (thread !== 0 && host.threadExists && !host.threadExists(thread))
                 {
                     host.setLastError?.(ERROR_INVALID_THREAD_ID);
                     return 0;
                 }
                 /** @type {WinEventHook} */
                 const hook = {
-                    handle: 0, min: min >>> 0, max: max >>> 0, proc: wholeAddress(proc),
-                    process: process >>> 0, thread: thread >>> 0, flags: flags >>> 0,
+                    handle: 0, min, max, proc,
+                    process: process, thread, flags,
                     owner: threadIdOf(host.callerThread?.()),
                 };
                 hook.handle = host.handles.open('winevent-hook', hook);
@@ -211,14 +210,14 @@ export function createWinEventHooks(host, { windowThread, later }){
             sig: 'BOOL UnhookWinEvent(HWINEVENTHOOK hWinEventHook)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const at = hooks.findIndex(hook=>hook.handle === (handle >>> 0));
+                const at = hooks.findIndex(hook=>hook.handle === handle);
                 if (at < 0)
                 {
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
                 }
                 hooks.splice(at, 1);
-                host.handles.close(handle >>> 0);
+                host.handles.close(handle);
                 return 1;
             },
         },
@@ -227,15 +226,15 @@ export function createWinEventHooks(host, { windowThread, later }){
         IsWinEventHookInstalled: {
             sig: 'BOOL IsWinEventHookInstalled(DWORD event)',
             /** @param {number[]} args */
-            handler: ([event])=>(hooks.some(hook=>(event >>> 0) >= hook.min
-                && (event >>> 0) <= hook.max) ? 1 : 0),
+            handler: ([event])=>(hooks.some(hook=>event >= hook.min
+                && event <= hook.max) ? 1 : 0),
         },
 
         NotifyWinEvent: {
             sig: 'void NotifyWinEvent(DWORD event, HWND hwnd, LONG idObject, LONG idChild)',
             /** @param {number[]} args */
             handler: ([event, hwnd, object, child])=>andThen(
-                notify(event >>> 0, hwnd >>> 0, object | 0, child | 0), ()=>0),
+                notify(event, hwnd, object, child), ()=>0),
         },
     };
 

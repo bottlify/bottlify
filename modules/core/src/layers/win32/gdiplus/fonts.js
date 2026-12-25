@@ -201,7 +201,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
      * @param {number} font @param {number} out @param {boolean} wide
      */
     const toLogfont = (font, out, wide)=>{
-        const held = fonts.get(font >>> 0);
+        const held = fonts.get(font);
         if (!held || !out)
         {
             return InvalidParameter;
@@ -396,7 +396,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
                     return InvalidParameter;
                 }
                 // OBJ_FONT; then GetObjectW of a LOGFONTW's size.
-                const font = host.gdi32('GetCurrentObject', [hdc >>> 0, 6]);
+                const font = host.gdi32('GetCurrentObject', [hdc, 6]);
                 const at = host.allocate(LF_FACE + LF_FACESIZE * 2);
                 if (at === 0)
                 {
@@ -622,7 +622,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
                     return InvalidParameter;
                 }
                 const names = (held.installed ? installedNames() : held.names)
-                    .slice(0, Math.max(0, sought | 0));
+                    .slice(0, Math.max(0, sought));
                 names.forEach((name, i)=>{
                     const made = handle();
                     families.set(made, name);
@@ -671,11 +671,11 @@ export function createFontFunctions({ host, handle, isGraphics }){
             /** @param {number[]} args */
             handler: ([collection, memory, length])=>{
                 const held = collections.get(collection);
-                if (!held || held.installed || !memory || (length | 0) <= 0)
+                if (!held || held.installed || !memory || length <= 0)
                 {
                     return InvalidParameter;
                 }
-                const added = fontFamilies(guestFields(guest, memory, length | 0));
+                const added = fontFamilies(guestFields(guest, memory, length));
                 if (added.length === 0)
                 {
                     return 1;

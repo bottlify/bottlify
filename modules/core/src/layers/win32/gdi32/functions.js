@@ -34,7 +34,7 @@ import {
 } from './faces.js';
 import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import {
     BITMAP, BITMAPINFOHEADER, GCP_RESULTS, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride,
     dibStride, isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont,
@@ -44,6 +44,7 @@ import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
 import { writeRecords } from '../../../system/records.js';
 import { paired } from '../common/text.js';
+import { struct } from '../../../system/layout.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -321,6 +322,9 @@ const ERROR_NOACCESS = 998;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_NOT_SUPPORTED = 0xc00000bb;
+const D3DKMT_CREATEDCFROMMEMORY = struct([['pMemory', 'ptr'], ['Format', 'u32'],
+    ['Width', 'u32'], ['Height', 'u32'], ['Pitch', 'u32'], ['hDeviceDc', 'handle'],
+    ['pColorTable', 'ptr'], ['hDc', 'handle'], ['hBitmap', 'handle']]);
 /** The one display adapter's kernel-mode handle and LUID (D3DKMTOpenAdapterFromDeviceName). */
 const KMT_ADAPTER = 0x40000001;
 const KMT_ADAPTER_LUID = 0x00001001;
@@ -777,7 +781,7 @@ export function createGdiFunctions(host){
                 return CLR_INVALID;
             }
             const previous = dc[field];
-            dc[field] = color >>> 0;
+            dc[field] = color;
             host.divergence?.(`SetDC${kind}Color`,
                 `DC_${kind.toUpperCase()} draws in its default color, not the one set`);
             return previous;
@@ -1001,11 +1005,11 @@ export function createGdiFunctions(host){
     const createEnhMetaFile = (reference, filename, api, kind = 'enhmetafile',
         { frame = 0, description = 0, text = guest.A } = {})=>
     {
-        if ((reference >>> 0) !== 0 && !dcOf(reference))
+        if (reference !== 0 && !dcOf(reference))
         {
             return 0;
         }
-        if ((filename >>> 0) !== 0)
+        if (filename !== 0)
         {
             host.divergence?.(api, 'a metafile on disk is not written; refused');
             host.setLastError?.(ERROR_NOT_SUPPORTED);
@@ -1178,7 +1182,7 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             writePoint(guest, out, dc[field]);
         }
@@ -1195,11 +1199,11 @@ export function createGdiFunctions(host){
      */
     const getOrigin = ([handle, out], field)=>{
         const dc = dcOf(handle);
-        if (!dc || (out >>> 0) === 0)
+        if (!dc || out === 0)
         {
             return 0;
         }
-        writePoint(guest, out >>> 0, dc[field]);
+        writePoint(guest, out, dc[field]);
         return 1;
     };
 
@@ -1228,7 +1232,7 @@ export function createGdiFunctions(host){
             host.setLastError?.(ERROR_INVALID_HANDLE);
             return 0;
         }
-        if ((file >>> 0) !== 0)
+        if (file !== 0)
         {
             host.divergence?.(api, 'a metafile on disk is not written; refused');
             host.setLastError?.(ERROR_NOT_SUPPORTED);
@@ -1248,7 +1252,7 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             writeSize(guest, out, dc[field]);
         }
@@ -1304,20 +1308,20 @@ export function createGdiFunctions(host){
      */
     const scaleExtent = ([handle, xNum, xDenom, yNum, yDenom, out], field)=>{
         const dc = dcOf(handle);
-        if (!dc || (xDenom | 0) === 0 || (yDenom | 0) === 0)
+        if (!dc || xDenom === 0 || yDenom === 0)
         {
             return 0;
         }
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
-            writeSize(guest, out >>> 0, dc[field]);
+            writeSize(guest, out, dc[field]);
         }
         if (!SCALABLE_MAP_MODES.has(dc.mapMode))
         {
             return 1;
         }
-        const cx = Math.trunc(dc[field].cx * (xNum | 0) / (xDenom | 0));
-        const cy = Math.trunc(dc[field].cy * (yNum | 0) / (yDenom | 0));
+        const cx = Math.trunc(dc[field].cx * xNum / xDenom);
+        const cy = Math.trunc(dc[field].cy * yNum / yDenom);
         if (cx === 0 || cy === 0)
         {
             return 0;
@@ -1355,7 +1359,7 @@ export function createGdiFunctions(host){
 
     /** SetICMProfileA/W: see the entry point. @param {number[]} args */
     const setIcmProfile = ([handle, file])=>{
-        if ((file >>> 0) === 0)
+        if (file === 0)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
@@ -1437,7 +1441,7 @@ export function createGdiFunctions(host){
     /** GetCharacterPlacement in either width. @param {number[]} args @param {Text} form */
     const characterPlacement = ([handle, string, count, maxExtent, results, flags], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) <= 0 || wholeAddress(string) === 0)
+        if (!dc || count <= 0 || string === 0)
         {
             return 0;
         }
@@ -1492,7 +1496,7 @@ export function createGdiFunctions(host){
             if ((flags & GCP_MAXEXTENT) !== 0)
             {
                 let sum = 0;
-                fit = advances.findIndex(advance=>(sum += advance) > (maxExtent | 0));
+                fit = advances.findIndex(advance=>(sum += advance) > maxExtent);
                 fit = fit < 0 ? placed : fit;
             }
             guest.set32s(into + record.nGlyphs, [placed, fit]);
@@ -1544,7 +1548,7 @@ export function createGdiFunctions(host){
      */
     const textExtentEx = ([handle, string, count, maxExtent, fit, dx, size], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) < 0 || (wholeAddress(string) === 0 && (count | 0) !== 0))
+        if (!dc || count < 0 || (string === 0 && count !== 0))
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
@@ -1554,14 +1558,13 @@ export function createGdiFunctions(host){
             .fill(extentOf(dc, text.slice(0, index + 1)))).flat();
         if (wholeAddress(fit) !== 0)
         {
-            const limit = maxExtent | 0;
-            guest.set32s(wholeAddress(fit), [extents.filter(extent=>extent <= limit).length]);
+            guest.set32s(fit, [extents.filter(extent=>extent <= maxExtent).length]);
         }
-        if (wholeAddress(dx) !== 0 && extents.length > 0)
+        if (dx !== 0 && extents.length > 0)
         {
-            guest.set32s(wholeAddress(dx), extents);
+            guest.set32s(dx, extents);
         }
-        if (wholeAddress(size) !== 0)
+        if (size !== 0)
         {
             writeSize(guest, wholeAddress(size),
                 { cx: extents.at(-1) ?? 0, cy: currentMetrics(dc).height });
@@ -1583,9 +1586,9 @@ export function createGdiFunctions(host){
             return 0;
         }
         // A copy: the widths are written while the glyphs are read, and may overlap them.
-        const list = wholeAddress(glyphs) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
-            (count >>> 0) * 2);
-        for (let index = 0; index < (count >>> 0); index++)
+        const list = glyphs === 0 ? null : guest.snapshot(glyphs,
+            count * 2);
+        for (let index = 0; index < count; index++)
         {
             const glyph = list ? list[index * 2] | list[index * 2 + 1] << 8 : (first >>> 0) + index;
             guest.set32s(at + index * stride,
@@ -1710,24 +1713,23 @@ export function createGdiFunctions(host){
      */
     const convertPoints = ([handle, points, count], toDevice)=>{
         const dc = dcOf(handle);
-        const address = wholeAddress(points);
-        if (!dc || address === 0 || (count | 0) < 0)
+        if (!dc || points === 0 || count < 0)
         {
             return 0;
         }
         // Validate the entire input before changing the first point. Each
         // point is then read in full before either coordinate is replaced.
-        const length = (count | 0) * 8;
-        verifyGuestRange(guest, address, length);
-        verifyGuestRange(guest, address, length, 'write');
+        const length = count * 8;
+        verifyGuestRange(guest, points, length);
+        verifyGuestRange(guest, points, length, 'write');
         const point = { x: 0, y: 0 };
         for (let at = 0; at < length; at += 8)
         {
-            point.x = guest.i32(address + at);
-            point.y = guest.i32(address + at + 4);
+            point.x = guest.i32(points + at);
+            point.y = guest.i32(points + at + 4);
             transform(dc, point, toDevice, point);
-            guest.set32(address + at, point.x);
-            guest.set32(address + at + 4, point.y);
+            guest.set32(points + at, point.x);
+            guest.set32(points + at + 4, point.y);
         }
         return 1;
     };
@@ -1894,7 +1896,7 @@ export function createGdiFunctions(host){
         return dc && dc.font ? dc.font >>> 0 : 0;
     };
     const isRealization = (/** @type {number} */ instance)=>
-        (instance >>> 0) !== 0 && objects.get(instance >>> 0)?.type === 'font';
+        instance !== 0 && objects.get(instance)?.type === 'font';
     const u32Bytes = (/** @type {number[]} */ values)=>
         new Uint8Array(Uint32Array.from(values, value=>value >>> 0).buffer);
 
@@ -1951,9 +1953,7 @@ export function createGdiFunctions(host){
     /** GetGlyphIndices in either width. @param {number[]} args @param {Text} form */
     const glyphIndices = ([handle, text, count, out, flags], form)=>{
         const dc = dcOf(handle);
-        const source = wholeAddress(text);
-        const destination = wholeAddress(out);
-        if (!dc || (count | 0) < 0 || source === 0 || destination === 0)
+        if (!dc || count < 0 || text === 0 || out === 0)
         {
             return GDI_ERROR;
         }
@@ -1961,10 +1961,10 @@ export function createGdiFunctions(host){
             'a glyph index is the character code, not the index in the font');
         const { firstChar, lastChar, defaultChar } = currentMetrics(dc);
         const missing = (flags & GGI_MARK_NONEXISTING_GLYPHS) !== 0 ? 0xffff : defaultChar;
-        const characters = form.counted(source, count | 0);
+        const characters = form.counted(text, count | 0);
         // All of it is there before any is written.
-        verifyGuestRange(guest, destination, characters.length * 2, 'write');
-        writeRecords(guest, destination, characters.length * 2, (bytes, offset)=>{
+        verifyGuestRange(guest, out, characters.length * 2, 'write');
+        writeRecords(guest, out, characters.length * 2, (bytes, offset)=>{
             for (let at = 0; at < bytes.length; at += 2)
             {
                 const code = characters.charCodeAt((offset + at) / 2);
@@ -1981,7 +1981,7 @@ export function createGdiFunctions(host){
         const api = 'GetGlyphOutline';
         const character = text.char(code);
         const dc = dcOf(handle);
-        if (!dc || (matrix >>> 0) === 0 || (metrics >>> 0) === 0)
+        if (!dc || matrix === 0 || metrics === 0)
         {
             return GDI_ERROR;
         }
@@ -1990,7 +1990,7 @@ export function createGdiFunctions(host){
         {
             return GDI_ERROR;
         }
-        const kind = (format >>> 0) & ~(GGO_GLYPH_INDEX | GGO_UNHINTED);
+        const kind = format & ~(GGO_GLYPH_INDEX | GGO_UNHINTED);
         if (kind === GGO_BITMAP || GGO_GRAY_LEVELS.has(kind))
         {
             return glyphBitmap(dc, character.charCodeAt(0), kind, metrics >>> 0, size >>> 0,
@@ -2011,7 +2011,7 @@ export function createGdiFunctions(host){
         view.setInt32(12, ascent, true);
         view.setInt16(16, width, true);
         view.setInt16(18, 0, true);
-        guest.setBytes(wholeAddress(metrics), bytes);
+        guest.setBytes(metrics, bytes);
         return 1;
     };
 
@@ -2241,7 +2241,7 @@ export function createGdiFunctions(host){
         // it is a metafile and nothing else (Wine's dc.c test_device_caps).
         if (dc.metafile === 'metafile')
         {
-            return (index | 0) === TECHNOLOGY ? DT_METAFILE : 0;
+            return index === TECHNOLOGY ? DT_METAFILE : 0;
         }
         // A memory context answers for the device it is compatible with, the
         // display, whatever bitmap is selected into it (Wine's dc.c
@@ -2249,7 +2249,7 @@ export function createGdiFunctions(host){
         // the screen's, capability by capability).
         const surface = surfaceOf(dc.kind === 'memory' ? { kind: 'display' } : dc);
         const depth = surface.bitCount;
-        switch (index | 0){
+        switch (index){
             case DRIVERVERSION:
                 return 0;
             case TECHNOLOGY:
@@ -2728,7 +2728,7 @@ export function createGdiFunctions(host){
                     .map(family=>/** @type {import('./faces.js').Face} */ (
                         { name: family, family: 0, pitch: VARIABLE_PITCH }))];
         const call = host.call;
-        if (!call || (proc >>> 0) === 0 || faces.length === 0)
+        if (!call || proc === 0 || faces.length === 0)
         {
             return 1;
         }
@@ -2785,7 +2785,7 @@ export function createGdiFunctions(host){
     const familiesNamed = (args, text)=>enumerateFaces([args[0], 0, args[2]], text, {
         charSet: DEFAULT_CHARSET,
         faceName: text.optional(wholeAddress(args[1]), MAX_FACE_NAME) ?? '',
-    }, forwarded(args, 3, true));
+    }, args[3]);
 
     /**
      * The metafiles: recorded on a DC CreateEnhMetaFile made, played through
@@ -2822,7 +2822,7 @@ export function createGdiFunctions(host){
         GetDC: {
             sig: 'HDC GetDC(HWND hWnd)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>createContext(hwnd >>> 0, 'window').hdc,
+            handler: ([hwnd])=>createContext(hwnd, 'window').hdc,
         },
 
         /**
@@ -2832,7 +2832,7 @@ export function createGdiFunctions(host){
         GetWindowDC: {
             sig: 'HDC GetWindowDC(HWND hWnd)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>createContext(hwnd >>> 0, 'window').hdc,
+            handler: ([hwnd])=>createContext(hwnd, 'window').hdc,
         },
 
         /**
@@ -2887,12 +2887,15 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTCreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (wholeAddress(desc) === 0)
+                if (desc === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const [memory, format, width, height, pitch, device, colors] =
-                    [0, 4, 8, 12, 16, 20, 24].map(at=>guest.u32(wholeAddress(desc) + at));
+                const at = D3DKMT_CREATEDCFROMMEMORY.at(guest.pointerSize);
+                const [memory, colors] = [at.pMemory, at.pColorTable]
+                    .map(field=>guest.ptr(desc + field));
+                const [format, width, height, pitch, device] = [at.Format, at.Width, at.Height,
+                    at.Pitch, at.hDeviceDc].map(field=>guest.u32(desc + field));
                 const layout = KMT_FORMATS.get(format);
                 // The device DC the memory is to be compatible with is required.
                 if (!layout || !dcOf(device) || memory === 0 || width === 0 || height === 0
@@ -2904,7 +2907,7 @@ export function createGdiFunctions(host){
                 const palette = layout.bitCount <= 8
                     ? Array.from({ length: 1 << layout.bitCount },
                         (_, index)=>paletteEntryToPixel(
-                            guest.u32(wholeAddress(colors) + index * 4)))
+                            guest.u32(colors + index * 4)))
                     : undefined;
                 const bitmap = objects.create('bitmap', {
                     width, height, planes: 1, bitCount: layout.bitCount, topDown: true,
@@ -2915,7 +2918,8 @@ export function createGdiFunctions(host){
                 });
                 const dc = createContext(0, 'memory');
                 select(dc, bitmap);
-                guest.set32s(desc + 28, [dc.hdc, bitmap]);
+                guest.setPtr(desc + at.hDc, dc.hdc);
+                guest.setPtr(desc + at.hBitmap, bitmap);
                 return 0;
             },
         },
@@ -2950,11 +2954,11 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTOpenAdapterFromDeviceName(D3DKMT_OPENADAPTERFROMDEVICENAME *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) === 0)
+                if (desc === 0 || guest.ptr(desc) === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32s(desc + 4, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0]);
+                guest.set32s(desc + guest.pointerSize, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0]);
                 return 0;
             },
         },
@@ -2968,7 +2972,7 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTQueryAdapterInfo(const D3DKMT_QUERYADAPTERINFO *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) !== KMT_ADAPTER)
+                if (desc === 0 || guest.u32(desc) !== KMT_ADAPTER)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -2990,12 +2994,12 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTOpenAdapterFromHdc(D3DKMT_OPENADAPTERFROMHDC *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                const dc = wholeAddress(desc) === 0 ? null : dcOf(guest.u32(wholeAddress(desc)));
+                const dc = desc === 0 ? null : dcOf(guest.u32(desc));
                 if (!dc || dc.kind === 'memory')
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.set32s(desc + 4, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0, 0]);
+                guest.set32s(desc + guest.pointerSize, [KMT_ADAPTER, KMT_ADAPTER_LUID, 0, 0]);
                 return 0;
             },
         },
@@ -3010,7 +3014,7 @@ export function createGdiFunctions(host){
             sig: 'NTSTATUS D3DKMTEscape(const D3DKMT_ESCAPE *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (wholeAddress(desc) === 0 || guest.u32(wholeAddress(desc)) !== KMT_ADAPTER)
+                if (desc === 0 || guest.u32(desc) !== KMT_ADAPTER)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
@@ -3027,19 +3031,19 @@ export function createGdiFunctions(host){
         D3DKMTCloseAdapter: {
             sig: 'NTSTATUS D3DKMTCloseAdapter(const D3DKMT_CLOSEADAPTER *desc)',
             /** @param {number[]} args */
-            handler: ([desc])=>(wholeAddress(desc) !== 0
-                && guest.u32(wholeAddress(desc)) === KMT_ADAPTER ? 0 : STATUS_INVALID_PARAMETER),
+            handler: ([desc])=>(desc !== 0
+                && guest.u32(desc) === KMT_ADAPTER ? 0 : STATUS_INVALID_PARAMETER),
         },
 
         D3DKMTDestroyDCFromMemory: {
             sig: 'NTSTATUS D3DKMTDestroyDCFromMemory(const D3DKMT_DESTROYDCFROMMEMORY *desc)',
             /** @param {number[]} args */
             handler: ([desc])=>{
-                if (wholeAddress(desc) === 0)
+                if (desc === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const [hdc, bitmap] = [0, 4].map(at=>guest.u32(wholeAddress(desc) + at));
+                const [hdc, bitmap] = [0, guest.pointerSize].map(at=>guest.u32(desc + at));
                 const dc = dcOf(hdc);
                 if (dc)
                 {
@@ -3056,8 +3060,8 @@ export function createGdiFunctions(host){
             handler: ([handle])=>{
                 // A null HDC means "compatible with the screen", which is what a
                 // display DC is compatible with anyway.
-                const source = (handle >>> 0) === 0 ? null : dcOf(handle);
-                if ((handle >>> 0) !== 0 && !source)
+                const source = handle === 0 ? null : dcOf(handle);
+                if (handle !== 0 && !source)
                 {
                     return 0;
                 }
@@ -3187,9 +3191,9 @@ export function createGdiFunctions(host){
                 }
                 // A negative level counts back from the top, so -1 is the state
                 // saved most recently; a positive one names an absolute level.
-                const level = (saved | 0) < 0
-                    ? dc.saved.length + (saved | 0) + 1
-                    : (saved | 0);
+                const level = saved < 0
+                    ? dc.saved.length + saved + 1
+                    : saved;
                 if (level < 1 || level > dc.saved.length)
                 {
                     return 0;
@@ -3211,7 +3215,7 @@ export function createGdiFunctions(host){
         GetStockObject: {
             sig: 'HGDIOBJ GetStockObject(int i)',
             /** @param {number[]} args */
-            handler: ([index])=>stockObject(index | 0),
+            handler: ([index])=>stockObject(index),
         },
 
         DeleteObject: {
@@ -3252,7 +3256,7 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                switch (type >>> 0){
+                switch (type){
                     // The selected pen whichever way it was made.
                     case OBJ_PEN:
                     case OBJ_EXTPEN:
@@ -3309,14 +3313,14 @@ export function createGdiFunctions(host){
         CreatePen: {
             sig: 'HPEN CreatePen(int iStyle, int cWidth, COLORREF color)',
             /** @param {number[]} args */
-            handler: ([style, width, color])=>cosmeticPen(style >>> 0, width | 0, color >>> 0),
+            handler: ([style, width, color])=>cosmeticPen(style >>> 0, width, color),
         },
 
         CreatePenIndirect: {
             sig: 'HPEN CreatePenIndirect(const LOGPEN *plpen)',
             /** @param {number[]} args */
             handler: ([logpen])=>{
-                if (wholeAddress(logpen) === 0)
+                if (logpen === 0)
                 {
                     return 0;
                 }
@@ -3336,15 +3340,15 @@ export function createGdiFunctions(host){
                 + 'DWORD dwStyleCount, const DWORD *lpStyle)',
             /** @param {number[]} args */
             handler: ([style, width, brush, count, dashes])=>{
-                const kind = (style >>> 0) & PS_STYLE_MASK;
-                const geometric = ((style >>> 0) & PS_TYPE_MASK) === PS_GEOMETRIC;
+                const kind = style & PS_STYLE_MASK;
+                const geometric = (style & PS_TYPE_MASK) === PS_GEOMETRIC;
                 const user = kind === PS_USERSTYLE;
-                if (wholeAddress(brush) === 0 || kind > PS_ALTERNATE
-                    || (!geometric && ((width >>> 0) !== 1 || kind === PS_INSIDEFRAME))
+                if (brush === 0 || kind > PS_ALTERNATE
+                    || (!geometric && (width !== 1 || kind === PS_INSIDEFRAME))
                     || (geometric && kind === PS_ALTERNATE)
-                    || (user ? (count >>> 0) === 0 || (count >>> 0) > 16
-                        || wholeAddress(dashes) === 0
-                        : (count >>> 0) !== 0))
+                    || (user ? count === 0 || count > 16
+                        || dashes === 0
+                        : count !== 0))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -3354,7 +3358,7 @@ export function createGdiFunctions(host){
                     return stockObject(NULL_PEN);
                 }
                 const [brushStyle, color, hatch] = [0, 4, 8]
-                    .map(at=>guest.u32(wholeAddress(brush) + at));
+                    .map(at=>guest.u32(brush + at));
                 // A cosmetic pen is drawn in a colour, so its brush is solid;
                 // a geometric one takes a solid, hatched, pattern or DIB
                 // pattern brush, and a hollow one is no pen at all (Wine's
@@ -3383,13 +3387,13 @@ export function createGdiFunctions(host){
                             ? host.lockGlobal?.(hatch) ?? hatch : wholeAddress(hatch), color >>> 0);
                 return objects.create('pen', {
                     style: kind, width: width | 0, color: pattern ? 0 : color >>> 0,
-                    extended: style >>> 0,
+                    extended: style,
                     brushStyle: (brushStyle >>> 0) === BS_DIBPATTERN ? BS_DIBPATTERNPT
                         : brushStyle >>> 0,
                     hatch: hatch >>> 0,
                     ...ink ? { ink, free: ()=>objects.remove(ink) } : {},
-                    entries: user ? Array.from({ length: count >>> 0 },
-                        (_, index)=>guest.u32(wholeAddress(dashes) + index * 4)) : [],
+                    entries: user ? Array.from({ length: count },
+                        (_, index)=>guest.u32(dashes + index * 4)) : [],
                 });
             },
         },
@@ -3398,7 +3402,7 @@ export function createGdiFunctions(host){
             sig: 'HBRUSH CreateSolidBrush(COLORREF color)',
             /** @param {number[]} args */
             handler: ([color])=>objects.create('brush', {
-                style: BS_SOLID, color: color >>> 0, hatch: 0,
+                style: BS_SOLID, color, hatch: 0,
             }),
         },
 
@@ -3448,14 +3452,14 @@ export function createGdiFunctions(host){
         CreateDIBPatternBrushPt: {
             sig: 'HBRUSH CreateDIBPatternBrushPt(const void *lpPackedDIB, UINT iUsage)',
             /** @param {number[]} args */
-            handler: ([packed, usage])=>dibPatternBrush(wholeAddress(packed), usage >>> 0),
+            handler: ([packed, usage])=>dibPatternBrush(packed, usage),
         },
         CreateDIBPatternBrush: {
             sig: 'HBRUSH CreateDIBPatternBrush(HGLOBAL hglbDIBPacked, UINT fuColorSpec)',
             /** @param {number[]} args */
             handler: ([packed, usage])=>
-                dibPatternBrush(host.lockGlobal?.(wholeAddress(packed)) ?? wholeAddress(packed),
-                    usage >>> 0),
+                dibPatternBrush(host.lockGlobal?.(packed) ?? packed,
+                    usage),
         },
 
         /**
@@ -3473,8 +3477,8 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 return objects.create('brush', index <= HS_DIAGCROSS
-                    ? { style: BS_HATCHED, color: color >>> 0, hatch: index }
-                    : { style: BS_SOLID, color: color >>> 0, hatch: 0 });
+                    ? { style: BS_HATCHED, color, hatch: index }
+                    : { style: BS_SOLID, color, hatch: 0 });
             },
         },
 
@@ -3485,11 +3489,11 @@ export function createGdiFunctions(host){
                 + 'DWORD iCharSet, DWORD iOutPrecision, DWORD iClipPrecision, DWORD iQuality, '
                 + 'DWORD iPitchAndFamily, LPCTSTR pszFaceName)',
             handler: (args, text)=>objects.create('font', logFont({
-                height: args[0] | 0,
-                width: args[1] | 0,
-                escapement: args[2] | 0,
-                orientation: args[3] | 0,
-                weight: args[4] | 0,
+                height: args[0],
+                width: args[1],
+                escapement: args[2],
+                orientation: args[3],
+                weight: args[4],
                 italic: args[5] & 0xff,
                 underline: args[6] & 0xff,
                 strikeOut: args[7] & 0xff,
@@ -3498,7 +3502,7 @@ export function createGdiFunctions(host){
                 clipPrecision: args[10] & 0xff,
                 quality: args[11] & 0xff,
                 pitchAndFamily: args[12] & 0xff,
-                faceName: text.optional(wholeAddress(args[13]), MAX_FACE_NAME) ?? '',
+                faceName: text.optional(args[13], MAX_FACE_NAME) ?? '',
             })),
         },
 
@@ -3531,7 +3535,7 @@ export function createGdiFunctions(host){
                 }
                 // Documented exactly: a zero extent yields the one-pixel
                 // monochrome bitmap rather than a failure.
-                if ((cx | 0) <= 0 || (cy | 0) <= 0)
+                if (cx <= 0 || cy <= 0)
                 {
                     return defaultBitmap();
                 }
@@ -3542,7 +3546,7 @@ export function createGdiFunctions(host){
                     // Also documented: over a DIB section, the bitmap made is a
                     // DIB section, in the selected one's format -- its depth,
                     // masks and colours, copied -- with bottom-up rows of its own.
-                    const bytes = dibSize(cx | 0, cy | 0, shape.bitCount);
+                    const bytes = dibSize(cx, cy, shape.bitCount);
                     const address = bytes > 0xffffffff ? 0
                         : host.surfaces.allocate(bytes, { whole: true });
                     if (address === 0)
@@ -3550,8 +3554,8 @@ export function createGdiFunctions(host){
                         return 0;
                     }
                     return objects.create('bitmap', {
-                        width: cx | 0,
-                        height: cy | 0,
+                        width: cx,
+                        height: cy,
                         planes: 1,
                         bitCount: shape.bitCount,
                         topDown: false,
@@ -3564,7 +3568,7 @@ export function createGdiFunctions(host){
                         pelsPerMeter: [0, 0],
                     });
                 }
-                return deviceBitmap(cx | 0, cy | 0, surfaceOf(dc).bitCount);
+                return deviceBitmap(cx, cy, surfaceOf(dc).bitCount);
             },
         },
 
@@ -3580,30 +3584,30 @@ export function createGdiFunctions(host){
                 + 'const VOID *lpBits)',
             /** @param {number[]} args */
             handler: ([width, height, planes, bitCount, bits])=>{
-                if ((width | 0) > MAX_BITMAP_SIDE || (height | 0) > MAX_BITMAP_SIDE)
+                if (width > MAX_BITMAP_SIDE || height > MAX_BITMAP_SIDE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                if ((width | 0) === 0 || (height | 0) === 0)
+                if (width === 0 || height === 0)
                 {
                     return defaultBitmap();
                 }
-                if ((width | 0) < 0 || (height | 0) < 0 || (planes >>> 0) === 0)
+                if (width < 0 || height < 0 || planes === 0)
                 {
                     return 0;
                 }
                 // A depth between two a bitmap can have is rounded up to the
                 // next, as Windows rounds it: three bits is four, and only
                 // past 32 is there none.
-                const depth = BIT_COUNTS.find(known=>known >= (bitCount >>> 0));
-                if ((bitCount >>> 0) === 0 || depth === undefined
-                    || !BIT_COUNTS.includes((planes >>> 0) * depth))
+                const depth = BIT_COUNTS.find(known=>known >= bitCount);
+                if (bitCount === 0 || depth === undefined
+                    || !BIT_COUNTS.includes(planes * depth))
                 {
                     return 0;
                 }
-                return deviceBitmap(width | 0, height | 0, depth, planes >>> 0,
-                    wholeAddress(bits));
+                return deviceBitmap(width, height, depth, planes,
+                    bits);
             },
         },
 
@@ -3616,7 +3620,7 @@ export function createGdiFunctions(host){
             sig: 'HBITMAP CreateBitmapIndirect(const BITMAP *pbm)',
             /** @param {number[]} args */
             handler: ([bitmap])=>{
-                if (wholeAddress(bitmap) === 0 || guest.u32(bitmap + BITMAP.bmType) !== 0)
+                if (bitmap === 0 || guest.u32(bitmap + BITMAP.bmType) !== 0)
                 {
                     return 0;
                 }
@@ -3655,12 +3659,12 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return bits.size;
                 }
-                const wanted = (count | 0) < 0 ? bits.size : Math.min(count | 0, bits.size);
-                bits.readInto(wholeAddress(out), wanted);
+                const wanted = count < 0 ? bits.size : Math.min(count, bits.size);
+                bits.readInto(out, wanted);
                 return wanted;
             },
         },
@@ -3670,12 +3674,12 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, count, source])=>{
                 const bits = bitsOf(handle);
-                if (!bits || wholeAddress(source) === 0)
+                if (!bits || source === 0)
                 {
                     return 0;
                 }
-                const wanted = Math.min(count >>> 0, bits.size);
-                bits.writeFrom(wholeAddress(source), wanted);
+                const wanted = Math.min(count, bits.size);
+                bits.writeFrom(source, wanted);
                 return wanted;
             },
         },
@@ -3691,7 +3695,7 @@ export function createGdiFunctions(host){
                 + 'VOID **ppvBits, HANDLE hSection, DWORD offset)',
             /** @param {number[]} args */
             handler: ([hdc, info, usage, bitsOut, section])=>{
-                if (wholeAddress(info) === 0)
+                if (info === 0)
                 {
                     return 0;
                 }
@@ -3707,7 +3711,7 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 if (!BIT_COUNTS.includes(header.bitCount) || header.width <= 0
-                    || header.height === 0 || (usage >>> 0) > DIB_PAL_COLORS)
+                    || header.height === 0 || usage > DIB_PAL_COLORS)
                 {
                     return 0;
                 }
@@ -3720,14 +3724,14 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 if (header.compression === BI_BITFIELDS && ((header.bitCount !== 16
-                    && header.bitCount !== 32) || (usage >>> 0) === DIB_PAL_COLORS
+                    && header.bitCount !== 32) || usage === DIB_PAL_COLORS
                     || [0, 4, 8].some(at=>guest.u32(info + BITMAPINFOHEADER.SIZE + at) === 0)))
                 {
                     // Every mask has to name some bits, though not necessarily
                     // the one run of them the documentation asks for.
                     return 0;
                 }
-                if ((section >>> 0) !== 0)
+                if (section !== 0)
                 {
                     // Backing a section with a file mapping needs a filesystem
                     // that can map one; failing is better than silently handing
@@ -3736,22 +3740,22 @@ export function createGdiFunctions(host){
                 }
                 const dc = dcOf(hdc);
                 const size = header.bitCount <= 8 ? colorTableSize(header.bitCount) : 0;
-                const selected = size && (usage >>> 0) === DIB_PAL_COLORS
+                const selected = size && usage === DIB_PAL_COLORS
                     ? objects.get(dc?.palette ?? 0) : null;
                 /** @type {PaletteLink | undefined} */
                 const paletteLink = selected?.type === 'palette'
                     ? { handle: selected.handle, slot: 0, indices: [], table: [] } : undefined;
                 const palette = size
                     ? readColorTable(info + header.size, Math.min(header.clrUsed || size, size),
-                        usage >>> 0, dc, colorEntryBytes(header), paletteLink, size)
+                        usage, dc, colorEntryBytes(header), paletteLink, size)
                     : undefined;
                 const bitmap = dibSection(header, palette, {
                     paletteLink,
                     free: paletteLink ? unlinkPalette : undefined,
-                    usage: usage >>> 0,
+                    usage: usage,
                     bitfields: bitfieldsOf(header, info),
                 });
-                if (bitmap && wholeAddress(bitsOut) !== 0)
+                if (bitmap && bitsOut !== 0)
                 {
                     guest.setPtr(bitsOut, objects.get(bitmap)?.attributes.section);
                 }
@@ -3776,14 +3780,13 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([hdc, start, count, quads])=>{
                 const colors = colorTableOf(hdc);
-                if (!colors || wholeAddress(quads) === 0)
+                if (!colors || quads === 0)
                 {
                     return 0;
                 }
-                const first = start >>> 0;
-                const wanted = Math.min(count >>> 0, Math.max(0, colors.length - first));
-                readColorTable(wholeAddress(quads), wanted, 0, null).forEach((color, index)=>{
-                    colors[first + index] = color;
+                const wanted = Math.min(count, Math.max(0, colors.length - start));
+                readColorTable(quads, wanted, 0, null).forEach((color, index)=>{
+                    colors[start + index] = color;
                 });
                 return wanted;
             },
@@ -3794,21 +3797,20 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([hdc, start, count, quads])=>{
                 const colors = colorTableOf(hdc);
-                if (!colors || wholeAddress(quads) === 0)
+                if (!colors || quads === 0)
                 {
                     return 0;
                 }
-                const first = start >>> 0;
-                const wanted = Math.min(count >>> 0, Math.max(0, colors.length - first));
+                const wanted = Math.min(count, Math.max(0, colors.length - start));
                 const bytes = new Uint8Array(wanted * 4);
                 for (let index = 0; index < wanted; index++)
                 {
-                    const color = colors[first + index];
+                    const color = colors[start + index];
                     bytes[index * 4] = color & 0xff;
                     bytes[index * 4 + 1] = (color >>> 8) & 0xff;
                     bytes[index * 4 + 2] = (color >>> 16) & 0xff;
                 }
-                guest.setBytes(wholeAddress(quads), bytes);
+                guest.setBytes(quads, bytes);
                 return wanted;
             },
         },
@@ -3828,15 +3830,15 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([hdc, infoHeader, init, bits, info, usage])=>{
                 const CBM_INIT = 4;
-                if (wholeAddress(infoHeader) === 0)
+                if (infoHeader === 0)
                 {
                     return 0;
                 }
                 const header = readBitmapInfoHeader(guest, infoHeader);
-                const dc = (hdc >>> 0) === 0 ? null : dcOf(hdc);
+                const dc = hdc === 0 ? null : dcOf(hdc);
                 if (!isDibHeaderSize(header.size)
                     || IMAGE_COMPRESSIONS.has(header.compression)
-                    || header.width < 0 || ((hdc >>> 0) !== 0 && !dc))
+                    || header.width < 0 || (hdc !== 0 && !dc))
                 {
                     return 0;
                 }
@@ -3849,17 +3851,16 @@ export function createGdiFunctions(host){
                 const bitmap = deviceBitmap(header.width, Math.abs(header.height),
                     dc ? surfaceOf(dc).bitCount : 1);
                 if (!bitmap || (init & CBM_INIT) === 0
-                    || !wholeAddress(bits) || !wholeAddress(info))
+                    || !bits || !info)
                 {
                     return bitmap;
                 }
                 let ready = false;
                 try
                 {
-                    const at = wholeAddress(info);
-                    const lines = Math.abs(readBitmapInfoHeader(guest, at).height);
-                    ready = drawing.setDIBits(bitmap, 0, lines, wholeAddress(bits), at,
-                        usage >>> 0, dc) > 0;
+                    const lines = Math.abs(readBitmapInfoHeader(guest, info).height);
+                    ready = drawing.setDIBits(bitmap, 0, lines, bits, info,
+                        usage, dc) > 0;
                     return ready ? bitmap : 0;
                 }
                 finally
@@ -3891,7 +3892,7 @@ export function createGdiFunctions(host){
                     return CLR_INVALID;
                 }
                 const previous = dc.textColor;
-                dc.textColor = color >>> 0;
+                dc.textColor = color;
                 return previous;
             },
         },
@@ -3912,7 +3913,7 @@ export function createGdiFunctions(host){
                     return CLR_INVALID;
                 }
                 const previous = dc.bkColor;
-                dc.bkColor = color >>> 0;
+                dc.bkColor = color;
                 return previous;
             },
         },
@@ -3950,12 +3951,12 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
-                if (!dc || ((mode | 0) !== TRANSPARENT && (mode | 0) !== OPAQUE))
+                if (!dc || (mode !== TRANSPARENT && mode !== OPAQUE))
                 {
                     return 0;
                 }
                 const previous = dc.bkMode;
-                dc.bkMode = mode | 0;
+                dc.bkMode = mode;
                 return previous;
             },
         },
@@ -3971,12 +3972,12 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, rop2])=>{
                 const dc = dcOf(handle);
-                if (!dc || (rop2 | 0) < R2_BLACK || (rop2 | 0) > R2_WHITE)
+                if (!dc || rop2 < R2_BLACK || rop2 > R2_WHITE)
                 {
                     return 0;
                 }
                 const previous = dc.rop2;
-                dc.rop2 = rop2 | 0;
+                dc.rop2 = rop2;
                 return previous;
             },
         },
@@ -3996,12 +3997,12 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
-                if (!dc || ((mode | 0) !== ALTERNATE && (mode | 0) !== WINDING))
+                if (!dc || (mode !== ALTERNATE && mode !== WINDING))
                 {
                     return 0;
                 }
                 const previous = dc.polyFillMode;
-                dc.polyFillMode = mode | 0;
+                dc.polyFillMode = mode;
                 return previous;
             },
         },
@@ -4027,7 +4028,7 @@ export function createGdiFunctions(host){
                     return GDI_ERROR;
                 }
                 const previous = dc.mapperFlags;
-                dc.mapperFlags = flags >>> 0;
+                dc.mapperFlags = flags;
                 return previous;
             },
         },
@@ -4043,11 +4044,11 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, given])=>{
                 const dc = dcOf(handle);
-                if (!dc || wholeAddress(given) === 0)
+                if (!dc || given === 0)
                 {
                     return 0;
                 }
-                const bytes = guest.snapshot(wholeAddress(given), COLORADJUSTMENT_SIZE);
+                const bytes = guest.snapshot(given, COLORADJUSTMENT_SIZE);
                 const view = new DataView(bytes.buffer, bytes.byteOffset, COLORADJUSTMENT_SIZE);
                 const fields = Array.from({ length: 12 }, (_, index)=>(index < 8
                     ? view.getUint16(index * 2, true) : view.getInt16(index * 2, true)));
@@ -4067,7 +4068,7 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
-                if (!dc || wholeAddress(out) === 0)
+                if (!dc || out === 0)
                 {
                     return 0;
                 }
@@ -4075,7 +4076,7 @@ export function createGdiFunctions(host){
                 const view = new DataView(bytes.buffer);
                 dc.colorAdjustment.forEach((/** @type {number} */ value,
                     /** @type {number} */ index)=>view.setUint16(index * 2, value & 0xffff, true));
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return 1;
             },
         },
@@ -4093,13 +4094,13 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
-                if (!dc || (mode | 0) < MM_TEXT || (mode | 0) > MM_ANISOTROPIC)
+                if (!dc || mode < MM_TEXT || mode > MM_ANISOTROPIC)
                 {
                     return 0;
                 }
                 const previous = dc.mapMode;
-                dc.mapMode = (dc.layout & LAYOUT_RTL) !== 0 ? MM_ANISOTROPIC : mode | 0;
-                const extents = extentsOf(mode | 0);
+                dc.mapMode = (dc.layout & LAYOUT_RTL) !== 0 ? MM_ANISOTROPIC : mode;
+                const extents = extentsOf(mode);
                 if (extents)
                 {
                     dc.windowExt = extents.windowExt;
@@ -4125,7 +4126,7 @@ export function createGdiFunctions(host){
                     return GDI_ERROR;
                 }
                 const previous = dc.layout;
-                dc.layout = layout >>> 0;
+                dc.layout = layout;
                 if ((dc.layout & LAYOUT_RTL) !== 0)
                 {
                     dc.mapMode = MM_ANISOTROPIC;
@@ -4144,18 +4145,18 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, mode])=>{
                 const dc = dcOf(handle);
-                if (!dc || ((mode | 0) !== GM_COMPATIBLE && (mode | 0) !== GM_ADVANCED))
+                if (!dc || (mode !== GM_COMPATIBLE && mode !== GM_ADVANCED))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 // Back to compatible only once the world transform is the identity.
-                if ((mode | 0) === GM_COMPATIBLE && dc.world)
+                if (mode === GM_COMPATIBLE && dc.world)
                 {
                     return 0;
                 }
                 const previous = dc.graphicsMode ?? GM_COMPATIBLE;
-                dc.graphicsMode = mode | 0;
+                dc.graphicsMode = mode;
                 return previous;
             },
         },
@@ -4178,11 +4179,11 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, xform])=>{
                 const dc = dcOf(handle);
-                if (!dc || wholeAddress(xform) === 0 || dc.graphicsMode !== GM_ADVANCED)
+                if (!dc || xform === 0 || dc.graphicsMode !== GM_ADVANCED)
                 {
                     return 0;
                 }
-                const values = readXform(wholeAddress(xform));
+                const values = readXform(xform);
                 if (values[0] * values[3] - values[1] * values[2] === 0)
                 {
                     return 0;
@@ -4196,11 +4197,11 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, xform])=>{
                 const dc = dcOf(handle);
-                if (!dc || wholeAddress(xform) === 0)
+                if (!dc || xform === 0)
                 {
                     return 0;
                 }
-                writeXform(wholeAddress(xform), dc.world ?? IDENTITY_XFORM);
+                writeXform(xform, dc.world ?? IDENTITY_XFORM);
                 return 1;
             },
         },
@@ -4213,19 +4214,19 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                if ((mode >>> 0) === MWT_IDENTITY)
+                if (mode === MWT_IDENTITY)
                 {
                     setWorld(dc, IDENTITY_XFORM);
                     return 1;
                 }
-                if (wholeAddress(xform) === 0 || ((mode >>> 0) !== MWT_LEFTMULTIPLY
-                    && (mode >>> 0) !== MWT_RIGHTMULTIPLY))
+                if (xform === 0 || (mode !== MWT_LEFTMULTIPLY
+                    && mode !== MWT_RIGHTMULTIPLY))
                 {
                     return 0;
                 }
-                const given = readXform(wholeAddress(xform));
+                const given = readXform(xform);
                 const current = dc.world ?? IDENTITY_XFORM;
-                setWorld(dc, (mode >>> 0) === MWT_LEFTMULTIPLY
+                setWorld(dc, mode === MWT_LEFTMULTIPLY
                     ? compose(given, current) : compose(current, given));
                 return 1;
             },
@@ -4264,12 +4265,12 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     writePoint(guest, out, dc.windowOrg);
                 }
                 dc.windowOrg = {
-                    x: (dc.windowOrg.x | 0) + (x | 0), y: (dc.windowOrg.y | 0) + (y | 0),
+                    x: (dc.windowOrg.x | 0) + x, y: (dc.windowOrg.y | 0) + y,
                 };
                 return 1;
             },
@@ -4334,11 +4335,11 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
-                if (!dc || wholeAddress(out) === 0)
+                if (!dc || out === 0)
                 {
                     return 0;
                 }
-                writeSize(guest, wholeAddress(out), dc.viewportExt);
+                writeSize(guest, out, dc.viewportExt);
                 return 1;
             },
         },
@@ -4348,11 +4349,11 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const dc = dcOf(handle);
-                if (!dc || wholeAddress(out) === 0)
+                if (!dc || out === 0)
                 {
                     return 0;
                 }
-                writeSize(guest, wholeAddress(out), dc.windowExt);
+                writeSize(guest, out, dc.windowExt);
                 return 1;
             },
         },
@@ -4386,7 +4387,7 @@ export function createGdiFunctions(host){
                 + 'UINT noObjs)',
             /** @param {number[]} args */
             handler: ([handle, , record])=>{
-                if (dcOf(handle) && wholeAddress(record) !== 0)
+                if (dcOf(handle) && record !== 0)
                 {
                     host.divergence?.('PlayMetaFileRecord', 'metafile records are not played');
                 }
@@ -4409,7 +4410,7 @@ export function createGdiFunctions(host){
             text: true,
             sig: 'int EnumFontFamiliesEx(HDC hdc, LPLOGFONTA/W lpLogfont, FONTENUMPROCA/W lpProc, '
                 + 'LPARAM lParam, DWORD dwFlags)',
-            handler: (args, text)=>enumerateFaces(args, text, undefined, forwarded(args, 3, true)),
+            handler: (args, text)=>enumerateFaces(args, text, undefined, args[3]),
         },
 
         /**
@@ -4464,12 +4465,12 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([view, size, , count])=>{
                 const add = host.graphics?.addFont;
-                if (!add || wholeAddress(view) === 0 || (size >>> 0) === 0
-                    || wholeAddress(count) === 0)
+                if (!add || view === 0 || size === 0
+                    || count === 0)
                 {
                     return 0;
                 }
-                const bytes = guest.snapshot(wholeAddress(view), size >>> 0);
+                const bytes = guest.snapshot(view, size);
                 const families = fontFamilies(bytes);
                 if (families.length === 0)
                 {
@@ -4488,7 +4489,7 @@ export function createGdiFunctions(host){
                         }
                         const counted = new Uint8Array(4);
                         new DataView(counted.buffer).setUint32(0, families.length, true);
-                        guest.setBytes(wholeAddress(count), counted);
+                        guest.setBytes(count, counted);
                         memoryFonts.add(++lastMemoryFont);
                         return lastMemoryFont;
                     });
@@ -4508,7 +4509,7 @@ export function createGdiFunctions(host){
         RemoveFontMemResourceEx: {
             sig: 'BOOL RemoveFontMemResourceEx(HANDLE h)',
             /** @param {number[]} args */
-            handler: ([handle])=>(memoryFonts.delete(handle >>> 0) ? 1 : 0),
+            handler: ([handle])=>(memoryFonts.delete(handle) ? 1 : 0),
         },
 
         CreateScalableFontResourceA: {
@@ -4539,28 +4540,27 @@ export function createGdiFunctions(host){
                 const TCI_SRCCHARSET = 1;
                 const TCI_SRCCODEPAGE = 2;
                 const TCI_SRCFONTSIG = 3;
-                const value = wholeAddress(source);
                 let found = null;
-                switch (flags >>> 0){
+                switch (flags){
                     case TCI_SRCCHARSET:
-                        found = CHARSET_TABLE.find(entry=>entry.charSet === value);
+                        found = CHARSET_TABLE.find(entry=>entry.charSet === source);
                         break;
                     case TCI_SRCCODEPAGE:
-                        found = CHARSET_TABLE.find(entry=>entry.codePage === value);
+                        found = CHARSET_TABLE.find(entry=>entry.codePage === source);
                         break;
                     case TCI_SRCFONTSIG: {
-                        if (value === 0)
+                        if (source === 0)
                         {
                             break;
                         }
-                        const bits = guest.u32(value);
+                        const bits = guest.u32(source);
                         found = CHARSET_TABLE.find(entry=>(bits >>> entry.bit & 1) !== 0);
                         break;
                     }
                     default:
                         break;
                 }
-                if (!found || wholeAddress(out) === 0)
+                if (!found || out === 0)
                 {
                     return 0;
                 }
@@ -4571,7 +4571,7 @@ export function createGdiFunctions(host){
                 view.setUint32(0, found.charSet, true);
                 view.setUint32(4, found.codePage, true);
                 view.setUint32(24, (1 << found.bit) >>> 0, true);
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return 1;
             },
         },
@@ -4594,9 +4594,9 @@ export function createGdiFunctions(host){
                 {
                     return DEFAULT_CHARSET;
                 }
-                if ((signature >>> 0) !== 0)
+                if (signature !== 0)
                 {
-                    guest.fill(wholeAddress(signature), 0, FONTSIGNATURE_SIZE);
+                    guest.fill(signature, 0, FONTSIGNATURE_SIZE);
                 }
                 return currentMetrics(dc).charSet;
             },
@@ -4673,15 +4673,15 @@ export function createGdiFunctions(host){
                 const ICM_DONE_OUTSIDEDC = 4;
                 const ICM_QUERY = 3;
                 const dc = dcOf(handle);
-                if (!dc || (mode | 0) < ICM_OFF || (mode | 0) > ICM_DONE_OUTSIDEDC)
+                if (!dc || mode < ICM_OFF || mode > ICM_DONE_OUTSIDEDC)
                 {
                     return 0;
                 }
-                if ((mode | 0) === ICM_QUERY)
+                if (mode === ICM_QUERY)
                 {
                     return dc.icmMode ?? ICM_OFF;
                 }
-                dc.icmMode = mode | 0;
+                dc.icmMode = mode;
                 return 1;
             },
         },
@@ -4750,7 +4750,7 @@ export function createGdiFunctions(host){
                 {
                     dc.boundingRect = null;
                 }
-                if (wholeAddress(rect) === 0)
+                if (rect === 0)
                 {
                     return 0;
                 }
@@ -4758,7 +4758,7 @@ export function createGdiFunctions(host){
                     ? [transform(dc, { x: held.left, y: held.top }, false),
                         transform(dc, { x: held.right, y: held.bottom }, false)]
                     : [{ x: 0, y: 0 }, { x: 0, y: 0 }];
-                guest.set32s(wholeAddress(rect),
+                guest.set32s(rect,
                     [corners[0].x, corners[0].y, corners[1].x, corners[1].y]);
                 return held ? DCB_SET : DCB_RESET;
             },
@@ -4788,9 +4788,9 @@ export function createGdiFunctions(host){
                 {
                     dc.boundingRect = null;
                 }
-                if ((flags & DCB_ACCUMULATE) !== 0 && wholeAddress(rect) !== 0)
+                if ((flags & DCB_ACCUMULATE) !== 0 && rect !== 0)
                 {
-                    const { left, top, right, bottom } = readRect(guest, wholeAddress(rect));
+                    const { left, top, right, bottom } = readRect(guest, rect);
                     const a = transform(dc, { x: left, y: top }, true);
                     const b = transform(dc, { x: right, y: bottom }, true);
                     const added = { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
@@ -4827,7 +4827,7 @@ export function createGdiFunctions(host){
         ResetDC: {
             text: true,
             sig: 'HDC ResetDC(HDC hdc, const DEVMODEA/W *lpInitData)',
-            handler: ([handle])=>(dcOf(handle) ? handle >>> 0 : 0),
+            handler: ([handle])=>(dcOf(handle) ? handle : 0),
         },
 
         /**
@@ -4846,13 +4846,13 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 const metrics = currentMetrics(dc);
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    writeTextMetrics(guest, wholeAddress(out), metrics, guest.W);
+                    writeTextMetrics(guest, out, metrics, guest.W);
                 }
-                if (wholeAddress(height) !== 0)
+                if (height !== 0)
                 {
-                    guest.setBytes(wholeAddress(height), u32Bytes([metrics.height]));
+                    guest.setBytes(height, u32Bytes([metrics.height]));
                 }
                 return averageWidthOf(dc);
             },
@@ -4933,11 +4933,11 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 const size = 20;
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     const { firstChar, lastChar } = currentMetrics(dc);
                     const glyphs = lastChar - firstChar + 1;
-                    guest.set32s(wholeAddress(out), [size, 0, glyphs, 1,
+                    guest.set32s(out, [size, 0, glyphs, 1,
                         (firstChar & 0xffff | glyphs << 16) >>> 0]);
                 }
                 return size;
@@ -4959,23 +4959,23 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, tag, offset, out, size])=>{
                 const dc = dcOf(handle);
-                if (!dc || (tag >>> 0) !== CMAP_TAG)
+                if (!dc || tag !== CMAP_TAG)
                 {
                     return GDI_ERROR;
                 }
                 const { firstChar, lastChar } = currentMetrics(dc);
                 const data = characterMap(firstChar, lastChar);
-                if ((offset >>> 0) > data.length)
+                if (offset > data.length)
                 {
                     return GDI_ERROR;
                 }
-                if (wholeAddress(out) === 0 || (size >>> 0) === 0)
+                if (out === 0 || size === 0)
                 {
-                    return data.length - (offset >>> 0);
+                    return data.length - offset;
                 }
-                const part = data.subarray(offset >>> 0,
-                    Math.min(data.length, (offset >>> 0) + (size >>> 0)));
-                guest.setBytes(wholeAddress(out), part);
+                const part = data.subarray(offset,
+                    Math.min(data.length, offset + size));
+                guest.setBytes(out, part);
                 return part.length;
             },
         },
@@ -4993,7 +4993,7 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                dc.justification = { extra: extra | 0, count: count | 0 };
+                dc.justification = { extra, count };
                 return 1;
             },
         },
@@ -5019,8 +5019,8 @@ export function createGdiFunctions(host){
         GetCharABCWidths: {
             text: true,
             sig: 'BOOL GetCharABCWidths(HDC hdc, UINT wFirst, UINT wLast, LPABC lpABC)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, ABC_SIZE, width=>[0, width, 0], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, ABC_SIZE, width=>[0, width, 0], text),
         },
 
         /**
@@ -5046,15 +5046,15 @@ export function createGdiFunctions(host){
         GetCharABCWidthsFloat: {
             text: true,
             sig: 'BOOL GetCharABCWidthsFloat(HDC, UINT iFirst, UINT iLast, LPABCFLOAT)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, ABC_SIZE, width=>[0, floatBits(width), 0], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, ABC_SIZE, width=>[0, floatBits(width), 0], text),
         },
 
         GetCharWidthFloat: {
             text: true,
             sig: 'BOOL GetCharWidthFloat(HDC, UINT iFirst, UINT iLast, PFLOAT)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, 4, width=>[floatBits(width / 16)], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, 4, width=>[floatBits(width / 16)], text),
         },
 
         /**
@@ -5086,7 +5086,7 @@ export function createGdiFunctions(host){
             sig: 'BOOL GetTextMetrics(HDC hdc, LPTEXTMETRICA/W lptm)',
             handler: ([handle, out], text)=>{
                 const dc = dcOf(handle);
-                if (!dc || (out >>> 0) === 0)
+                if (!dc || out === 0)
                 {
                     return 0;
                 }
@@ -5107,7 +5107,7 @@ export function createGdiFunctions(host){
             W: {
                 why: 'what a buffer was given counts the terminator too',
                 handler: (args, text)=>textFace(args, text)
-                    + (dcOf(args[0]) && (args[1] | 0) > 0 && wholeAddress(args[2]) !== 0 ? 1 : 0),
+                    + (dcOf(args[0]) && args[1] > 0 && args[2] !== 0 ? 1 : 0),
             },
         },
 
@@ -5124,11 +5124,11 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const realized = realizationOf(handle);
-                if (!realized || wholeAddress(out) === 0)
+                if (!realized || out === 0)
                 {
                     return 0;
                 }
-                guest.setBytes(wholeAddress(out), u32Bytes([1, 1, realized]));
+                guest.setBytes(out, u32Bytes([1, 1, realized]));
                 return 1;
             },
         },
@@ -5137,18 +5137,18 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, out])=>{
                 const realized = realizationOf(handle);
-                if (!realized || wholeAddress(out) === 0)
+                if (!realized || out === 0)
                 {
                     return 0;
                 }
-                const size = guest.u32(wholeAddress(out));
+                const size = guest.u32(out);
                 if (size !== 16 && size !== 24)
                 {
                     return 0;
                 }
                 // size, flags, cache_num, instance_id; then unique, face_index
                 // and simulations as two words.
-                guest.setBytes(wholeAddress(out),
+                guest.setBytes(out,
                     u32Bytes([size, 1, 1, realized, 0, 0].slice(0, size / 4)));
                 return 1;
             },
@@ -5165,23 +5165,23 @@ export function createGdiFunctions(host){
                 + 'struct font_fileinfo *info, SIZE_T size, SIZE_T *needed)',
             /** @param {number[]} args */
             handler: ([instance, index, out, size, needed])=>{
-                if (!isRealization(instance) || (index >>> 0) !== 0)
+                if (!isRealization(instance) || index !== 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 // FILETIME, LARGE_INTEGER, then the path's terminator alone.
                 const bytes = new Uint8Array(18);
-                if (wholeAddress(needed) !== 0)
+                if (needed !== 0)
                 {
-                    guest.setBytes(wholeAddress(needed), u32Bytes([bytes.length]));
+                    guest.setBytes(needed, u32Bytes([bytes.length]));
                 }
-                if (wholeAddress(out) === 0 || (size >>> 0) < bytes.length)
+                if (out === 0 || size < bytes.length)
                 {
                     host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.setBytes(out, bytes);
                 return 1;
             },
         },
@@ -5190,7 +5190,7 @@ export function createGdiFunctions(host){
                 + 'void *buff, SIZE_T size)',
             /** @param {number[]} args */
             handler: ([instance, index, offsetLow, offsetHigh, , size])=>{
-                if (!isRealization(instance) || (index >>> 0) !== 0
+                if (!isRealization(instance) || index !== 0
                     || (offsetLow | offsetHigh | size) !== 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -5223,14 +5223,14 @@ export function createGdiFunctions(host){
         GetCharWidth32: {
             text: true,
             sig: 'BOOL GetCharWidth32(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, 4, width=>[width], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, 4, width=>[width], text),
         },
         GetCharWidth: {
             text: true,
             sig: 'BOOL GetCharWidth(HDC hdc, UINT iFirst, UINT iLast, LPINT lpBuffer)',
-            handler: ([handle, first, last, out], text)=>writeWidths(handle, first >>> 0,
-                last >>> 0, out, 4, width=>[width], text),
+            handler: ([handle, first, last, out], text)=>writeWidths(handle, first,
+                last, out, 4, width=>[width], text),
         },
     });
 

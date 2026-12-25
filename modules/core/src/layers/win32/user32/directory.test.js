@@ -99,7 +99,7 @@ test('another process\'s window is found, described and posted to by the process
         assert.equal(directory.describe(mine, 1), null, 'the asker answers for its own');
 
         assert.equal(directory.post(1, second, 0x8001, 42, -1), true);
-        assert.deepEqual(posted, [[second, 0x8001, 42, 0xffffffff]]);
+        assert.deepEqual(posted, [[second, 0x8001, 42, -1]]);
         assert.equal(directory.post(1, mine, 0x8001, 0, 0), false);
 
         directory.detach(2);
