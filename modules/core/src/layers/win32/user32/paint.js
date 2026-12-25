@@ -31,7 +31,7 @@
  * that draws nowhere.
  */
 
-import { PAINTSTRUCT, RECT, readRect, userLayouts, writeFields, writeRect } from './structs.js';
+import { PAINTSTRUCT, RECT, readRect, userLayouts, writeRect } from './structs.js';
 import { boundsOf, intersectArea, intersectAreas, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
@@ -1144,9 +1144,28 @@ export function createPaintFunctions(options){
         const thread = host.callerThread?.();
         // A background the procedure did not erase -- it answered zero --
         // is still to be erased, by the program: fErase (MSDN WM_ERASEBKGND).
-        return after(frame ? send(record.hwnd, WM_NCPAINT, 1, 0, thread) : 0,
-            ()=>after(erase ? send(record.hwnd, WM_ERASEBKGND, hdc, 0, thread) : 1,
-                erased=>({ hdc, rect: dirty, erase: (erased | 0) === 0 })));
+        const framed = frame ? send(record.hwnd, WM_NCPAINT, 1, 0, thread) : 0;
+        const erased = waits(framed) ? null
+            : erase ? send(record.hwnd, WM_ERASEBKGND, hdc, 0, thread) : 1;
+        return waits(framed) || waits(erased)
+            ? startedLater(record, framed, erased, hdc, dirty, erase, thread)
+            : { hdc, rect: dirty, erase: (/** @type {any} */ (erased) | 0) === 0 };
+    };
+    /** @param {any} answer */
+    const waits = answer=>typeof answer?.then === 'function';
+    /**
+     * `beginPaint` where the frame's painting waits, or the background's: `erased` is null while
+     * it is not asked yet.
+     *
+     * @param {any} record @param {any} framed @param {any} erased @param {number} hdc
+     * @param {Rect} rect @param {boolean} erase @param {any} thread
+     * @returns {Promise<PaintStarted>}
+     */
+    const startedLater = async(record, framed, erased, hdc, rect, erase, thread)=>{
+        await framed;
+        const answer = await (erased
+            ?? (erase ? send(record.hwnd, WM_ERASEBKGND, hdc, 0, thread) : 1));
+        return { hdc, rect, erase: (answer | 0) === 0 };
     };
 
     /** @param {any} record @param {number} hdc */
@@ -1466,6 +1485,25 @@ export function createPaintFunctions(options){
         return ((cell.cellHeight & 0xffff) << 16 | width & 0xffff) >>> 0;
     };
 
+    /**
+     * What BeginPaint writes and answers of a paint begun.
+     *
+     * @param {any} record @param {number} paintStruct @param {any} started
+     */
+    const paintBegun = (record, paintStruct, { hdc, rect, erase })=>{
+        const layout = layouts.PAINTSTRUCT;
+        const at = wholeAddress(paintStruct);
+        guest.setPtr(at + layout.hdc, hdc);
+        guest.set32(at + layout.fErase, erase ? 1 : 0);
+        guest.set32(at + layout.fRestore, 0);
+        guest.set32(at + layout.fIncUpdate, 0);
+        writeRect(guest, at + layout.rcPaint, rect);
+        return handedOut(record.hwnd, hdc);
+    };
+    /** @param {any} record @param {number} paintStruct @param {any} started */
+    const paintBegunLater = (record, paintStruct, started)=>started.then(
+        (/** @type {any} */ one)=>paintBegun(record, paintStruct, one));
+
     const table = paired(guest, {
         GetDC: {
             sig: 'HDC GetDC(HWND hWnd)',
@@ -1518,13 +1556,9 @@ export function createPaintFunctions(options){
                 {
                     return 0;
                 }
-                const layout = layouts.PAINTSTRUCT;
-                return after(beginPaint(record), ({ hdc, rect, erase })=>{
-                    writeFields(guest, paintStruct, layout,
-                        { hdc, fErase: erase ? 1 : 0, fRestore: 0, fIncUpdate: 0 });
-                    writeRect(guest, paintStruct + layout.rcPaint, rect);
-                    return handedOut(record.hwnd, hdc);
-                });
+                const started = beginPaint(record);
+                return waits(started) ? paintBegunLater(record, paintStruct, started)
+                    : paintBegun(record, paintStruct, started);
             },
         },
 
