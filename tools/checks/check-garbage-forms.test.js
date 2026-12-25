@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { against, rareClosures } from './check-rare-closures.mjs';
+import { against, hotForms, rareClosures } from './check-garbage-forms.mjs';
 
 const found = (/** @type {string} */ text)=>rareClosures(text).map(one=>one.what);
 
@@ -43,4 +43,37 @@ test('the list lets be what is on it, as often as it is, and says what is gone',
     assert.deepEqual(against(['read', 'read', 'write'], ['read', 'write', 'stat']),
         { over: ['read'], gone: ['stat'] });
     assert.deepEqual(against(['read']), { over: ['read'], gone: [] });
+});
+
+test('a hot function is told of each form that makes an object at a call, a cold one of none', ()=>{
+    const text = `
+        const seen = new Set();
+        const matched = a=>/x/.test(a);
+        const given = ({ a } = {})=>a;
+        const spread = a=>[...a, 1];
+        const copied = a=>({ ...a });
+        const gathered = (...rest)=>rest.length;
+        function pairs(map){ for (const [key, value] of map) { key(value); } }
+        function keys(map){ for (const key of map.keys()) { key(); } }
+        const each = list=>list.some(one=>one > 1);
+        const forgets = key=>{ seen.add(key); seen.delete(key); };
+        const past = a=>{ if (!a) { return null; } return /x/.exec(a); };
+        const table = { method(a){ return /x/.test(a); } };`;
+    const names = ['matched', 'given', 'spread', 'copied', 'gathered', 'pairs', 'keys', 'each',
+        'forgets', 'past', 'method'];
+    assert.deepEqual(hotForms(text, new Set(names)).map(one=>one.what), [
+        'matched: a regular expression', 'given: a default made',
+        'spread: a list or an object spread', 'copied: a list or an object spread',
+        'gathered: the rest gathered', 'pairs: a table walked', 'keys: a table walked',
+        'each: a closure given', 'forgets: a table whose keys come and go',
+        'past: a regular expression', 'method: a regular expression']);
+    assert.deepEqual(hotForms(text, new Set(['other'])), []);
+});
+
+test('a form on a branch of a hot function is let be, and what makes nothing', ()=>{
+    assert.deepEqual(hotForms(`
+        const DIGITS = /[0-9]/;
+        const branch = a=>{ if (a) { return /x/.test(a); } return a ?? [...a]; };
+        const plain = (a, b)=>{ for (const one of a) { DIGITS.test(one); } b.delete(1, 2); };`,
+    new Set(['branch', 'plain'])), []);
 });

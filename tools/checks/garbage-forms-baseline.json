@@ -1,7 +1,10 @@
 {
  "modules/core/src/app.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in buildApp",
+  "(anonymous) in buildApp",
+  "(anonymous) in buildApp: a closure given",
+  "(anonymous) in buildApp: a closure given",
+  "(anonymous) in buildApp: a list or an object spread",
   "fetchBundleBlocks",
   "handedDown",
   "holdLoaderState",
@@ -11,7 +14,9 @@
   "ownExports",
   "pauseRun",
   "runWindows",
-  "send"
+  "send",
+  "showVideoFrame: a closure given",
+  "wait"
  ],
  "modules/core/src/host/create.js": [
   "whenDetached"
@@ -38,8 +43,8 @@
   "lines"
  ],
  "modules/core/src/host/remote.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in ask",
+  "(anonymous) in request",
   "get",
   "receive"
  ],
@@ -48,7 +53,7 @@
   "plain"
  ],
  "modules/core/src/host/speaker.js": [
-  "(anonymous)",
+  "(anonymous) in ready",
   "ready"
  ],
  "modules/core/src/layers/audio/asi/layer3.js": [
@@ -59,19 +64,22 @@
   "handler"
  ],
  "modules/core/src/layers/audio/dmusic/objects.js": [
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in loaderDefinition",
+  "(anonymous) in loaderDefinition",
+  "(anonymous) in performanceDefinition",
+  "(anonymous) in segmentMethods",
   "segmentApiFor",
   "stopVoice",
   "waveApiFor"
+ ],
+ "modules/core/src/layers/audio/dmusic/player.js": [
+  "tick: a list or an object spread"
  ],
  "modules/core/src/layers/audio/dsound/buffer-rows.js": [
   "inGuest"
  ],
  "modules/core/src/layers/audio/dsound/seam.js": [
-  "(anonymous)",
+  "(anonymous) in waking",
   "CreateInstance",
   "CreateSoundBuffer",
   "DuplicateSoundBuffer",
@@ -80,7 +88,7 @@
   "callEach"
  ],
  "modules/core/src/layers/bridge/com-seam.js": [
-  "(anonymous)"
+  "(anonymous) in adaptedTable"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
   "dispatch",
@@ -96,6 +104,7 @@
   "trapFor"
  ],
  "modules/core/src/layers/cpu/internal/cork-host.js": [
+  "(anonymous) in createCorkHost: a closure given",
   "back",
   "backRange",
   "checkFrames",
@@ -130,16 +139,23 @@
   "resume"
  ],
  "modules/core/src/layers/cpu/internal/translation-store.js": [
-  "(anonymous)",
+  "(anonymous) in laidBy",
   "layRecord",
   "roomFor"
  ],
  "modules/core/src/layers/cpu/module.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in boot: a list or an object spread",
+  "(anonymous) in openOne",
+  "(anonymous) in wantExecutor",
   "diagnostics",
   "executorRow",
+  "executors: a closure given",
   "wantExecutor"
+ ],
+ "modules/core/src/layers/filesystem/internal/handles.js": [
+  "close: a table whose keys come and go",
+  "open: a list or an object spread",
+  "open: a list or an object spread"
  ],
  "modules/core/src/layers/filesystem/internal/iso/source.js": [
   "reader"
@@ -154,6 +170,7 @@
  "modules/core/src/layers/filesystem/internal/tree.js": [
   "keptFiles",
   "moveFile",
+  "name: the rest gathered",
   "passFile"
  ],
  "modules/core/src/layers/filesystem/internal/volume-link.js": [
@@ -165,7 +182,11 @@
   "list",
   "mount",
   "namesOf",
-  "rename"
+  "notify: a closure given",
+  "onDrive: a regular expression",
+  "open: a default made",
+  "rename",
+  "resolve: a list or an object spread"
  ],
  "modules/core/src/layers/graphics/buffer-totals.js": [
   "reportedBufferTotals"
@@ -209,8 +230,10 @@
   "prepare"
  ],
  "modules/core/src/layers/graphics/d3d10/pipeline.js": [
+  "(anonymous) in stageMethods: a closure given",
   "CSSetUnorderedAccessViews",
-  "OMSetRenderTargetsAndUnorderedAccessViews"
+  "OMSetRenderTargetsAndUnorderedAccessViews",
+  "readsTarget: a closure given"
  ],
  "modules/core/src/layers/graphics/d3d10/reflection.js": [
   "GetResourceBindingDescByName",
@@ -220,8 +243,8 @@
   "reflectShader"
  ],
  "modules/core/src/layers/graphics/d3d10/render.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in bufferCopy",
+  "(anonymous) in copySubresourceRegion",
   "asProgramTexels",
   "backingOf",
   "blitPipelineFor",
@@ -234,6 +257,8 @@
   "depthReadback",
   "depthWritePipelines",
   "dispatch",
+  "earlyDepthOf: a list or an object spread",
+  "earlyDepthOf: a list or an object spread",
   "fillDepthFloats",
   "gpuBufferCopy",
   "gpuCopy",
@@ -241,6 +266,8 @@
   "pendingReadback",
   "readBack",
   "samplerOf",
+  "syncTwins: a table walked",
+  "unmapStorage: a closure given",
   "updateSubresource",
   "vertexLayouts"
  ],
@@ -268,7 +295,7 @@
   "clearTexel"
  ],
  "modules/core/src/layers/graphics/d3d10/wgsl.js": [
-  "(anonymous)",
+  "(anonymous) in translateOne",
   "a list to change over",
   "bodyText",
   "interfaceCall",
@@ -307,7 +334,7 @@
   "loadTexture"
  ],
  "modules/core/src/layers/graphics/d3d7/process.js": [
-  "(anonymous)",
+  "(anonymous) in processVertices",
   "a list to change over",
   "processVertices",
   "reach"
@@ -334,7 +361,7 @@
   "processStreams"
  ],
  "modules/core/src/layers/graphics/d3d8/render.js": [
-  "(anonymous)",
+  "(anonymous) in programPiecesOf",
   "GetVolumeLevel",
   "builtDraw",
   "bumpOf",
@@ -352,7 +379,8 @@
   "stepped",
   "texelsFrom",
   "textureTransformOf",
-  "translationOf"
+  "translationOf",
+  "unsampledTargets: a list or an object spread"
  ],
  "modules/core/src/layers/graphics/d3d8/validity.js": [
   "validityRow"
@@ -383,6 +411,8 @@
   "presented",
   "readFrontInto",
   "recordConstants",
+  "scissor: a list or an object spread",
+  "scissor: a list or an object spread",
   "targetPixels"
  ],
  "modules/core/src/layers/graphics/d3d9/resources.js": [
@@ -417,10 +447,10 @@
   "uniform"
  ],
  "modules/core/src/layers/graphics/d3dcompiler/sm4-backend.js": [
-  "(anonymous)"
+  "(anonymous) in writeProgram"
  ],
  "modules/core/src/layers/graphics/d3dcompiler/sm4-build.js": [
-  "(anonymous)",
+  "(anonymous) in lanewise",
   "abs",
   "as",
   "assign",
@@ -492,7 +522,7 @@
   "surfaceByRows"
  ],
  "modules/core/src/layers/graphics/gdi/screen.js": [
-  "(anonymous)",
+  "(anonymous) in compose",
   "compose",
   "windowView"
  ],
@@ -516,7 +546,7 @@
   "drawQuadric"
  ],
  "modules/core/src/layers/graphics/glu/tess.js": [
-  "(anonymous)",
+  "(anonymous) in tessellate",
   "clipEars",
   "tessellate"
  ],
@@ -545,6 +575,9 @@
  "modules/core/src/layers/graphics/opengl/block-words.js": [
   "nameOf"
  ],
+ "modules/core/src/layers/graphics/opengl/commands.js": [
+  "(anonymous): a closure given"
+ ],
  "modules/core/src/layers/graphics/opengl/context-arrays.js": [
   "drawElementsIndirectly",
   "glArrayElement",
@@ -556,6 +589,7 @@
   "indirectCommands",
   "readIndices",
   "readerFor",
+  "refreshMapped: a closure given",
   "restoreClient"
  ],
  "modules/core/src/layers/graphics/opengl/context-compute.js": [
@@ -574,6 +608,7 @@
   "onTexture"
  ],
  "modules/core/src/layers/graphics/opengl/context-framebuffers.js": [
+  "drawTarget: a table walked",
   "glGenerateMipmap"
  ],
  "modules/core/src/layers/graphics/opengl/context-glsl.js": [
@@ -594,10 +629,11 @@
  ],
  "modules/core/src/layers/graphics/opengl/context-indexed.js": [
   "glBlendFuncSeparatei",
-  "glGetIntegeri_v"
+  "glGetIntegeri_v",
+  "perBuffer: a list or an object spread"
  ],
  "modules/core/src/layers/graphics/opengl/context-interface.js": [
-  "(anonymous)",
+  "(anonymous) in bufferVariablesOf",
   "glGetProgramResourceiv",
   "locate",
   "resourcesOf"
@@ -660,9 +696,11 @@
   "setAt"
  ],
  "modules/core/src/layers/graphics/opengl/context.js": [
+  "(anonymous) in createGlContext: a list or an object spread",
   "glPopAttrib",
   "glPushAttrib",
-  "programActive"
+  "programActive",
+  "scissorBox: a default made"
  ],
  "modules/core/src/layers/graphics/opengl/deleted-objects.js": [
   "collectDeleted"
@@ -680,8 +718,11 @@
   "controlPoints"
  ],
  "modules/core/src/layers/graphics/opengl/exports.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in createOpengl",
+  "(anonymous) in createOpengl: a closure given",
+  "(anonymous) in createOpengl: a list or an object spread",
+  "(anonymous) in createOpengl: a list or an object spread",
+  "(anonymous) in queryResults",
   "glReadPixels",
   "glReadnPixels",
   "once",
@@ -693,7 +734,7 @@
   "whenRead"
  ],
  "modules/core/src/layers/graphics/opengl/glsl-check.js": [
-  "(anonymous)",
+  "(anonymous) in choose",
   "binary",
   "call",
   "construct",
@@ -754,7 +795,9 @@
   "computeFor"
  ],
  "modules/core/src/layers/graphics/opengl/gpu-layout.js": [
-  "instanceElements"
+  "(anonymous) in createLayoutPlanner: a list or an object spread",
+  "instanceElements",
+  "vertexRange: a default made"
  ],
  "modules/core/src/layers/graphics/opengl/gpu-tessellation.js": [
   "computeFor",
@@ -766,12 +809,16 @@
   "copyImage",
   "freedAfter",
   "instanceSlot",
+  "keyOf: a closure given",
+  "keyOf: a list or an object spread",
   "planOfKinds",
   "readBuffer",
   "readLevel",
   "readPixels",
   "readSurface",
   "replay",
+  "slotsOf: a closure given",
+  "slotsOf: a closure given",
   "snapshotTexture",
   "surfacesFor",
   "targetsOf",
@@ -833,7 +880,7 @@
   "settle"
  ],
  "modules/core/src/layers/graphics/remote/channel.js": [
-  "(anonymous)",
+  "(anonymous) in answered",
   "answered",
   "crossable",
   "present"
@@ -877,14 +924,15 @@
   "takeScreen"
  ],
  "modules/core/src/layers/graphics/seam/d3d10-effect.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in createEffectSeam",
+  "(anonymous) in viewMethods",
   "get",
   "getNumbers"
  ],
  "modules/core/src/layers/graphics/seam/d3d10.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in createDirect3D10Seam: a list or an object spread",
+  "(anonymous) in synced",
+  "(anonymous) in widest",
   "CreateSurface",
   "EnqueueSetEvent",
   "GetBackgroundColor",
@@ -955,7 +1003,7 @@
   "includer"
  ],
  "modules/core/src/layers/graphics/seam/d3dlegacy.js": [
-  "(anonymous)",
+  "(anonymous) in settledOnInner",
   "GetExecuteData",
   "SetExecuteData",
   "TransformVertices",
@@ -966,9 +1014,9 @@
   "writeDescription"
  ],
  "modules/core/src/layers/graphics/seam/ddraw.js": [
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in afterDevices",
+  "(anonymous) in makeDeviceWindow",
+  "(anonymous) in setLevel",
   "Blt",
   "BltFast",
   "CreateInstance",
@@ -992,8 +1040,8 @@
   "readRegion"
  ],
  "modules/core/src/layers/graphics/seam/focus.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in andThen",
+  "(anonymous) in take",
   "activate",
   "andThen",
   "dispatch",
@@ -1011,7 +1059,7 @@
   "SetPrivateData"
  ],
  "modules/core/src/layers/graphics/seam/refusals.js": [
-  "(anonymous)"
+  "(anonymous) in loudRefusals"
  ],
  "modules/core/src/layers/graphics/seam/ring-tally.js": [
   "ringLines"
@@ -1055,10 +1103,13 @@
   "vkGetPhysicalDeviceMemoryProperties"
  ],
  "modules/core/src/layers/graphics/webgpu/backend.js": [
-  "(anonymous)"
+  "(anonymous) in readDepth"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/astc.js": [
   "a list to change over"
+ ],
+ "modules/core/src/layers/graphics/webgpu/internal/buffers.js": [
+  "alignOutward: a default made"
  ],
  "modules/core/src/layers/graphics/webgpu/internal/fixedfunction.js": [
   "bordered",
@@ -1082,6 +1133,8 @@
   "met"
  ],
  "modules/core/src/layers/kernel/internal/sync.js": [
+  "name: a list or an object spread",
+  "name: the rest gathered",
   "whenSignalled"
  ],
  "modules/core/src/layers/kernel/internal/threads.js": [
@@ -1101,13 +1154,13 @@
   "a list to change over"
  ],
  "modules/core/src/layers/win32/common/automation.js": [
-  "(anonymous)"
+  "(anonymous) in dual"
  ],
  "modules/core/src/layers/win32/common/call-later.js": [
-  "(anonymous)"
+  "(anonymous) in createCallLater"
  ],
  "modules/core/src/layers/win32/common/com-interface.js": [
-  "(anonymous)"
+  "(anonymous) in describe"
  ],
  "modules/core/src/layers/win32/common/kept.js": [
   "withGuestBlock"
@@ -1189,10 +1242,11 @@
   "knownFace",
   "put",
   "spacedAdvances",
-  "textExtentEx"
+  "textExtentEx",
+  "transform: a default made"
  ],
  "modules/core/src/layers/win32/gdi32/metafiles.js": [
-  "(anonymous)",
+  "(anonymous) in polyPoly",
   "SetDIBitsToDevice",
   "StretchDIBits",
   "handler",
@@ -1217,6 +1271,9 @@
  "modules/core/src/layers/win32/gdi32/wide.js": [
   "nibOf",
   "strokeFigures"
+ ],
+ "modules/core/src/layers/win32/kernel32/access.js": [
+  "mappedAccess: a table walked"
  ],
  "modules/core/src/layers/win32/kernel32/actctx.js": [
   "answer",
@@ -1255,18 +1312,27 @@
   "writeDebugGroup"
  ],
  "modules/core/src/layers/win32/kernel32/dllentry.js": [
-  "(anonymous)",
+  "(anonymous) in createGuardedCaller",
   "abandonedFor",
   "handler"
  ],
  "modules/core/src/layers/win32/kernel32/drives.js": [
+  "onVolume: a regular expression",
+  "onVolume: a regular expression",
   "volumeRecord"
  ],
  "modules/core/src/layers/win32/kernel32/fibers.js": [
   "handler"
  ],
  "modules/core/src/layers/win32/kernel32/files.js": [
-  "(anonymous)",
+  "(anonymous) in createFileFunctions",
+  "(anonymous) in createFileFunctions: a closure given",
+  "(anonymous) in createFileFunctions: a list or an object spread",
+  "(anonymous) in createFileFunctions: a list or an object spread",
+  "(anonymous) in createFileFunctions: a list or an object spread",
+  "(anonymous) in createFileFunctions: a list or an object spread",
+  "(anonymous) in createFileFunctions: a list or an object spread",
+  "(anonymous) in createFileFunctions: a regular expression",
   "after",
   "copyFrom",
   "copyPath",
@@ -1278,10 +1344,16 @@
   "handler",
   "handler",
   "handler",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
   "informationError",
   "lockRange",
   "moveError",
   "ntCreateFile",
+  "openPathOnce: a list or an object spread",
+  "openPathOnce: a list or an object spread",
+  "openPathOnce: a list or an object spread",
   "read",
   "resolve",
   "setInformationByHandle",
@@ -1299,11 +1371,24 @@
   "restoreFloatGroups"
  ],
  "modules/core/src/layers/win32/kernel32/heap.js": [
+  "free: a table whose keys come and go",
   "handOverReservation",
   "handler",
   "handler",
+  "handler: a closure given",
+  "handler: a default made",
+  "handler: a table whose keys come and go",
+  "handler: a table whose keys come and go",
+  "handler: a table whose keys come and go",
+  "handler: a table whose keys come and go",
+  "handler: a table whose keys come and go",
+  "handler: a table whose keys come and go",
+  "place: a default made",
+  "place: a list or an object spread",
+  "place: a list or an object spread",
   "releasePart",
   "routine",
+  "settled: a list or an object spread",
   "touchGuard",
   "virtualAlloc"
  ],
@@ -1312,6 +1397,9 @@
   "section"
  ],
  "modules/core/src/layers/win32/kernel32/iocp.js": [
+  "closed: a table walked",
+  "closed: a table whose keys come and go",
+  "closed: a table whose keys come and go",
   "handler",
   "handler",
   "handler"
@@ -1333,6 +1421,15 @@
   "handler",
   "handler",
   "handler",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a list or an object spread",
   "mapString",
   "numberPicture",
   "pageInfo",
@@ -1364,6 +1461,9 @@
  ],
  "modules/core/src/layers/win32/kernel32/mountmgr.js": [
   "mountManagerControl"
+ ],
+ "modules/core/src/layers/win32/kernel32/named-objects.js": [
+  "entryOf: a table walked"
  ],
  "modules/core/src/layers/win32/kernel32/object-directories.js": [
   "handler",
@@ -1445,7 +1545,7 @@
   "standardChosen"
  ],
  "modules/core/src/layers/win32/kernel32/string-types.js": [
-  "(anonymous)"
+  "(anonymous) in stringTypes"
  ],
  "modules/core/src/layers/win32/kernel32/sync-natives.js": [
   "handler",
@@ -1466,7 +1566,7 @@
   "replaceContext"
  ],
  "modules/core/src/layers/win32/kernel32/system.js": [
-  "(anonymous)",
+  "(anonymous) in formatMessage",
   "handler",
   "handler",
   "lstrCode"
@@ -1479,6 +1579,11 @@
  ],
  "modules/core/src/layers/win32/kernel32/threading.js": [
   "handler",
+  "handler: a closure given",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
   "remoteThread"
  ],
  "modules/core/src/layers/win32/kernel32/threadpool-api.js": [
@@ -1501,6 +1606,7 @@
  ],
  "modules/core/src/layers/win32/kernel32/vfs.js": [
   "changed",
+  "close: a table whose keys come and go",
   "fileRange",
   "lengthSet",
   "read",
@@ -1509,10 +1615,10 @@
   "whenHere"
  ],
  "modules/core/src/layers/win32/kernel32/wow64-files.js": [
-  "(anonymous)"
+  "(anonymous) in wow64View"
  ],
  "modules/core/src/layers/win32/msvcrt/byte-ranges.js": [
-  "(anonymous)"
+  "(anonymous) in compareMapped"
  ],
  "modules/core/src/layers/win32/msvcrt/cdecl.js": [
   "passOn"
@@ -1542,7 +1648,7 @@
   "wrap"
  ],
  "modules/core/src/layers/win32/msvcrt/io.js": [
-  "(anonymous)",
+  "(anonymous) in createIoFunctions",
   "markFile",
   "pull",
   "pullInto",
@@ -1583,7 +1689,7 @@
   "writeSecure"
  ],
  "modules/core/src/layers/win32/msvcrt/process.js": [
-  "(anonymous)",
+  "(anonymous) in createProcessFunctions",
   "handler",
   "spawn"
  ],
@@ -1595,24 +1701,24 @@
   "handler"
  ],
  "modules/core/src/layers/win32/msvcrt/sort.js": [
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)"
+  "(anonymous) in createSortFunctions",
+  "(anonymous) in createSortFunctions",
+  "(anonymous) in createSortFunctions",
+  "(anonymous) in createSortFunctions",
+  "(anonymous) in createSortFunctions"
  ],
  "modules/core/src/layers/win32/msvcrt/startup.js": [
-  "(anonymous)",
+  "(anonymous) in wordsOf",
   "handler",
   "handler",
   "handler"
  ],
  "modules/core/src/layers/win32/msvcrt/stdio.js": [
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in createStdioFunctions",
+  "(anonymous) in createStdioFunctions",
+  "(anonymous) in createStdioFunctions",
+  "(anonymous) in createStdioFunctions",
+  "(anonymous) in createStdioFunctions",
   "nextByte",
   "nextUnit",
   "standardRecords",
@@ -1648,7 +1754,7 @@
   "refusalAt"
  ],
  "modules/core/src/layers/win32/ntdll/memory.js": [
-  "(anonymous)",
+  "(anonymous) in allocationOf",
   "allocationOf",
   "handler",
   "handler",
@@ -1678,8 +1784,8 @@
   "add"
  ],
  "modules/core/src/layers/win32/user32/controls.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in dialogKeyOfEdit",
+  "(anonymous) in painting",
   "addItem",
   "buttonProc",
   "buttonTextExtent",
@@ -1732,8 +1838,8 @@
   "setFonts"
  ],
  "modules/core/src/layers/win32/user32/dlgdir.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in dirSelect",
+  "(anonymous) in dirSelect",
   "dirList",
   "dirSelect",
   "fill",
@@ -1759,7 +1865,7 @@
   "paintPopup"
  ],
  "modules/core/src/layers/win32/user32/menu-track.js": [
-  "(anonymous)",
+  "(anonymous) in procedure",
   "popup",
   "press",
   "procedure",
@@ -1793,7 +1899,7 @@
   "sendDrawItem"
  ],
  "modules/core/src/layers/win32/user32/paint.js": [
-  "(anonymous)",
+  "(anonymous) in eraseNow",
   "beginPaint",
   "cellOf",
   "drawState",
@@ -1813,8 +1919,8 @@
   "handler"
  ],
  "modules/core/src/layers/win32/user32/system.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in createSystemFunctions",
+  "(anonymous) in handler",
   "arrangeIconic",
   "arrangement",
   "callWindowProc",
@@ -1834,6 +1940,30 @@
   "handler",
   "handler",
   "handler",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
+  "handler: a table walked",
+  "handler: a table walked",
   "inCase",
   "loadBitmapFile",
   "loadImage",
@@ -1854,7 +1984,7 @@
   "nextTabStop"
  ],
  "modules/core/src/layers/win32/user32/unicode.js": [
-  "(anonymous)",
+  "(anonymous) in converting",
   "converting",
   "lending"
  ],
@@ -1862,17 +1992,18 @@
   "inGuest"
  ],
  "modules/core/src/layers/win32/user32/windows.js": [
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in activateNow",
+  "(anonymous) in announce",
+  "(anonymous) in createMdiChild",
+  "(anonymous) in minMaxed",
+  "(anonymous) in mouseActivate",
+  "(anonymous) in setFocus",
+  "(anonymous) in showNow",
   "activate",
   "activate",
   "activateInThread",
   "activateNow",
+  "activeWindow: a table walked",
   "adoptOrder",
   "askActivate",
   "askMinMax",
@@ -1897,6 +2028,29 @@
   "handler",
   "handler",
   "handler",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a closure given",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
+  "handler: a list or an object spread",
+  "handler: a table walked",
   "inPlace",
   "lowLevelHook",
   "measure",
@@ -1935,10 +2089,14 @@
   "stand"
  ],
  "modules/core/src/process/bundle-mount.js": [
-  "(anonymous)",
+  "(anonymous) in mountBundle",
   "bring",
   "expectIndex",
   "land"
+ ],
+ "modules/core/src/process/controller.js": [
+  "run: a default made",
+  "run: a list or an object spread"
  ],
  "modules/core/src/process/figures.js": [
   "read"
@@ -1964,7 +2122,7 @@
   "unload"
  ],
  "modules/core/src/process/run-places.js": [
-  "(anonymous)"
+  "(anonymous) in runPlaces"
  ],
  "modules/core/src/process/session.js": [
   "sessionUnder"
@@ -1993,7 +2151,7 @@
   "plainOf"
  ],
  "modules/core/src/system/laid-image.js": [
-  "(anonymous)",
+  "(anonymous) in laidRanges",
   "read"
  ],
  "modules/core/src/system/layout.js": [
@@ -2007,8 +2165,8 @@
   "writeByParts"
  ],
  "modules/core/src/system/signature.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in namesOf",
+  "(anonymous) in placed",
   "declarationOf",
   "isDeclared"
  ],
@@ -2044,7 +2202,8 @@
   "emitHoistedLoop",
   "exitFrameEntry",
   "finishModule",
-  "planCounts"
+  "planCounts",
+  "settleLows: a list or an object spread"
  ],
  "modules/cork/src/emit/simd.js": [
   "bitwise",
@@ -2068,24 +2227,24 @@
   "formableFrom"
  ],
  "modules/cork/src/runtime/copies.js": [
-  "(anonymous)"
+  "(anonymous) in copiesOf"
  ],
  "modules/cork/src/runtime/cut-module.js": [
-  "(anonymous)"
+  "(anonymous) in cutModule"
  ],
  "modules/cork/src/runtime/diagnostics.js": [
   "hotForms",
   "nanFirst"
  ],
  "modules/cork/src/runtime/first-asked.js": [
-  "(anonymous)",
+  "(anonymous) in formedApart",
   "bytesOf"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"
  ],
  "modules/cork/src/runtime/forming.js": [
-  "(anonymous)",
+  "(anonymous) in formOn",
   "formOn"
  ],
  "modules/cork/src/runtime/gone-regions.js": [
@@ -2140,16 +2299,51 @@
   "pagesOf"
  ],
  "modules/cork/src/runtime/translators.js": [
-  "(anonymous)",
-  "(anonymous)",
+  "(anonymous) in compiledAhead",
+  "(anonymous) in makeStored",
   "attachTranslator",
-  "coverKeys"
+  "coverKeys",
+  "freeTranslator: a closure given"
  ],
  "modules/cork/src/runtime/variants.js": [
   "heldWindow"
  ],
  "modules/cork/src/runtime/write-trace.js": [
-  "(anonymous)",
+  "(anonymous) in write",
   "write"
+ ],
+ "modules/cork/src/wasm/encoder.js": [
+  "store: a default made"
+ ],
+ "modules/core/src/layers/win32/module.js": [
+  "(anonymous) in create: a closure given",
+  "(anonymous) in create: a closure given",
+  "(anonymous) in create: a closure given",
+  "(anonymous) in create: a closure given",
+  "(anonymous) in create: a closure given",
+  "(anonymous) in create: a closure given",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a list or an object spread",
+  "(anonymous) in create: a table walked",
+  "allocate: a closure given",
+  "allocate: a list or an object spread",
+  "viewAt: a table walked"
  ]
 }

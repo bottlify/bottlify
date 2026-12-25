@@ -1307,17 +1307,18 @@
    ]
   },
   {
-   "path": "tools/checks/check-rare-closures.mjs",
+   "path": "tools/checks/check-garbage-forms.mjs",
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks",
-   "command": "node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]",
+   "question": "Has a function called hundreds of times a second, by count, or one in a hot folder a form that makes an object for Safari's engine to collect: a closure's scope made at every call for one made only sometimes, a regular expression, a default object, a spread, a table walked by its entries or whose keys come and go? What is there already only shrinks",
+   "command": "node tools/checks/check-garbage-forms.mjs [--write | --anew] [--list]",
    "tests": [
-    "tools/checks/check-rare-closures.test.js"
+    "tools/checks/check-garbage-forms.test.js"
    ],
    "parts": [
-    "tools/checks/rare-closures-baseline.json"
+    "tools/checks/garbage-forms-baseline.json",
+    "tools/checks/hot-functions.json"
    ]
   },
   {
@@ -1461,6 +1462,20 @@
    "tests": [
     "tools/run/copy-guard.test.js"
    ]
+  },
+  {
+   "path": "tools/run/hot-functions.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Which of our functions does a settled program call hundreds of times a second, by V8's count of every call on the engine's thread?",
+   "command": "node tools/run/hot-functions.mjs [--program load,files] [--rate 500] [--seconds 3] [--top 5] [--write]",
+   "tests": [
+    "tools/run/hot-functions.test.js"
+   ],
+   "sample": "load: 563 functions called, 390 at least 500 times a second\n     166340 modules/core/src/layers/cpu/internal/cork-host.js frameOf\n     122361 modules/core/src/system/address.js wholeAddress\n     106799 modules/core/src/layers/cpu/internal/cork-host.js hostAt\nfiles: 426 functions called, 269 at least 500 times a second\n     579090 modules/core/src/layers/cpu/internal/cork-host.js frameOf\n     490254 modules/core/src/system/keyed-rows.js get\n     324624 modules/core/src/system/address.js wholeAddress\n...\n1638 functions in 224 files",
+   "source": "The default run with `--top 3` on dev c119cf6bc with the paths read by characters, Node 24.22 x64, 4 cores with tests running beside it, 2026-12-25; cut to its first programs and its last line",
+   "read": "A line is calls a second, the file and the function; one with no name goes by the named one it is in. The last line is what `--write` keeps in `checks/hot-functions.json`: every function called at least `--rate` times a second in one of the programs, which `checks/check-garbage-forms.mjs` holds to none of the forms that make garbage. The engine's thread alone is counted, all of the program run on it: an executor's, the translator's and the graphics worker's calls are not. A rate is the machine's, so a function near the limit comes and goes from run to run."
   },
   {
    "path": "tools/run/quantum-sweep.mjs",
@@ -2715,6 +2730,16 @@
    "command": "",
    "tests": [
     "tools/lib/frame-window.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/function-names.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The name a function goes by in a list of ours, and a source's functions by where V8 says each begins",
+   "tests": [
+    "tools/lib/function-names.test.js"
    ]
   },
   {
