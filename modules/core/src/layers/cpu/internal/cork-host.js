@@ -6172,6 +6172,10 @@ export function createCorkHost(config){
             return totals[RETIRED];
         },
         eip,
+        /** Bytes this executor's translator made for code that had none before. */
+        newCodeBytes: ()=>runtime.newCodeBytes?.() ?? 0,
+        /** And those it took ready. */
+        readyCodeBytes: ()=>runtime.readyCodeBytes?.() ?? 0,
         trapCrossings: ()=>trapCrossings,
         /** The I/O ports the program touched other than the trap port. */
         ports: ports.diagnostics,

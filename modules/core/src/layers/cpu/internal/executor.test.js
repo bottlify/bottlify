@@ -237,7 +237,14 @@ test('programs run on another executor in a worker leave what they leave on the 
             }
             assert.equal(remote.retired(), remoteRetired, 'what its slices retired, together');
             assert.ok(local.cork().diagnostics().modules > 0, 'translated on the process\'s');
-            assert.ok((await remote.diagnostics())?.modules > 0, 'and on the other');
+            const { modules, moduleBytes, relinkBytes } = /** @type {any} */ (
+                await remote.diagnostics());
+            assert.ok(modules > 0, 'and on the other');
+            // Told in its words, in KiB, as its last slice ended or a little before.
+            const made = moduleBytes - relinkBytes;
+            assert.ok(remote.newCodeBytes() > made / 2 && remote.newCodeBytes() <= made + 512,
+                `${remote.newCodeBytes()} of ${made} bytes`);
+            assert.equal(remote.readyCodeBytes(), 0, 'it had none to take');
         }
         finally
         {

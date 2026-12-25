@@ -1978,6 +1978,12 @@ export function createCpuModule(){
                 releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
                 /** Whether they open as they are needed, not all at the start. */
                 executorsByNeed: ()=>config?.eagerExecutors !== true,
+                /** The bytes of code the open executors' translators made, relinks left out. */
+                newCodeBytes: ()=>state.remotes.reduce((/** @type {number} */ sum, remote)=>
+                    sum + remote.newCodeBytes(), state.host?.newCodeBytes?.() ?? 0),
+                /** And those they took ready. */
+                readyCodeBytes: ()=>state.remotes.reduce((/** @type {number} */ sum, remote)=>
+                    sum + remote.readyCodeBytes(), state.host?.readyCodeBytes?.() ?? 0),
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for
