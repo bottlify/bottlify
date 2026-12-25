@@ -16,6 +16,8 @@
 
 import { bufferCopyRefusal, copyRefusal, mappedRefusal } from './copy-rules.fixture.js';
 
+/** The draws by index after which Safari has forgotten a pass's stencil reference. */
+const LONGEST_PASS = 510;
 /** @type {readonly any[]} */
 const NO_ENTRIES = Object.freeze([]);
 const NO_DESCRIPTOR = Object.freeze({});
@@ -100,6 +102,9 @@ export class PassRules {
         this.bound = null;
         /** The vertex slots given a buffer, a bit each. */
         this.slots = 0;
+        /** The draws by index so far, and the stencil reference. */
+        this.byIndex = 0;
+        this.reference = 0;
     }
 
     /** Lets go of what the pass named. */
@@ -107,7 +112,7 @@ export class PassRules {
         this.written.clear();
         this.depth = null;
         this.bound = null;
-        this.slots = 0;
+        this.slots = this.byIndex = this.reference = 0;
     }
 
     /** @param {any} descriptor @returns {string | null} */
@@ -215,6 +220,18 @@ export class PassRules {
         this.slots |= 1 << slot;
     }
 
+    /**
+     * A draw by index. Stricter than WebGPU: Safari 26 begins a pass anew at its 511th by
+     * indices just written, and the stencil reference is 0 from there on.
+     *
+     * @returns {string | null}
+     */
+    indexed(){
+        this.byIndex++;
+        return this.byIndex > LONGEST_PASS && this.reference !== 0
+            ? `More than ${LONGEST_PASS} draws by index in a pass with a stencil reference.` : null;
+    }
+
     /** Every vertex slot the pipeline reads has a buffer before the draw.
      * @returns {string | null} */
     draw(){
@@ -243,7 +260,11 @@ class StillPass {
 
     setViewport(){}
     setScissorRect(){}
-    setStencilReference(){}
+    /** @param {number} reference */
+    setStencilReference(reference){
+        this.rules.reference = reference;
+    }
+
     setBlendConstant(){}
     beginOcclusionQuery(){}
     endOcclusionQuery(){}
@@ -270,6 +291,7 @@ class StillPass {
     }
 
     drawIndexed(){
+        this.encoder.hold(this.rules.indexed());
         this.draw();
     }
 
@@ -278,6 +300,7 @@ class StillPass {
     }
 
     drawIndexedIndirect(){
+        this.encoder.hold(this.rules.indexed());
         this.draw();
     }
 

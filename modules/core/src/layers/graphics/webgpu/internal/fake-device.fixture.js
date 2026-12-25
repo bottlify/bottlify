@@ -682,8 +682,10 @@ export function createFakeDevice(options = {}){
             scissor = rect;
             record('setScissorRect', { rect });
         };
-        pass.setStencilReference = (/** @type {number} */ reference)=>
+        pass.setStencilReference = (/** @type {number} */ reference)=>{
+            rules.reference = reference;
             record('setStencilReference', { reference });
+        };
         pass.setBlendConstant = (/** @type {any} */ color)=>
             record('setBlendConstant', { color: { ...color } });
         pass.beginOcclusionQuery = (/** @type {number} */ index)=>
@@ -800,6 +802,7 @@ export function createFakeDevice(options = {}){
         pass.drawIndexed = (/** @type {number[]} */ ...args)=>{
             stats.draws++;
             slotsSet();
+            hold(rules.indexed());
             indexed.set(indices, encoder);
             record('drawIndexed', { args });
         };
@@ -811,6 +814,7 @@ export function createFakeDevice(options = {}){
         pass.drawIndexedIndirect = (/** @type {any} */ buffer, /** @type {number} */ offset)=>{
             stats.draws++;
             slotsSet();
+            hold(rules.indexed());
             indexed.set(indices, encoder);
             record('drawIndexedIndirect', { buffer, offset });
         };
@@ -821,7 +825,9 @@ export function createFakeDevice(options = {}){
             // engine's garbage over this device sees none of the device's.
             pass.setViewport = ()=>{};
             pass.setScissorRect = ()=>{};
-            pass.setStencilReference = ()=>{};
+            pass.setStencilReference = (/** @type {number} */ reference)=>{
+                rules.reference = reference;
+            };
             pass.setBlendConstant = ()=>{};
             pass.setVertexBuffer = (/** @type {number} */ slot)=>{
                 rules.vertexBuffer(slot);
@@ -831,7 +837,11 @@ export function createFakeDevice(options = {}){
                 stats.draws++;
                 slotsSet();
             };
-            pass.drawIndexed = pass.draw;
+            pass.drawIndexed = ()=>{
+                stats.draws++;
+                slotsSet();
+                hold(rules.indexed());
+            };
         }
         calls.push({ op: 'beginRenderPass', pass, descriptor });
         return pass;

@@ -154,6 +154,8 @@
  * @property {(detail: string) => void} [late]  told once of an answer the device owes for long
  * @property {number} [answersLateAfter]   how long that is, in milliseconds
  * @property {number} [frameHistory]       how many frame records to keep
+ * @property {number} [shortPass]          the most draws by index of a pass with a stencil
+ *     reference, until the device has shown it keeps one through more (`internal/long-pass.js`)
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} [run]
  *     the run the device opens in. Pass timing places its history here at open, before a
  *     cache is attached. Without a run or room for the history, the device draws without timing.
