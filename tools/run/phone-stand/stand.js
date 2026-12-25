@@ -35,8 +35,9 @@ const show = (/** @type {string} */ text)=>{
 };
 
 /** @param {string} path @param {unknown} body */
-const post = (path, body)=>fetch(path, { method: 'POST', body: JSON.stringify(body),
-    keepalive: true });
+const post = (path, body)=>fetch(path, { method: 'POST', body: JSON.stringify(body) });
+/** Lines the server did not take, told with the next that it does. */
+let unsent = 0;
 
 let stage = 'page';
 /** Before a worker is opened, so that its first tick is heard. */
@@ -45,8 +46,21 @@ const ticks = listenToTicks();
 let app = null;
 let over = false;
 /** @param {Record<string, unknown>} what */
-const line = what=>post(`/line/${run}`, { t: Math.round(performance.now() - began), stage,
-    ...what }).catch(()=>{});
+const line = async what=>{
+    try
+    {
+        // Not `keepalive`: a browser lets a page have 64 KB of those, and refuses the rest.
+        const answer = await post(`/line/${run}`, { t: Math.round(performance.now() - began), stage,
+            ...unsent > 0 ? { unsent } : {}, ...what });
+        // Read to its end, or the browser holds it.
+        await answer.text();
+        unsent = 0;
+    }
+    catch {
+        unsent++;
+        show(`${document.title}\n${unsent} lines did not reach the server`);
+    }
+};
 /** @param {string} name */
 const enter = name=>{
     stage = name;

@@ -54,10 +54,13 @@ const LEFT_MOST = 20;
  *     mount?: any, address?: string, seconds?: number, times?: number,
  *     loadMost?: number, fresh?: boolean }} Asked
  * @typedef {{ asked: number, time: number, end: string | null, last: any, ledger: any,
- *     before?: any, read?: Record<string, number>,
- *     ticks?: Record<string, import('../lib/thread-ticks.mjs').Ticks>, hidden?: boolean }} Run  `end`: null while it is
- *     under way, `last`: its last line, `ledger`: the last it told, `before`: the one before that,
- *     `read`: the files read between the two, `ticks`: its threads' timers, as last told
+ *     before?: any, read?: Record<string, number>, told?: number,
+ *     heard?: number, silentMs?: number, hidden?: boolean,
+ *     ticks?: Record<string, import('../lib/thread-ticks.mjs').Ticks> }} Run  `end`: null while it
+ *     is under way, `last`: its last line, `ledger`: the last it told, `before`: the one before
+ *     that, `read`: the files read between the two, `told`: when its last second was, `ticks`: its
+ *     threads' timers, as last told, `heard`: when its last line came by this machine's clock,
+ *     `silentMs`: from then until the page that fell asked again
  */
 
 /**
@@ -66,12 +69,13 @@ const LEFT_MOST = 20;
  */
 export function standQueue(asked, runs = []){
     /** A run that began and told no end: the tab was closed on it. */
-    const settle = ()=>{
+    const settle = (/** @type {number} */ now)=>{
         const open = runs.at(-1);
         if (open?.end === null)
         {
             // One in the background is closed by the phone for reasons of its own.
             open.end = open.hidden ? 'left' : 'fallen';
+            open.silentMs = now - (open.heard ?? now);
         }
     };
     /** What is still to be played, the first of it. */
@@ -93,8 +97,8 @@ export function standQueue(asked, runs = []){
     return {
         runs,
         /** The page asks: what was under way is over, and this is next. */
-        next(){
-            settle();
+        next(now = Date.now()){
+            settle(now);
             const one = due();
             if (one === null)
             {
@@ -105,13 +109,13 @@ export function standQueue(asked, runs = []){
         },
         /**
          * A line of a run; false where it is of none that is under way.
-         * @param {number} run @param {any} line
+         * @param {number} run @param {any} line @param {number} [now]
          */
-        line(run, line){
+        line(run, line, now = Date.now()){
             if (run === runs.length && line.begin)
             {
                 runs.push({ asked: line.begin.build, time: line.begin.time, end: null, last: line,
-                    ledger: null });
+                    ledger: null, heard: now });
                 return true;
             }
             const of = runs[run];
@@ -120,10 +124,12 @@ export function standQueue(asked, runs = []){
                 return false;
             }
             of.last = line;
+            of.heard = now;
             if (line.ledger)
             {
                 Object.assign(of, { before: of.ledger, ledger: line.ledger, read: line.read });
             }
+            of.told = line.second ? line.t : of.told;
             of.ticks = line.ticks ?? of.ticks;
             of.hidden = line.visible === undefined ? of.hidden : !line.visible;
             of.end = line.end ?? null;
@@ -164,13 +170,22 @@ const describeTicks = (ticks = {})=>(Object.keys(ticks).length === 0 ? ''
     : `; timers silent at the longest: ${Object.entries(ticks).map(([name, { longestMs }])=>
         `${name} ${(longestMs / 1000).toFixed(1)} s`).join(', ')}`);
 
+/** Past how long before a run's last word its last second is an old one, ms. */
+const OLD_MS = 3000;
+/** Said where the figures of a run are not of its end. @param {Run} run */
+const describeAge = ({ told = Infinity, last })=>(last.t - told > OLD_MS
+    ? `; ITS SECONDS STOPPED COMING ${((last.t - told) / 1000).toFixed(0)} s BEFORE,`
+        + ' the figures are of then' : '');
+
 /** A run a line. @param {Asked[]} asked @param {Run[]} runs */
 export const describeRuns = (asked, runs)=>runs.map(run=>{
     const { asked: index, time, end, last, ledger } = run;
     const why = last.why ? ` (${last.why.split('\n')[0].slice(0, 160)})` : '';
     return `${asked[index].name} ${time}: ${end ?? 'under way'}, ${last.stage} at ${
-        (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}${describeTicks(run.ticks)}${
-        end === 'fallen' ? describeLastSecond(run) : ''}`;
+        (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}${describeAge(run)}${
+        describeTicks(run.ticks)}${
+        end === 'fallen' ? `${describeLastSecond(run)}; the page was back ${
+            ((run.silentMs ?? 0) / 1000).toFixed(1)} s after its last line` : ''}`;
 }).join('\n');
 
 /** @param {string[]} argv */

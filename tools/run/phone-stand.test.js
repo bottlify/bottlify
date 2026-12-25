@@ -59,12 +59,13 @@ test('a run that fell says what its last second did', ()=>{
     begin(queue);
     const second = (/** @type {number} */ regions, /** @type {number} */ mib,
         /** @type {Record<string, number>} */ read)=>queue.line(0, { t: 1000, stage: 'run',
-        ledger: { committed: mib * MB, regions, modules: 3 }, read });
+        ledger: { committed: mib * MB, regions, modules: 3 }, read }, 1000);
     second(100, 300, { 'a.pk4': 9 * MB });
     second(140, 310, { 'b.pk4': 2 * MB, 'c.cfg': 1024 });
-    queue.next();
+    queue.next(3500);
     assert.match(describeRuns(ASKED, queue.runs), new RegExp('; its last second: read b.pk4 2.0 MB,'
-        + ' c.cfg 0.0 MB, 40 regions more, 0 modules, told 10.0 MB more$'));
+        + ' c.cfg 0.0 MB, 40 regions more, 0 modules, told 10.0 MB more;'
+        + ' the page was back 2.5 s after its last line$'));
 });
 
 test('files are told by what was read of them since, formats only where a build has them', ()=>{
@@ -79,6 +80,16 @@ test('files are told by what was read of them since, formats only where a build 
         undefined);
     assert.deepEqual(formatsOf([{ name: 'graphics', metrics: { worker: { gpuMemory: {
         textureFormats: ['x > y: 1 1.0 MB'] } } } }]), ['x > y: 1 1.0 MB']);
+});
+
+test('a run whose seconds stopped coming before its end says its figures are old', ()=>{
+    const queue = standQueue(ASKED);
+    begin(queue);
+    queue.line(0, { t: 31000, stage: 'run', second: 30, ledger: { committed: MB } });
+    queue.line(0, { t: 32000, stage: 'run', wrong: 'a loss' });
+    assert.doesNotMatch(describeRuns(ASKED, queue.runs), /STOPPED/);
+    queue.line(0, { t: 73000, stage: 'level', end: 'done' });
+    assert.match(describeRuns(ASKED, queue.runs), /ITS SECONDS STOPPED COMING 42 s BEFORE/);
 });
 
 test('a page asking twice before it begins a run has played none', ()=>{
