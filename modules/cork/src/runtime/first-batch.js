@@ -26,6 +26,7 @@ import { formAgain, formFirst } from './first-form.js';
 import { createHeldReader } from './held-reader.js';
 import { createLiveBytes } from './live-bytes.js';
 import { pageFlagsAt } from './layout.js';
+import { inRuns } from './page-runs.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SUMMARY_PARTS, eachCall, summaryOf, usesX87 } from './summary.js';
 import { BLOCKS, WIDTHS } from './region-words.js';
@@ -37,10 +38,10 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 /**
  * Where the program's marks lie, each null where none are kept: `seen` a byte per four of code,
  * wrapping, not zero where the interpreters jumped there; `stacks` the threads' stacks' pages, a
- * bit each or by number; `claimed` the entries formed and not published (`claims.js`), with this
- * batch's ticket and those of the batches out before it.
+ * bit each or as runs (`page-runs.js`); `claimed` the entries formed and not published
+ * (`claims.js`), with this batch's ticket and those of the batches out before it.
  * @typedef {{ buffer: ArrayBufferLike, seen: { at: number, mask: number } | null,
- *     stacks: { at: number } | { pages: number[] } | null,
+ *     stacks: { at: number } | { runs: readonly number[] } | null,
  *     claimed: { buffer: ArrayBufferLike, at: number, length: number, ticket: number,
  *         before: number[] } | null }} Marks
  */
@@ -125,11 +126,12 @@ export function formBatch(request, progress = undefined){
 }
 
 /**
- * What the regions of a batch will have entries at, what it was asked for and the pages it read,
- * and the runs of bytes it observed: a thread forms one batch at a time, and each takes the last
- * one's room.
+ * What the regions of a batch will have entries at, what it was asked for, the pages it read and
+ * those of stubs, and the runs of bytes it observed: a thread forms one batch at a time, and each
+ * takes the last one's room.
  */
-const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet();
+const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
+    STUBS = new KeySet();
 /** @type {Int16Array[]} */
 const RUNS = [];
 /** @type {[string, number][]} */
@@ -161,15 +163,16 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
     const flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;
     const { held, seen, stacks, fresh, most, switchOnce } = around;
     const running = held === null ? null : { ...createHeldReader(held), switchOnce };
-    const stubs = new Set(around.stubs);
+    STUBS.clear();
+    around.stubs.forEach(page=>STUBS.add(page));
     const marks = seen === null ? null : new Uint8Array(around.buffer, seen.at, seen.mask + 1);
     const ran = marks === null || seen === null ? null
         : (/** @type {number} */ address)=>marks[address >>> 2 & seen.mask] > 0;
-    const listed = stacks !== null && 'pages' in stacks ? new Set(stacks.pages) : null;
+    const runs = stacks !== null && 'runs' in stacks ? stacks.runs : null;
     const words = stacks !== null && 'at' in stacks
         ? new Int32Array(around.buffer, stacks.at, LOW_PAGES / 32) : null;
     /** @param {number} page */
-    const onStack = page=>page < LOW_PAGES && (listed !== null ? listed.has(page)
+    const onStack = page=>page < LOW_PAGES && (runs !== null ? inRuns(runs, page)
         : words !== null && (words[page >>> 5] & 1 << (page & 31)) !== 0);
     /** @param {number} address */
     const open = address=>(bytes[flags + (address >>> 12)] & SHUT) === 0;
@@ -275,7 +278,7 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
     /** @type {NonNullable<Parameters<typeof formRegion>[2]>} */
     const options = { ...form, records: false, once: true, translatable: address=>(onStubs
         ? address >>> 12 === entry >>> 12 && open(address)
-        : !stubs.has(address >>> 12) && open(address) && brings(entry, address)) };
+        : !STUBS.has(address >>> 12) && open(address) && brings(entry, address)) };
     /** @param {Parameters<typeof import('../region.js').formedWith>[0]} told @param {boolean} [first] */
     const formed = (told, first = false)=>{
         const { targets, bases } = told;
@@ -331,7 +334,7 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
             firsts.push({ entry, entryTop, none: 'covered' });
             continue;
         }
-        onStubs = stubs.has(entry >>> 12);
+        onStubs = STUBS.has(entry >>> 12);
         onStubs && alone.add(entry);
         if (again !== undefined)
         {
