@@ -93,7 +93,7 @@ pub enum Why {
 
 /// The answer's words, which JavaScript reads: why, the operation or the place it was refused
 /// at, the module's place and length, then the summary.
-const ANSWER: usize = 39;
+const ANSWER: usize = 41;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 /// A region is being emitted: still so as the next begins where the last one was left halfway.

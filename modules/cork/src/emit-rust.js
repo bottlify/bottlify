@@ -25,7 +25,7 @@ export const Answer = Object.freeze({
     RELAXED_LENGTH: 13, BLOCKS: 14, BLOCKS_LENGTH: 15, BYTES: 16, FULL: 17, HASH: 18,
     PAGES: 20, PAGES_LENGTH: 21, READS: 22, READS_LENGTH: 23, GRANTED: 24, GRANTED_LENGTH: 25,
     SOURCES: 26, SOURCES_LENGTH: 27, SOURCE_BYTES: 28, SOURCE_BYTES_LENGTH: 29,
-    FUSED: 38,
+    FUSED: 38, PRIVATE: 39, PRIVATE_LENGTH: 40,
 });
 
 /** What it takes of the memory besides its statics: a stack, and room for a region's tables, of
@@ -74,7 +74,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
     exports.__wasm_apply_data_relocs();
     exports.place(stack + STACK, room - BEFORE);
     const bytes = new Uint8Array(buffer);
-    const words = new Uint32Array(buffer, exports.answer_at(), 39);
+    const words = new Uint32Array(buffer, exports.answer_at(), 41);
     return {
         /** The answer's words (`Answer`). */
         words,

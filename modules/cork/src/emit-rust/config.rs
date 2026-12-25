@@ -11,7 +11,7 @@ use crate::module::IMPORTED;
 use crate::x87::math;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 41;
+pub const WORDS: usize = 43;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -67,6 +67,9 @@ pub struct Config {
     pub span_hit: u32,
     pub window_hit: u32,
     pub frame_entry: u32,
+    /// Told of every transfer between regions, and the global that says whose; 0 unless checked.
+    pub check: u32,
+    pub caller: u32,
     pub transfer: u32,
     pub guest_call: u32,
     /// The call that notes where it went, and where notes go in the state block, or 0.
@@ -122,7 +125,8 @@ impl Config {
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
             run_top: 0, interrupt: 0, lock_word: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
-            span_hit: 17, window_hit: 18, frame_entry: 19, transfer: 0, guest_call: 0, sampled_call: 0,
+            span_hit: 17, window_hit: 18, frame_entry: 19, check: 0, caller: 0,
+            transfer: 0, guest_call: 0, sampled_call: 0,
             profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
@@ -153,6 +157,7 @@ impl Config {
             tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
             watch_writes: flag(17), interrupt: words[38],
             closed: flag(24), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
+            check: words[41], caller: words[42],
             arm_host: flag(19),
         }
     }

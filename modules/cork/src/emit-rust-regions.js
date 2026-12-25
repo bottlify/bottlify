@@ -23,7 +23,7 @@ const KINDS = new Map([['fallthrough', 1], ['jcc', 2], ['jump', 3], ['call', 4],
     ['ret', 6], ['hlt', 7], ['cut', 8], ['refused', 8],
     ['trap', 9]]);
 /** Contexts the Rust has no code for: each asks something of every access or call. */
-const LEFT = Object.freeze(['precise', 'undo', 'check',
+const LEFT = Object.freeze(['precise', 'undo',
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
@@ -144,7 +144,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         math.log1p, context.trapPort ?? 0,
         context.trap ?? 0, context.rdtsc,
         layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
-        context.frameEntry, layout.lockWord ?? 0],
+        context.frameEntry, layout.lockWord ?? 0, context.check?.hook ?? 0,
+        context.check?.caller ?? 0],
         config);
     };
 
@@ -308,7 +309,10 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
                 closed.add(view[pair + 1]);
             }
         }
-        return { functionIndex: own, copiesIndex, labels, unsupported: NO_COUNTS,
+        const apart = context.check === undefined ? 0 : words[Answer.PRIVATE_LENGTH];
+        return { functionIndex: own, copiesIndex, labels,
+            ...apart > 0 ? { privateLabels: listed(view, words[Answer.PRIVATE] >>> 2, apart) } : {},
+            unsupported: NO_COUNTS,
             refusals: NO_COUNTS, relaxedReads: words[13] === 0 ? NO_COUNTS
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
                     opcodeText(view[relaxed + 2 * k]), view[relaxed + 2 * k + 1]])),

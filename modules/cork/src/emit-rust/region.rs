@@ -102,6 +102,10 @@ pub mod call_stack {
     pub const STACK: u32 = 2592;
 }
 
+/// The ways a check of transfers is told of, by `TransferPath`.
+const PREDICTED: i32 = 3;
+const BACK: i32 = 4;
+
 /// How a run of translated code came back.
 pub mod exit {
     pub const UNTRANSLATED: u32 = 0;
@@ -592,6 +596,11 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
     e.x87_cut_blocks().for_each(|at| { cut.push(e.entry_label(at) as u32); });
     out[32..39].copy_from_slice(&[closed.t.address(), closed.n as u32, cut.t.address(),
         cut.n as u32, e.x87.guards, e.x87.relaxed_reads, e.x87.fused]);
+    if e.cfg.check != 0 {
+        let labels = e.private_labels();
+        out[39] = labels.t.address();
+        out[40] = labels.n as u32;
+    }
     let head = [function, copies.unwrap_or(u32::MAX), labels.t.address(), labels.n as u32,
         e.instructions, e.loops, e.folds, e.proofs(), e.relaxed.t.address(), e.relaxed.n as u32];
     out[4..14].copy_from_slice(&head);
@@ -1451,6 +1460,10 @@ impl<'a> Emitter<'a> {
                 self.b.get(local::X87_TOP).i32(self.cfg.entry_top as i32).op(op::EQ).op(op::AND);
             }
             self.open_if(name::ANY, EMPTY);
+            if self.cfg.check != 0 {
+                // With its own top: a module may hold the region at several.
+                self.check_transfer(BACK, address, label as i64 | (self.cfg.entry_top as i64) << 32);
+            }
             self.b.i32(label);
             (1..PARAMS).for_each(|param| { self.b.get(param); });
             self.b.return_call(function);
@@ -1460,8 +1473,30 @@ impl<'a> Emitter<'a> {
         self.close();
     }
 
+    /// Says whose the transfer that follows is, where transfers are checked.
+    fn note_caller(&mut self) {
+        if self.cfg.check != 0 {
+            self.b.i32(self.region.entry as i32).global_set(self.cfg.caller);
+        }
+    }
+
+    /// Tells of a way taken inside the module, with the label it goes by: where to is in EIP, or
+    /// in COUNT for a call's prediction.
+    fn check_transfer(&mut self, path: i32, address: u64, label: i64) {
+        self.b.i32(path).i32(self.region.entry as i32);
+        if path == BACK {
+            self.b.get(local::EIP);
+            if self.x87.active { self.b.get(local::X87_TOP) } else { self.b.i32(-1) };
+        } else {
+            let top = self.x87_current_top();
+            self.b.get(local::COUNT).i32(top);
+        }
+        self.b.i32(address as u32 as i32).long(label).call(self.cfg.check);
+    }
+
     /// Calls the module's transfer in this function's place, the state carried in its parameters.
     fn pass_on(&mut self) {
+        self.note_caller();
         self.b.get(local::EIP);
         (1..PARAMS).for_each(|param| { self.b.get(param); });
         self.b.return_call(self.cfg.transfer);
@@ -1511,6 +1546,7 @@ impl<'a> Emitter<'a> {
         self.last_site[block] = site;
         self.store_wide(site);
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site, point: -1 });
+        self.note_caller();
         self.push_state().i32(next as u32 as i32);
         self.b.at(STORE, self.cfg.state + call_stack::NEXT);
         let noted = noted.filter(|_| self.samples());
@@ -1630,6 +1666,10 @@ impl<'a> Emitter<'a> {
         for k in (from..to).rev() {
             self.b.get(local::COUNT).i32(callees[k] as u32 as i32).op(op::EQ);
             self.open_if(name::ANY, EMPTY);
+            if self.cfg.check != 0 {
+                let label = self.entry_label(self.layout.edges.get(callees[k]) as usize);
+                self.check_transfer(PREDICTED, callees[k], label as i64);
+            }
             self.jump_to(callees[k]);
             self.close();
         }
@@ -4144,6 +4184,20 @@ impl<'a> Emitter<'a> {
             self.clear_record();
         }
         self.b.i32(code as i32).set(local::T0);
+    }
+
+    /// The copies' labels with their guest addresses, which only a check of transfers asks.
+    fn private_labels(&mut self) -> Vek<u32> {
+        let count = self.region.blocks.len();
+        let mut labels = self.arena.list(2 * count);
+        for at in 0..count {
+            let start = self.region.blocks[at].start;
+            if start >= SITE {
+                labels.push(self.entry_label(at) as u32);
+                labels.push(start as u32);
+            }
+        }
+        labels
     }
 
     fn entry_labels(&mut self) -> Vek<u32> {

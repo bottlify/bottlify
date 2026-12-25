@@ -842,6 +842,11 @@ impl Emitter<'_> {
     }
 
     /// After a call: the registers are in their own locals, and the callee is to have left the top.
+    /// The top the code being emitted has, or -1 where none is known.
+    pub fn x87_current_top(&self) -> i32 {
+        if self.x87.active && self.x87.current != NO_STATE { top_of(self.x87.current) } else { -1 }
+    }
+
     pub fn x87_after_call(&mut self, next: u64, top: i32) {
         let Some(plan) = self.x87.plan else {
             return;

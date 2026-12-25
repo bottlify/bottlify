@@ -34,8 +34,10 @@ const FRAMES = [
     { ...ALONE[2], frameFallback: FrameFallback.STACK | FrameFallback.CLOSED, checkReads: true },
     { ...ALONE[1], ownWindows: true },
 ];
+/** Every transfer between regions told of, as a run under observation has it. */
+const OBSERVED = [RUN_OPTIONS[0], ALONE[0]].map(set=>({ ...set, checkTransfers: true }));
 export const RUNS = [...RUN_OPTIONS, ...ALONE, ...READS_CHECKED, ...SEVERAL, ...WATCHED,
-    ...FRAMES];
+    ...FRAMES, ...OBSERVED];
 /** The same on a phone's or a Mac's processor, whose page flags lie at a whole megabyte where
  * the memory is a frame short of one: the address is then joined to the index. */
 const ARM = [OPTIONS[1], RUN_OPTIONS[0], RUN_OPTIONS[1], ALONE[0]].map(options=>({ ...options,
