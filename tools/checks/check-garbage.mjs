@@ -298,8 +298,9 @@ export function judge(measured, listed){
 /**
  * The listed sites that make more than they are listed with and are not accused, a line each.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
+ * @param {string} [by]  what the figure is of
  */
-export const grownLines = (measured, listed)=>Object.entries(measured)
+export const grownLines = (measured, listed, by = 'the median of five runs')=>Object.entries(measured)
     .flatMap(([thread, { sites }])=>{
         const list = listed[thread]?.sites ?? {};
         const whole = Object.values(list).reduce((sum, bytes)=>sum + bytes, 0);
@@ -307,7 +308,7 @@ export const grownLines = (measured, listed)=>Object.entries(measured)
             && !WAITED.test(site) && bytes > NAMED_GROWTH * list[site]
             && bytes - list[site] > NAMED_SHARE * whole)
             .map(([site, { bytes, line }])=>`grown, ${thread}: ${site}:${line} allocates ${
-                shown(bytes)} bytes a step, ${list[site]} listed`);
+                shown(bytes)} bytes a step by ${by}, ${list[site]} listed`);
     });
 
 /** @param {string} name @param {number | undefined} one @param {number | undefined} other */
@@ -697,7 +698,8 @@ if (isMain(import.meta.url))
         const { measured, runs, found: held } = writes ? await rewritten(scenario, place)
             : { runs: [], ...await check(scenario, listed[scenario], place) };
         // Against the list as it stood: of --anew's five runs, by their median.
-        const grown = grownLines(measured, listed[scenario]);
+        const grown = grownLines(measured, listed[scenario], writes ? undefined
+            : 'this run, and five may not have it (--anew --list)');
         if (writes)
         {
             listed[scenario] = argv.includes('--anew') ? anew(runs, listed[scenario])

@@ -314,7 +314,7 @@ test('a listed site grown within the room a run has is named, and accuses nobody
         'turn cellar/src/bell.js': 170, 'new d.js': 0 }) };
     assert.deepEqual(judge(run, listed).filter(line=>!line.includes('new d.js')), []);
     assert.deepEqual(grownLines(run, listed),
-        [`grown, engine: ${RUN}:2034 allocates 127 bytes a step, 73 listed`]);
+        [`grown, engine: ${RUN}:2034 allocates 127 bytes a step by the median of five runs, 73 listed`]);
     assert.deepEqual(grownLines({ engine: thread({ [RUN]: 105 }) }, listed), []);
     assert.deepEqual(grownLines({ other: thread({ [RUN]: 999 }) }, listed), []);
 });
