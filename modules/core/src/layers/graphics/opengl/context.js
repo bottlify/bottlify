@@ -1581,9 +1581,9 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            const [front, back] = record(GL.POLYGON_MODE).values;
-            setNumbers(GL.POLYGON_MODE, 2, face === GL.BACK ? front : mode,
-                face === GL.FRONT ? back : mode);
+            const { values } = record(GL.POLYGON_MODE);
+            setNumbers(GL.POLYGON_MODE, 2, face === GL.BACK ? values[0] : mode,
+                face === GL.FRONT ? values[1] : mode);
         },
 
         /** @param {number} factor @param {number} units */
