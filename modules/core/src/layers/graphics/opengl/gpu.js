@@ -8267,7 +8267,7 @@ export function createGpuRenderer(services){
         const count = countAwaited(recording);
         if (count)
         {
-            return count.then(()=>replay(recording, colour, shown, read));
+            return replayAfter(count, recording, colour, shown, read);
         }
         const show = shown ? showPipeline() : null;
         const listed = recording.pipelines;
@@ -8279,12 +8279,22 @@ export function createGpuRenderer(services){
         {
             if (!outcomes.has(listed.items[k]))
             {
-                return waitForPipelines(listed, k)
-                    .then(()=>submit(recording, colour, shown, show, read));
+                return submitAfter(waitForPipelines(listed, k), recording, colour, shown, show,
+                    read);
             }
         }
         return submit(recording, colour, shown, show, read);
     };
+
+    // Apart, as their closures would make a scope for every frame replayed.
+    /** @param {Promise<any>} count @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} read */
+    const replayAfter = (count, recording, colour, shown, read)=>
+        count.then(()=>replay(recording, colour, shown, read));
+    /** @param {Promise<any>} made @param {Recording} recording @param {any} colour
+     * @param {any} shown @param {any} show @param {any} read */
+    const submitAfter = (made, recording, colour, shown, show, read)=>
+        made.then(()=>submit(recording, colour, shown, show, read));
 
     /**
      * @param {Recording} recording @param {any} colour @param {any} shown
@@ -8687,11 +8697,14 @@ export function createGpuRenderer(services){
             freeRecording(recording);
             return undefined;
         }
-        return copied().then(shot=>{
-            freeRecording(recording);
-            return shot;
-        });
+        return freedWith(copied(), recording);
     };
+    /** Apart, as its closure would make a scope for every frame with nothing copied out.
+     * @param {Promise<any>} shot @param {Recording} recording */
+    const freedWith = (shot, recording)=>shot.then(read=>{
+        freeRecording(recording);
+        return read;
+    });
 
     /**
      * Finish draws that need their submitted results before they can be released.
