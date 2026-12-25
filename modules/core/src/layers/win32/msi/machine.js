@@ -15,23 +15,13 @@ import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { installerVersion } from './version.js';
 
 /**
- * The machine the installer describes in its properties.
+ * The machine the installer describes in its properties: `tempFolder` with a trailing backslash;
+ * `amd64` a 64-bit Windows, whose 32-bit system folder is SysWOW64.
  *
- * @typedef {Object} Machine
- * @property {import('../kernel32/versions.js').WindowsVersion} windows
- * @property {string} computerName
- * @property {string} userName
- * @property {string} userSid
- * @property {number} language
- * @property {number} screenWidth
- * @property {number} screenHeight
- * @property {number} colorBits
- * @property {number} memoryMegabytes
- * @property {string} tempFolder   With a trailing backslash.
- * @property {(name: string) => string | null} environment
- * @property {() => Date} now
- * @property {boolean} [amd64]  A 64-bit Windows: its system folder is the 64-bit one, the
- *     32-bit one SysWOW64.
+ * @typedef {{ windows: import('../kernel32/versions.js').WindowsVersion, computerName: string,
+ *     userName: string, userSid: string, language: number, screenWidth: number,
+ *     screenHeight: number, colorBits: number, memoryMegabytes: number, tempFolder: string,
+ *     environment: (name: string) => string | null, now: () => Date, amd64?: boolean }} Machine
  */
 
 /**
