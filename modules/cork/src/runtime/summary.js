@@ -99,18 +99,20 @@ export const outside = summary=>(summary[FLAGS] & OUTSIDE) !== 0;
  * @returns {ReturnType<typeof trackRegion>}
  */
 export function trackedAt(region, entryTop){
-    if (region !== tracked.region || entryTop !== tracked.entryTop)
+    if (region !== tracked.region || region.forming !== tracked.forming
+        || entryTop !== tracked.entryTop)
     {
         tracked.result = trackRegion(region, entryTop);
         tracked.region = region;
+        tracked.forming = region.forming;
         tracked.entryTop = entryTop;
     }
     return /** @type {ReturnType<typeof trackRegion>} */ (tracked.result);
 }
 
-/** @type {{ region: import('../region.js').Region | null, entryTop: number,
+/** @type {{ region: import('../region.js').Region | null, forming?: number, entryTop: number,
  *     result: ReturnType<typeof trackRegion> | null }} */
-const tracked = { region: null, entryTop: -1, result: null };
+const tracked = { region: null, forming: undefined, entryTop: -1, result: null };
 
 /** Where a summary is written before it is cut to its length. */
 let page = new Uint32Array(1 << 12);

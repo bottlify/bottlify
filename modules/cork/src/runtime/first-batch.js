@@ -228,7 +228,7 @@ class Batch {
         this.words = stacks !== null && 'at' in stacks
             ? new Int32Array(around.buffer, stacks.at, LOW_PAGES / 32) : null;
         this.running = held === null ? null : { ...createHeldReader(held), switchOnce };
-        this.shared = formShared();
+        this.shared.clear();
         this.options = { ...form, records: false, once: true, translatable: this.translatable };
         this.surroundings.seen = this.marks === null ? null : this.ran;
         this.surroundings.running = this.running;
@@ -258,7 +258,6 @@ class Batch {
         this.running = this.job = this.surroundings.running = this.surroundings.known = null;
         this.bytes = NO_BYTES;
         this.options = {};
-        this.shared = formShared();
         this.all = [];
         this.firsts = [];
         this.made = [];
