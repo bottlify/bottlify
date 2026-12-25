@@ -26,27 +26,6 @@ import { compressedLength, inflateInto, unframe } from './record-frame.js';
  *     its functions' indices in the module they were put into, `copies` -1 for none, and the
  *     words of its record */
 
-/** Whether two of a shape's values are alike, lists by what is in them.
- * @param {unknown} a @param {unknown} b @returns {boolean} */
-export const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
-    && a.length === b.length && a.every((value, i)=>same(value, b[i]));
-
-/** Whether a record's function is what emitting the job would make.
- * @param {import('./cache.js').StoredRegion} record
- * @param {import('./emit-built.js').RelinkJob} job */
-function isOf({ shape, entryTop }, job){
-    return shape !== undefined && shape.hash === job.hash && entryTop === job.entryTop
-        && (shape.wide === true) === (job.precision === 'wide')
-        && (shape.narrow === true) === (job.precision === 'narrow')
-        && (shape.floats === true) === (job.floats === true)
-        && (shape.checked === true) === (job.checked === true)
-        && (shape.copies === true) === (job.copies === true)
-        && (shape.ownWindows === true) === (job.ownWindows === true)
-        && (shape.frameFallback ?? 0) === (job.frameFallback ?? 0)
-        && same(shape.targets, job.targets) && same(shape.stops, job.stops)
-        && same(shape.bases, job.bases);
-}
-
 /**
  * `storedFunctions` of a store whose records lie in the run's cache (`recordIndex`), read by a
  * reader that asks the keeper nothing.
@@ -59,6 +38,11 @@ export function storedIn(shared){
 }
 
 const NO_BYTES = new Uint8Array(0);
+/** @param {Uint8Array} framed  as the store keeps it */
+const recordIn = framed=>{
+    const bytes = unframe(framed);
+    return bytes && unpackRegion(bytes);
+};
 /** The most room kept from one batch for the next. */
 const ROOM_KEPT = 1 << 20;
 /** Where this thread inflates a module, one at a time. A room of each batch's own, as long as
@@ -130,23 +114,20 @@ export function storedFunctions(withBody){
          * @returns {TakenFunction | string}
          */
         take(at, job, options, m){
-            const record = at && withBody(at.record, framed=>{
-                const bytes = unframe(framed);
-                return bytes && unpackRegion(bytes);
-            });
+            const record = at && withBody(at.record, recordIn);
             if (!at || !record)
             {
                 return 'no record';
             }
-            if (!isOf(record, job))
+            if (!record.isOf(job))
             {
                 return 'other code';
             }
-            if (record.options !== options)
+            if (!record.isUnder(options))
             {
                 return 'other options';
             }
-            if (record.moduleKey !== at.key)
+            if (!record.isIn(at.key))
             {
                 return 'another module since';
             }
@@ -154,8 +135,7 @@ export function storedFunctions(withBody){
             let index = -1;
             try
             {
-                index = open(at.module) ? functions.put(m, Number(record.exportName?.slice(1) ?? 0))
-                    : -1;
+                index = open(at.module) ? functions.put(m, record.exported) : -1;
             }
             catch {
                 // Cut short, or bytes of something else: made again.
