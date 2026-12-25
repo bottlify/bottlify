@@ -403,16 +403,15 @@ export function screenExtent(draw){
 /**
  * A D3DCOLOR (A8R8G8B8 as one DWORD) as the four floats a shader reads.
  *
- * @param {number} dword
+ * @param {number} dword @param {{ r: number, g: number, b: number, a: number }} [into]
  * @returns {{ r: number, g: number, b: number, a: number }}
  */
-export function colorToFloats(dword){
-    return {
-        r: ((dword >>> 16) & 0xff) / 255,
-        g: ((dword >>> 8) & 0xff) / 255,
-        b: (dword & 0xff) / 255,
-        a: (dword >>> 24) / 255,
-    };
+export function colorToFloats(dword, into = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }){
+    into.r = ((dword >>> 16) & 0xff) / 255;
+    into.g = ((dword >>> 8) & 0xff) / 255;
+    into.b = (dword & 0xff) / 255;
+    into.a = (dword >>> 24) / 255;
+    return into;
 }
 
 /**
@@ -1510,6 +1509,33 @@ function stageConstantsOf(model){
  * A frame's commands, in a list kept with its arena: an array emptied by its length gives
  * its storage back, and grew a new one every frame.
  */
+/**
+ * A pass a frame records, the frame's arena's and written over by a later one: its colour to
+ * clear to and its depth attachment with it.
+ */
+const blankPass = ()=>({ kind: 'pass', target: /** @type {any} */ (null),
+    depth: /** @type {any} */ (null), extra: /** @type {any} */ (undefined),
+    clearColor: /** @type {any} */ (undefined), clearValue: /** @type {any} */ (undefined),
+    colour: { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }, clear: false,
+    clearDepth: /** @type {number | undefined} */ (undefined),
+    clearStencil: /** @type {number | undefined} */ (undefined),
+    depthStencilAttachment: /** @type {any} */ (undefined), attachment: blankAttachment(),
+    readsDepth: false, occlusion: false, targetId: /** @type {string | undefined} */ (undefined) });
+const blankAttachment = ()=>({ view: /** @type {any} */ (null),
+    depthReadOnly: /** @type {boolean | undefined} */ (undefined),
+    depthLoadOp: /** @type {string | undefined} */ (undefined),
+    depthStoreOp: /** @type {string | undefined} */ (undefined), depthClearValue: 0.5,
+    stencilReadOnly: /** @type {boolean | undefined} */ (undefined),
+    stencilLoadOp: /** @type {string | undefined} */ (undefined),
+    stencilStoreOp: /** @type {string | undefined} */ (undefined), stencilClearValue: 0 });
+/** Holds none of the surfaces it named. @param {ReturnType<typeof blankPass>} pass */
+const emptyPass = pass=>{
+    pass.target = pass.depth = pass.attachment.view = null;
+    pass.extra = pass.depthStencilAttachment = undefined;
+};
+/** What a clear of a whole target clears it to, until the pass has it. */
+const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
+
 class CommandList {
     constructor(){
         /** @type {any[]} The first `length` are the frame's. */
@@ -3755,6 +3781,8 @@ export function createRenderer(options){
     const rooms = { rows: scratchOf('d3d/rows'), widened: scratchOf('d3d/widened'),
         decoded: scratchOf('d3d/decoded') };
     const passing = Object.values(rooms);
+    /** @param {typeof passing[number]} room */
+    const roomShown = room=>room.shown();
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
     // One id or several, comma-separated: a picture painted by a family of
@@ -3936,9 +3964,29 @@ export function createRenderer(options){
      * its set goes to, and the counts it holds a part of. Null in a frame
      * that counts nothing.
      *
-     * @type {{ slots: any[], areas: number[], touched: Set<any> } | null}
+     * @type {ReturnType<typeof countedFrame> | null}
      */
     let frameOcclusion = null;
+    /** Which count each slot of a frame goes to and the pixels its draw could reach, `used` of
+     *  them; and the counts it holds a part of, once each, `touching` of them. */
+    const countedFrame = ()=>({ slots: /** @type {any[]} */ ([]), areas: /** @type {number[]} */ ([]),
+        used: 0, touched: /** @type {any[]} */ ([]), touching: 0 });
+    /** Those whose counts are back, for the frames to come. @type {ReturnType<typeof countedFrame>[]} */
+    const countedFrames = [];
+    /** @param {ReturnType<typeof countedFrame>} frame  its counts told, or none in it */
+    const doneCounting = frame=>{
+        for (let slot = 0; slot < frame.used; slot++)
+        {
+            frame.slots[slot] = null;
+        }
+        for (let index = 0; index < frame.touching; index++)
+        {
+            frame.touched[index].countedIn = null;
+            frame.touched[index] = null;
+        }
+        frame.used = frame.touching = 0;
+        countedFrames.push(frame);
+    };
     /**
      * The pixels a draw can touch where replay stands: its target's, narrowed by the
      * viewport and then the scissor (which is recorded cut to the viewport).
@@ -3969,16 +4017,19 @@ export function createRenderer(options){
         {
             options.storeCount?.(count.guest.block, count.guest.measurement, count.total);
         }
-        count.resolve(count.total);
+        count.resolve?.(count.total);
         options.occlusionCounted?.();
         if (count.endedAt !== null && count.replayedAt !== null)
         {
-            const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
-            occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
-                origin + clock()]);
-            if (occlusionTrace.length > 64)
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
-                occlusionTrace.shift();
+                const origin = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
+                occlusionTrace.push([origin + count.endedAt, origin + count.replayedAt,
+                    origin + clock()]);
+                if (occlusionTrace.length > 64)
+                {
+                    occlusionTrace.shift();
+                }
             }
             const toReplay = count.replayedAt - count.endedAt;
             const gpu = clock() - count.replayedAt;
@@ -3991,13 +4042,16 @@ export function createRenderer(options){
     };
     /** @returns {any} a count a BEGIN, or an END with no BEGIN, starts */
     const occlusionCount = ()=>{
-        /** @type {any} */
-        const count = { total: 0, outstanding: 0, ended: false, value: null, recording: null,
-            endedAt: null, replayedAt: null };
-        count.settled = new Promise(resolve=>{
+        return { total: 0, outstanding: 0, ended: false, value: null, recording: null,
+            endedAt: null, replayedAt: null, countedIn: null, settled: null, resolve: null };
+    };
+    /** When a count is there, for a program that waits for it: made for one that asks.
+     * @param {any} count */
+    const whenSettled = count=>{
+        count.settled ??= new Promise(resolve=>{
             count.resolve = resolve;
         });
-        return count;
+        return count.settled;
     };
     /** @type {Map<string, any>} one blank texture per dimension a binding may want */
     const placeholders = new Map();
@@ -7088,10 +7142,7 @@ export function createRenderer(options){
      * of. What the frames being recorded and replayed hold is in none of them.
      */
     const settleRooms = ()=>{
-        for (const room of passing)
-        {
-            room.shown();
-        }
+        passing.forEach(roomShown);
         for (let at = arenas.length - 1; at >= 0; at--)
         {
             if (++arenas[at].idle > SETTLE_FRAMES)
@@ -7104,7 +7155,8 @@ export function createRenderer(options){
     };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
-            { draws: /** @type {any[]} */ ([]), commands: new CommandList() });
+            { draws: /** @type {any[]} */ ([]), commands: new CommandList(),
+                passes: /** @type {ReturnType<typeof blankPass>[]} */ ([]), passesTaken: 0 });
         madeArenas.push(arena);
         return arena;
     };
@@ -7205,6 +7257,10 @@ export function createRenderer(options){
             const arena = arenas.pop() ?? madeArena();
             arena.reset();
             arena.commands.clear();
+            for (; arena.passesTaken > 0; arena.passesTaken--)
+            {
+                emptyPass(arena.passes[arena.passesTaken - 1]);
+            }
             recording = {
                 commands: arena.commands, pending: null, pipelineCount: 0,
                 pass: null, viewport: null,
@@ -7429,10 +7485,22 @@ export function createRenderer(options){
         model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
-            clear: clearColor !== undefined, clearValue: clearColor,
-            depthStencilAttachment: undefined, readsDepth: false,
-            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
+        const { arena } = frame;
+        const pass = arena.passes[arena.passesTaken++] ??= blankPass();
+        pass.target = target;
+        pass.depth = depth;
+        pass.extra = extra;
+        pass.clearColor = pass.clearValue = undefined;
+        pass.clear = clearColor !== undefined;
+        if (clearColor !== undefined)
+        {
+            pass.clearColor = pass.clearValue = Object.assign(pass.colour, clearColor);
+        }
+        pass.clearDepth = clearDepth;
+        pass.clearStencil = clearStencil;
+        pass.depthStencilAttachment = undefined;
+        pass.readsDepth = false;
+        pass.targetId = liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined;
         frame.commands.push(pass);
         frame.pass = pass;
         frame.viewport = null;
@@ -9397,9 +9465,11 @@ export function createRenderer(options){
         pass.endOcclusionQuery();
         occlusion.slots[slot] = countingQuery;
         occlusion.areas[slot] = drawArea;
-        if (!occlusion.touched.has(countingQuery))
+        occlusion.used = slot + 1;
+        if (countingQuery.countedIn !== occlusion)
         {
-            occlusion.touched.add(countingQuery);
+            countingQuery.countedIn = occlusion;
+            occlusion.touched[occlusion.touching++] = countingQuery;
             countingQuery.outstanding++;
         }
     };
@@ -11874,7 +11944,7 @@ export function createRenderer(options){
             {
                 this.submit();
             }
-            return { state: 'pending', settled: count.settled };
+            return { state: 'pending', settled: whenSettled(count) };
         },
 
         /** @returns {Promise<void>} settled when this frame has been submitted */
@@ -12034,7 +12104,8 @@ export function createRenderer(options){
             if (full || (areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
                 && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth))
             {
-                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color) : undefined;
+                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color, CLEARED)
+                    : undefined;
                 // Under D3DRS_SRGBWRITEENABLE the clear's colour is encoded as
                 // a draw's is (Wine's d3d9 clear_test: 0x7f clears as 0xbb);
                 // the pass clears the target's plain view, so it is encoded
@@ -12902,24 +12973,28 @@ export function createRenderer(options){
      * next frame replays meanwhile, and a count is settled once every frame it counted in has.
      *
      * @param {() => Promise<number[]>} counted
-     * @param {{ slots: any[], areas: number[], touched: Set<any> }} occlusion
+     * @param {ReturnType<typeof countedFrame>} occlusion
      */
-    function countLater(counted, { slots, areas, touched }){
+    function countLater(counted, occlusion){
         counted().then(samples=>{
-            samples.forEach((value, slot)=>{
-                if (slots[slot])
-                {
-                    slots[slot].total += countedSamples(value, areas[slot] ?? 0);
-                }
-            });
-            for (const count of touched)
+            for (let slot = 0; slot < samples.length; slot++)
             {
+                if (occlusion.slots[slot])
+                {
+                    occlusion.slots[slot].total += countedSamples(samples[slot],
+                        occlusion.areas[slot]);
+                }
+            }
+            for (let index = 0; index < occlusion.touching; index++)
+            {
+                const count = occlusion.touched[index];
                 count.outstanding--;
                 if (count.ended && count.outstanding === 0)
                 {
                     settleOcclusion(count);
                 }
             }
+            doneCounting(occlusion);
         }).catch(failure);
     }
 
@@ -13083,8 +13158,7 @@ export function createRenderer(options){
         // and then every pass of it can: a BEGIN may land in any of them.
         const counts = again === null && (countingQuery !== null
             || recorded.occlusion);
-        /** @type {{ slots: any[], areas: number[], touched: Set<any> } | null} */
-        const occlusion = counts ? { slots: [], areas: [], touched: new Set() } : null;
+        const occlusion = counts ? countedFrames.pop() ?? countedFrame() : null;
         frameOcclusion = occlusion;
         /** @type {(() => Promise<number[]>) | null} */
         let counted = null;
@@ -13098,7 +13172,7 @@ export function createRenderer(options){
         {
             replayInto(frame, recorded, surface,
                 again?.cut ?? -1);
-            if (occlusion && occlusion.touched.size > 0)
+            if (occlusion && occlusion.touching > 0)
             {
                 counted = frame.occlusionResults();
             }
@@ -13178,6 +13252,10 @@ export function createRenderer(options){
         if (counted && occlusion)
         {
             countLater(counted, occlusion);
+        }
+        else if (occlusion)
+        {
+            doneCounting(occlusion);
         }
         return read && checks ? readChecks(recorded, checks, read, shot) : shot?.();
     }
@@ -13296,9 +13374,8 @@ export function createRenderer(options){
      * @param {any} frame @param {any} descriptor
      */
     function countingPass(frame, descriptor){
-        return frame.beginPass(frameOcclusion
-            ? { ...descriptor, occlusion: true }
-            : descriptor);
+        descriptor.occlusion = frameOcclusion !== null;
+        return frame.beginPass(descriptor);
     }
 
     /**
@@ -13955,26 +14032,22 @@ export function createRenderer(options){
 
     /** @param {any} command a pass command with a depth target @param {boolean} load */
     function depthAttachment(command, load){
-        if (command.readsDepth)
-        {
-            return { view: command.depth.view, depthReadOnly: true,
-                ...hasStencil(command.depth.format) ? { stencilReadOnly: true } : {} };
-        }
-        const depth = load ? undefined : command.clearDepth;
-        const stencil = load ? undefined : command.clearStencil;
-        /** @type {any} */
-        const attachment = {
-            view: command.depth.view,
-            depthLoadOp: depth === undefined ? 'load' : 'clear',
-            depthStoreOp: 'store',
-            depthClearValue: depth === undefined ? 1 : depth,
-        };
-        if (hasStencil(command.depth.format))
-        {
-            attachment.stencilLoadOp = stencil === undefined ? 'load' : 'clear';
-            attachment.stencilStoreOp = 'store';
-            attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
-        }
+        // What is not said is undefined, which WebGPU reads as absent.
+        const { attachment } = command;
+        const reads = command.readsDepth;
+        const depth = load || reads ? undefined : command.clearDepth;
+        const stencil = load || reads ? undefined : command.clearStencil;
+        const stencilled = hasStencil(command.depth.format);
+        attachment.view = command.depth.view;
+        attachment.depthReadOnly = reads ? true : undefined;
+        attachment.depthLoadOp = reads ? undefined : depth === undefined ? 'load' : 'clear';
+        attachment.depthStoreOp = reads ? undefined : 'store';
+        attachment.depthClearValue = depth === undefined ? 1 : depth;
+        attachment.stencilReadOnly = reads && stencilled ? true : undefined;
+        attachment.stencilLoadOp = reads || !stencilled ? undefined
+            : stencil === undefined ? 'load' : 'clear';
+        attachment.stencilStoreOp = reads || !stencilled ? undefined : 'store';
+        attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
         return attachment;
     }
 }
