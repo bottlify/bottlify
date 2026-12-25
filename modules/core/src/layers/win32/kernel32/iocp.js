@@ -408,31 +408,31 @@ export function createIoCompletionPorts(host){
                 // The key comes back as it went in, all of a 64-bit caller's.
                 const key = args[2];
                 reportHangs();
-                const bindable = (file >>> 0) !== INVALID_HANDLE_VALUE && file !== 0;
-                if ((existing >>> 0) !== 0)
+                const bindable = file !== INVALID_HANDLE_VALUE && file !== 0;
+                if (existing !== 0)
                 {
                     const port = portOf(existing);
                     if (!port)
                     {
                         return fail(ERROR_INVALID_HANDLE);
                     }
-                    if (!bindable || host.synchronous?.(file >>> 0))
+                    if (!bindable || host.synchronous?.(file))
                     {
                         // Naming a port and no file asks for nothing at all; a
                         // handle opened for synchronous I/O completes nothing.
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    associations.set(file >>> 0, { port, key });
-                    return wholeAddress(existing);
+                    associations.set(file, { port, key });
+                    return existing;
                 }
-                if (bindable && host.synchronous?.(file >>> 0))
+                if (bindable && host.synchronous?.(file))
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const port = makePort();
                 if (bindable)
                 {
-                    associations.set(file >>> 0, { port, key });
+                    associations.set(file, { port, key });
                 }
                 return port.handle;
             },
@@ -457,9 +457,9 @@ export function createIoCompletionPorts(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 post(port, {
-                    transferred: transferred >>> 0,
+                    transferred,
                     key: args[2],
-                    overlapped: wholeAddress(overlapped),
+                    overlapped,
                 });
                 host.setLastError(ERROR_SUCCESS);
                 return 1;

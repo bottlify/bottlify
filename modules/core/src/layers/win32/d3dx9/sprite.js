@@ -305,16 +305,16 @@ export function createSprites(host){
             name: 'Draw', invoke: (object, args)=>{
                 const [texture, source, center, position, color] = args;
                 const state = object.state;
-                if (!state.begun || (texture >>> 0) === 0)
+                if (!state.begun || texture === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                const rect = (source >>> 0) === 0 ? null
+                const rect = source === 0 ? null
                     : [0, 1, 2, 3].map(i=>guest.u32(source + i * 4) | 0);
-                state.queue.push({ texture: texture >>> 0, source: rect,
-                    center: (center >>> 0) === 0 ? [0, 0, 0] : floats(center, 3),
-                    position: (position >>> 0) === 0 ? [0, 0, 0] : floats(position, 3),
-                    color: color >>> 0, transform: state.transform });
+                state.queue.push({ texture, source: rect,
+                    center: center === 0 ? [0, 0, 0] : floats(center, 3),
+                    position: position === 0 ? [0, 0, 0] : floats(position, 3),
+                    color, transform: state.transform });
                 return D3D_OK;
             } },
             { sig: 'HRESULT Flush()',

@@ -346,11 +346,11 @@ export function createImmFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [hwnd, message] = args;
-                if (!IME_UI_MESSAGES.has(message >>> 0))
+                if (!IME_UI_MESSAGES.has(message))
                 {
                     return 0;
                 }
-                if ((hwnd >>> 0) !== 0 && host.sendMessage)
+                if (hwnd !== 0 && host.sendMessage)
                 {
                     const sent = host.sendMessage(args);
                     return sent instanceof Promise ? sent.then(()=>1) : 1;

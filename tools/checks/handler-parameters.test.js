@@ -41,6 +41,22 @@ test('a handler handed to a call after its signature is one, whatever the call a
     [[true], [true, true], [true]]);
 });
 
+test('a constant made of a parameter is it under another name', ()=>{
+    assert.deepEqual(read(`const One = { handler: args=>{
+        const [out, , flags] = args;
+        const at = out;
+        const last = args[3];
+        if (flags) { const again = at; use(again >>> 0); }
+        return use(flags | 0, wholeAddress(last));
+    } }; const Two = { handler: ([callback])=>{
+        const at = callback;
+        let moved = callback;
+        const sum = callback + 1;
+        return use(at >>> 0, moved >>> 0, sum >>> 0);
+    } };`), [['handler', [['>>> 0', 0], ['| 0', 2], ['wholeAddress', 3]]],
+        ['handler', [['>>> 0', 0]]]]);
+});
+
 test('another value is no parameter: one computed, one declared again, an object\'s own', ()=>{
     assert.deepEqual(read(`const spec = { handler: ([at, size])=>{
         const next = (at + size) >>> 0;

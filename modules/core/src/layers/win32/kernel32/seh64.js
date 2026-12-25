@@ -1863,13 +1863,13 @@ export function createSeh64(host){
                 /** @param {number[] & { high?: number[] }} args */
                 handler: args=>{
                     const [out, table, count, max] = args;
-                    if (wholeAddress(out) === 0 || wholeAddress(table) === 0
-                        || (count >>> 0) > (max >>> 0))
+                    if (out === 0 || table === 0
+                        || count > max)
                     {
                         return STATUS_INVALID_PARAMETER;
                     }
-                    writeQuad(wholeAddress(out), unwinder.addGrowable(wholeAddress(table),
-                        count >>> 0, max >>> 0, args[4], args[5]));
+                    writeQuad(out, unwinder.addGrowable(table,
+                        count, max, args[4], args[5]));
                     return 0;
                 },
             },

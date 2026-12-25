@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DATA_ORDINALS, createDataStructureFunctions } from './dpa.js';
 import { guestOver, recordingGuest } from '../common/guest.fixture.js';
-import { callExport } from '../../bridge/internal/host-call.js';
+import { callExportAt } from '../../bridge/internal/host-call.js';
 
 /**
  * A guest of plain memory, a heap that remembers each block's size, and
@@ -239,6 +239,7 @@ test('a 64-bit process\'s arrays, items and callbacks past 4 GiB are reached who
 for (const width of /** @type {const} */ ([4, 8]))
 {
     test(`a context past 2 GiB reaches its callback unsigned, at ${width * 8} bits`, async()=>{
+        const callExport = callExportAt(width);
         const { f, callbacks } = machine(width);
         const fns = /** @type {Record<string, any>} */ (f);
         const CONTEXT = 0xdeadbeef;

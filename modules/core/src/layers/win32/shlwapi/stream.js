@@ -466,8 +466,8 @@ export function createStreams(host){
             let read = 0;
             let written = 0;
             let status = S_OK;
-            const target = published.get(destination >>> 0);
-            if ((destination >>> 0) === 0)
+            const target = published.get(destination);
+            if (destination === 0)
             {
                 left = 0;
             }

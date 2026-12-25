@@ -32,7 +32,7 @@ import { logHost, testLog } from '../log/testing.fixture.js';
 import { cpuForMemory } from '../memory/cpu.fixture.js';
 import { parseGuid } from '../../system/guid.js';
 import { argBytesOf } from '../../system/signature.js';
-import { callExport } from '../bridge/internal/host-call.js';
+import { callExportAt } from '../bridge/internal/host-call.js';
 
 const ARENA = { base: 0x100000, size: 0x200000 };
 
@@ -134,7 +134,7 @@ function hostOver(replace = {}){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
-            callExport,
+            callExport: callExportAt(4),
             publishInterface: ()=>0,
             callGuest: ()=>Promise.resolve(0),
             callerThread: ()=>apis.kernel.currentThread(),

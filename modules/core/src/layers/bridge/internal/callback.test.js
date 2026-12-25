@@ -681,9 +681,8 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
 
 test('a 64-bit routine is handed a quadword whole: an argument that came into the host whole', ()=>{
     // A pointer the program passed above 2 GiB - an LPARAM, a thread's
-    // parameter - reaches the host as a dword and its high half (`args.high`);
-    // handed back as a bigint it is the program's value again, not one
-    // widened by the sign of its low dword.
+    // parameter - reaches the host whole; handed back as a bigint it is
+    // the program's value again, not one widened by the sign of its low dword.
     /** @type {Map<number, number>} */
     const written = new Map();
     /** @type {any[]} */

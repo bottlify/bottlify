@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { callExport } from '../../bridge/internal/host-call.js';
+import { callExportAt } from '../../bridge/internal/host-call.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createCryptoFunctions } from './crypto.js';
 import { REGISTRY_NATIVES, createRegistryFunctions } from './functions.js';
@@ -94,7 +94,7 @@ test('a pointer or a handle handed to a 64-bit program is written whole', ()=>{
     /** @param {string} name @param {number[]} args */
     const opened = (name, ...args)=>{
         guest.fill(OUT, 0xcc, 16);
-        assert.equal(callExport(fns[name], args), 1, name);
+        assert.equal(callExportAt(8)(fns[name], args), 1, name);
         assert.equal(guest.ptr(OUT), 4, name);
     };
     opened('OpenProcessToken', -1, 8, OUT);

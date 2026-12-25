@@ -261,13 +261,13 @@ export function createSubclassFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [hwnd] = args;
-                const held = windows.get(hwnd >>> 0);
+                const held = windows.get(hwnd);
                 const inside = held?.running.at(-1);
                 if (!held || inside === undefined)
                 {
                     return user32('DefWindowProcW', args);
                 }
-                return runFrom(hwnd >>> 0, held, inside, args);
+                return runFrom(hwnd, held, inside, args);
             },
         },
     };

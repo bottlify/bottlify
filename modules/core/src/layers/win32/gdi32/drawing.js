@@ -2922,7 +2922,7 @@ export function createDrawingFunctions(
             handler: args=>{
                 const [xStart, yStart, xEnd, yEnd, proc] = args;
                 const data = /** @type {number} */ (args[5]);
-                if ((xStart | 0) === (xEnd | 0) && (yStart | 0) === (yEnd | 0))
+                if (xStart === xEnd && yStart === yEnd)
                 {
                     return 1;
                 }
@@ -2934,7 +2934,7 @@ export function createDrawingFunctions(
                 // Read before the first await: after it the processor is
                 // whoever's the scheduler chose.
                 const thread = host.callerThread?.();
-                const points = lineDdaPoints(xStart | 0, yStart | 0, xEnd | 0, yEnd | 0);
+                const points = lineDdaPoints(xStart, yStart, xEnd, yEnd);
                 return (async()=>{
                     for (const point of points)
                     {
@@ -4548,9 +4548,9 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 /** @type {number[][]} */
-                const offered = (type | 0) === OBJ_PEN
+                const offered = type === OBJ_PEN
                     ? STANDARD_COLORS.map(color=>[PS_SOLID, 1, 0, color])
-                    : (type | 0) === OBJ_BRUSH
+                    : type === OBJ_BRUSH
                         ? [...STANDARD_COLORS.map(color=>[BS_SOLID, color, 0]),
                             ...HATCHES.map(hatch=>[BS_HATCHED, 0, hatch])]
                         : [];

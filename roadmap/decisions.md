@@ -646,10 +646,10 @@ DefWindowProc) reckons with the dword: Windows' own would read such a wParam as 
 refuses. *2026-10-29, where the two were dwords; revisited 2026-12-23.*
 
 *Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
-data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
-the message (`wide`, `common/pointers.js`) through every way of sending, the queue and MSG to the
-procedure, the hook procedures and back in the LRESULT. One sent to another process still
-carries the dwords alone; one posted there is whole. *2026-12-23.*
+data lie. The bridge hands both to a handler whole, and they stay so through every way of sending,
+the queue and MSG to the procedure, the hook procedures and back in the LRESULT. One sent to
+another process still carries the dwords alone; one posted there is whole. *2026-12-23; the
+second value that rode beside the dwords went 2026-12-25.*
 
 **A64. A run is on a 64-bit Windows when its first program is a 64-bit one.** A 64-bit process
 needs a 64-bit Windows beneath it, and a 32-bit process started on that machine runs under WOW64:

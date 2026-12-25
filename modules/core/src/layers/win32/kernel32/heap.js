@@ -3697,16 +3697,14 @@ export function createHeapFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 // By number: taken apart, the list makes an iterator until this is compiled.
-                const handle = args[0];
+                const heap = args[0];
                 const flags = args[1];
-                const heap = wholeAddress(handle);
                 if (!heaps.has(heap))
                 {
                     return 0;
                 }
-                const whole = args[2];
-                const size = wholeAddress(whole);
-                if (whole !== size || !fits(heap, size, 0))
+                const size = args[2];
+                if (!fits(heap, size, 0))
                 {
                     host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
                     return 0;
@@ -3720,9 +3718,7 @@ export function createHeapFunctions(host){
             sig: 'LPVOID HeapReAlloc(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBytes)',
             /** @param {number[]} args */
             handler: args=>{
-                const [handle, flags, pointer, bytes] = args;
-                const heap = wholeAddress(handle);
-                const address = wholeAddress(pointer);
+                const [heap, flags, address, bytes] = args;
                 // No block to resize is no failure of memory: Windows answers
                 // NULL and clears the last error (Wine's heap test).
                 if (address === 0)
@@ -3735,9 +3731,8 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
-                const moved = args[3] === bytes >>> 0
-                    && fits(heap, bytes >>> 0, block.size)
-                    ? reallocate(block, bytes >>> 0, {
+                const moved = fits(heap, bytes, block.size)
+                    ? reallocate(block, bytes, {
                         zeroTail: (flags & HEAP_ZERO_MEMORY) !== 0,
                         mayMove: (flags & HEAP_REALLOC_IN_PLACE_ONLY) === 0,
                     })
@@ -4490,7 +4485,7 @@ export function createHeapFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [, buffer, length] = args;
-                if (buffer === 0 || (length >>> 0) < MEMORY_BASIC_INFORMATION.SIZE)
+                if (buffer === 0 || length < MEMORY_BASIC_INFORMATION.SIZE)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -4505,7 +4500,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                return regionAnswer(at, writeRegion, wholeAddress(buffer));
+                return regionAnswer(at, writeRegion, buffer);
             },
         },
 
@@ -4600,7 +4595,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                if ((process >>> 0) !== CURRENT_PROCESS)
+                if (process !== CURRENT_PROCESS)
                 {
                     return 1;
                 }

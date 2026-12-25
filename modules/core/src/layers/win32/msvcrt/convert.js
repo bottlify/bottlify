@@ -1013,7 +1013,7 @@ export function createConversionFunctions(host, { inGuest: guestCode = true } = 
                     host.errno?.(ERANGE);
                     return 0;
                 }
-                if (wholeAddress(buffer) === 0)
+                if (buffer === 0)
                 {
                     host.errno?.(EINVAL);
                     return 0;

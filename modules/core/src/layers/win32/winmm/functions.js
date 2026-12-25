@@ -41,7 +41,7 @@ import { paired } from '../common/text.js';
 import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
 import { createMciWave } from './mci-wave.js';
-import { lowDword, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
@@ -1026,8 +1026,8 @@ export function createWinmmFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [delay, , proc, , flags] = args;
-                return host.timers?.set(delay >>> 0, wholeAddress(proc), args[3],
-                    flags >>> 0) ?? 0;
+                return host.timers?.set(delay, proc, args[3],
+                    flags) ?? 0;
             },
         },
         timeKillEvent: {
@@ -1237,8 +1237,7 @@ export function createWinmmFunctions(host){
                 + 'DWORD fdwOpen)',
             /** @param {number[]} args */
             handler: args=>{
-                const [out, device, format, , , flags] = args;
-                const id = lowDword(device);
+                const [out, id, format, , , flags] = args;
                 if (id !== WAVE_MAPPER && id !== 0)
                 {
                     return MMSYSERR_BADDEVICEID;
@@ -1253,11 +1252,11 @@ export function createWinmmFunctions(host){
                 const header = guestFields(guest, format,
                     guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE
                         ? 40 : WAVEFORMATEX.size);
-                const judged = judgeWaveFormat(header, ((flags >>> 0) & WAVE_FORMAT_DIRECT) !== 0);
+                const judged = judgeWaveFormat(header, (flags & WAVE_FORMAT_DIRECT) !== 0);
                 if (judged.result !== MMSYSERR_NOERROR)
                 {
                     // An open that fails leaves no handle; a query touches nothing.
-                    if (((flags >>> 0) & WAVE_FORMAT_QUERY) === 0 && out)
+                    if ((flags & WAVE_FORMAT_QUERY) === 0 && out)
                     {
                         guest.setPtr(out, 0);
                     }
@@ -1277,7 +1276,7 @@ export function createWinmmFunctions(host){
                     return MMSYSERR_INVALPARAM;
                 }
 
-                if (((flags >>> 0) & WAVE_FORMAT_QUERY) !== 0)
+                if ((flags & WAVE_FORMAT_QUERY) !== 0)
                 {
                     return MMSYSERR_NOERROR;
                 }
@@ -1298,7 +1297,7 @@ export function createWinmmFunctions(host){
                     handle,
                     openedAs: id,
                     bytesPerSecond,
-                    callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
+                    callbackKind: flags & CALLBACK_TYPEMASK,
                     callbackTarget: args[3],
                     callbackInstance: args[4],
                     queue: [],

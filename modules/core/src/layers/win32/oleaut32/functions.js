@@ -5140,11 +5140,11 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [type, , , , out] = args;
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                guest.setPtr(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 if ((type & 0xffff) !== VT_BSTR)
                 {
                     return CTL_E_FILENOTFOUND;
@@ -5161,7 +5161,7 @@ export function createAutomationFunctions(host){
                     report('OLE Automation', 'OleLoadPictureFile: no COM to publish with', 'loss');
                     return E_NOTIMPL;
                 }
-                return pictureFile(file, IID_IPICTUREDISP, wholeAddress(out), CTL_E_FILENOTFOUND);
+                return pictureFile(file, IID_IPICTUREDISP, out, CTL_E_FILENOTFOUND);
             },
         },
 

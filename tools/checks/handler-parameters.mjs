@@ -12,7 +12,8 @@
  * A handler is the function a spec holds under `handler`, `invoke` or `long`, or one handed to a
  * call after the signature it answers (`cdecl('int f(void *out)', ([out])=>...)`); its parameters
  * are the names its list of dwords is taken apart into (`([hwnd, message])=>`), or the places
- * read of a list it keeps whole (`args[1]`). A name declared again inside is another value.
+ * read of a list it keeps whole (`args[1]`). A constant made of one is it under another name
+ * (`const at = out`, `const [out] = args`). A name declared again inside is another value.
  */
 
 import ts from 'typescript';
@@ -177,6 +178,57 @@ function patchOf(node){
 }
 
 /**
+ * The names of a block's parameters, the constants it makes of them as they are among them;
+ * `names` itself where it makes none.
+ *
+ * @param {ts.Node} node @param {Map<string, number>} names @param {string} args  the whole list
+ */
+function renamedIn(node, names, args){
+    let known = names;
+    /** @param {[string, number][]} more */
+    const add = more=>{
+        known = new Map([...known, ...more]);
+    };
+    for (const statement of ts.isBlock(node) ? node.statements : [])
+    {
+        if (!ts.isVariableStatement(statement)
+            || (statement.declarationList.flags & ts.NodeFlags.Const) === 0)
+        {
+            continue;
+        }
+        for (const { name, initializer } of statement.declarationList.declarations)
+        {
+            const from = initializer && bare(initializer);
+            if (ts.isIdentifier(name) && from && ts.isIdentifier(from) && known.has(from.text))
+            {
+                add([[name.text, /** @type {number} */ (known.get(from.text))]]);
+            }
+            else if (ts.isIdentifier(name) && from && ts.isElementAccessExpression(from)
+                && ts.isIdentifier(from.expression) && from.expression.text === args
+                && ts.isNumericLiteral(from.argumentExpression))
+            {
+                add([[name.text, Number(from.argumentExpression.text)]]);
+            }
+            else if (ts.isArrayBindingPattern(name) && from && ts.isIdentifier(from)
+                && from.text === args)
+            {
+                add(placesOf(name));
+            }
+        }
+    }
+    return known;
+}
+
+/**
+ * The names a list is taken apart into, each with its place.
+ *
+ * @param {ts.ArrayBindingPattern} pattern @returns {[string, number][]}
+ */
+const placesOf = pattern=>pattern.elements.flatMap((one, place)=>
+    (ts.isBindingElement(one) && ts.isIdentifier(one.name) && !one.dotDotDotToken
+        ? /** @type {[string, number][]} */ ([[one.name.text, place]]) : []));
+
+/**
  * The patches of one handler's body, each on a parameter of it.
  *
  * @param {ts.FunctionLikeDeclaration} fn @param {number} at  where its list of dwords is taken
@@ -193,12 +245,7 @@ export function sitesOf(fn, at){
     let whole = '';
     if (ts.isArrayBindingPattern(list.name))
     {
-        list.name.elements.forEach((one, place)=>{
-            if (ts.isBindingElement(one) && ts.isIdentifier(one.name) && !one.dotDotDotToken)
-            {
-                names.set(one.name.text, place);
-            }
-        });
+        placesOf(list.name).forEach(([name, place])=>names.set(name, place));
     }
     else if (ts.isIdentifier(list.name))
     {
@@ -218,6 +265,7 @@ export function sitesOf(fn, at){
             }
         }
         const list_ = args !== '' && node !== fn.body && declares(node, args) ? '' : args;
+        inside = renamedIn(node, inside, list_);
         const found = patchOf(node);
         if (found)
         {
@@ -288,9 +336,33 @@ export function handlersOf(source){
 export const sourceOf = (path, text)=>ts.createSourceFile(path, text, ts.ScriptTarget.Latest,
     true, ts.ScriptKind.JS);
 
-/** Whether a function under `handler` is another spec's: named as one, or called as one.
- * @param {ts.Node} node @returns {boolean} */
-const handsOn = node=>(ts.isPropertyAccessExpression(node) && node.name.text === 'handler')
+/**
+ * The signatures that leave parameters out: `...` stands last, for what a caller adds, or
+ * nowhere. One in the middle reads as the end, and what follows it is not declared.
+ *
+ * @param {ts.SourceFile} source @returns {ts.Node[]}
+ */
+export function elidedOf(source){
+    /** @type {ts.Node[]} */
+    const found = [];
+    /** @param {ts.Node} node */
+    const walk = node=>{
+        const said = ts.isPropertyAssignment(node) && node.name.getText(source) === 'sig'
+            ? node.initializer : ts.isCallExpression(node) ? node.arguments[0] : undefined;
+        if (/\.\.\.\s*,/.test(prototypeIn(said) ?? ''))
+        {
+            found.push(node);
+        }
+        ts.forEachChild(node, walk);
+    };
+    walk(source);
+    return found;
+}
+
+/** Whether a function under `handler` is another spec's: named as one, or called as one, by
+ * the bridge too. @param {ts.Node} node @returns {boolean} */
+const handsOn = node=>(ts.isPropertyAccessExpression(node)
+    && ['handler', 'callExport'].includes(node.name.text))
     || (ts.forEachChild(node, child=>handsOn(child) || undefined) ?? false);
 
 /**

@@ -949,12 +949,12 @@ export function createAudioClients(host, endpoint){
                 {
                     return E_POINTER;
                 }
-                if ((mode >>> 0) > SHAREMODE_EXCLUSIVE || ((flags >>> 0) & ~KNOWN_FLAGS) !== 0)
+                if ((mode >>> 0) > SHAREMODE_EXCLUSIVE || (flags & ~KNOWN_FLAGS) !== 0)
                 {
                     return E_INVALIDARG;
                 }
                 if ((mode >>> 0) === SHAREMODE_EXCLUSIVE
-                    && ((flags >>> 0) & STREAMFLAGS_AUTOCONVERTPCM) !== 0)
+                    && (flags & STREAMFLAGS_AUTOCONVERTPCM) !== 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -966,7 +966,7 @@ export function createAudioClients(host, endpoint){
                 {
                     return AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
                 }
-                if (((flags >>> 0) & STREAMFLAGS_LOOPBACK) !== 0)
+                if ((flags & STREAMFLAGS_LOOPBACK) !== 0)
                 {
                     // Recording what the endpoint plays: nothing here records.
                     host.divergence?.('IAudioClient::Initialize',
@@ -974,10 +974,10 @@ export function createAudioClients(host, endpoint){
                     return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
                 }
                 const read = readStreamFormat(guest.snapshot, format);
-                const compatible = ((flags >>> 0) & STREAMFLAGS_AUTOCONVERTPCM) !== 0
+                const compatible = (flags & STREAMFLAGS_AUTOCONVERTPCM) !== 0
                     || read.channels === endpoint.channels
                         && (read.rate === endpoint.rate
-                            || ((flags >>> 0) & STREAMFLAGS_RATEADJUST) !== 0);
+                            || (flags & STREAMFLAGS_RATEADJUST) !== 0);
                 const valid = validateFormat(read, compatible);
                 if (valid !== S_OK)
                 {
@@ -993,7 +993,7 @@ export function createAudioClients(host, endpoint){
                     return E_OUTOFMEMORY;
                 }
                 Object.assign(stream, {
-                    initialized: true, flags: flags >>> 0, format: read, rate: read.rate,
+                    initialized: true, flags, format: read, rate: read.rate,
                     bufferFrames: frames, scratch, silence: read.bits === 8 ? 0x80 : 0,
                     volumes: new Array(read.channels).fill(1),
                 });

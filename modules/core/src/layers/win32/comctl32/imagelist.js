@@ -33,7 +33,6 @@
 import { guestFields } from '../../../system/port.js';
 import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
-import { wholeAddress } from '../common/pointers.js';
 import { BITMAPINFOHEADER, BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { ICONINFO } from '../user32/structs.js';
 import { IMAGEINFO, IMAGELISTDRAWPARAMS, fieldsIn } from './structs.js';
@@ -1626,16 +1625,15 @@ export function createImageLists(host){
             handler: (args = [])=>{
                 const [handle, index, info] = args;
                 const list = listOf(handle ?? 0);
-                if (!list || (index | 0) < 0 || (index | 0) >= list.count
-                    || (info >>> 0) === 0 || list.image === 0)
+                if (!list || index < 0 || index >= list.count || info === 0
+                    || list.image === 0)
                 {
                     return 0;
                 }
-                const left = (index | 0) * list.cx;
-                const at = wholeAddress(info);
+                const left = index * list.cx;
                 Object.entries({ hbmImage: list.image, hbmMask: list.mask, Unused1: 0, Unused2: 0 })
-                    .forEach(([name, value])=>put(at, INFO, name, value));
-                putRect(at + INFO.rcImage, { left, top: 0, right: left + list.cx,
+                    .forEach(([name, value])=>put(info, INFO, name, value));
+                putRect(info + INFO.rcImage, { left, top: 0, right: left + list.cx,
                     bottom: list.cy });
                 return 1;
             },

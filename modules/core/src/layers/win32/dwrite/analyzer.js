@@ -185,7 +185,7 @@ export function createAnalysis(a){
                         return E_INVALIDARG;
                     }
                     const thread = host.currentThread();
-                    const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    const text = await sourceText(thread, source, position, length);
                     if (text === null)
                     {
                         return E_OUTOFMEMORY;
@@ -201,7 +201,7 @@ export function createAnalysis(a){
                         {
                             guest.set32s(cell, [run.script, run.shapes]);
                             // IDWriteTextAnalysisSink::SetScriptAnalysis(position, length, &sa).
-                            const hr = await method(thread, sink, 3, [(position >>> 0) + run.at,
+                            const hr = await method(thread, sink, 3, [position + run.at,
                                 run.length, cell]);
                             if (hr !== 0)
                             {
@@ -223,7 +223,7 @@ export function createAnalysis(a){
                         return E_INVALIDARG;
                     }
                     const thread = host.currentThread();
-                    const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    const text = await sourceText(thread, source, position, length);
                     if (text === null)
                     {
                         return E_OUTOFMEMORY;
@@ -241,7 +241,7 @@ export function createAnalysis(a){
                         }
                         // IDWriteTextAnalysisSink::SetBidiLevel(position, length, explicit,
                         // resolved).
-                        const hr = await method(thread, sink, 5, [(position >>> 0) + at, end - at,
+                        const hr = await method(thread, sink, 5, [position + at, end - at,
                             explicit[at], resolved[at]]);
                         if (hr !== 0)
                         {
@@ -267,12 +267,12 @@ export function createAnalysis(a){
                 }
                 try
                 {
-                    for (let at = 0; at < (length >>> 0);)
+                    for (let at = 0; at < length;)
                     {
                         // GetNumberSubstitution(position, &length, &substitution).
-                        let hr = await method(thread, source, 7, [(position >>> 0) + at, cell,
+                        let hr = await method(thread, source, 7, [position + at, cell,
                             cell + pointer]);
-                        const span = Math.min(guest.u32(cell), (length >>> 0) - at);
+                        const span = Math.min(guest.u32(cell), length - at);
                         if (hr !== 0 || span === 0)
                         {
                             break;
@@ -280,7 +280,7 @@ export function createAnalysis(a){
                         if (guest.ptr(cell + pointer) !== 0)
                         {
                             // SetNumberSubstitution(position, length, substitution).
-                            hr = await method(thread, sink, 6, [(position >>> 0) + at, span,
+                            hr = await method(thread, sink, 6, [position + at, span,
                                 guest.ptr(cell + pointer)]);
                             if (hr !== 0)
                             {
@@ -304,7 +304,7 @@ export function createAnalysis(a){
                         return E_INVALIDARG;
                     }
                     const thread = host.currentThread();
-                    const text = await sourceText(thread, source, position >>> 0, length >>> 0);
+                    const text = await sourceText(thread, source, position, length);
                     if (text === null)
                     {
                         return E_OUTOFMEMORY;
@@ -323,7 +323,7 @@ export function createAnalysis(a){
                         writeRecords(guest, at, text.length, breakpointWriter(text));
                         // IDWriteTextAnalysisSink::SetLineBreakpoints(position, length,
                         // breakpoints).
-                        const hr = await method(thread, sink, 4, [position >>> 0, text.length,
+                        const hr = await method(thread, sink, 4, [position, text.length,
                             at]);
                         return hr === 0 ? S_OK : hr | 0;
                     }
@@ -882,8 +882,8 @@ export function createAnalysis(a){
               + 'FLOAT *contrast, FLOAT *clearTypeLevel)',
         name: 'GetAlphaBlendParams', invoke: (o, args)=>{
             const [params, gammaAt, contrastAt, levelAt] = args;
-            const values = (wholeAddress(params)) === 0 ? null
-                : host.objectAt(wholeAddress(params))?.state?.values;
+            const values = params === 0 ? null
+                : host.objectAt(params)?.state?.values;
             if (!values)
             {
                 return E_INVALIDARG;

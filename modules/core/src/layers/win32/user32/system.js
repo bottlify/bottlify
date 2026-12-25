@@ -3934,14 +3934,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             /** @param {number[]} args */
             handler: args=>{
                 const [hdc, clipRect, callback] = args;
-                if (wholeAddress(callback) === 0 || !host.call || !host.allocate)
+                if (callback === 0 || !host.call || !host.allocate)
                 {
                     return 0;
                 }
                 const box = { left: 0, top: 0, right: screen.width, bottom: screen.height };
-                if (wholeAddress(clipRect) !== 0)
+                if (clipRect !== 0)
                 {
-                    const limit = readRect(guest, wholeAddress(clipRect));
+                    const limit = readRect(guest, clipRect);
                     box.left = Math.max(box.left, limit.left);
                     box.top = Math.max(box.top, limit.top);
                     box.right = Math.min(box.right, limit.right);
@@ -3957,8 +3957,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 writeRect(guest, at, box);
-                return Promise.resolve(host.call(wholeAddress(callback),
-                    [PRIMARY_MONITOR, hdc >>> 0, at, args[3]],
+                return Promise.resolve(host.call(callback,
+                    [PRIMARY_MONITOR, hdc, at, args[3]],
                     host.callerThread?.()))
                     .then(()=>1, ()=>0)
                     .finally(()=>host.release?.(at));
@@ -6149,15 +6149,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             returns: 'pointer',
             /** @param {number[]} args */
             handler: args=>{
-                const [hwnd, , elapse, proc] = args;
-                const window = wholeAddress(hwnd);
+                const [window, , elapse, proc] = args;
                 // The id is the program's own name for the timer, a pointer of
                 // its own often enough: whole.
                 const id = args[1];
                 // A thread timer named again by the id SetTimer gave it is
                 // retuned, as a window's is; any other id is a new timer.
                 const timerId = window === 0 && !host.queue.hasTimer?.(0, id) ? nextTimerId++ : id;
-                host.queue.setTimer(window, timerId, elapse >>> 0, proc);
+                host.queue.setTimer(window, timerId, elapse, proc);
                 return timerId === 0 ? 1 : timerId;
             },
         },

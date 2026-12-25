@@ -10197,7 +10197,7 @@ export function createWindowFunctions(host){
                 const descendants = of=>[...windows.values()]
                     .filter(record=>!record.destroyed && record.parent === of)
                     .flatMap(record=>[record.hwnd, ...descendants(record.hwnd)]);
-                const listed = descendants(parent >>> 0);
+                const listed = descendants(parent);
                 return (async()=>{
                     for (const hwnd of listed)
                     {
@@ -10395,7 +10395,7 @@ export function createWindowFunctions(host){
                 const asking = threadIdOf(thread) ?? 1;
                 const listed = [...windows.values()]
                     .filter(record=>!record.destroyed && !isChild(record)
-                        && (threadIdOf(record.thread) ?? asking) === (threadId >>> 0))
+                        && (threadIdOf(record.thread) ?? asking) === threadId)
                     .reverse()
                     .map(record=>record.hwnd);
                 return (async()=>{

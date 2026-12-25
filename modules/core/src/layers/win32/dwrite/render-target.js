@@ -116,7 +116,7 @@ export function createRenderTargets(t){
             {
                 return S_OK;
             }
-            if ((run >>> 0) === 0 || (params >>> 0) === 0 || (measuring >>> 0) > 2)
+            if (run === 0 || params === 0 || (measuring >>> 0) > 2)
             {
                 return E_INVALIDARG;
             }
@@ -136,14 +136,14 @@ export function createRenderTargets(t){
                 if (box.right > box.left && box.bottom > box.top && state.bits !== 0)
                 {
                     const hr = t.withCoverage(analysis, box,
-                        coverage=>drawInto(state, box, coverage, color >>> 0));
+                        coverage=>drawInto(state, box, coverage, color));
                     if (hr !== S_OK)
                     {
                         return hr;
                     }
                 }
                 // The run's own box, wherever it falls against the target's.
-                if ((boxOut >>> 0) !== 0)
+                if (boxOut !== 0)
                 {
                     guest.set32s(boxOut, [b.left, b.top, b.right, b.bottom]);
                 }

@@ -161,7 +161,7 @@ export async function layerAt(base, { bits = 64, root = ROOT, machine = WIDEST }
     await import(pathToFileURL(join(root, 'modules/core/scripts/guest-code/loaded.mjs')).href);
     const { createBrought } = await load('win32/brought.fixture.js');
     // An older checkout (diff-handlers.mjs) has none, and asks for none.
-    const { callExport } = await load('bridge/internal/host-call.js').catch(()=>({}));
+    const { callExportAt } = await load('bridge/internal/host-call.js').catch(()=>({}));
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
     const slice = (at, length)=>{
@@ -232,7 +232,7 @@ export async function layerAt(base, { bits = 64, root = ROOT, machine = WIDEST }
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
-            callExport,
+            callExport: callExportAt?.(bits === 64 ? 8 : 4),
             publishInterface: ()=>0,
             label: ()=>{},
             placeLongCall: ()=>{},

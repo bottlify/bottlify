@@ -211,24 +211,43 @@ export function typedArguments(plan, args, high){
     }
 }
 
+/** The high dword of a value as the host holds it. @param {number | bigint} value */
+const highDword = value=>(typeof value === 'bigint'
+    ? Number(BigInt.asUintN(32, value >> 32n)) : Math.floor(value / 2 ** 32) >>> 0);
+/** Its low one, by its sign. @param {number | bigint} value */
+const lowDword = value=>(typeof value === 'bigint' ? Number(BigInt.asIntN(32, value)) : value | 0);
+
 /**
- * The arguments of a call the host makes, each the value its kind says of one the caller holds
- * whole or as a dword of either sign; one no kind is declared for, or a bigint, as it is given.
+ * The arguments of a call the host makes, each what the bridge would hand of a program's in a
+ * process of the same width: the caller holds one whole, a bigint among them, or as a dword of
+ * either sign.
  *
  * @param {ArgumentPlan} plan @param {(number | bigint)[]} values
+ * @param {4 | 8} width  a pointer's bytes there
  * @returns {any[]}
  */
-export function wholeArguments({ kinds, word }, values){
+export function wholeArguments({ kinds, word, words }, values, width){
+    /** @type {any[]} */
     const args = values.slice();
     for (let slot = 0; slot < kinds.length; slot++)
     {
         const at = word[slot];
-        const value = args[at];
-        const kind = kinds[slot];
-        if (typeof value === 'number' && !AS_THEY_STAND.has(kind))
+        if (args[at] === undefined)
         {
-            args[at] = valueOf(kind, value, Math.floor(value / 2 ** 32) >>> 0);
+            continue;
         }
+        // The dwords of a wider value lie side by side, each its bits.
+        for (let more = 1; more < words[slot] && args[at + more] !== undefined; more++)
+        {
+            args[at + more] = lowDword(args[at + more]);
+        }
+        const kind = kinds[slot];
+        const value = args[at];
+        // A size the host worked out may be past a dword at either width: the largest there is.
+        const high = width === 8 || kind === ArgumentKind.SIZE && value > 0xffffffff
+            ? highDword(value) : 0;
+        args[at] = width === 4 && AS_THEY_STAND.has(kind) ? lowDword(value)
+            : valueOf(kind, lowDword(value), high);
     }
     return args;
 }

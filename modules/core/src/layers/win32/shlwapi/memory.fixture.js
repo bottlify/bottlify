@@ -13,7 +13,7 @@
 import { createShlwapiFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { callExport } from '../../bridge/internal/host-call.js';
+import { callExportAt } from '../../bridge/internal/host-call.js';
 import { spreadLists } from '../msvcrt/variadic.fixture.js';
 
 /**
@@ -34,7 +34,7 @@ export function shlwapiMachine({ pointerSize = 4, ...extra } = {}){
     const divergences = [];
     const base = {
         guest: guestOver(memory, pointerSize),
-        callExport,
+        callExport: callExportAt(pointerSize),
         allocate: (/** @type {number} */ bytes)=>{
             const at = heap;
             heap += (bytes + 15) & ~15;

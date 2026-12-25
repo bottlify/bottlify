@@ -1366,7 +1366,7 @@ export function createDialogFunctions(options){
             sig: 'LRESULT DefDlgProc(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)',
             handler: (args, text)=>{
                 const [hwnd, message] = args;
-                const record = windows.get(hwnd >>> 0);
+                const record = windows.get(hwnd);
                 return !record ? 0 : host.defDlgProc(record, {
                     hwnd, message, ...messageParams(args[2], args[3], host.guest.pointerSize),
                     ...text.wide ? { unicode: true } : {},

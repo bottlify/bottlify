@@ -59,7 +59,7 @@ import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/inva
 import {
     argumentPlan, typedArguments,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
-import { callExport } from '../../modules/core/src/layers/bridge/internal/host-call.js';
+import { callExportAt } from '../../modules/core/src/layers/bridge/internal/host-call.js';
 import { shapeOf } from '../../modules/core/src/system/signature.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';
@@ -428,7 +428,7 @@ async function build(){
             callGuest: ()=>new Promise(()=>{}),
             /** @param {unknown} _ @param {() => unknown} fn */
             answering: (_, fn)=>fn(),
-            callExport,
+            callExport: callExportAt(4),
         }),
     };
     const host = {

@@ -109,9 +109,9 @@ export function createBitmapFunctions({ guest }){
         handler: args=>{
             const [, start, count] = args;
             const header = args[0];
-            if ((count >>> 0) !== 0)
+            if (count !== 0)
             {
-                open(header).fill(start >>> 0, count >>> 0, on);
+                open(header).fill(start, count, on);
             }
             return 0;
         },
@@ -122,10 +122,9 @@ export function createBitmapFunctions({ guest }){
         sig,
         /** @param {number[]} args */
         handler: args=>{
-            const [, start, count] = args;
+            const [, from, n] = args;
             const header = args[0];
             const map = open(header);
-            const [from, n] = [start >>> 0, count >>> 0];
             if (from + n > map.size)
             {
                 return 0;
@@ -196,10 +195,10 @@ export function createBitmapFunctions({ guest }){
             const [, count, hint] = args;
             const header = args[0];
             const map = open(header);
-            const at = find(map, count >>> 0, hint >>> 0, on);
-            if (flip && at !== NOT_FOUND && (count >>> 0) !== 0)
+            const at = find(map, count, hint, on);
+            if (flip && at !== NOT_FOUND && count !== 0)
             {
-                map.fill(at, count >>> 0, !on);
+                map.fill(at, count, !on);
             }
             return at;
         },
@@ -243,7 +242,7 @@ export function createBitmapFunctions({ guest }){
             {
                 runs = [...runs].sort((a, b)=>b[1] - a[1]);
             }
-            runs = runs.slice(0, most >>> 0);
+            runs = runs.slice(0, most);
             guest.set32s(out, runs.flat());
             return runs.length;
         },
@@ -257,7 +256,7 @@ export function createBitmapFunctions({ guest }){
             const from = args[1];
             const startOut = args[2];
             const header = args[0];
-            const [run] = runsOf(open(header), on, from >>> 0);
+            const [run] = runsOf(open(header), on, from);
             guest.set32(startOut, run ? run[0] : 0);
             return run ? run[1] : 0;
         },

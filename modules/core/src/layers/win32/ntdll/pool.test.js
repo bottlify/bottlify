@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createPoolFunctions } from './pool.js';
 import { STATUS } from './status.js';
-import { callExport } from '../../bridge/internal/host-call.js';
+import { callExportAt } from '../../bridge/internal/host-call.js';
 
 /** kernel32's pool calls, recording what each was asked, failing with `error`. */
 function machine({ answer = 1, error = 0 } = {}){
@@ -91,7 +91,7 @@ test('the Tp* calls are the thread pool API\'s objects, a new one written where 
     assert.deepEqual([...ram.subarray(0x100, 0x104)], [0, 5, 0, 0]);
     for (const context of [0xdeadbeef, 0x123456789abcdef1n])
     {
-        callExport(/** @type {any} */ (table.TpAllocWork), [0x100, 0x401000, context, 0]);
+        callExportAt(8)(/** @type {any} */ (table.TpAllocWork), [0x100, 0x401000, context, 0]);
         assert.deepEqual(asked.at(-1), ['create', ['work', 0x401000, context, 0]]);
     }
     assert.equal(table.TpAllocTimer.handler([0x100, 0, 7, 0]), STATUS.INVALID_PARAMETER,

@@ -10,7 +10,7 @@ import { createShellExtras } from './extras.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { KNOWN_FOLDERS, shellFolders } from '../common/known-folders.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
-import { callExport } from '../../bridge/internal/host-call.js';
+import { callExportAt } from '../../bridge/internal/host-call.js';
 
 /**
  * The extras over guest memory, a kernel32 that expands `%X%` to `y`, a
@@ -82,7 +82,7 @@ function machine(paths = [], table = {}, pointerSize = 4, parts = {}){
             return at;
         },
         free: at=>void live.delete(at),
-        callExport,
+        callExport: callExportAt(/** @type {4 | 8} */ (pointerSize)),
         library: name=>(name === 'KERNEL32.dll' ? kernel32 : name === 'ole32.dll' ? {
             CoTaskMemAlloc: { handler: (/** @type {number[]} */ [bytes])=>{
                 const at = heap;

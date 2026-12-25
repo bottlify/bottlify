@@ -419,7 +419,7 @@ export function createApcs(host){
                         /** @param {number[]} args */
                         handler: args=>{
                             const [handle, reserve, routine] = args;
-                            const taken = (reserve >>> 0) === 0 ? undefined
+                            const taken = reserve === 0 ? undefined
                                 : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
                                 : queueNative(handle, routine,

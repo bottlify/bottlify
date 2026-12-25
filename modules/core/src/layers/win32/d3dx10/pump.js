@@ -24,7 +24,6 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { createDeviceCalls } from '../d3dx9/device.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -291,8 +290,7 @@ export function createThreadPumps(host, prefix){
                         guest.setPtr(object, 0);
                     }
                     /** @type {WorkItem} */
-                    const item = { loader: wholeAddress(loader), processor: wholeAddress(processor),
-                        result: wholeAddress(result), object: wholeAddress(object), purged: false };
+                    const item = { loader, processor, result, object, purged: false };
                     items.add(item);
                     loading.push(item);
                     startLoading();

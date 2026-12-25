@@ -456,23 +456,22 @@ export function createFonts(host, sprites){
             digitizedAspectY: 96, firstChar: 32, lastChar: isWide ? 0xfffc : 255,
             defaultChar: 31, breakChar: 32, italic: state.desc.italic ? 1 : 0, underlined: 0,
             struckOut: 0, pitchAndFamily: state.desc.pitchAndFamily, charSet: state.desc.charSet };
-        writeTextMetrics(host.guest, at >>> 0, fields, isWide ? host.guest.W : host.guest.A);
+        writeTextMetrics(host.guest, at, fields, isWide ? host.guest.W : host.guest.A);
     };
 
     /**
-     * @param {(object: any, args: number[]) => number[]} read
-     * @returns {import('../ole32/objects.js').ComMethod['invoke']}
+     * DrawText, of a string in either text.
+     *
+     * @param {'A' | 'W'} form @returns {import('../ole32/objects.js').ComMethod}
      */
-    const drawText = read=>(object, args)=>{
-        const [spriteAt, text, count, rect, format, color] = args;
-        if ((text >>> 0) === 0)
-        {
-            return 0;
-        }
-        const codes = read(object, [text, count | 0]);
-        return draw(object.state, spriteAt >>> 0, codes, rect >>> 0, format >>> 0, color,
-            host.currentThread?.());
-    };
+    const drawText = form=>({
+        sig: `INT DrawText${form}(LPD3DXSPRITE pSprite, ${form === 'W' ? 'LPCWSTR' : 'LPCSTR'} `
+            + 'pString, INT Count, LPRECT pRect, DWORD Format, D3DCOLOR Color)',
+        name: `DrawText${form}`,
+        invoke: (object, [spriteAt, text, count, rect, format, color])=>(text === 0 ? 0
+            : draw(object.state, spriteAt, units(text, count, guest[form].wide),
+                rect, format, color, host.currentThread?.())),
+    });
 
     /** @type {import('../ole32/objects.js').ComInterfaceDescriptor} */
     const font = {
@@ -519,20 +518,20 @@ export function createFonts(host, sprites){
             name: 'GetGlyphData', invoke: (object, args)=>{
                 const [code, textureOut, box, cell] = args;
                 const state = object.state;
-                const glyph = glyphOf(state, code >>> 0);
+                const glyph = glyphOf(state, code);
                 const thread = host.currentThread?.();
                 return upload(state, thread).then(answer=>{
-                    if ((textureOut >>> 0) !== 0)
+                    if (textureOut !== 0)
                     {
                         guest.setPtr(textureOut, glyph.page >= 0 ? state.pages[glyph.page].texture
                             : 0);
                     }
-                    if ((box >>> 0) !== 0)
+                    if (box !== 0)
                     {
                         guest.set32s(box, [glyph.x, glyph.y, glyph.x + glyph.width,
                             glyph.y + glyph.height]);
                     }
-                    if ((cell >>> 0) !== 0)
+                    if (cell !== 0)
                     {
                         guest.set32s(cell, [glyph.advance, 0]);
                     }
@@ -562,11 +561,8 @@ export function createFonts(host, sprites){
                     const thread = host.currentThread?.();
                     return Promise.resolve().then(()=>upload(object.state, thread));
                 } },
-            { sig: 'INT DrawTextA(LPD3DXSPRITE pSprite, LPCSTR pString, INT Count, LPRECT pRect, '
-                  + 'DWORD Format, D3DCOLOR Color)',
-            name: 'DrawTextA', invoke: drawText((_, [at, n])=>units(at, n, false)) },
-            { sig: 'INT DrawTextW(..., LPCWSTR pString, ...)', name: 'DrawTextW', argBytes: 28,
-                invoke: drawText((_, [at, n])=>units(at, n, true)) },
+            drawText('A'),
+            drawText('W'),
             { sig: 'HRESULT OnLostDevice()', name: 'OnLostDevice', invoke: ()=>D3D_OK },
             { sig: 'HRESULT OnResetDevice()', name: 'OnResetDevice', invoke: ()=>D3D_OK },
         ],

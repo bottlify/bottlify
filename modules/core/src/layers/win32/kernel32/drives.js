@@ -830,7 +830,7 @@ export function createDriveFunctions(host){
         handler: args=>{
             const [path, labelBuffer, volumeSize, serial,
                 componentLength, flags, systemName, systemSize] = args;
-            const named = path === 0 ? '' : readPath(wholeAddress(path));
+            const named = path === 0 ? '' : readPath(path);
             const root = path === 0 ? '' : rootNamed(named);
             if (root === null)
             {
@@ -846,25 +846,25 @@ export function createDriveFunctions(host){
             const { label, system, serial: number, component, flags: kept } = factsOf(root);
             if (labelBuffer !== 0)
             {
-                if (label.length + 1 > (volumeSize >>> 0))
+                if (label.length + 1 > volumeSize)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setText(wholeAddress(labelBuffer), label, wide);
+                guest.setText(labelBuffer, label, wide);
             }
             if (systemName !== 0)
             {
-                if (system.length + 1 > (systemSize >>> 0))
+                if (system.length + 1 > systemSize)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setText(wholeAddress(systemName), system, wide);
+                guest.setText(systemName, system, wide);
             }
-            writeDwordIf(wholeAddress(serial), number);
-            writeDwordIf(wholeAddress(componentLength), component);
-            writeDwordIf(wholeAddress(flags), kept);
+            writeDwordIf(serial, number);
+            writeDwordIf(componentLength, component);
+            writeDwordIf(flags, kept);
             return 1;
         },
     });

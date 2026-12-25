@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compare, exportsOf, routineCuts, untypedOf } from './check-signatures.mjs';
-import { bareTrapsOf, sourceOf } from './handler-parameters.mjs';
+import { bareTrapsOf, elidedOf, sourceOf } from './handler-parameters.mjs';
 import { WIDEST, layerAt } from './check-wide-addresses.mjs';
 import { PCI_VENDOR_IDS, VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { WINDOWS_VERSIONS } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -62,6 +62,7 @@ test('a trap that hands on to an export\'s handler says its declaration', ()=>{
     assert.equal(bare(`{ argBytes: argBytesOf(table[name]), ${behind} }`), 1);
     assert.equal(bare(`{ argBytes: 4, ...sizesOf(name), ${behind} }`), 1);
     assert.equal(bare('{ argBytes: 4, handler: entry.handler }'), 1);
+    assert.equal(bare('{ argBytes: 4, handler: args=>bridge.callExport(entry, args) }'), 1);
     assert.equal(bare(`{ ...table[name], ${behind} }`), 0);
     assert.equal(bare('{ sig: this.sig, handler: this.handler }'), 0);
     assert.equal(bare('{ argBytes: 4, handler: ([job])=>run(job) }'), 0, 'a trap of its own');
@@ -70,6 +71,17 @@ test('a trap that hands on to an export\'s handler says its declaration', ()=>{
     assert.equal(bare('{ argBytes: 0, handler: refusal.handler }'), 0, 'nothing to declare');
     // What it allows is nothing: a file with one is red whatever the baseline has not.
     assert.deepEqual(compare({ traps: { 'a.js': 1 } }, {}), ['traps a.js: 1, 0 allowed']);
+});
+
+test('a signature that leaves its parameters out is found; one that ends in ... is whole', ()=>{
+    /** @param {string} code */
+    const elided = code=>elidedOf(sourceOf('one.js', code)).length;
+    assert.equal(elided("const a = { sig: 'INT F(..., LPCWSTR pString, ...)', invoke: f(1) };"), 1);
+    assert.equal(elided("const a = { sig: 'INT F(HWND hwnd, ..., ' + 'int n)' };"), 1);
+    assert.equal(elided("const a = cdecl('int f(int a, ..., int b)', ([a])=>a);"), 1);
+    assert.equal(elided("const a = { sig: 'int f(const char *format, ...)' };"), 0);
+    assert.equal(elided("say('one, ..., two');"), 0);
+    assert.deepEqual(compare({ elided: { 'a.js': 1 } }, {}), ['elided a.js: 1, 0 allowed']);
 });
 
 test('no Windows and no card has a function the widest machine lacks', async()=>{

@@ -842,7 +842,7 @@ test('waveOut expands mu-law across the last byte in a mixer slot', async()=>{
     m.put32(0x104, 48000);
     m.put32(0x108, 48000);
     m.put32(0x10c, 1 | 8 << 16);
-    assert.equal(m.winmm.waveOutOpen.handler([0x200, -1, 0x100, 0, 0, 0]), 0);
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, 0xffffffff, 0x100, 0, 0, 0]), 0);
     const device = m.get32(0x200);
     m.memory.set([0x80, 0], 0x800);
     m.put32(0x300, 0x800);

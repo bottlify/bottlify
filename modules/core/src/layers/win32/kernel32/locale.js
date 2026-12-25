@@ -1735,11 +1735,11 @@ export function createLocaleFunctions(host){
         /** @param {number[]} args */
         handler: args=>{
             const [proc, flags] = args;
-            if (wholeAddress(proc) === 0)
+            if (proc === 0)
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
-            const asked = flags >>> 0;
+            const asked = flags;
             if (asked !== 0 && asked !== MUI_LANGUAGE_ID && asked !== MUI_LANGUAGE_NAME)
             {
                 return refuse(ERROR_INVALID_FLAGS);
@@ -2773,13 +2773,13 @@ export function createLocaleFunctions(host){
                 const [page, flags, source, sourceChars, destination, destinationBytes] = args;
                 const usedDefaultOut = args[7];
                 const resolved = pageOf(page);
-                const span = (source >>> 0) === 0
-                    ? { length: 0 } : sourceSpan(source >>> 0, anyNegative(sourceChars), 2);
+                const span = source === 0
+                    ? { length: 0 } : sourceSpan(source, anyNegative(sourceChars), 2);
                 // A destination of NULL is only the measuring call's, with a
                 // size of zero; UTF-7 and the symbol page have no default
                 // character to report or replace with.
-                if (span.length === 0 || (destinationBytes | 0) < 0 || resolved > 0xffff
-                    || ((destination >>> 0) === 0 && (destinationBytes | 0) !== 0)
+                if (span.length === 0 || destinationBytes < 0 || resolved > 0xffff
+                    || (destination === 0 && destinationBytes !== 0)
                     || ((resolved === CP_UTF7 || resolved === CP_SYMBOL)
                         && (args[6] !== 0 || usedDefaultOut !== 0)))
                 {
@@ -2791,14 +2791,14 @@ export function createLocaleFunctions(host){
                     host.setLastError(ERROR_INVALID_FLAGS);
                     return 0;
                 }
-                const text = guest.text(wholeAddress(source), true, span.length * 2, true);
+                const text = guest.text(source, true, span.length * 2, true);
                 // Half a surrogate pair is no character: WC_ERR_INVALID_CHARS
                 // fails on it, the text written all the same with U+FFFD.
                 const invalid = resolved === CP_UTF8 && (flags & WC_ERR_INVALID_CHARS) !== 0
                     && utf8FromUnits(Array.from({ length: text.length },
                         (_, at)=>text.charCodeAt(at))).unmapped;
                 const encoded = encodeIn(resolved, text, flags, args[6]);
-                const room = destinationBytes | 0;
+                const room = destinationBytes;
                 const short = room !== 0 && encoded.bytes.length > room;
                 const written = short ? encoded.fit(room) : encoded.bytes.length;
 
@@ -2816,11 +2816,11 @@ export function createLocaleFunctions(host){
                 // gives -- but never with half a character.
                 if (short)
                 {
-                    guest.setBytes(wholeAddress(destination), encoded.bytes.subarray(0, written));
+                    guest.setBytes(destination, encoded.bytes.subarray(0, written));
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(destination), encoded.bytes);
+                guest.setBytes(destination, encoded.bytes);
                 return invalid ? noTranslation() : encoded.bytes.length;
             },
         },

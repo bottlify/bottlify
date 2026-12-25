@@ -260,14 +260,14 @@ export function createMsvfwFunctions(host){
         handler: async(/** @type {number[]} */ args)=>{
             const [handle, dc, xDst, yDst, dxDst, dyDst, info, data, xSrc, ySrc, dxSrc,
                 dySrc] = args;
-            const state = drawdibs.get(handle >>> 0);
+            const state = drawdibs.get(handle);
             const header = readHeader(guest, info);
             if (!state || !header || header.width <= 0 || header.height <= 0 || !host.stretchDIBits)
             {
                 return 0;
             }
-            let format = wholeAddress(info);
-            let bits = wholeAddress(data);
+            let format = info;
+            let bits = data;
             if (header.compression !== BI_RGB && header.compression !== BI_BITFIELDS)
             {
                 if (!await decompressFor(state, info, data, header))
@@ -277,8 +277,8 @@ export function createMsvfwFunctions(host){
                 format = state.format;
                 bits = state.bits;
             }
-            const width = (dxDst | 0) < 0 ? dxSrc | 0 : dxDst | 0;
-            const height = (dyDst | 0) < 0 ? dySrc | 0 : dyDst | 0;
+            const width = dxDst < 0 ? dxSrc : dxDst;
+            const height = dyDst < 0 ? dySrc : dyDst;
             const drawn = host.stretchDIBits([dc, xDst, yDst, width, height, xSrc, ySrc, dxSrc,
                 dySrc,
                 bits, format, DIB_RGB_COLORS, SRCCOPY]);

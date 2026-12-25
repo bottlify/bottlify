@@ -680,7 +680,7 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             const { path } = fromLocalKey(key, size);
-            if ((length >>> 0) <= path.length)
+            if (length <= path.length)
             {
                 return E_NOT_SUFFICIENT_BUFFER;
             }
@@ -788,11 +788,11 @@ export function createDwriteFunctions(host){
                 const read = await kindOf(file);
                 const kind = read ?? { fileType: 0, faceType: 6, faces: [] };
                 guest.set32s(supportedAt, [kind.faces.length ? 1 : 0]);
-                if ((fileTypeAt >>> 0) !== 0)
+                if (fileTypeAt !== 0)
                 {
                     guest.set32s(fileTypeAt, [kind.fileType]);
                 }
-                if ((faceTypeAt >>> 0) !== 0)
+                if (faceTypeAt !== 0)
                 {
                     guest.set32s(faceTypeAt, [kind.faceType]);
                 }
@@ -1016,13 +1016,13 @@ export function createDwriteFunctions(host){
               + 'void **context, BOOL *exists)',
         name: 'TryGetFontTable', invoke: (o, args)=>{
             const [tag, dataAt, sizeAt, contextAt, existsAt] = args;
-            if ((dataAt >>> 0) === 0 || (sizeAt >>> 0) === 0 || (contextAt >>> 0) === 0
+            if (dataAt === 0 || sizeAt === 0 || contextAt === 0
                 || existsAt === 0)
             {
                 return E_INVALIDARG;
             }
             const face = o.state.face;
-            const name = tagText(tag >>> 0);
+            const name = tagText(tag);
             let table = face.tables.get(name);
             let result = S_OK;
             if (table && face.system)
@@ -1072,8 +1072,8 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             guest.set32s(out, [0]);
-            const values = (wholeAddress(params)) === 0 ? null
-                : host.objectAt(wholeAddress(params))?.state?.values;
+            const values = params === 0 ? null
+                : host.objectAt(params)?.state?.values;
             if (!values || (measuring >>> 0) > 2)
             {
                 return E_INVALIDARG;
@@ -1528,7 +1528,7 @@ export function createDwriteFunctions(host){
                 }
                 guest.fill(out, 0, 92);
                 guest.set32s(systemAt, [0]);
-                const font = fontPointer === 0 ? null : host.objectAt(wholeAddress(fontPointer));
+                const font = fontPointer === 0 ? null : host.objectAt(fontPointer);
                 if (!font?.state?.font)
                 {
                     return E_INVALIDARG;
@@ -1604,7 +1604,7 @@ export function createDwriteFunctions(host){
                     + ' its memory context with');
                     return E_NOTIMPL;
                 }
-                const target = renderTargets.create(hdc >>> 0, width >>> 0, height >>> 0);
+                const target = renderTargets.create(hdc, width, height);
                 return target ? give(out, target, IID.BITMAP_RENDER_TARGET) : E_OUTOFMEMORY;
             } },
     ] };
@@ -1691,7 +1691,7 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if (!o.state.collectionLoaders.has(wholeAddress(loader)))
+            if (!o.state.collectionLoaders.has(loader))
             {
                 return E_INVALIDARG;
             }
@@ -1712,8 +1712,8 @@ export function createDwriteFunctions(host){
             try
             {
                 // IDWriteFontCollectionLoader::CreateEnumeratorFromKey(factory, key, size, &e).
-                let hr = await method(thread, wholeAddress(loader), 3, [factoryPointer,
-                    wholeAddress(key), size >>> 0, cell]);
+                let hr = await method(thread, loader, 3, [factoryPointer,
+                    key, size, cell]);
                 if (hr !== 0)
                 {
                     return hr | 0;
@@ -1793,19 +1793,19 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if ((pathAt >>> 0) === 0)
+            if (pathAt === 0)
             {
                 return E_INVALIDARG;
             }
             const path = guest.wstr(pathAt, 260 * 2);
             // A file named with its last write need not exist yet.
             // A file there has a last write; one not there, none.
-            if ((timeAt >>> 0) === 0 && !systemFace(path)
+            if (timeAt === 0 && !systemFace(path)
                 && (host.modified?.(path) ?? null) === null)
             {
                 return DWRITE_E_FILENOTFOUND;
             }
-            const modified = (timeAt >>> 0) !== 0
+            const modified = timeAt !== 0
                 ? BigInt(guest.u32(timeAt)) | BigInt(guest.u32(timeAt + 4)) << 32n
                 : host.modified?.(path) ?? 0n;
             return give(out, newFile(localFile(path, modified)), IID.FONT_FILE);
@@ -1819,16 +1819,16 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if (key === 0 || (wholeAddress(loader)) === 0)
+            if (key === 0 || loader === 0)
             {
                 return E_INVALIDARG;
             }
-            const local = host.objectAt(wholeAddress(loader)) === localLoader;
-            if (!local && !o.state.fileLoaders.has(wholeAddress(loader)))
+            const local = host.objectAt(loader) === localLoader;
+            if (!local && !o.state.fileLoaders.has(loader))
             {
                 return E_INVALIDARG;
             }
-            const file = fileAt(local ? 0 : wholeAddress(loader), key, size);
+            const file = fileAt(local ? 0 : loader, key, size);
             return file ? give(out, newFile(file), IID.FONT_FILE) : E_OUTOFMEMORY;
         } },
         { sig: 'HRESULT CreateFontFace(DWRITE_FONT_FACE_TYPE, UINT32 files, '
@@ -1843,7 +1843,7 @@ export function createDwriteFunctions(host){
             guest.setPtr(out, 0);
             // Type 1, vector and bitmap faces are not DirectWrite's; a bare CFF
             // table is a face type it names and does not make.
-            if ((count >>> 0) !== 1 || (filesAt >>> 0) === 0 || (simulations >>> 0) > 3
+            if (count !== 1 || filesAt === 0 || (simulations >>> 0) > 3
                 || [3, 4, 5].includes(type >>> 0) || (type >>> 0) > FACE_TYPE_RAW_CFF)
             {
                 return E_INVALIDARG;
@@ -1871,11 +1871,11 @@ export function createDwriteFunctions(host){
                 {
                     return DWRITE_E_FILEFORMAT;
                 }
-                if ((index >>> 0) >= kind.faces.length)
+                if (index >= kind.faces.length)
                 {
                     return E_INVALIDARG;
                 }
-                return give(out, newFace(o, faceOf(file, index >>> 0, simulations >>> 0)),
+                return give(out, newFace(o, faceOf(file, index, simulations >>> 0)),
                     IID.FONT_FACE);
             }
             catch (e){
@@ -1983,7 +1983,7 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            const name = (locale >>> 0) === 0 ? null : guest.wstr(locale, 85 * 2);
+            const name = locale === 0 ? null : guest.wstr(locale, 85 * 2);
             // DWRITE_NUMBER_SUBSTITUTION_METHOD_NONE is the one that reads no locale.
             if ((kind >>> 0) > 4 || (kind >>> 0) !== 2 && (name === null
                 || !/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(name)))

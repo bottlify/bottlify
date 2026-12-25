@@ -656,7 +656,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             handler: args=>{
                 const [handle, callback] = args;
                 const lParam = args[2];
-                const entry = (handle >>> 0) === 0 ? { object: input } : named(handle, 'desktop');
+                const entry = handle === 0 ? { object: input } : named(handle, 'desktop');
                 const call = host.call;
                 if (!entry)
                 {
