@@ -20,7 +20,7 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { REGION_BLOCKS, formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { observedBytes } from './live-bytes.js';
 import { stopKinds } from './block-profile.js';
 import { formFirst } from './first-form.js';
@@ -53,7 +53,7 @@ const NO_MODULE = new Uint8Array(0);
  */
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
+    const { cacheVersion, emitLayout, entries, formHere, formedAs, found, leaveOut, profiling,
         guestBytes, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
@@ -93,8 +93,7 @@ export function createStore(state){
         // The same code cut otherwise: right for each other, but not what is asked for.
         + (settings.functionStarts === true ? 'B' : '')
         + (settings.functionStops === true ? `E${settings.functionStopBytes || ''}` : '')
-        // Named where it is not the usual one, as stores have none for that.
-        + (settings.maxRegionBlocks === REGION_BLOCKS ? '' : `b${settings.maxRegionBlocks}`)
+        + formedAs
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
