@@ -539,12 +539,11 @@ export function createInputRouter(
      * @param {{ left: number, top: number, right: number, bottom: number } | null} clip
      * @param {{ width: number, height: number } | null} box
      */
-    const scaleOf = (clip, box)=>[
-        clip && box && box.width > 0 && clip.right - clip.left >= PIN_EXTENT
-            ? (clip.right - clip.left) / box.width : 1,
-        clip && box && box.height > 0 && clip.bottom - clip.top >= PIN_EXTENT
-            ? (clip.bottom - clip.top) / box.height : 1,
-    ];
+    const acrossScale = (clip, box)=>(clip && box && box.width > 0
+        && clip.right - clip.left >= PIN_EXTENT ? (clip.right - clip.left) / box.width : 1);
+    /** The same down the viewport. @type {typeof acrossScale} */
+    const downScale = (clip, box)=>(clip && box && box.height > 0
+        && clip.bottom - clip.top >= PIN_EXTENT ? (clip.bottom - clip.top) / box.height : 1);
 
     /** Says where the cursor is on the viewport, undoing what `move` maps. */
     const tellMoved = ()=>{
@@ -554,7 +553,8 @@ export function createInputRouter(
             return;
         }
         const clip = clipRect;
-        const [scaleX, scaleY] = scaleOf(clip, box);
+        const scaleX = acrossScale(clip, box);
+        const scaleY = downScale(clip, box);
         const from = clip ? { x: clip.left, y: clip.top } : originOf(box);
         moved((cursor.x - from.x) / scaleX / box.width, (cursor.y - from.y) / scaleY / box.height);
     };
@@ -563,7 +563,8 @@ export function createInputRouter(
     const move = event=>{
         const box = confinedTo?.() ?? null;
         const clip = clipRect;
-        const [scaleX, scaleY] = scaleOf(clip, box);
+        const scaleX = acrossScale(clip, box);
+        const scaleY = downScale(clip, box);
 
         // Relative motion in real-viewport pixels is what DirectInput reports
         // and absolute is what a message carries, and a host knows one, the

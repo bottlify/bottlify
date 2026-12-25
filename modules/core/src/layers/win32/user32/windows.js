@@ -5923,8 +5923,17 @@ export function createWindowFunctions(host){
      *
      * @param {any} record @param {number} x @param {number} y
      */
-    const inShape = (record, x, y)=>geometry.shapeRects(record)
-        .some((/** @type {any} */ piece)=>contains(piece, x, y));
+    const inShape = (record, x, y)=>{
+        const pieces = geometry.shapeRects(record);
+        for (let at = 0; at < pieces.length; at++)
+        {
+            if (contains(pieces[at], x, y))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
 
     /**
      * What part of a window a screen point is on: the client area, the
@@ -6004,7 +6013,7 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * The window under a screen point: the first of `windowsAt` that does
+     * The window under a screen point: the first in the order of `windowsAt` that does
      * not say the point passes through it. Only the procedures on this side
      * are asked, as this answers without running the program -- routing
      * the input layer's messages as they arrive -- and `askedFromPoint`
@@ -6017,14 +6026,40 @@ export function createWindowFunctions(host){
      * @returns {{ record: any, hit: number } | null}
      */
     const windowFromPoint = (x, y, skip = { disabled: true, transparent: true })=>{
-        for (const record of windowsAt(x, y, !skip.disabled))
+        const record = recordAt(x, y, null, skip.disabled !== true, skip.transparent !== true);
+        return record && { record, hit: hitTest(record, x, y) };
+    };
+
+    /**
+     * The record `windowFromPoint` finds, of the top-level windows or of one window's children,
+     * no list made of them: the pointer is looked for at every move of it.
+     *
+     * @param {number} x @param {number} y @param {any} parent  Null for the top-level ones.
+     * @param {boolean} disabledToo @param {boolean} transparentToo
+     * @returns {any}
+     */
+    const recordAt = (x, y, parent, disabledToo, transparentToo)=>{
+        let found = null;
+        for (const record of windows.values())
         {
-            if (!(skip.transparent && transparentAt(record)))
+            if (record.destroyed || (parent === null ? isChild(record)
+                : record.parent !== parent.hwnd || !isChild(record))
+                || (record.style & WS_VISIBLE) === 0 || !inShape(record, x, y)
+                || (!disabledToo && (record.style & WS_DISABLED) !== 0))
             {
-                return { record, hit: hitTest(record, x, y) };
+                continue;
             }
+            const inside = hitTest(record, x, y) !== HTCLIENT ? null
+                : recordAt(x, y, record, disabledToo, transparentToo);
+            const here = inside ?? (!transparentToo && transparentAt(record) ? null : record);
+            // Children are kept topmost first, the top-level windows bottom first.
+            if (here !== null && parent !== null)
+            {
+                return here;
+            }
+            found = here ?? found;
         }
-        return null;
+        return found;
     };
 
     /**
@@ -6122,8 +6157,9 @@ export function createWindowFunctions(host){
      * @param {number} x @param {number} y @param {number} hwnd @param {boolean} frame
      */
     const pointerIn = (x, y, hwnd, frame)=>{
-        const found = windowFromPoint(x, y);
-        return found !== null && found.record.hwnd === hwnd && (found.hit !== HTCLIENT) === frame;
+        const record = recordAt(x, y, null, false, false);
+        return record !== null && record.hwnd === hwnd
+            && (hitTest(record, x, y) !== HTCLIENT) === frame;
     };
 
     const stopTracking = ()=>{
@@ -6293,7 +6329,7 @@ export function createWindowFunctions(host){
      * that window's client area -- or, on the frame, as a non-client message
      * with the hit code. A key goes to the window with the focus.
      *
-     * @param {import('./messages.js').PostedMessage} message
+     * @param {import('./messages.js').PostedMessage} message  Written over: it is the queue's.
      * @returns {import('./messages.js').PostedMessage | null} null to drop it
      */
     const route = message=>{
@@ -6307,7 +6343,8 @@ export function createWindowFunctions(host){
         if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST)
         {
             const target = focusWindow() || activeWindow();
-            return target === 0 ? message : { ...message, hwnd: target };
+            message.hwnd = target === 0 ? message.hwnd : target;
+            return message;
         }
         if (kind < WM_MOUSEMOVE || kind > WM_MOUSELAST)
         {
@@ -6322,35 +6359,47 @@ export function createWindowFunctions(host){
             // windows by default -- a list scrolls without being clicked
             // first -- to the one holding the mouse while one does, and to
             // the focus over nothing that takes input.
-            const under = captured === 0 ? windowFromPoint(x, y)?.record ?? null : null;
+            const under = captured === 0 ? recordAt(x, y, null, false, false) : null;
             const target = captured !== 0 && live(captured) ? captured
                 : under && (under.style & WS_DISABLED) === 0 ? under.hwnd
                     : focusWindow() || activeWindow();
-            return target === 0 ? message : { ...message, hwnd: target };
+            message.hwnd = target === 0 ? message.hwnd : target;
+            return message;
         }
         if (captured !== 0 && live(captured))
         {
-            const origin = geometry.clientOrigin(windows.get(captured));
-            return { ...message, hwnd: captured,
-                lParam: (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0 };
+            return inClient(message, windows.get(captured), x, y);
         }
-        const found = windowFromPoint(x, y);
-        if (!found)
+        const record = recordAt(x, y, null, false, false);
+        if (!record)
         {
             return null;
         }
+        const hit = hitTest(record, x, y);
         // A press activates the window it lands in when the program takes
         // it from the queue -- `mouseActivate` -- not here, where nothing of
         // the program is running to be told.
-        if (found.hit !== HTCLIENT)
+        if (hit !== HTCLIENT)
         {
-            return { ...message, hwnd: found.record.hwnd,
-                message: kind + WM_NCMOUSEMOVE - WM_MOUSEMOVE,
-                wParam: found.hit >>> 0, lParam: ((y & 0xffff) << 16 | x & 0xffff) >>> 0 };
+            message.hwnd = record.hwnd;
+            message.message = kind + WM_NCMOUSEMOVE - WM_MOUSEMOVE;
+            message.wParam = hit >>> 0;
+            message.lParam = ((y & 0xffff) << 16 | x & 0xffff) >>> 0;
+            return message;
         }
-        const origin = geometry.clientOrigin(found.record);
-        return { ...message, hwnd: found.record.hwnd,
-            lParam: (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0 };
+        return inClient(message, record, x, y);
+    };
+    /**
+     * A mouse message made one of a window's client area.
+     *
+     * @param {import('./messages.js').PostedMessage} message @param {any} record
+     * @param {number} x @param {number} y  On the screen.
+     */
+    const inClient = (message, record, x, y)=>{
+        const origin = geometry.clientOrigin(record);
+        message.hwnd = record.hwnd;
+        message.lParam = (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0;
+        return message;
     };
     host.queue.routeWith?.(route);
 
