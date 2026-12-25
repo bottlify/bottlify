@@ -119,7 +119,8 @@ export function describeMadeTwice(corks){
         each.reduce((bytes, one)=>bytes + one.bytes, 0);
     const all = Object.values(reasons).flatMap(by=>Object.values(by));
     return [`made by ${corks.length} executors: ${all.reduce((n, one)=>n + one.regions, 0)}`
-        + ` regions, ${(sum(all) / 1024).toFixed(0)} KB of code; against what another had made before:`,
+        + ` regions, ${(sum(all) / 1024).toFixed(0)}`
+        + ' KB of code; against what another had made before:',
     ...Object.entries(reasons).sort(([, a], [, b])=>sum(Object.values(b)) - sum(Object.values(a)))
         .map(([reason, by])=>`  ${(100 * sum(Object.values(by)) / Math.max(1, sum(all))).toFixed(0)
             .padStart(3)} %  ${TOLD[/** @type {Reason} */ (reason)]}: ${Object.entries(by)
