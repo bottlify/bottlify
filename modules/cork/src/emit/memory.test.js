@@ -919,31 +919,30 @@ test('a full planner gives back its rows and checks each access', async()=>{
     const next = random(0xb10c);
     try
     {
-        for (let trial = 0; trial < 3; trial++)
+        for (let trial = 0; trial < 6; trial++)
         {
+            const pairs = trial % 2 === 0 ? 600 : 2040;
             /** @type {number[]} */
             const bytes = [];
-            for (let i = 0; i < 600; i++)
+            for (let i = 0; i < pairs; i++)
             {
-                // mov [eax+disp], edx then mov eax, [eax]. Each pair
+                // mov [eax+disp], edx, or mov [eax], eax; then mov eax, [eax]. Each pair
                 // qualifies, but the next pair needs its own window.
-                bytes.push(0x89, 0x50, 4 + Math.floor(next() * 120), 0x8b, 0);
+                bytes.push(...pairs === 600 ? [0x89, 0x50, 4 + Math.floor(next() * 120)]
+                    : [0x89, 0x00], 0x8b, 0);
             }
             bytes.push(0xf4);
             const value = Math.floor(next() * 0x80000000);
-            for (const pages of [8, 1])
-            {
-                placeWorkerWorkspace(new WebAssembly.Memory({ initial: pages }), 0, pages << 16);
-                const plan = planRegion(regionOf(bytes).blocks);
-                assert.equal(plan.blocks[0].size, pages === 1 ? 0 : 1200);
-                const exit = againstInterpreter(m=>{
-                    m.write(CODE, bytes);
-                    m.write(0x4000, le(0x4000));
-                    m.setReg('eax', 0x4000);
-                    m.setReg('edx', value);
-                }, CODE, `trial ${trial}, ${pages} pages`);
-                assert.equal(exit.kind, Exit.HALT);
-            }
+            placeWorkerWorkspace(new WebAssembly.Memory({ initial: 8 }), 0, 8 << 16);
+            const plan = planRegion(regionOf(bytes).blocks);
+            assert.equal(plan.blocks[0].size, pairs === 600 ? 1200 : 0);
+            const exit = againstInterpreter(m=>{
+                m.write(CODE, bytes);
+                m.write(0x4000, le(0x4000));
+                m.setReg('eax', 0x4000);
+                m.setReg('edx', value);
+            }, CODE, `trial ${trial}, ${pairs} pairs`);
+            assert.equal(exit.kind, Exit.HALT);
         }
     }
     finally

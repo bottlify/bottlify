@@ -37,7 +37,7 @@ import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { RegisterValues } from './register-values.js';
 import { KeptList } from '../kept-list.js';
 import { guestOf } from '../region.js';
-import { atWorkspaceEnd, byteTable, closeTables, doublesOver, f64Table, i32Table,
+import { atWorkspaceEnd, byteTable, closeTables, doublesOver, f64Table, giveUp, i32Table,
     lastingI32Table, listOf, openTables, optionalTables, u8Table, wordTable }
     from './workspace.js';
 import {
@@ -1489,6 +1489,7 @@ export class WindowPlan extends AccessSlots {
     /** A window that begins at `PASSED`'s offset, its registers moved by the two there.
      * @param {number} base @param {number} index @param {number} scale @param {number} origin */
     add(base, index, scale, origin){
+        charge(WORDS + 4);
         const id = ++this.count;
         const chunk = id >>> 5;
         if (chunk === this.rows.length)
@@ -1566,6 +1567,7 @@ export class WindowPlan extends AccessSlots {
         {
             this.coverage ??= lastingI32Table(4096 / 32);
         }
+        charge(6);
         const span = ++this.spanCount;
         if (span >>> 5 === this.spans.length)
         {
@@ -1720,10 +1722,30 @@ export function planInTables(blocks, options, members){
     return optionalTables(planNow, blocks, options, members);
 }
 
+/**
+ * The words of rows a region's plan may come to, past which it goes without one and each access is
+ * tested alone: a window's, a span's, a group's, what each block and each access takes. A worker's
+ * room holds them beside the rest of the emitting (`plan-limits.test.js`). The largest region of
+ * the emit corpus, 1,325 instructions, comes to under a quarter.
+ */
+export const PLAN_WORDS = 65536;
+/** What is left of them to the plan being made; past planning a window is no plan's. */
+let wordsLeft = Infinity;
+
+/** @param {number} words */
+function charge(words){
+    wordsLeft -= words;
+    if (wordsLeft < 0)
+    {
+        giveUp();
+    }
+}
+
 /** @param {import('../region.js').Block[]} blocks
  * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
  * @param {number[][] | undefined} members */
 function planNow(blocks, options, members){
+    wordsLeft = PLAN_WORDS;
     const { startOf, descriptors } = options.sources ?? describeAccesses(blocks, !!options.long);
     const plan = (IDLE_PLANS.pop() ?? new WindowPlan()).over(startOf);
     openTables();
@@ -1734,6 +1756,7 @@ function planNow(blocks, options, members){
     }
     finally
     {
+        wordsLeft = Infinity;
         closeTables();
     }
 }
@@ -1831,6 +1854,7 @@ function newPlanner(){
             {
                 if (values.sym[q] === values.sym[r])
                 {
+                    charge(8);
                     if (used === aliases.length)
                     {
                         const more = f64Table(Math.max(32, used * 2));
@@ -1969,6 +1993,7 @@ function newPlanner(){
                 if (fresh)
                 {
                     off = disp + db + di * scale;
+                    reuse || charge(FIELDS);
                     g = reuse || ++open;
                     if (g >>> 5 === scratch.length)
                     {
@@ -2265,6 +2290,7 @@ function newPlanner(){
         regs = long ? 16 : 8;
         const count = blocks.length;
         ({ startOf, inherit, slots } = plan);
+        charge(16 * count + startOf[count]);
         into = reach && count > 1 ? inheritance(blocks, entry, heads,
             options.edges ?? new BlockEdges().over(blocks, returns ?? new Map(), false),
             inherit) : null;
@@ -2330,6 +2356,7 @@ function newPlanner(){
         {
             least[t] = depth[t];
         }
+        charge((forks + saves) * regs * 3 + first[count]);
         sym = i32Table((forks + saves) * regs);
         delta = f64Table(sym.length);
         values = PLANNED.of(regs);
