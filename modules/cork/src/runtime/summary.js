@@ -185,21 +185,45 @@ export function summaryOf(region, entryTop){
 const NONE = [];
 const NO_SPANS = { words: new Int32Array(0), count: 0 };
 
-/** With no iterator, an object a step, for a region formed here.
- * @param {import('../region.js').Region['pages']} pages @param {(at: number) => void} each */
-function eachPage(pages, each){
-    if (!(pages instanceof PageSet))
+/** How many of a part's things were written since `from`.
+ * @param {number} part @param {number} from @param {number} width */
+function counted(part, from, width){
+    page[part] = (next - from) / width;
+}
+
+/** @typedef {import('../region.js').Region['pages']} Pages */
+
+/**
+ * The pages of a set, each with the sets it is in, those of the sets before it left out: the
+ * formable (`before` 0), those read (1), the region's own (2). With no iterator, an object a
+ * step, for a region formed here.
+ * @param {Pages} of @param {number} before @param {Pages} own @param {Pages} reads
+ * @param {Pages} formable
+ */
+function putPages(of, before, own, reads, formable){
+    if (!(of instanceof PageSet))
     {
-        for (const at of pages)
+        for (const at of of)
         {
-            each(at);
+            putPage(at, before, own, reads, formable);
         }
         return;
     }
-    for (let i = 0; i < pages.size; i++)
+    for (let i = 0; i < of.size; i++)
     {
-        each(pages.at(i));
+        putPage(of.at(i), before, own, reads, formable);
     }
+}
+
+/** @param {number} at @param {number} before @param {Pages} own @param {Pages} reads
+ * @param {Pages} formable */
+function putPage(at, before, own, reads, formable){
+    if (before > 0 && formable.has(at) || before > 1 && reads.has(at))
+    {
+        return;
+    }
+    put(at << PAGE_BITS | (before === 0 ? FORMABLE : 0) | (own.has(at) ? OWN : 0)
+        | (reads.has(at) ? READ : 0));
 }
 
 /** @param {import('../region.js').Region} region @param {number} entryTop */
@@ -212,10 +236,6 @@ function summarise(region, entryTop){
     {
         put(0);
     }
-    /** @param {number} part @param {number} from @param {number} width */
-    const counted = (part, from, width)=>{
-        page[part] = (next - from) / width;
-    };
     let flags = 0;
     for (let i = 0; i < blocks.length; i++)
     {
@@ -227,11 +247,9 @@ function summarise(region, entryTop){
     page[BLOCKS] = blocks.length;
     let from = next;
     // The formable first, in their own order, as a region formed again is told them.
-    eachPage(formable, at=>put(at << PAGE_BITS | FORMABLE | (own.has(at) ? OWN : 0)
-        | (reads.has(at) ? READ : 0)));
-    eachPage(reads, at=>!formable.has(at)
-        && put(at << PAGE_BITS | READ | (own.has(at) ? OWN : 0)));
-    eachPage(own, at=>!reads.has(at) && !formable.has(at) && put(at << PAGE_BITS | OWN));
+    putPages(formable, 0, own, reads, formable);
+    putPages(reads, 1, own, reads, formable);
+    putPages(own, 2, own, reads, formable);
     counted(PAGES, from, WIDTHS[PAGES]);
     from = next;
     // As `hashPlan` names them: a prediction's callees, and 0 for a quiet call.
@@ -322,25 +340,29 @@ function putCalls({ blocks }, entryTop, tracking){
  * @param {import('../region.js').Region} region */
 function putEmpties(region){
     const { blocks } = region;
-    /** @param {number} at */
-    const blockAt = at=>blockFrom(blocks, at);
-    // Decoded again, where formed without records.
-    const recordOf = (/** @type {import('../region.js').Block} */ block)=>
-        onlyRecordOf(region, block);
+    through = region;
     for (let i = 0; i < blocks.length; i++)
     {
         const { start, exit } = blocks[i];
         // What does nothing is a return alone, or a jump alone to one.
         const code = instructionCount(blocks[i]) === 1
             && (exit.kind === 'ret' || exit.kind === 'jump')
-            ? emptyCode(blockAt, start, recordOf) : 0;
+            ? emptyCode(lookedBlock, start, lookedRecord) : 0;
         if (code !== 0)
         {
             put(start);
             put(code);
         }
     }
+    through = null;
 }
+
+/** The region `putEmpties` looks through. @type {import('../region.js').Region | null} */
+let through = null;
+/** @param {number} at */
+const lookedBlock = at=>blockFrom(/** @type {NonNullable<typeof through>} */ (through).blocks, at);
+/** Decoded again, where formed without records. @param {import('../region.js').Block} block */
+const lookedRecord = block=>onlyRecordOf(/** @type {NonNullable<typeof through>} */ (through), block);
 
 /** The C runtime functions formed into a region, and how often each.
  * @param {import('../region.js').Block[]} blocks */
@@ -360,7 +382,11 @@ function putCrt(blocks){
             }
         }
     }
-    for (const [name, count] of named ?? [])
+    if (named === null)
+    {
+        return;
+    }
+    for (const [name, count] of named)
     {
         put(count);
         put(name.length);
