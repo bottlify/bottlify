@@ -1,8 +1,8 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "70ff01c51",
-  "node": "v24.24.0"
+  "commit": "ea3a2026b",
+  "node": "v24.22.3"
  },
  "scenarios": {
   "threads": {
@@ -1212,6 +1212,89 @@
      "wildcardName modules/core/src/layers/win32/kernel32/files.js": 83.1
     },
     "numbers": 88.3
+   }
+  },
+  "d3d11-geometry": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 86.3,
+     "(no JS caller)": 1660,
+     "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 407,
+     "Map modules/core/src/layers/graphics/d3d10/resources.js": 47.2,
+     "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 31.7,
+     "RSSetViewports modules/core/src/layers/graphics/d3d10/pipeline.js": 141,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 249,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 157,
+     "called modules/core/src/layers/graphics/remote/channel.js": 261,
+     "commands modules/core/src/layers/graphics/d3d10/device.js": 124,
+     "copySwapChainDesc modules/core/src/layers/graphics/d3d10/dxgi.js": 465,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 257,
+     "drawDirect modules/core/src/layers/graphics/d3d10/device.js": 4810,
+     "finish modules/core/src/layers/bridge/internal/callback.js": 35.7,
+     "goOn modules/core/src/layers/graphics/remote/ring.js": 86.2,
+     "lookAsync cellar/src/bell.js": 431,
+     "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 54.6,
+     "presented modules/core/src/layers/graphics/seam/d3d10.js": 291,
+     "run modules/core/src/process/controller.js": 4310,
+     "serveLoop cellar/src/link.js": 240,
+     "set modules/core/src/system/small.js": 159,
+     "settleLater modules/core/src/layers/bridge/module.js": 344,
+     "shown modules/core/src/layers/graphics/seam/d3d10.js": 61.8,
+     "sleepOver cellar/src/bell.js": 429,
+     "sleptAsync cellar/src/bell.js": 223,
+     "turn cellar/src/bell.js": 378,
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 397,
+     "woken cellar/src/bell.js": 48.7
+    },
+    "numbers": 1350,
+    "waits": 5.55,
+    "numbersWaits": 5.44
+   },
+   "graphics": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/graphics/d3d10/geometry.js": 33500,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 90.1,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 15900,
+     "(no JS caller)": 5930,
+     "BindingRun modules/core/src/layers/graphics/d3d10/draw-records.js": 11500,
+     "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 449,
+     "Map modules/core/src/layers/graphics/d3d10/resources.js": 58,
+     "OMSetBlendState modules/core/src/layers/graphics/d3d10/pipeline.js": 40.9,
+     "RSSetViewports modules/core/src/layers/graphics/d3d10/pipeline.js": 140,
+     "argsFor modules/core/src/layers/graphics/d3d10/geometry.js": 2350,
+     "asWords modules/core/src/layers/graphics/d3d10/geometry.js": 8650,
+     "behindPasses modules/core/src/layers/graphics/d3d10/render.js": 73900,
+     "bindingsFor modules/core/src/layers/graphics/d3d10/render.js": 7900,
+     "clearDepthStencilView modules/core/src/layers/graphics/d3d10/render.js": 144,
+     "commands modules/core/src/layers/graphics/d3d10/device.js": 88.7,
+     "dispatch modules/core/src/layers/graphics/webgpu/backend.js": 33100,
+     "drawDirect modules/core/src/layers/graphics/d3d10/device.js": 4850,
+     "dumpStarts modules/core/src/layers/graphics/d3d10/render.js": 135,
+     "flat modules/core/src/layers/graphics/remote/wire.js": 71.3,
+     "get data modules/core/src/layers/graphics/webgpu/internal/buffers.js": 6330,
+     "get gpu modules/core/src/layers/graphics/webgpu/internal/buffers.js": 17.5,
+     "goOn modules/core/src/layers/graphics/remote/ring.js": 382,
+     "groupsBound modules/core/src/layers/graphics/d3d10/render.js": 37700,
+     "lookAsync cellar/src/bell.js": 17.4,
+     "map modules/core/src/layers/graphics/d3d10/render.js": 204,
+     "paramsFor modules/core/src/layers/graphics/d3d10/geometry.js": 8350,
+     "pieces modules/core/src/layers/graphics/d3d10/geometry.js": 6400,
+     "pipelinesOf modules/core/src/layers/graphics/d3d10/render.js": 3780,
+     "prepare modules/core/src/layers/graphics/d3d10/geometry.js": 328000,
+     "present modules/core/src/layers/graphics/remote/channel.js": 43,
+     "rasterize modules/core/src/layers/graphics/d3d10/render.js": 8500,
+     "record modules/core/src/layers/graphics/d3d10/render.js": 8390,
+     "replay modules/core/src/layers/graphics/d3d10/render.js": 37800,
+     "set modules/core/src/system/small.js": 160,
+     "settlePipelines modules/core/src/layers/graphics/d3d10/render.js": 13900,
+     "submit modules/core/src/layers/graphics/d3d10/render.js": 820,
+     "subresourceBytes modules/core/src/layers/graphics/d3d10/render.js": 208,
+     "turn cellar/src/bell.js": 737,
+     "unbindTargetsFromStages modules/core/src/layers/graphics/d3d10/pipeline.js": 436,
+     "uniform modules/core/src/layers/graphics/d3d10/geometry.js": 10600,
+     "whole modules/core/src/layers/graphics/d3d10/geometry.js": 35000
+    },
+    "numbers": 4060
    }
   }
  }
