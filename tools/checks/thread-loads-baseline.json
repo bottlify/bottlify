@@ -650,6 +650,7 @@
   "core/src/layers/cpu/internal/fpu-image.js",
   "core/src/layers/cpu/internal/gc-nudge.js",
   "core/src/layers/cpu/internal/left-instructions.js",
+  "core/src/layers/cpu/internal/long-answers.js",
   "core/src/layers/cpu/internal/ports.js",
   "core/src/layers/cpu/internal/samples.js",
   "core/src/layers/cpu/internal/shared-charge.js",
