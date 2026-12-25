@@ -2423,14 +2423,14 @@ export function createCpuModule(){
                     state.engine.writeStackBounds?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinRange?.(low, high);
+                    state.host?.holdStack?.(low, high);
                 },
 
                 /** The running thread's own, where it moves to another: a fiber's.
                  * @param {number} low @param {number} high */
                 nameStack(low, high){
                     state.host?.nameStack?.(low, high);
-                    state.host?.pinRange?.(low, high);
+                    state.host?.holdStack?.(low, high);
                 },
 
                 /**

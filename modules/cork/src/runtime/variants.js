@@ -219,6 +219,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         || watchable(address >>> 12) || !watchable(entry >>> 12);
     /** What ended the loose stores, in words; null while they last or where none were. */
     let stacksTestedFor = /** @type {string | null} */ (null);
+    /** The first stack found not at its place in the run, in words. */
+    let stackAstrayFor = /** @type {string | null} */ (null);
     /** key(entry, top) of the x87 regions whose shape test kept failing: formed checked. */
     const checkedKeys = new Set();
 
@@ -267,15 +269,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** The regions that wrapped their reads into RAM go. */
     const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
-    /** The regions a change of how code is made leaves behind go.
+    /** The regions a change of how code is made leaves behind go, and no other of their pages: no
+     * byte was written. Told as writes, two changes had every page of code taken for one of stubs,
+     * whose regions stay on it (`stubPage`).
      * @param {(record: import('./state.js').RegionRecord) => boolean} which */
     const dropWhere = which=>{
-        const on = new Set([...regions].filter(which)
-            .flatMap(record=>rt.facts.pages(record.facts)));
-        for (const page of on)
-        {
-            rt.invalidatePage(page);
-        }
+        const going = [...regions].filter(which);
+        counts.formChanges += going.length;
+        rt.unpublish(going, 'form');
     };
 
     /**
@@ -289,9 +290,31 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /**
      * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
      * its reads until the host says none has (`runWhole`), then compares with the run's ends.
-     * Its stores through esp too: a stack may lie in any memory of the program's.
      */
     let holed = layout.runBase !== undefined;
+    /**
+     * Whether a thread's stack ever lay elsewhere than at its own place in the run, or was not
+     * held there (`stackAstray`). The frames of every other are pinned at theirs for as long as it
+     * is a stack (decisions.md B13), so a page put out is none of them, and stores through esp go
+     * untested while pages are away too.
+     */
+    let astray = false;
+    const stacksLoose = ()=>loose && (mapped || !holed || !astray);
+    /** @param {string} said  where, for the report */
+    const stackAstray = said=>{
+        if (astray)
+        {
+            return;
+        }
+        astray = true;
+        counts.stackAstray++;
+        stackAstrayFor = said;
+        codeShared?.raise(SharedSwitch.STACK_ASTRAY);
+        if (holed && !mapped)
+        {
+            dropWhere(record=>record.loose === true);
+        }
+    };
     /** Whether the program ever had memory past the run's reach, which has no home in it. */
     let pastRun = false;
     const flatPageClosed = ()=>{
@@ -331,9 +354,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             flatPageClosed();
         }
     };
-    /** Everything mapped in the run has its memory, and will: what is made from here on tests no
-     * page. What was made before the first word of it goes; what tests them since a page was
-     * away is right still, and stays: made again, a game's whole code was. */
+    /** Everything mapped in the run has its memory, and will: the regions that test their
+     * reads or the stack for it go. */
     const runWhole = ()=>{
         if (!holed)
         {
@@ -341,11 +363,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         }
         holed = false;
         const { holed: gone } = counts.readSwitchesBy;
-        if (gone.switched > 0)
-        {
-            gone.returned++;
-        }
-        else if (!mapped)
+        gone.returned += gone.switched > 0 ? 1 : 0;
+        if (!mapped)
         {
             dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
         }
@@ -361,7 +380,8 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             counts.readSwitches++;
             counts.readSwitchesBy.holed.switched++;
-            dropWhere(record=>record.wrapped === true || record.loose === true);
+            dropWhere(record=>record.wrapped === true
+                || record.loose === true && !stacksLoose());
         }
     };
     /** Where and when flat addressing ended, for the report.
@@ -754,7 +774,9 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         flatPageClosed,
         runWhole,
         runHoled,
-        get loose(){ return loose && (mapped || !holed); },
+        get loose(){ return stacksLoose(); },
+        stackAstray,
+        get stackAstrayFor(){ return stackAstrayFor; },
         stackPages,
         watchable, untestedFrom,
         bringsIn,

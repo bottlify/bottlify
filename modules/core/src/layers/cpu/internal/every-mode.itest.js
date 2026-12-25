@@ -7,7 +7,9 @@
 /**
  * Seeded programs of memory accesses in every mode translated code runs in: over the space's one
  * run and by the frame table, its reads tested and not, and passing from one to the other as the
- * program runs - at its first fault on a closed page, and as a frame of it is laid elsewhere.
+ * program runs - at its first fault on a closed page, as a frame of it is laid elsewhere, a
+ * region at a time, to the table and back, and as frames beside its stack and under its data are
+ * put out, the stack at its place in the run or away from it.
  * Each leaves what the interpreter leaves. At 64 bits the data lies below 4 GiB and past it, the
  * low halves of its addresses the same, and the code on either side.
  */
@@ -18,7 +20,7 @@ import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../../../cork/src/index.js';
 import { random } from '../../../../../cork/src/testing/sequences.js';
 import { createCorkHost } from './cork-host.js';
-import { testAccount } from '../testing.fixture.js';
+import { testAccount, testPageFile } from '../testing.fixture.js';
 
 const FRAME = 0x10000;
 const PORT = 0x1234;
@@ -29,6 +31,7 @@ const SECOND = 0x4000;
 const NEAR = 0x200000;
 const SPARE = 0x500000;
 const AREA = 2 * FRAME;
+const FILE = 0x1000000;
 const TURNS = 400;
 /** A trap each so many turns, and the one at which a mode passes to another. */
 const EVERY = 32, PASSES = 5;
@@ -38,7 +41,9 @@ const LAYOUTS = {
     '64 bits, code below 4 GiB': { bits: 64, code: 0x20000, far: 2 ** 32 + NEAR },
     '64 bits, code past 4 GiB': { bits: 64, code: 0x140001000, far: 2 ** 32 + NEAR },
 };
-/** @type {Record<string, { cork: Record<string, unknown>, passes?: ('faulted' | 'moved')[] }>} */
+/** `astray`: another has the stack's place in the run.
+ * @typedef {'faulted' | 'moved' | 'out'} Pass
+ * @type {Record<string, { cork: Record<string, unknown>, passes?: Pass[], astray?: boolean }>} */
 const MODES = {
     'over the run': { cork: {} },
     'over the run, reads tested': { cork: { checkReads: true } },
@@ -46,13 +51,26 @@ const MODES = {
     'by the table, reads tested': { cork: { flatSpace: false, checkReads: true } },
     'reads tested from a fault on': { cork: {}, passes: ['faulted'] },
     'by the table from a frame laid elsewhere on': { cork: {}, passes: ['moved'] },
+    'to the table and back': { cork: { tableAfter: 1, tableWait: 500 } },
+    'to the table and back, both on the way': { cork: { tableAfter: 1, tableWait: 300 },
+        passes: ['faulted', 'moved'] },
     'both, one after the other': { cork: {}, passes: ['faulted', 'moved'] },
+    'over the run, frames put out': { cork: {}, passes: ['out', 'out'] },
+    'over the run, frames put out, the stack astray': { cork: {}, passes: ['out', 'out'],
+        astray: true },
+    'frames put out, then by the table': { cork: {}, passes: ['out', 'moved'] },
 };
 
 const le = (/** @type {number} */ value)=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff,
     value >>> 24];
 const quad = (/** @type {number} */ value)=>[...le(value % 2 ** 32),
     ...le(Math.floor(value / 2 ** 32))];
+
+/** A file whose frames are read as they are asked for. */
+const source = ()=>({ fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+    bytes.fill(frame & 0xff);
+    return true;
+}, writable: ()=>false, wait: ()=>true });
 
 /** @typedef {typeof LAYOUTS[keyof typeof LAYOUTS]} Layout */
 
@@ -129,21 +147,35 @@ function programOf(seed, { bits, code, far }){
 
 /**
  * @param {ReturnType<typeof programOf>} program @param {Layout} layout
- * @param {{ cork: Record<string, unknown>, passes?: ('faulted' | 'moved')[] }} mode
+ * @param {{ cork: Record<string, unknown>, passes?: Pass[], astray?: boolean }} mode
  */
-async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
+async function run({ body, table }, { bits, code, far }, { cork, passes = [], astray = false }){
     const memory = await createMemory({ memory: { hot: RAM, window: 2 * RAM } });
+    const { pages } = /** @type {any} */ (memory);
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory, memorySize: RAM,
         ...bits === 64 ? { bits: 64, space: 2 ** 33 } : { space: 2 ** 31 },
         ...code > 2 ** 32 ? { codeBase: 2 ** 32 } : {}, trapPort: PORT, entryVector: 0x7000,
         initialStack: STACK + FRAME, stack: [STACK, STACK + 2 * FRAME], closedBelow: FRAME,
+        pageFile: testPageFile(),
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
             clock: 'virtual', ...cork } });
-    for (const [at, length] of [[code - code % FRAME, FRAME], [STACK, 2 * FRAME], [TABLE, FRAME],
-        [NEAR, AREA], [far, AREA], [SPARE, 2 * FRAME]])
+    /** The page at the stack's place, where another has it: nothing of the program's goes there. */
+    const others = astray ? pages.takeHome(pages.homesAt + STACK / FRAME) : null;
+    const othersNow = ()=>new Uint8Array(memory.memory.buffer, others.page * FRAME, FRAME);
+    if (astray)
+    {
+        pages.placed(others.page);
+        othersNow().fill(0xd7);
+    }
+    // The stack's two frames and one on either side of it.
+    for (const [at, length] of [[code - code % FRAME, FRAME], [STACK - FRAME, 4 * FRAME],
+        [TABLE, FRAME], [NEAR, AREA], [far, AREA], [SPARE, 2 * FRAME]])
     {
         assert.ok(h.back(at, at + length));
     }
+    h.holdStack(STACK, STACK + 2 * FRAME);
+    const beside = [STACK - FRAME, STACK + 2 * FRAME];
+    beside.forEach((at, k)=>h.writePhysical(at, new Uint8Array(FRAME).fill(0xb0 + k)));
     h.writePhysical(code, Uint8Array.from(body));
     table.forEach((column, k)=>h.writePhysical(TABLE + k * SECOND,
         new Uint8Array(BigUint64Array.from(column, BigInt).buffer)));
@@ -151,7 +183,8 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
     {
         h.writePhysical(at, Uint8Array.from({ length: AREA }, (_, i)=>i * 7 + (i >> 8) + first));
     }
-    let traps = 0;
+    let traps = 0, putOut = false, gone = 0;
+    const frames = /** @type {any} */ (h.frames());
     /** @type {string[]} */
     const passed = [];
     h.onTrap(()=>{
@@ -169,6 +202,12 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
             h.cork().pages.clearRange(frame * FRAME, FRAME, 0xff);
             h.cork().framesWritten(frame, frame + 1);
         }
+        else if (pass === 'out')
+        {
+            // Between slices: a frame goes once no thread is in the space.
+            putOut = true;
+            h.stop();
+        }
         pass && passed.push(pass);
     });
     for (const [name, value] of Object.entries({ eax: 0x11223344, ebx: 0x55667788, ecx: TURNS,
@@ -180,19 +219,32 @@ async function run({ body, table }, { bits, code, far }, { cork, passes = [] }){
     for (let slices = 0; slices < 4000 && !h.halted(); slices++)
     {
         h.runSlice(1000);
+        if (putOut)
+        {
+            putOut = false;
+            // A file mapped and not read yet has the run read as one with pages away.
+            gone === 0 && assert.ok(h.source(FILE, FILE + 0x1100000, source()));
+            assert.equal(frames.evictNow(STACK, 2 * FRAME), 0, 'a stack stays');
+            [...beside, NEAR, far].forEach(at=>{ gone += frames.evictNow(at, FRAME); });
+            frames.settle();
+        }
         await h.cork().translatePending();
     }
     assert.ok(h.halted() && h.fault() === null, 'ended');
     assert.deepEqual(passed, passes);
-    const { translatedShare, framesMapped } = h.corkDiagnostics();
+    assert.ok(passes.includes('out') ? gone >= 4 : gone === 0, `${gone} put out`);
+    const { translatedShare, framesMapped, flatAgain, looseStacks } = h.corkDiagnostics();
+    const away = h.cork().readsChecked();
     const left = { traps,
         registers: ['ax', 'cx', 'dx', 'bx', 'sp', 'bp', 'si', 'di'].map(name=>(bits === 64
             ? h.readReg64(/** @type {'rax'} */ (`r${name}`)).toString(16)
             : (h.readReg32(/** @type {'eax'} */ (`e${name}`)) >>> 0).toString(16))),
         xmm: [1, 2].map(k=>[...h.readXmm(k)]),
-        memory: [NEAR, far].map(at=>Buffer.from(h.readPhysical(at, AREA)).toString('base64')) };
+        memory: [NEAR, far].map(at=>Buffer.from(h.readPhysical(at, AREA)).toString('base64')),
+        beside: beside.map(at=>Buffer.from(h.readPhysical(at, FRAME)).toString('base64')) };
+    assert.ok(!astray || othersNow().every(byte=>byte === 0xd7), 'another\'s page written over');
     memory.close();
-    return { left, translatedShare, framesMapped };
+    return { left, translatedShare, framesMapped, flatAgain, looseStacks, away };
 }
 
 for (const [where, layout] of Object.entries(LAYOUTS))
@@ -201,6 +253,13 @@ for (const [where, layout] of Object.entries(LAYOUTS))
         where}`, { timeout: 600_000 }, async()=>{
         /** @type {Record<string, number>} */
         const shares = {};
+        /** How often a region was tried flat again. @type {Record<string, number>} */
+        const back = {};
+        /** Runs with a page away, their stores through esp untested, and tested (`tested`).
+         * @type {Record<string, number>} */
+        const loosely = {};
+        /** @type {Record<string, number>} */
+        const tested = {};
         /** @type {string[]} */
         const wrong = [];
         const SEEDS = 24;
@@ -211,10 +270,15 @@ for (const [where, layout] of Object.entries(LAYOUTS))
                 { cork: { translate: false, wasmInterpreter: false } });
             for (const [name, mode] of Object.entries(MODES))
             {
-                const { left, translatedShare, framesMapped } = await run(program, layout, mode);
+                const { left, translatedShare, framesMapped, flatAgain, looseStacks, away } =
+                    await run(program, layout, mode);
+                back[name] = (back[name] ?? 0) + flatAgain;
                 shares[name] = (shares[name] ?? 0) + translatedShare / SEEDS;
                 assert.equal(framesMapped, mode.cork.flatSpace === false
                     || mode.passes?.includes('moved') === true, `${name}: the mode it is of`);
+                // Away: the pages put out were waited for, and the stack looked at or not.
+                loosely[name] = (loosely[name] ?? 0) + Number(away && looseStacks);
+                tested[name] = (tested[name] ?? 0) + Number(away && !looseStacks);
                 try
                 {
                     assert.deepEqual(left, wanted.left);
@@ -226,7 +290,13 @@ for (const [where, layout] of Object.entries(LAYOUTS))
             }
         }
         assert.deepEqual(wrong, []);
+        const { 'over the run, frames put out': home,
+            'over the run, frames put out, the stack astray': other } = loosely;
+        assert.deepEqual([home, other, tested['over the run, frames put out'],
+            tested['over the run, frames put out, the stack astray']], [SEEDS, 0, 0, SEEDS]);
         Object.entries(shares).forEach(([name, share])=>
             assert.ok(share > 0.2, `${name}: ${share} translated`));
+        assert.deepEqual(Object.keys(back).filter(name=>back[name] > 4),
+            Object.keys(MODES).filter(name=>MODES[name].cork.tableWait), JSON.stringify(back));
     });
 }

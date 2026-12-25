@@ -602,8 +602,24 @@ export function createCodeWrites(state){
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
     };
-    /** A page of the block another executor wrote. @param {number} page */
-    const pageWritten = page=>storedInto(page * 4096, 4096);
+    /** A page of the block another executor wrote, or closed: nothing made of a closed one runs
+     * again, though its bytes are as they were. @param {number} page */
+    const pageWritten = page=>{
+        if ((codePages.get(page) & PageFlag.INACCESSIBLE) !== 0)
+        {
+            invalidatePage(page);
+            return;
+        }
+        storedInto(page * 4096, 4096);
+    };
+    /** The program closed a page of the block, its flag saying so already: here and on the
+     * process's other executors nothing made of it runs again. @param {number} page */
+    const pageClosed = page=>{
+        invalidatePage(page);
+        codeShared?.mark(page, page);
+    };
+    /** The switches as last taken (`takeCodeWrites`). */
+    let switchesTaken = 0;
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -612,9 +628,14 @@ export function createCodeWrites(state){
     const takeCodeWrites = ()=>{
         // A switch another executor flipped is this one's too.
         const raised = codeShared?.switches() ?? 0;
+        switchesTaken = raised;
         if ((raised & SharedSwitch.STACKS_TESTED) !== 0)
         {
             stackCodeSeen('stackCode', 'told by another executor');
+        }
+        if ((raised & SharedSwitch.STACK_ASTRAY) !== 0)
+        {
+            rt.stackAstray('told by another executor');
         }
         if ((raised & SharedSwitch.READS_CHECKED) !== 0)
         {
@@ -690,6 +711,10 @@ export function createCodeWrites(state){
         takeWrites,
         markWritten,
         takeCodeWrites,
+        pageClosed,
+        // A switch too: a thread moved to another stack in a call goes on there at once.
+        codeWaits: ()=>codeShared !== null && (codeShared.waits()
+            || codeShared.switches() !== switchesTaken),
         noteStack,
     };
 }

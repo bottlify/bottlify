@@ -105,11 +105,12 @@ const PAGE_HELD = PAGE_INACCESSIBLE | PAGE_NO_EXECUTE;
 const RUN_WHOLE = 0;
 const RUN_AWAY = 1;
 const RUN_LEFT = 2;
-/** How often a run some page of which was away is asked whether all are there. */
+/** How often a run some page of which was away is asked whether all are there, and granted. */
 const GATHER_MS = 1000;
 /** The vector a region leaves with before an instruction it would fault at or store into code
  * by (`HELD` in cork's emit/memory.js). */
 const LEFT_HELD = 1;
+const GATHERED_MOST = 4;
 /** Of the homes others have, the pieces a report names. */
 const LARGEST_KEPT = 8;
 /** Why a process's code leaves its run (`leftFor`): a host mapped a frame past it, unless this
@@ -3127,22 +3128,20 @@ export function createCorkHost(config){
             runtime.runTop?.(top * 0x10000);
         }
     };
-    /** When a page of the run was last found away, and whether it stays so for good. */
+    /** When a page of the run was last found away, and how often none was again. */
     let awaySince = 0;
-    let awayForGood = false;
+    let gathered = 0;
     /**
-     * Has the run read without a look at its pages again, where all of it has come back: once, and
-     * not where one was ever put out for want of RAM. Such a run puts out more, and as a page
-     * goes all the code that looks at none is made anew.
+     * Has the run read without a look at its pages again, where all of it has come back: asked
+     * once a second and granted a few times, as each change has its code translated anew.
      */
     const gatherRun = ()=>{
-        if (runSeen !== RUN_AWAY || awayForGood || executor !== 0 || now() - awaySince < GATHER_MS)
+        if (runSeen === RUN_AWAY && executor === 0 && gathered < GATHERED_MOST
+            && now() - awaySince >= GATHER_MS)
         {
-            return;
+            awaySince = now();
+            gathered += /** @type {NonNullable<typeof frames>} */ (frames).becomeWhole() ? 1 : 0;
         }
-        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        awaySince = now();
-        awayForGood = opened.figures().evictions > 0 || opened.becomeWhole();
     };
     /**
      * Has the translator read the space's run as it may be read now: whether that changed
@@ -3183,6 +3182,27 @@ export function createCorkHost(config){
         .bytes : topSeen * 0x10000);
     /** Instructions interpreted while esp was a number off its stack (`stackLeft`). */
     let espAstray = 0;
+    /**
+     * Whether the thread's stack is named and, as far as this host knows, held at its place
+     * (`holdStack`): the pins are the process's own executor's to know.
+     */
+    const stackHeld = ()=>{
+        const { stackLo, stackHi } = inBlock;
+        const high = stackHi === undefined ? 0 : blockView.getUint32(stackHi, true);
+        const low = stackLo === undefined ? 0 : blockView.getUint32(stackLo, true);
+        if (high === 0 || executor !== 0)
+        {
+            return high !== 0;
+        }
+        for (const [from, to] of rangePins)
+        {
+            if (from <= low && to >= high)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Whether esp lies on the thread's stack, as `writeStackBounds` names it - or, with none
      * named, in what the run's memory reaches, by the top last looked at. */
     const espOnStack = ()=>{
@@ -3206,9 +3226,15 @@ export function createCorkHost(config){
      * @returns {0 | 1 | 2}
      */
     const stackLeft = ()=>{
-        if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE)
+        if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE
+            && (runSeen !== RUN_AWAY || !runtime.stacksLoose()))
         {
             return 0;
+        }
+        if (runSeen === RUN_AWAY && !stackHeld())
+        {
+            runtime.stackAstray?.('a stack nobody named, or held');
+            return 2;
         }
         if (espOnStack())
         {
@@ -3240,8 +3266,8 @@ export function createCorkHost(config){
     let codeGone = false;
     /**
      * The program freed or closed [at, at + length): what was translated of it goes, and the code
-     * that asked, which may lie there itself, goes on from here. Memory freed reads as other bytes,
-     * by which every executor drops it; a page closed is its own executor's to drop.
+     * that asked, which may lie there itself, goes on from here. The process's other executors are
+     * told, and drop theirs at their next slice, or as a call of theirs comes back (`raiseTrap`).
      *
      * @param {number} at @param {number} length @param {boolean} [closed]
      */
@@ -3280,6 +3306,11 @@ export function createCorkHost(config){
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
         // past the run, one whose thread is to be stepped from here (TF), and one that freed code.
+        if (sharedAt >= 0 && runtime.codeWaits?.() === true)
+        {
+            runtime.takeCodeWrites();
+            codeGone = true;
+        }
         const off = stackLeft() !== 0 || codeGone;
         codeGone = false;
         return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
@@ -5708,8 +5739,8 @@ export function createCorkHost(config){
                         }
                         else if (!open)
                         {
-                            letCodeGo(page * 4096, 4096, true);
                             runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                            letCodeGo(page * 4096, 4096, true);
                         }
                     }
                 }
@@ -6154,6 +6185,31 @@ export function createCorkHost(config){
             return true;
         },
         /**
+         * Pins [low, high), a thread's stack from here on (`pinRange`), and has accesses through
+         * esp tested while pages of the run are away where it is not held at its place there
+         * (`stackAstray`): a page pinned stays where it lies, which may be another's place.
+         *
+         * @param {number} low @param {number} high
+         */
+        holdStack(low, high){
+            const pinned = this.pinRange(low, high);
+            if (spaceRun === null || high <= low)
+            {
+                return;
+            }
+            for (let frame = Math.floor(low / 0x10000); frame * 0x10000 < high; frame++)
+            {
+                if (!pinned || !inRunNow(frame))
+                {
+                    const why = pinned ? `frame 0x${frame.toString(16)} lies elsewhere`
+                        : 'not pinned';
+                    runtime.stackAstray?.(`the stack 0x${low.toString(16)}..0x${
+                        high.toString(16)}: ${why}`);
+                    return;
+                }
+            }
+        },
+        /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
          * VirtualMemory) said to the whole frames of [from, to): `discard` lets them go now,
          * `offer` when room is wanted, `reclaim` takes them back (false where some went),
@@ -6573,6 +6629,7 @@ function twoBlockRuntime(image, low){
             low.codeWritten(address, length);
         },
         takeCodeWrites: ()=>image.takeCodeWrites() + low.takeCodeWrites(),
+        codeWaits: ()=>image.codeWaits() || low.codeWaits(),
         readsFaulted: ()=>{
             image.readsFaulted?.();
             low.readsFaulted?.();

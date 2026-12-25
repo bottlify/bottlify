@@ -156,7 +156,8 @@ export function createCorkRuntime(env){
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
-        takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
+        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits,
+        noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
@@ -587,8 +588,8 @@ export function createCorkRuntime(env){
         closedReached(){
             heldAt = -1;
         },
-        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read made
-         * from here on is compared with the run's ends and tests no page. */
+        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read is
+         * compared with the run's ends and tests no page. */
         runWhole: ()=>rt.runWhole(),
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
@@ -599,6 +600,10 @@ export function createCorkRuntime(env){
          * from now on, and a region that works there misses as any other does.
          * @param {string} said  where, for the report */
         stackOff: said=>stackCodeSeen('stackLeft', said),
+        /** A stack of the program's does not lie at its place in the space's run, or is not held
+         * there: accesses through esp are tested whenever a page of the run is away.
+         * @param {string} said  which, for the report */
+        stackAstray: said=>rt.stackAstray(said),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run
@@ -744,13 +749,14 @@ export function createCorkRuntime(env){
         /** The program closed the page an address of code lies on: nothing made of it runs again.
          * @param {number} at */
         codeClosed(at){
-            invalidatePage(at >>> 12);
+            pageClosed(at >>> 12);
         },
         stored,
         codeWritten,
         takeWrites,
         markWritten,
         takeCodeWrites,
+        codeWaits,
         interpretWith(entry, entered){
             if (!resumable)
             {
