@@ -80,8 +80,8 @@ flowchart TB
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
   made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
-  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
@@ -345,6 +345,9 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+  A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
+  a pointer that faults is the program's fault there, with nothing left half done. Every version's
+  does so.
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -413,8 +416,6 @@ flowchart TB
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
   until the program writes the indices again.
-  A function that answers nothing and is still the host's says why in
-  `opengl/host-calls.test.js`, which fails for one that does not.
   A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
