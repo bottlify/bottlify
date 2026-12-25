@@ -62,8 +62,9 @@ const LEAVE_MS = 2000;
 /** The regions an executor takes at once ahead of its first thread (`warm`): each is some reads of
  * the store that a turn of the process's executor answers. */
 const WARM_AT_ONCE = 16;
-/** The part of them that is waited for: all are asked for, some take long to be made anew. */
-const WARM_PART = 0.95;
+/** How often one of them is asked for before it is left to come when it comes: made anew it may
+ * take long. */
+const WARM_ASKS = 5;
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 /** An executor may be stopped on a memory access inside a guest critical section. */
@@ -857,10 +858,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          */
         diagnostics: (whole = true)=>answerOf(link.call('worker', 'diagnostics', [whole])),
         /**
-         * Has it take the code at `list` (`enteredLately`) before a thread runs there, some at
-         * a time: the process answers its reads of the store, and no turn of it more than those
-         * of `WARM_AT_ONCE` regions. Ends once all were asked for and `WARM_PART` of them is
-         * here or not to be had, or in `mostMs`.
+         * Has it take the code at `list` (`enteredLately`) before a thread runs there,
+         * `WARM_AT_ONCE` regions at a time and another only for one that is here or not to be
+         * had: the process answers its reads of the store, and no turn of it more than theirs.
+         * One that is long in coming is not waited for, nor is any after `mostMs`.
          *
          * @param {number[]} list @param {number} mostMs
          * @returns {Promise<{ listed: number, taken: number, refused: number }>}
@@ -868,20 +869,24 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         async warm(list, mostMs){
             const until = performance.now() + mostMs;
             const told = { listed: list.length / 2, taken: 0, refused: 0 };
-            const late = ()=>performance.now() > until;
-            for (let rest = list; !late()
-                && told.taken + told.refused < told.listed * WARM_PART;)
+            /** Those asked for, and how often each was. @type {{ at: number, asks: number }[]} */
+            let out = [];
+            for (let next = 0; performance.now() < until;)
             {
-                const left = [];
-                for (let at = 0; at < rest.length && !late(); at += WARM_AT_ONCE * 2)
+                for (; next < list.length && out.length < WARM_AT_ONCE; next += 2)
                 {
-                    const some = await answerOf(link.call('worker', 'warm',
-                        [rest.slice(at, at + WARM_AT_ONCE * 2)]));
-                    told.taken += some.taken;
-                    told.refused += some.refused;
-                    left.push(...some.left);
+                    out.push({ at: next, asks: 0 });
                 }
-                rest = left;
+                if (out.length === 0)
+                {
+                    break;
+                }
+                /** By each asked for: here, not to be had, or null. @type {(boolean | null)[]} */
+                const said = await answerOf(link.call('worker', 'warm',
+                    [out.flatMap(({ at })=>[list[at], list[at + 1]])]));
+                told.taken += said.filter(one=>one === true).length;
+                told.refused += said.filter(one=>one === false).length;
+                out = out.filter((one, at)=>said[at] === null && ++one.asks < WARM_ASKS);
             }
             return told;
         },

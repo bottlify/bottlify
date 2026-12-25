@@ -888,6 +888,9 @@ test('an executor that took the code its thread ran lately interprets next to no
     process.writeReg32('edi', 0x7fffffff);
     process.writeReg32('eip', CODE);
     const regionsOf = (/** @type {any} */ host)=>host.cork().figures().regions;
+    // Code met on a stack: from then on code is made otherwise, which each executor learns as it
+    // begins a slice.
+    process.testStacks('the test');
     for (let turn = 0; turn < 4000 && regionsOf(process) < FUNCTIONS; turn++)
     {
         process.runSlice(200_000);
@@ -914,7 +917,7 @@ test('an executor that took the code its thread ran lately interprets next to no
                 const told = await remote.warm(list, 60_000);
                 assert.equal(told.listed, list.length / 2);
                 assert.ok(told.taken >= told.listed * 0.95, JSON.stringify(told));
-                assert.ok(reads.all > 0 && reads.most <= 48, `${reads.most} reads at once, ${
+                assert.ok(reads.all > 0 && reads.most <= 32, `${reads.most} reads at once, ${
                     reads.all} in all`);
             }
             remote.block().set(process.block());

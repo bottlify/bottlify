@@ -167,38 +167,31 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
         tellOpen(opened, 'executor', 'lost', [detail]);
     }
 } });
-/** How often a region asked for ahead is looked for again, and how long at a time, in ms. */
+/** How often regions asked for ahead are looked for, and how long at a time, in ms. */
 const WARM_LOOK_MS = 1;
 const WARM_WAIT_MS = 100;
 /**
- * Takes the regions `list` names (`enteredLately`) before a thread runs them here, and answers
- * how many are here, how many are not to be had and which are on their way still.
+ * Takes the regions `list` names (`enteredLately`) before a thread runs them here, and says of
+ * each whether it is here, is not to be had, or is on its way still (null): at the first that is
+ * settled, or after `WARM_WAIT_MS`.
  *
- * @param {number[]} list
+ * @param {number[]} list @returns {Promise<(boolean | null)[]>}
  */
 const warm = async list=>{
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (running);
     const until = performance.now() + WARM_WAIT_MS;
-    let taken = 0;
-    let refused = 0;
+    host.takeCodeWrites();
     for (;;)
     {
-        const left = [];
+        const said = [];
         for (let at = 0; at < list.length; at += 2)
         {
-            const here = host.warm(list[at], list[at + 1]);
-            taken += here === true ? 1 : 0;
-            refused += here === false ? 1 : 0;
-            if (here === null)
-            {
-                left.push(list[at], list[at + 1]);
-            }
+            said.push(host.warm(list[at], list[at + 1]));
         }
-        if (left.length === 0 || performance.now() > until)
+        if (said.some(one=>one !== null) || performance.now() > until)
         {
-            return { taken, refused, left };
+            return said;
         }
-        list = left;
         host.formPending();
         await new Promise(resolve=>setTimeout(resolve, WARM_LOOK_MS));
     }
