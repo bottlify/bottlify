@@ -25,18 +25,18 @@ test('a draw takes the pages written straight into its spans', async t=>{
     const tracked = { watch: stamps.watch(base, length), dirty: pageMarksOf(base, length, false) };
     const draw = ()=>{
         stamps.mark(base, length);
-        spansFound(tracked, base, length, 0, length);
+        spansFound(tracked, length, 0, length);
     };
     const made = await bytesPerCall(draw);
     assert.deepEqual(WRITTEN_SPANS.slice(0, 2), [0, length]);
     stamps.mark(base + 4096, 1);
-    assert.deepEqual(writtenSpans(tracked, base, length, 0, length), [4096, 8192]);
-    assert.deepEqual(writtenSpans(tracked, base, length, 0, length), []);
+    assert.deepEqual(writtenSpans(tracked, length, 0, length), [4096, 8192]);
+    assert.deepEqual(writtenSpans(tracked, length, 0, length), []);
     const high = 2 ** 32 + base;
     const wide = { watch: stamps.watch(high, length), dirty: pageMarksOf(high, length, false) };
     stamps.mark(high + 8192, 1);
-    assert.deepEqual(writtenSpans(wide, high, length, 0, length), [8192, 12288]);
-    assert.deepEqual(writtenSpans(tracked, base, length, 0, length), []);
+    assert.deepEqual(writtenSpans(wide, length, 0, length), [8192, 12288]);
+    assert.deepEqual(writtenSpans(tracked, length, 0, length), []);
     stamps.close();
     assert.ok(made < 12, `${made} bytes a draw`);
 });
@@ -324,7 +324,7 @@ test('written spans with page marks are the unsent bytes a draw reaches, over se
                 }
                 const from = below(length);
                 const to = Math.min(length, from + 1 + below(below(3) === 0 ? length : 20000));
-                assert.deepEqual(writtenSpans(marked, base, length, from, to),
+                assert.deepEqual(writtenSpans(marked, length, from, to),
                     spansByByte(asked, base, length, from, to),
                     `seed ${seed} step ${step}: [${from}, ${to}) of ${length} at ${base}`);
             }
@@ -345,7 +345,7 @@ test('written spans end at the buffer\'s end when a draw names bytes past it', (
     const one = pagesWatch(base, length);
     const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
     one.write(base >>> 12);
-    assert.deepEqual(writtenSpans(marked, base, length, 0, 120), [0, 60]);
+    assert.deepEqual(writtenSpans(marked, length, 0, 120), [0, 60]);
 });
 
 test('written spans of a buffer past 4 GiB are its own pages, by their whole numbers', ()=>{
@@ -356,7 +356,7 @@ test('written spans of a buffer past 4 GiB are its own pages, by their whole num
     const one = pagesWatch(base, length);
     const marked = { watch: one.watch, dirty: pageMarksOf(base, length, false) };
     one.write(Math.floor(base / 4096) + 1);
-    assert.deepEqual(writtenSpans(marked, base, length, 0, length), [0xf00, 0x1f00]);
+    assert.deepEqual(writtenSpans(marked, length, 0, length), [0xf00, 0x1f00]);
 });
 
 test('written spans are found with nothing allocated a call', async()=>{
@@ -395,16 +395,16 @@ test('written spans are found with nothing allocated a call', async()=>{
         writes++;
         unread |= (1 << (writes % 8)) | (1 << ((writes * 3) % 8));
         const from = (writes % 6) * 4096;
-        spansFound(marked, base, length, from, from + 0x2000);
-        spansFound(marked, base, length, 0, length);
+        spansFound(marked, length, from, from + 0x2000);
+        spansFound(marked, length, 0, length);
     };
     for (let k = 0; k < 100; k++)
     {
         draw();
     }
-    assert.ok(spansFound(marked, base, length, 0, length) === 0, 'all of it sent');
+    assert.ok(spansFound(marked, length, 0, length) === 0, 'all of it sent');
     unread = 1 << 5;
-    assert.equal(spansFound(marked, base, length, 0, length), 2);
+    assert.equal(spansFound(marked, length, 0, length), 2);
     assert.deepEqual(WRITTEN_SPANS.slice(0, 2), [0x5000, 0x6000], 'the page written is found');
     const bytes = await bytesPerCall(draw);
     assert.ok(bytes <= 8, `${bytes.toFixed(1)} bytes a draw's two looks, 8 at most`);
@@ -422,9 +422,9 @@ test('written spans over thousands of pages sent in part, in reverse order, cost
     const began = threadCpuMs();
     for (let page = PAGES - 1; page >= 0; page--)
     {
-        assert.equal(spansFound(marked, base, length, page * 4096 + 256, page * 4096 + 512), 2);
+        assert.equal(spansFound(marked, length, page * 4096 + 256, page * 4096 + 512), 2);
     }
-    const count = spansFound(marked, base, length, 0, length);
+    const count = spansFound(marked, length, 0, length);
     const took = threadCpuMs() - began;
     let bytes = 0;
     for (let k = 0; k < count; k += 2)
@@ -433,7 +433,7 @@ test('written spans over thousands of pages sent in part, in reverse order, cost
         bytes += WRITTEN_SPANS[k + 1] - WRITTEN_SPANS[k];
     }
     assert.equal(bytes, length - PAGES * 256, 'all of it but the parts sent');
-    assert.equal(spansFound(marked, base, length, 0, length), 0, 'all of it sent');
+    assert.equal(spansFound(marked, length, 0, length), 0, 'all of it sent');
     // Quadratic, the walk took 4.8 s of processor time on a 4-core VM; n log n, under 0.1 s.
     assert.ok(took < 2000, `${took.toFixed(0)} ms of processor time for ${PAGES} pages`);
 });

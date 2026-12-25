@@ -568,7 +568,7 @@ test('a range a draw sends that could not be lent, read in place by the played s
                             dirty: pageMarksOf(buffer.base, buffer.length, true) };
                         held = new Uint8Array(buffer.length);
                     }
-                    const count = writtenSpans(tracked, buffer.base, buffer.length, from, to);
+                    const count = writtenSpans(tracked, buffer.length, from, to);
                     const spans = WRITTEN_SPANS.slice(0, count);
                     for (let index = 0; index < spans.length; index += 2)
                     {
