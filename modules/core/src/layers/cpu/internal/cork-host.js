@@ -222,6 +222,15 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  */
 const spacesHere = new WeakMap();
 
+/** A read for a report (`look`) of a page that is on the disk, or never filled. */
+export class NotInMemory extends Error {
+    /** @param {number} address */
+    constructor(address){
+        super(`0x${address.toString(16)} is not in memory`);
+        this.name = 'NotInMemory';
+    }
+}
+
 /**
  * One ask of `call` (a `map`, `source` or `fault` of a space's frames) for Cellar's
  * `withRoom`: every space of this thread settled first, so each gives for the demand
@@ -1281,15 +1290,18 @@ export function createCorkHost(config){
         while (faultIn(frame));
         throw noPage(address);
     };
+    /** Whether what is read now is for a report, of what is in memory alone (`look`). */
+    let looking = false;
     /**
      * The refused access of a frame that does not come back. The frame table does not say
      * whether the host meant to write: told as a read.
      *
      * @param {number} address
      */
-    const noPage = address=>Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-        { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
-            ...inPageAt(address) });
+    const noPage = address=>looking ? new NotInMemory(address)
+        : Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
+                ...inPageAt(address) });
     /** Whether frame `frame` is paged out, trimmed or not filled yet. @param {number} frame */
     const isAway = frame=>frames !== null && (ramWords[entryWord(frame)] & FRAME_AWAY) !== 0;
     /** A space's memory: every frame of it given its own place in the run's memory. */
@@ -1757,6 +1769,10 @@ export function createCorkHost(config){
      * @param {number} frame @param {boolean} [slice]
      */
     const faultIn = (frame, slice = false)=>{
+        if (looking)
+        {
+            return false;
+        }
         if (slice && frameLater)
         {
             // The access already waits for its frame outside this slice.
@@ -6029,6 +6045,27 @@ export function createCorkHost(config){
                 placed(from);
             }
             return bound;
+        },
+        /**
+         * What `work` reads for a report: a page that is not in memory is not brought back nor
+         * room waited for, its read a `NotInMemory`. The program may have stopped for want of
+         * just that, and a report that waits for it is never read.
+         *
+         * @template T
+         * @param {() => T} work
+         * @returns {T}
+         */
+        look(work){
+            const before = looking;
+            looking = true;
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                looking = before;
+            }
         },
         /**
          * A process answering a synchronous request may need to evict a

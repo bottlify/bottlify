@@ -1529,7 +1529,8 @@ export function processController(deps){
          * the guest's code around the addresses it spent itself at -- the bytes
          * a question about the translator's code for them is answered from.
          * A request, not for polling: it reads guest memory and describes
-         * every layer.
+         * every layer. What it reads of the program is what is in memory (the cpu
+         * layer's `look`): one that stands still may stand for want of a page.
          *
          * The devices drawing in the graphics worker answer what they are
          * asked a message later, so they are asked once and waited for --
@@ -1537,8 +1538,10 @@ export function processController(deps){
          * at once, the first report of a run would say nothing of them.
          */
         async report(){
+            /** @template T @param {() => T} work @returns {T} */
+            const look = work=>(cpu.look ? cpu.look(work) : work());
             // Whole, as the look asks the devices drawing in the worker.
-            tablesOf(undefined, true);
+            look(()=>tablesOf(undefined, true));
             // A sender owns its deadline so it can also retire the waiter on
             // timeout. Racing its promise here left that waiter on a silent ring.
             if (core.modules.some((/** @type {{ name: string }} */ module)=>
@@ -1546,7 +1549,7 @@ export function processController(deps){
             {
                 await core.api('graphics').answered(deadlineOf(REPORT_WAIT_MS));
             }
-            const diagnostics = tablesOf(undefined, true);
+            const diagnostics = look(()=>tablesOf(undefined, true));
             const cpuTable = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
             /** @type {{ address: number, instructions: number }[]} */
             const top = cpuTable?.metrics?.samples?.top ?? [];
@@ -1565,11 +1568,12 @@ export function processController(deps){
             {
                 try
                 {
-                    hotCode.push({ address: page, base64: toBase64(memory.window(page, 0x1000)) });
+                    hotCode.push({ address: page,
+                        base64: look(()=>toBase64(memory.window(page, 0x1000))) });
                 }
                 catch {
-                    // A page nothing is mapped at: the sample was in code the
-                    // program has since let go of.
+                    // A page nothing is mapped at, the sample in code the program has
+                    // since let go of, or one that is not in memory.
                 }
             }
             const log = core.api('log');

@@ -1705,6 +1705,12 @@ export function createCpuModule(){
                 shareFrames: (at, length, other)=>
                     state.host?.shareFrames?.(at, length, other) ?? null,
                 /**
+                 * `work` done for a report: it reads what is in memory, and waits for no page.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                look: work=>(state.host?.look ? state.host.look(work) : work()),
+                /**
                  * `work` with this thread outside its section of the space, so what it
                  * puts out is free at once: no guest memory may be borrowed meanwhile.
                  *
