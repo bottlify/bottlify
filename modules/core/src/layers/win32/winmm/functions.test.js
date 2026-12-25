@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
 import { soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -551,6 +552,36 @@ test('a turn with no device open, or one with nothing queued, makes nothing', as
         }, { windows: 4 });
         assert.ok(made / TURNS < 2, `${made / TURNS} bytes a turn, ${devices} open`);
     }
+});
+
+test('a notice told at once makes nothing to wait by', async t=>{
+    // As a program that plays has it, some hundred notices a second: run ten thousand at a time
+    // `tell` is compiled at once, and V8's last compiler leaves out what it need not make.
+    setFlagsFromString('--no-opt');
+    setFlagsFromString('--no-maglev');
+    t.after(()=>{
+        setFlagsFromString('--opt');
+        setFlagsFromString('--maglev');
+    });
+    const TURNS = 2000;
+    const m = machine();
+    let told = 0;
+    m.host.notify = ()=>{
+        told++;
+    };
+    const device = opened(m, CALLBACK_EVENT, 0x88);
+    const at = header(m, device, 0x300, BYTES_PER_SECOND / 100);
+    let rounds = 0;
+    const made = await bytesMadeIn('winmm/functions.js', ()=>{
+        for (let turn = 0; turn < TURNS; turn++, rounds++)
+        {
+            m.winmm.waveOutWrite.handler([device, at, 32]);
+            m.tick(11);
+            m.pulse();
+        }
+    }, { named: ['flush', 'tell'] });
+    assert.ok(told >= rounds, `${told} buffers told of in ${rounds} rounds`);
+    assert.ok(made / TURNS < 16, `${made / TURNS} bytes a notice`);
 });
 
 test('a turn of a device that plays and owes nothing makes nothing', async()=>{
