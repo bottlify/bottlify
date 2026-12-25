@@ -11,6 +11,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { liesIn } from '../../../system/buffer-now.js';
 import { tellOpen } from '../../../system/link-tell.js';
 import { sharedNow } from './channel.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
@@ -310,7 +311,7 @@ export const handPictures = (memory, at, hold, lost)=>{
             serial++;
             const held = writing;
             if (!held || pixels.byteOffset !== held.bytes.byteOffset
-                || pixels.buffer !== held.bytes.buffer || pixels.length > held.bytes.length)
+                || !liesIn(pixels, held.bytes.buffer) || pixels.length > held.bytes.length)
             {
                 throw new Error('a process frame must use its held pixels');
             }

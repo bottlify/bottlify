@@ -29,11 +29,12 @@ export function bufferNow(memory){
  * grows or is asked how long it is, so the objects differ where the memory is one: Cellar
  * knows a run by the mark in its head (`copyWithinRun`, of nothing here).
  *
- * @param {Uint8Array} view @param {WebAssembly.Memory | ArrayBufferLike} memory
+ * @param {ArrayBufferView} view @param {WebAssembly.Memory | ArrayBufferLike} memory
  */
 export function liesIn(view, memory){
     const buffer = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
     return view.buffer === buffer
         || (typeof SharedArrayBuffer === 'function' && view.buffer instanceof SharedArrayBuffer
-            && copyWithinRun(view, 0, new Uint8Array(buffer, 0, 0), 0, 0));
+            && copyWithinRun(new Uint8Array(view.buffer, 0, 0), 0,
+                new Uint8Array(buffer, 0, 0), 0, 0));
 }

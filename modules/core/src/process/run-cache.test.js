@@ -222,6 +222,15 @@ test('the run\'s figures carry its budget and the most it held at once, after bo
 const PROCESS = `
     const { workerData, parentPort } = require('node:worker_threads');
     const next = ()=>new Promise(resolve=>parentPort.once('message', resolve));
+    const seenThrough = (view, buffer)=>{
+        const other = new Uint8Array(buffer, view.byteOffset, view.byteLength);
+        const last = view.length - 1;
+        const was = view[last];
+        view[last] = was ^ 0xff;
+        const seen = other[last] === (was ^ 0xff);
+        view[last] = was;
+        return seen;
+    };
     Promise.all([import(workerData.link), import(workerData.runCache), import(workerData.cache)])
         .then(async([{ openLink }, { remoteCache }, { createCacheModule, channelSpace }])=>{
             const link = openLink(workerData.end, {});
@@ -240,7 +249,8 @@ const PROCESS = `
             const granted = await root.ask('b', 4096);
             root.put('b', new Uint8Array(4096).fill(8));
             parentPort.postMessage({ type: 'held', room, resource: resource.bytes, put, granted,
-                inCache: served.channel.buffer === workerData.joined.shared.memory.buffer,
+                // A memory has several buffers: the same bytes are what tells it.
+                inCache: seenThrough(served.channel, workerData.joined.shared.memory.buffer),
                 texels: texels.prefix, root: served.prefix });
             const { word } = await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
