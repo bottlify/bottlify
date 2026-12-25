@@ -1832,10 +1832,9 @@ const NO_WORDS = new Int32Array(0);
 /** The conditions, by half their code, that a `cmp`'s operands alone answer, as bits. */
 const OPERANDS_ANSWER = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 6 | 1 << 7;
 
-/** An empty set for each of `count` blocks. @param {number} count */
-function setsFor(count){
-    /** @type {LocalSet[]} */
-    const sets = new Array(count);
+/** An empty set for each of `count` blocks, in a list kept for them.
+ * @param {number} count @param {LocalSet[]} sets */
+function setsFor(count, sets){
     for (let i = 0; i < count; i++)
     {
         sets[i] = localSet();
@@ -1934,6 +1933,14 @@ class KeptLists {
     mmLocals = new RegisterTable();
     xmmWritten = new RegisterTable();
     mmWritten = new RegisterTable();
+    /** @type {LocalSet[]} */
+    live = [];
+    /** @type {LocalSet[]} */
+    into = [];
+    /** @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
+    ranges = [];
+    /** @type {number[]} */
+    localTypes = [];
     lows = new RegisterTable();
     pendingLows = new RegisterTable();
 
@@ -1953,6 +1960,8 @@ class KeptLists {
         this.mmWritten.clear();
         this.lows.clear();
         this.pendingLows.clear();
+        this.ranges.length = 0;
+        this.localTypes.length = 0;
     }
 }
 
@@ -2342,13 +2351,13 @@ export class RegionEmitter extends Reused {
          * copies that the runtime enters it by (`emitCopies`).
          * @type {number[]}
          */
-        this.copies = [];
+        this.copies = NO_BLOCKS;
         /** A loop head with an inner entry is ENTERED. An interior block is CLOSED
          * until assigned its one-based copy index. Ordinary blocks stay zero. */
         this.copyIndex = planned?.copyIndex
             ?? i32Table(this.loopEnds.size ? this.region.blocks.length : 0);
         /** Those with no entry when emitted without copies. @type {number[]} */
-        this.closed = [];
+        this.closed = NO_BLOCKS;
         if (copied !== undefined)
         {
             this.copies = copied;
@@ -2356,6 +2365,8 @@ export class RegionEmitter extends Reused {
         else if (this.loopEnds.size > 0)
         {
             const index = this.copyIndex;
+            this.copies = [];
+            this.closed = [];
             for (let lo = 0; lo < index.length; lo++)
             {
                 const hi = this.loopEnds.get(lo) ?? lo;
@@ -2405,7 +2416,7 @@ export class RegionEmitter extends Reused {
         /** The ranges being emitted, innermost last (`emitRange`); `items` three numbers
          * an item: its first block, its last and its kind (`ITEM_LOOP`...).
          * @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
-        this.ranges = [];
+        this.ranges = this.kept.ranges;
         /** The loop being emitted two turns a wasm turn, and which turn (`emitPairedRange`).
          * @type {{ lo: number, hi: number, turn: number } | null} */
         this.pairing = null;
@@ -2487,7 +2498,11 @@ export class RegionEmitter extends Reused {
         /** The control depth at the start of the block being emitted. */
         this.blockDepth = 0;
         /** @type {number[]} */
-        this.localTypes = [...this.width.locals];
+        this.localTypes = this.kept.localTypes;
+        for (let k = 0; k < this.width.locals.length; k++)
+        {
+            this.localTypes.push(this.width.locals[k]);
+        }
         /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
         this.vecTemps = 0;
         this.entryTop = entryTop;
@@ -3009,7 +3024,7 @@ export class RegionEmitter extends Reused {
         {
             this.planCounts();
         }
-        this.ranges = [];
+        this.ranges = this.kept.ranges;
         this.emitRange(0, blocks.length - 1, false);
         // Falling out of the last block cannot happen: every block ends with
         // explicit control. If it did, the dispatch would loop on the same
@@ -4605,7 +4620,7 @@ export class RegionEmitter extends Reused {
         // call's return goes on into its block after the call, its reloads.
         const blocks = this.region.blocks;
         const next = this.structure.successors;
-        const live = setsFor(blocks.length);
+        const live = setsFor(blocks.length, this.kept.live);
         for (let changed = true; changed;)
         {
             changed = false;
@@ -4716,7 +4731,7 @@ export class RegionEmitter extends Reused {
      */
     writtenOnEntry(){
         const blocks = this.region.blocks;
-        const into = setsFor(blocks.length);
+        const into = setsFor(blocks.length, this.kept.into);
         const ways = this.structure.successors;
         /** The blocks to look at: each in `work` once (`queued`). */
         const work = i32Table(blocks.length);
@@ -5443,7 +5458,7 @@ export class RegionEmitter extends Reused {
      */
     oweResult(size){
         this.b.i32const(kindOf(Kind.SUB, size)).localSet(Local.kind);
-        this.pending = { kind: Kind.SUB, width: widthCode(size) };
+        this.pending = recordOf(Kind.SUB, widthCode(size));
         this.resultOwed = size;
     }
 

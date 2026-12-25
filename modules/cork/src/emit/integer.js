@@ -204,6 +204,9 @@ function sampleLeaving({ context, b }, site, target){
 
 /** The options of an access only written, `noteStore` after it (`checkAccess`): one object for all. */
 export const STORE_ONLY = Object.freeze({ store: true, through: true });
+/** So in long mode, where the address is whole (`windowAddress`), and a read's there. */
+const STORE_WINDOW = Object.freeze({ store: true, window: true });
+const READ_WINDOW = Object.freeze({ window: true });
 /** Of an operand whose every access goes by `accessAddress`, as `readOp`'s and `writeOp`'s do. */
 export const THROUGH = Object.freeze({ through: true });
 
@@ -1881,7 +1884,7 @@ function leaveLong(e, size){
     const { b } = e;
     b.localGet(registerLocal(e, 5));
     windowAddress(e);
-    checkAccess(e, size, { window: true });
+    checkAccess(e, size, READ_WINDOW);
     b.localGet(registerLocal(e, 5)).i64const(size).op(I64.add)
         .localSet(registerLocal(e, 4));
     b.localGet(Local.addr);
@@ -2630,7 +2633,7 @@ function push(e, size){
         if (!looseStackStore(e, size))
         {
             // Not loose: the window `windowAddress` left to the test.
-            checkAccess(e, size, { store: true, window: true });
+            checkAccess(e, size, STORE_WINDOW);
             noteStore(e, size);
         }
         b.localGet(Local.addr).localGet(size === 8 ? Local.t64b : Local.t2)
@@ -4153,7 +4156,7 @@ function bitTestLong(e, instruction, flagsLive){
         b.localGet(LONG_WIDE).i64const(Math.log2(bits)).op(I64.shrS)
             .i64const(Math.log2(size)).op(I64.shl).op(I64.add);
         windowAddress(e);
-        checkAccess(e, size, { window: true });
+        checkAccess(e, size, READ_WINDOW);
     }
     else
     {

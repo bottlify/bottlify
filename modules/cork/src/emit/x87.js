@@ -262,10 +262,12 @@ function interned(kept, key, make){
 const KEPT = 4096;
 /** @type {Map<number, StackState>} */
 const STATES = new Map();
-/** @param {number} packed @returns {StackState} */
-const unpackState = packed=>interned(STATES, packed, at=>({ top: at & 7,
+/** @param {number} at @returns {StackState} */
+const stateOf = at=>({ top: at & 7,
     slot: Object.freeze([at >> 3 & 7, at >> 6 & 7, at >> 9 & 7, at >> 12 & 7, at >> 15 & 7,
-        at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) }));
+        at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) });
+/** @param {number} packed @returns {StackState} */
+const unpackState = packed=>interned(STATES, packed, stateOf);
 /** @param {StackState} a @param {StackState} b */
 export function sameState(a, b){
     if (a.top !== b.top)
@@ -632,9 +634,10 @@ const WRITTEN = [0, 0];
 const packShape = shape=>shape.held | shape.empty << 8 | (shape.c1 ? 1 << 16 : 0);
 /** @type {Map<number, Shape>} */
 const SHAPES = new Map([[0, NOTHING]]);
+/** @param {number} at @returns {Shape} */
+const shapeOf = at=>({ held: at & 0xff, empty: at >> 8 & 0xff, c1: (at & 1 << 16) !== 0 });
 /** @param {number} packed @returns {Shape} */
-const unpackShape = packed=>interned(SHAPES, packed, at=>({ held: at & 0xff,
-    empty: at >> 8 & 0xff, c1: (at & 1 << 16) !== 0 }));
+const unpackShape = packed=>interned(SHAPES, packed, shapeOf);
 /** Everything known: held, empty and C1 clear. */
 const EVERYTHING = 0x1ffff;
 

@@ -213,6 +213,8 @@ Object.freeze(SAID_IN_BODY);
  * released body's buffer. */
 const NONE = new Uint8Array(0);
 const NO_LOCALS = new Int32Array(0);
+/** @type {number[]} */
+const NO_HINTS = [];
 /** Standalone bodies live outside translation scopes. @param {number} words */
 const localWords = words=>new Int32Array(words);
 /** A reserved function's body until it is written: `unreachable`. */
@@ -358,7 +360,7 @@ export class Body {
         /** @type {Int32Array} */
         this.touched = NO_LOCALS;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
-        this.hints = [];
+        this.hints = NO_HINTS;
         /** Whether the body reads where the process's range lies from the global (`rangeAt`). */
         this.ranged = false;
         /** The parameter that carries where the range lies, else -1 (`rangeAt`). */
@@ -458,9 +460,18 @@ export class Body {
         }
     }
 
+    /** A body with no such branch, as most small ones, has no list. @param {number} at */
+    hint(at){
+        if (this.hints === NO_HINTS)
+        {
+            this.hints = [];
+        }
+        this.hints.push(at);
+    }
+
     /** The next instruction, an `if` or a `br_if`, is a branch rarely taken. */
     unlikely(){
-        this.hints.push(this.size);
+        this.hint(this.size);
         return this;
     }
 
@@ -508,7 +519,7 @@ export class Body {
         this.setEnd = -1;
         this.constantEnd = -1;
         this.pushEnd = -1;
-        this.hints = [];
+        this.hints = NO_HINTS;
         this.ranged = false;
         this.range = -1;
         return this;
@@ -659,7 +670,7 @@ export class Body {
         }
         while (source.spanHint < hints.length && hints[source.spanHint] < end)
         {
-            this.hints.push(hints[source.spanHint++] + shift);
+            this.hint(hints[source.spanHint++] + shift);
         }
         source.spanStart = end;
         this.size = end + shift;

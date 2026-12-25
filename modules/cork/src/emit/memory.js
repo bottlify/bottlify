@@ -4269,6 +4269,11 @@ export function fixedFrameMiss(e, local, pages){
     b.else().i32const(0).end();
 }
 
+/** How `checkAccess` tests a stack access: a dword's address, rsp's low half, the whole of it. */
+const STACK_32 = Object.freeze({ window: false, whole: false });
+const STACK_LOW = Object.freeze({ window: false, whole: true });
+const STACK_WIDE = Object.freeze({ window: true, whole: true });
+
 /**
  * Sets `addr` to the stack pointer and checks a `size`-byte access there.
  *
@@ -4304,7 +4309,7 @@ export function stackAccess(e, size){
     }
     e.stackNext = true;
     // rsp's low half has no window to test.
-    checkAccess(e, size, { window: e.width.bits === 64 && !low, whole: e.width.bits === 64 });
+    checkAccess(e, size, e.width.bits !== 64 ? STACK_32 : low ? STACK_LOW : STACK_WIDE);
 }
 
 /**
