@@ -107,7 +107,7 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
                 figures = createLogReader({ memory: now });
             }
             say({ second: { at: performance.now() - from, frames,
-                files: figures?.counters('filesystem').opened ?? 0 } });
+                files: figures?.counters('filesystem').opened } });
         }, 1000);
         setTimeout(async()=>{
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ one)=>

@@ -2302,7 +2302,7 @@ export function createHarness(canvas, how = {}){
         // are asked for shortly before the end, and in no other run: the look takes a frame's time.
         // What tells a load from the play after it (`tools/lib/run-opening.mjs`): the frames so
         // far, and the files opened, read where the layer publishes them.
-        /** @type {{ at: number, frames: number, files: number }[]} */
+        /** @type {{ at: number, frames: number, files?: number }[]} */
         const seconds = [];
         const figures = createLogReader({ memory: app.log.memory() });
         secondsSoFar = seconds;
