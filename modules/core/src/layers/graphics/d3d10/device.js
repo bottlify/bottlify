@@ -84,6 +84,26 @@ import {
  * @typedef {import('./render.js').PipelineSnapshot} PipelineSnapshot
  */
 
+/**
+ * Whether two resources are of one extent. A compressed one and an uncompressed one are when the
+ * one has as many blocks as the other has texels.
+ *
+ * @param {any} one @param {any} other
+ */
+const sameExtent = (one, other)=>{
+    const edge = FORMAT_INFO[one.Format]?.blockEdge ?? 1;
+    const otherEdge = FORMAT_INFO[other.Format]?.blockEdge ?? 1;
+    return one.ByteWidth === other.ByteWidth && one.Depth === other.Depth
+        && one.MipLevels === other.MipLevels && one.ArraySize === other.ArraySize
+        && (one.Width === undefined ? other.Width === undefined
+            : Math.ceil(one.Width / edge) === Math.ceil(other.Width / otherEdge))
+        && (one.Height === undefined ? other.Height === undefined
+            : Math.ceil(one.Height / edge) === Math.ceil(other.Height / otherEdge));
+};
+
+/** What `subresourceExtent` answers in. */
+const EXTENT = { width: 0, height: 1, depth: 1 };
+
 /** D3D10_FORMAT_SUPPORT bits, the ones this device can claim. */
 const FORMAT_SUPPORT = Object.freeze({
     BUFFER: 0x1,
@@ -1319,9 +1339,35 @@ function createDevice(options = {}){
         renderer.draw(bound, request);
     };
 
+    /** What a direct draw asks, filled again by each. */
+    const directDraw = { vertexCount: 0, startVertex: 0,
+        indexCount: /** @type {number | undefined} */ (undefined), startIndex: 0, baseVertex: 0,
+        instanceCount: /** @type {number | undefined} */ (undefined), startInstance: 0 };
+    /**
+     * A direct draw. The passes before one through a tessellator or a geometry shader may read
+     * what it asked after it returns, and are given their own.
+     *
+     * @param {number} vertexCount @param {number} startVertex
+     * @param {number | undefined} indexCount @param {number} startIndex @param {number} baseVertex
+     * @param {number} [instanceCount] @param {number} [startInstance]
+     */
+    const drawDirect = (vertexCount, startVertex, indexCount, startIndex, baseVertex, instanceCount,
+        startInstance = 0)=>
+    {
+        directDraw.vertexCount = vertexCount;
+        directDraw.startVertex = startVertex;
+        directDraw.indexCount = indexCount;
+        directDraw.startIndex = startIndex;
+        directDraw.baseVertex = baseVertex;
+        directDraw.instanceCount = instanceCount;
+        directDraw.startInstance = startInstance;
+        const { gs, hs, ds } = state.pipeline.stages;
+        draw(gs.shader || hs.shader || ds.shader ? { ...directDraw } : directDraw);
+    };
+
     /**
      * A subresource's size in texels (a buffer's in bytes), or null for one
-     * the resource does not have.
+     * the resource does not have; read before the next is asked for.
      *
      * @param {any} resource @param {number} subresource
      * @returns {{ width: number, height: number, depth: number } | null}
@@ -1330,7 +1376,9 @@ function createDevice(options = {}){
         const desc = resource.desc;
         if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
         {
-            return subresource === 0 ? { width: desc.ByteWidth, height: 1, depth: 1 } : null;
+            EXTENT.width = desc.ByteWidth;
+            EXTENT.height = EXTENT.depth = 1;
+            return subresource === 0 ? EXTENT : null;
         }
         const levels = desc.MipLevels;
         if (subresource >= levels * (desc.ArraySize ?? 1))
@@ -1338,13 +1386,12 @@ function createDevice(options = {}){
             return null;
         }
         const level = subresource % levels;
-        /** @param {number} size */
-        const at = size=>Math.max(1, size >>> level);
-        return {
-            width: at(desc.Width),
-            height: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D ? 1 : at(desc.Height),
-            depth: resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D ? at(desc.Depth) : 1,
-        };
+        EXTENT.width = Math.max(1, desc.Width >>> level);
+        EXTENT.height = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE1D ? 1
+            : Math.max(1, desc.Height >>> level);
+        EXTENT.depth = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D
+            ? Math.max(1, desc.Depth >>> level) : 1;
+        return EXTENT;
     };
 
     /**
@@ -2045,12 +2092,12 @@ function createDevice(options = {}){
 
         /** @param {number} vertexCount @param {number} startVertex */
         Draw(vertexCount, startVertex){
-            draw({ vertexCount, startVertex });
+            drawDirect(vertexCount, startVertex, undefined, 0, 0);
         },
 
         /** @param {number} indexCount @param {number} startIndex @param {number} baseVertex */
         DrawIndexed(indexCount, startIndex, baseVertex){
-            draw({ vertexCount: 0, startVertex: 0, indexCount, startIndex, baseVertex });
+            drawDirect(0, 0, indexCount, startIndex, baseVertex);
         },
 
         /**
@@ -2058,7 +2105,7 @@ function createDevice(options = {}){
          * @param {number} startVertex @param {number} startInstance
          */
         DrawInstanced(vertexCount, instanceCount, startVertex, startInstance){
-            draw({ vertexCount, startVertex, instanceCount, startInstance });
+            drawDirect(vertexCount, startVertex, undefined, 0, 0, instanceCount, startInstance);
         },
 
         /**
@@ -2066,8 +2113,7 @@ function createDevice(options = {}){
          * @param {number} baseVertex @param {number} startInstance
          */
         DrawIndexedInstanced(indexCount, instanceCount, startIndex, baseVertex, startInstance){
-            draw({ vertexCount: 0, startVertex: 0, indexCount, startIndex, baseVertex,
-                instanceCount, startInstance });
+            drawDirect(0, 0, indexCount, startIndex, baseVertex, instanceCount, startInstance);
         },
 
         /** A draw of what stream output last left in the buffer at the first vertex slot. */
@@ -2349,15 +2395,7 @@ function createDevice(options = {}){
             {
                 return;
             }
-            // A compressed resource and an uncompressed one are of one extent
-            // when they have as many blocks as the other has texels.
-            const edge = (/** @type {any} */ desc)=>FORMAT_INFO[desc.Format]?.blockEdge ?? 1;
-            const extent = ['ByteWidth', 'Width', 'Height', 'Depth', 'MipLevels', 'ArraySize'];
-            /** @param {any} desc @param {string} field */
-            const measure = (desc, field)=>((field === 'Width' || field === 'Height')
-                && desc[field] !== undefined ? Math.ceil(desc[field] / edge(desc)) : desc[field]);
-            if (extent.some(field=>measure(destination.desc, field)
-                !== measure(source.desc, field)))
+            if (!sameExtent(destination.desc, source.desc))
             {
                 diverge('CopyResource between resources of different extents is ignored');
                 return;

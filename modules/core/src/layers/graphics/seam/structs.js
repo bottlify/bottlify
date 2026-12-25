@@ -886,3 +886,11 @@ export function createFields(memory){
         return scratch.getFloat32(0, true);
     }
 }
+
+/**
+ * What a map gave: the address handed out, and the distance between its rows and its slices.
+ *
+ * @typedef {{ hr: number, address: number, rowPitch: number, depthPitch: number }} Mapped
+ * @typedef {(mapped: Mapped, out: number, resource: any) => number} MapAnswer  writes it where
+ *     the program asked, and answers the call
+ */

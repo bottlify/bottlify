@@ -180,6 +180,13 @@ class CommandBatch {
     blocks = [];
     used = 0;
     failed = false;
+    /** The references the call being recorded has taken. */
+    retained = 0;
+    /** @param {any} object */
+    retain = object=>{
+        object.addRef();
+        this.retained++;
+    };
 
     /**
      * @param {ContextServices['holds']} holds
@@ -245,6 +252,16 @@ class CommandBatch {
         }
     }
 
+    /** Gives back what the call that failed had taken. @param {any[]} args */
+    unretain(args){
+        objectsIn(args, object=>{
+            if (this.retained-- > 0)
+            {
+                object.release();
+            }
+        });
+    }
+
     /** @param {string} name @param {any[]} args */
     record(name, args){
         if (this.failed)
@@ -253,26 +270,18 @@ class CommandBatch {
         }
         const count = this.blocks.length;
         const used = this.used;
-        let retained = 0;
+        this.retained = 0;
         try
         {
             for (let i = 0; i < args.length; i++)
             {
                 args[i] = this.save(args[i]);
             }
-            objectsIn(args, object=>{
-                object.addRef();
-                retained++;
-            });
+            objectsIn(args, this.retain);
             this.calls.push([name, args]);
         }
         catch (e){
-            objectsIn(args, object=>{
-                if (retained-- > 0)
-                {
-                    object.release();
-                }
-            });
+            this.unretain(args);
             this.trim(count);
             this.used = used;
             if (!(e instanceof NoRoom) && !roomDenied(e))
