@@ -19,6 +19,7 @@
 
 import { ByteWindow, checkedSpan, putBytes, sourceAt } from '../../../system/byte-source.js';
 import { verifyGuestRange } from '../../../system/port.js';
+import { Mark } from '../internal/mark.js';
 import { GL } from './constants.js';
 import {
     ArrayRecord, INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
@@ -241,7 +242,7 @@ const fillZeros = (write, address, length)=>{
     }
 };
 
-/** How many shapes any context's draws have had: what numbers them (`drawnShape`). */
+/** The last shape numbered, of any context's draws (`drawnShape`): 0 is none. */
 let shapesDrawn = 0;
 
 /** @type {Instancing} */
@@ -407,7 +408,7 @@ export function installArrayCalls(context, kernel){
     const { enter, setError, record, setState, setValue, lose } = kernel;
 
     /** Raised by every change of an array but of where it lies (`ArrayRecord`). */
-    const shapes = kernel.side.arrayShapes ??= { version: 0 };
+    const shapes = kernel.side.arrayShapes ??= new Mark();
     /** @type {Record<string, ArrayRecord>} */
     const pointers = {
         vertex: new ArrayRecord(shapes, 4, GL.FLOAT),
@@ -753,7 +754,7 @@ export function installArrayCalls(context, kernel){
         }
         drawnAt = shapes.version;
         drawnProgrammed = programs !== null;
-        drawnShape = ++shapesDrawn;
+        drawnShape = shapesDrawn = shapesDrawn + 1 | 0 || 1;
         for (let k = 0; k < DRAW_ARRAYS.length; k++)
         {
             const { conventional, unit, generic } = DRAW_ARRAYS[k];

@@ -69,7 +69,7 @@ export class ArrayRecord {
     /** Whether the flat queries say what it holds (`mirror`). */
     mirrored = false;
 
-    /** @param {{ version: number }} shapes @param {number} size @param {number} type */
+    /** @param {import('../internal/mark.js').Mark} shapes @param {number} size @param {number} type */
     constructor(shapes, size, type){
         this.#shapes = shapes;
         this.#size = size;
@@ -77,7 +77,7 @@ export class ArrayRecord {
     }
 
     #changed(){
-        this.#shapes.version++;
+        this.#shapes.raise();
         this.mirrored = false;
     }
 
@@ -153,7 +153,10 @@ export class ArrayRecord {
             const memory = value === 0 || this.#buffer === 0;
             this.#buffer = value;
             this.mirrored = false;
-            this.#shapes.version += memory ? 1 : 0;
+            if (memory)
+            {
+                this.#shapes.raise();
+            }
         }
     }
 

@@ -12,6 +12,8 @@
  * raises nothing: programs set their stencil and masks anew at every pass.
  */
 
+import { Mark } from '../internal/mark.js';
+
 /** @typedef {import('./state.js').StateRecord} StateRecord */
 
 /**
@@ -34,11 +36,10 @@ const sameList = (a, b)=>{
     return same;
 };
 
-/** A context's writer of its state's records. */
-export class StateValues {
+/** A context's writer of its state's records, and the mark a counted one's change raises. */
+export class StateValues extends Mark {
     constructor(){
-        /** Raised by every change of a counted record's value. */
-        this.version = 0;
+        super();
         /** The lists `one` and `four` made, which they alone write again in place. */
         this.lists = new WeakSet();
         /** The typed lists `floats` and `numbers` write again in place. */
@@ -49,7 +50,7 @@ export class StateValues {
      * A record whose changes raise a version from here on, this one's or the reader's own, for
      * a reader that keeps what it reads of it while the version stands.
      *
-     * @param {StateRecord} entry @param {{ version: number }} [by] @returns {StateRecord}
+     * @param {StateRecord} entry @param {Mark} [by] @returns {StateRecord}
      */
     counted(entry, by = this){
         if (entry.counted && entry.counted !== by)
@@ -64,7 +65,7 @@ export class StateValues {
     list(entry, values){
         if (entry.counted && !sameList(entry.values, values))
         {
-            entry.counted.version++;
+            entry.counted.raise();
         }
         entry.values = values;
     }
@@ -81,7 +82,7 @@ export class StateValues {
         const own = this.lists.has(values);
         if (entry.counted && !(values.length === 1 && Object.is(values[0], value)))
         {
-            entry.counted.version++;
+            entry.counted.raise();
         }
         if (own)
         {
@@ -105,7 +106,7 @@ export class StateValues {
         if (entry.counted && !(values.length === 4 && Object.is(values[0], a)
             && Object.is(values[1], b) && Object.is(values[2], c) && Object.is(values[3], d)))
         {
-            entry.counted.version++;
+            entry.counted.raise();
         }
         const own = values.length === 4 && this.lists.has(values);
         const into = own ? values : ownList(4);
@@ -132,7 +133,7 @@ export class StateValues {
         values[0] = value;
         if (!same && entry.counted)
         {
-            entry.counted.version++;
+            entry.counted.raise();
         }
     }
 
@@ -157,7 +158,7 @@ export class StateValues {
         }
         if (!same && entry.counted)
         {
-            entry.counted.version++;
+            entry.counted.raise();
         }
     }
 

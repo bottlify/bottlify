@@ -33,6 +33,7 @@
  * save them under those bits.
  */
 
+import { Mark } from '../internal/mark.js';
 import { ArrayRecord, unpackWord } from './arrays.js';
 import { GL } from './constants.js';
 import { PROGRAM_LIMITS, parseProgram } from './arb-program.js';
@@ -102,7 +103,7 @@ export function installProgramCalls(context, kernel){
     const attribValues = Array.from({ length: GENERIC_ATTRIBS }, ()=>[0, 0, 0, 1]);
     /** @type {ArrayRecord[]} */
     const attribArrays = Array.from({ length: GENERIC_ATTRIBS },
-        ()=>new ArrayRecord(kernel.side.arrayShapes ??= { version: 0 }, 4, GL.FLOAT));
+        ()=>new ArrayRecord(kernel.side.arrayShapes ??= new Mark(), 4, GL.FLOAT));
 
     /**
      * The program object a target draws from: the bound one, or the target's

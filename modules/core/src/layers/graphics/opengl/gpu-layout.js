@@ -253,18 +253,18 @@ export function createLayoutPlanner(counts = { kept: 0, made: 0 }){
      */
     const lately = [];
     /** The shape `layout` was made of, none before the first. */
-    let kept = -1;
+    let kept = 0;
     /** Where in the arrays each of its attributes is, `placed`'s own, and its bytes. */
     const from = new Int32Array(ATTRIBUTE_NAMES.length);
     const sizes = new Int32Array(ATTRIBUTE_NAMES.length);
-    return (arrays, shape = -1)=>{
-        if (shape >= 0 && shape === kept && moveSlots(arrays, slots, placed, from, sizes))
+    return (arrays, shape = 0)=>{
+        if (shape !== 0 && shape === kept && moveSlots(arrays, slots, placed, from, sizes))
         {
             counts.kept++;
             return layout;
         }
         counts.made++;
-        kept = -1;
+        kept = 0;
         const count = layOut(arrays, slots, placed, made, from, sizes);
         if (count < 0)
         {
