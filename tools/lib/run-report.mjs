@@ -630,8 +630,8 @@ function describeGiven(given){
     }
     const { most } = given;
     return `given out ever ${mib(given.bytes)} MiB (free of it now ${mib(given.freeBytes)});`
-        + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache and the`
-        + ` processes' tables ${mib(most.cache)}, the engine's other places`
+        + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
+        + ` ${mib(most.cache)}, the engine's places and the processes' tables`
         + ` ${mib(most.placed + most.taken)}, free ${mib(most.free)}`;
 }
 

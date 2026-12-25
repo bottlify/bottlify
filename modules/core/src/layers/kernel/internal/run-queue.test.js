@@ -1,0 +1,154 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of the run queue: whole schedulers over the queue that is kept and over the one that
+ * walks every thread (`run-queue.before.fixture.js`), run on the same seeded programs, choose
+ * the same threads, on the same executors, and report the same. And a turn's cost: what it
+ * reads does not grow with the threads a program has made.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { random } from '../../../../../cork/src/testing/sequences.js';
+import { SlotRecord } from '../../../system/slot-rows.js';
+import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
+import { createRunQueue } from './run-queue.js';
+import { createWalkedQueue } from './run-queue.before.fixture.js';
+import { runProgram } from './run-programs.fixture.js';
+import { createSwitcher } from './switch.js';
+import { ThreadState } from './thread-state.js';
+
+const SEEDS = 25;
+
+for (const executors of [1, 2, 3])
+{
+    for (const timed of [false, true])
+    {
+        test(`a queue kept answers as one walked, executors: ${executors}, quanta ${
+            timed ? 'of host time' : 'of instructions'}`, ()=>{
+            /** What the programs came to: a gate is of what they reached. @type {Record<string, number>} */
+            const reached = { elsewhere: 0, stopped: 0, boosts: 0, late: 0, continued: 0,
+                end: 0, mask: 0, resume: 0, host: 0, make: 0,
+                ...timed && { used: 0, waited: 0, replaced: 0 } };
+            for (let seed = 1; seed <= SEEDS; seed++)
+            {
+                const how = { executors, timed, ends: seed % 2 === 0 };
+                const kept = runProgram(scheduled, random(seed), how);
+                const walked = runProgram(options=>scheduled(
+                    { ...options, runQueue: createWalkedQueue }), random(seed), how);
+                for (let at = 0; at < walked.picks.length; at++)
+                {
+                    assert.equal(kept.picks[at], walked.picks[at], `seed ${seed}, pick ${at}`);
+                }
+                assert.equal(kept.picks.length, walked.picks.length);
+                const [report, before] = [kept, walked].map(({ sched })=>sched.diagnostics());
+                assert.deepEqual(report, before, `seed ${seed}: the report`);
+                reached.elsewhere += kept.picks.filter(pick=>/^e[12]/.test(pick)).length;
+                reached.stopped += kept.picks.filter(pick=>pick === 'stopped').length;
+                reached.boosts += report.boosts;
+                for (const end of timed ? ['used', 'waited', 'replaced'] : [])
+                {
+                    reached[end] += report.raises[end];
+                }
+                for (const what of ['late', 'continued'])
+                {
+                    reached[what] += report.hostTurns[what];
+                }
+                for (const what of ['end', 'mask', 'resume', 'host', 'make'])
+                {
+                    reached[what] += kept.did[what] ?? 0;
+                }
+            }
+            for (const [what, count] of Object.entries(reached))
+            {
+                assert.ok(count > 0 || what === 'elsewhere' && executors === 1, `no ${what}`);
+            }
+        });
+    }
+}
+
+/** Threads of a queue alone, ready, none back from a wait. @param {string} names */
+function queued(names){
+    const queue = createRunQueue(()=>new Float64Array(1), 0);
+    const threads = [...names].map((name, id)=>({ id, name, state: ThreadState.READY,
+        priority: 0, suspendCount: 0, rejoined: false, place: null }));
+    for (const thread of threads)
+    {
+        queue.join(thread);
+    }
+    return { queue, threads, order: ()=>queue.taking.map(({ name })=>name).join('') };
+}
+
+test('one back from a wait goes behind those back before it, over one that ended', ()=>{
+    const { queue, threads: [a, b, c, d], order } = queued('abcd');
+    b.rejoined = true;
+    // One that computes stood before `b`, and is gone.
+    a.state = ThreadState.TERMINATED;
+    queue.changed(a, 'state', ThreadState.TERMINATED);
+    queue.toFront(d);
+    assert.equal(order(), 'bdc');
+    assert.equal(queue.named(c.id), c);
+    assert.equal(queue.named(a.id), null);
+});
+
+test('the order holds however often threads come back between the same two', ()=>{
+    // Each takes the number after the one before it: past 2^20 of them none is left.
+    const { queue, threads: [a, b], order } = queued('abx');
+    a.rejoined = true;
+    b.rejoined = true;
+    for (let round = 0; round < 2 ** 19 + 8; round++)
+    {
+        for (const thread of [a, b])
+        {
+            queue.toBack(thread);
+            queue.toFront(thread);
+        }
+        if (round % 4096 === 0 || round > 2 ** 19 - 8)
+        {
+            assert.equal(order(), 'abx', `round ${round}`);
+        }
+    }
+});
+
+test('what a turn reads of its threads does not grow with how many were made', t=>{
+    let reads = 0;
+    const read = SlotRecord.prototype.read;
+    t.mock.method(SlotRecord.prototype, 'read', /** @this {any} @param {number} column */
+        function(column){
+            reads++;
+            return read.call(this, column);
+        });
+    const readsOf = (/** @type {number} */ count)=>{
+        const cpu = { ...oneExecutorCpu, captureContext: ()=>({}), restoreContext(){},
+            newContext: ()=>({}), runSlice: (/** @type {number} */ asked)=>asked };
+        let ms = 0;
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), turnMs: 0.25,
+            quantumMs: 3, readyChanged(){}, now: ()=>ms, wall: ()=>(ms += 0.0625) });
+        const threads = Array.from({ length: count }, ()=>sched.create(
+            { entry: 1, stackTop: 2, tebAddress: 0xa000 }));
+        for (let at = 2; at < count; at++)
+        {
+            if (at % 3 === 0)
+            {
+                sched.block(threads[at], 'a wait');
+            }
+            else
+            {
+                sched.terminate(threads[at], 0);
+            }
+        }
+        reads = 0;
+        for (let turn = 0; turn < 100; turn++)
+        {
+            sched.runOnce();
+        }
+        return reads;
+    };
+    const few = readsOf(10);
+    assert.ok(few > 0, 'the count counts');
+    assert.equal(readsOf(1000), few);
+});

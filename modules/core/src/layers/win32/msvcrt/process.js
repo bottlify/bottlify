@@ -335,13 +335,14 @@ export function createProcessFunctions(host){
          */
         _spawnl: variadic(
             'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ...)',
-            ([mode, name, ...rest])=>{
+            ([mode, name, first], rest)=>{
                 if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
-                return spawn(mode >>> 0, name, untilNull(index=>rest[index] ?? 0, rest.length));
+                return spawn(mode >>> 0, name, untilNull(index=>(index === 0 ? first
+                    : rest.pointer(index - 1)), VARIADIC_SLOTS));
             }, VARIADIC_SLOTS - 1),
 
         /** _spawnl's answers, the arguments in an array rather than on the stack. */

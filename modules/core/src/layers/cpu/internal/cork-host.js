@@ -1013,6 +1013,7 @@ export function createCorkHost(config){
     const heldNow = ()=>(spaced ? memory.buffer.byteLength - ramFrom : memorySize);
     // Cork's state page keeps interrupt, APIC and lock together, then Cellar's
     // wait count. Every executor signals the first page and names itself in its own.
+    const LOCK_WORD = 2;
     const controls = own.interrupt === undefined ? null
         : openWords({ memory, at: own.interrupt, count: 3 });
     const cpuWords = executor === 0 ? controls : layout.interrupt === undefined ? null
@@ -4746,6 +4747,31 @@ export function createCorkHost(config){
          */
         interruptProcess(){
             controls?.store(0, 0x7fffffff);
+        },
+        /**
+         * `work` holding the word translated code holds around a locked access no atomic spans
+         * (`layout.lockWord`): one step beside every other such access of the process's. The
+         * bytes it touches are there and writable already, or it would hold the word waiting.
+         *
+         * @template T @param {() => T} work @returns {T}
+         */
+        lockHeld(work){
+            if (controls === null)
+            {
+                return work();
+            }
+            while (controls.cmpxchg(LOCK_WORD, 0, 1) !== 0)
+            {
+                // Another executor's few instructions.
+            }
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                controls.store(LOCK_WORD, 0);
+            }
         },
         /** The slices the word interrupted. */
         interrupts: ()=>interrupts,

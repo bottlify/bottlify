@@ -7,10 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
 import { DEVICE_LEAD_MS, mixBlock, playedTable } from '../../audio/output/mix.js';
 import { soundMemory } from '../../audio/output/sound.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createPlayer } from './player.js';
 
 const LENGTH = 16000;

@@ -13,6 +13,7 @@ import { COMPILED as MATH_CODE } from './inguest-math.x86.js';
 import { GUEST_EXCEPTION } from '../common/raise.js';
 import { EDOM, ERANGE } from './globals.js';
 import { fakeMemory, fakeFpu, doubleSlots } from './harness.test.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
@@ -37,6 +38,21 @@ test('a double argument arrives as two slots, low half first', ()=>{
     table.sqrt.handler(doubleSlots(2));
     assert.equal(fpu.result, Math.SQRT2);
     assert.equal(argBytesOf(table.sqrt), 8, 'one double is eight bytes of arguments');
+});
+
+test('a 64-bit msvcrt has modff, a 32-bit one leaves it to the header', ()=>{
+    assert.equal(build().table.modff, undefined);
+    const bytes = new Uint8Array(0x100);
+    const guest = guestOver(bytes, 8);
+    const fpu = fakeFpu();
+    const { modff } = /** @type {Record<string, any>} */ (createMathFunctions({ guest, fpu }));
+    const word = (/** @type {number} */ x)=>new Uint32Array(Float32Array.of(x).buffer)[0];
+    for (const [x, whole, fraction] of [[1.6, 1, Math.fround(Math.fround(1.6) - 1)],
+        [-2.25, -2, -0.25], [4, 4, 0], [-Infinity, -Infinity, -0], [Infinity, Infinity, 0]])
+    {
+        modff.handler([word(x), 0x40]);
+        assert.deepEqual([guest.f32(0x40), fpu.result], [whole, fraction], String(x));
+    }
 });
 
 test('the result goes to the FPU rather than to EAX', ()=>{
@@ -214,6 +230,31 @@ test('errno as msvcrt sets it: EDOM for a NaN of arguments that were none, ERANG
             : args.flatMap(doubleSlots);
         table[name].handler(slots);
         assert.deepEqual(errors, code === null ? [] : [code], `${name}(${args})`);
+    }
+});
+
+test('a 64-bit runtime\'s maths raises in MXCSR what its arithmetic would have: invalid for a'
+    + ' domain, zero divide for a pole, overflow', ()=>{
+    // Wine's kernel32 test_thread_fpu_cw: acos(2) and then _statusfp and MXCSR itself.
+    const [INVALID, ZERO_DIVIDE, OVERFLOW] = [0x1, 0x4, 0x28];
+    for (const [name, args, flags] of /** @type {[string, number[], number][]} */ ([
+        ['acos', [2], INVALID], ['sqrt', [-1], INVALID], ['pow', [-1, 1.5], INVALID],
+        ['log', [0], ZERO_DIVIDE], ['pow', [0, -1], ZERO_DIVIDE], ['exp', [1000], OVERFLOW],
+        ['pow', [1e200, 2], OVERFLOW], ['acos', [0.5], 0], ['sqrt', [NaN], 0]]))
+    {
+        for (const width of /** @type {const} */ ([4, 8]))
+        {
+            const memory = fakeMemory();
+            let mxcsr = 0x1f90;
+            const fpu = Object.assign(fakeFpu(), { mxcsr: ()=>mxcsr,
+                setMxcsr: (/** @type {number} */ word)=>{
+                    mxcsr = word;
+                } });
+            const table = /** @type {Record<string, any>} */ (createMathFunctions({ fpu,
+                guest: { ...memory.guest, pointerSize: width }, errno: ()=>{} }));
+            table[name].handler(args.flatMap(doubleSlots));
+            assert.equal(mxcsr, 0x1f90 | (width === 8 ? flags : 0), `${name}(${args}) at ${width}`);
+        }
     }
 });
 

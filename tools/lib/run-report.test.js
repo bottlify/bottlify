@@ -13,9 +13,10 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
     describeMemoryRoad, describeSoundTaken,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
-    describeRunCache, describeRunPlaces, describeBottle, describeWatchedLeft, describeSpoiled,
-    describeStart, describeStoreModules, describeStoresOnCode, describeTabMemory, describeTogether,
-    describeWriteWatch, liveWriteWatch, describeOpenings, describeTakenOff, takenOff,
+    describeRunCache, describeRunPlaces, describeBottle,
+    describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -171,8 +172,8 @@ test('the run cache line tells the bodies its disk should have had from those le
         + ' gone unread 3 (2.0 MiB), read back 2 (1.0 MiB)'), whole);
     assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
         + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long, given out ever 344.0 MiB'
-        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache and'
-        + ' the processes\' tables 100.0, the engine\'s other places 34.0, free 10.0'), whole);
+        + ' (free of it now 40.0); at 344.0 MiB: the program 200.0, the cache'
+        + ' 100.0, the engine\'s places and the processes\' tables 34.0, free 10.0'), whole);
     assert.ok(older.includes('given out not measured'), older);
 });
 
