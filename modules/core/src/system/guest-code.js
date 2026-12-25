@@ -32,7 +32,7 @@ import { createParts } from './parts.js';
  * placing fills in.
  *
  * @typedef {GuestCall & { code: Uint8Array, host?: number, leaf?: boolean,
- *     tables?: Readonly<Record<string, number>> }} CompiledGuestCode
+ *     tables?: Readonly<Record<string, number | readonly number[]>> }} CompiledGuestCode
  */
 
 /**
@@ -133,12 +133,15 @@ export function compiledAt(compiled, at, trap, addresses = {}){
     }
     for (const [name, address] of Object.entries(addresses))
     {
-        const place = compiled.tables?.[name];
-        if (place === undefined)
+        const places = compiled.tables?.[name];
+        if (places === undefined)
         {
             throw new Error(`guest code: no table ${name} to hold an address`);
         }
-        view.setUint32(place, address >>> 0, true);
+        for (const place of [places].flat())
+        {
+            view.setUint32(place, address >>> 0, true);
+        }
     }
     return bytes;
 }
