@@ -1346,6 +1346,10 @@ export function createScheduler(options){
             passedOver[i].passedSuspended = (passedOver[i].passedSuspended ?? 0) + 1;
         }
         const held = wall() - began;
+        if (remote !== undefined && next.home !== remote.remote.index)
+        {
+            need.used(remote.remote.index, held);
+        }
         const crossed = next.crossings - next.crossingsAt;
         if (instructions > 0 || crossed > 0)
         {
@@ -1897,32 +1901,23 @@ export function createScheduler(options){
         }
         need.changed();
     };
-    /** The executors ran together since the last to begin did, at the end of a slice of one. */
-    const noteAllBusy = ()=>{
-        const remotes = cpu.executors();
-        if (!inSlice || remotes.length === 0 || placed.length < remotes.length)
-        {
-            return;
-        }
-        let since = times[BEGAN];
-        for (let at = 0; at < placed.length; at++)
-        {
-            since = Math.max(since, placed[at].began);
-        }
-        need.allBusy(Math.max(0, wall() - since));
-    };
     /**
-     * Counts, at a window's end, each thread that ran nearly all of it with no call into the
-     * host: one that spins stands ready as one that computes does, and may have had an executor
-     * opened for nothing. The report names them; the rule cannot tell them.
+     * At a window's end, what each thread ran in it: its home is in use. Counts too each that ran
+     * nearly all of it with no call into the host: one that spins stands ready as one that
+     * computes does, and may have had an executor opened for nothing. The report names them; the
+     * rule cannot tell them.
      *
      * @param {number} took
      */
-    const noteSpinners = took=>{
+    const noteWindow = took=>{
         for (let at = 0; at < threads.length; at++)
         {
             const thread = threads[at];
             const row = threadFields.numbers(thread);
+            if (thread.home > 0)
+            {
+                need.used(thread.home, row[CPU] - row[WINDOW_CPU]);
+            }
             if (row[CPU] - row[WINDOW_CPU] >= took * SPINS_SHARE
                 && thread.crossings === row[WINDOW_CROSSED])
             {
@@ -1947,25 +1942,22 @@ export function createScheduler(options){
         {
             needOpening = 0;
         }
-        if (!need.look(at, remotes.length + 1, needOpening !== 0))
+        if (!need.over(at))
         {
             return;
         }
         if (needLooked >= 0)
         {
-            noteSpinners(at - needLooked);
+            noteWindow(at - needLooked);
         }
         needLooked = at;
-        if (!need.wantsFewer())
-        {
-            return;
-        }
+        need.look(at, remotes, needOpening !== 0);
         for (let last = remotes.length - 1; last >= 0; last--)
         {
             const { index } = remotes[last];
             // One with a thread out on it is asked about again at the next window.
-            if (!heldByMask(index) && !placed.some(on=>on.remote.index === index)
-                && cpu.releaseExecutor(index))
+            if (need.spare(index) && !heldByMask(index)
+                && !placed.some(on=>on.remote.index === index) && cpu.releaseExecutor(index))
             {
                 noteNeed(index, false);
                 return;
@@ -2498,7 +2490,6 @@ export function createScheduler(options){
                     next++;
                     continue;
                 }
-                noteAllBusy();
                 removeAt(placed, next);
                 on.takenAt = wall();
                 sharedTime.heldMs += wall() - on.began;
@@ -2714,7 +2705,6 @@ export function createScheduler(options){
         let instructions = cpu.runSlice(asked);
         soloShared = false;
         longTurn = false;
-        noteAllBusy();
         inSlice = false;
         lastSlice = instructions;
         // A slice that ran out inside a routine the host placed to run

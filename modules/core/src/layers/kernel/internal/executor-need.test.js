@@ -31,7 +31,8 @@ function over(ready, windows, most = 6){
     const changes = [];
     let open = 1;
     let comes = Infinity;
-    need.look(0, open, false);
+    const past = ()=>Array.from({ length: open - 1 }, (_, at)=>({ index: at + 1 }));
+    need.look(0, past(), false);
     for (let ms = STEP; ms <= windows * windowMs; ms += STEP)
     {
         const wanting = ready(ms);
@@ -39,16 +40,16 @@ function over(ready, windows, most = 6){
         {
             need.waited(STEP);
         }
-        else if (open > 1 && wanting === open)
+        for (let index = 1; index < Math.min(wanting, open); index++)
         {
-            need.allBusy(STEP);
+            need.used(index, STEP);
         }
         if (ms >= comes)
         {
             comes = Infinity;
             open++;
         }
-        if (!need.look(ms, open, comes !== Infinity))
+        if (!need.look(ms, past(), comes !== Infinity))
         {
             continue;
         }
@@ -59,7 +60,7 @@ function over(ready, windows, most = 6){
             need.changed();
             changes.push({ window, opened: true, open: open + 1 });
         }
-        else if (need.wantsFewer())
+        else if (open > 1 && need.spare(open - 1))
         {
             open--;
             need.changed();
@@ -102,6 +103,24 @@ test('an executor whose work is over goes after a long rest and no sooner, and o
     assert.deepEqual(again.map(({ opened })=>opened), [true], 'kept from burst to burst');
 });
 
+test('an executor in use stays, whatever the others do, and one next to nobody uses goes', ()=>{
+    for (const [part, stays] of /** @type {[number, boolean][]} */ ([[1, true], [0.03, true],
+        [0.001, false], [0, false]]))
+    {
+        const need = createExecutorNeed();
+        const open = [{ index: 1 }, { index: 2 }];
+        need.look(0, open, false);
+        for (let window = 1; window <= 10 * closeAfter; window++)
+        {
+            // Nobody stands ready, and the process's own executor runs no thread at all.
+            need.used(1, part * windowMs);
+            need.look(window * windowMs, open, false);
+        }
+        assert.equal(need.spare(1), !stays, `${part} of the time`);
+        assert.equal(need.spare(2), true);
+    }
+});
+
 test('no steady load, at the threshold or about it, has one opened and let go in turn', ()=>{
     for (let seed = 1; seed <= 60; seed++)
     {
@@ -125,17 +144,18 @@ test('no steady load, at the threshold or about it, has one opened and let go in
 
 test('a slice longer than a window counts as the windows it lasted, an idle stretch as rest', ()=>{
     const need = createExecutorNeed();
-    need.look(0, 1, false);
+    const one = [{ index: 1 }];
+    need.look(0, [], false);
     const long = openAfter * windowMs;
     need.waited(long);
-    assert.equal(need.look(long, 1, false), true);
+    assert.equal(need.look(long, [], false), true);
     assert.equal(need.wantsMore(), true);
     need.changed();
-    assert.equal(need.look(long + closeAfter * windowMs, 2, false), true);
-    assert.equal(need.wantsFewer(), true, 'nobody ran all that time');
+    assert.equal(need.look(long + closeAfter * windowMs, one, false), true);
+    assert.equal(need.spare(1), true, 'nobody ran all that time');
     // One on its way: what waits meanwhile waits for it.
     need.changed();
     need.waited(1e6);
-    need.look(long + 2 * closeAfter * windowMs, 1, true);
+    need.look(long + 2 * closeAfter * windowMs, [], true);
     assert.equal(need.wantsMore(), false);
 });

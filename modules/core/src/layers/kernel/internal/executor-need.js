@@ -5,13 +5,13 @@
  */
 
 /**
- * When a process needs one executor more and when it can do with one fewer, by load.
+ * When a process needs one executor more, and which of them it can do without, by load.
  *
  * Need is time a thread stood ready while every open executor was busy, as a share of a window,
  * and it has to last: an executor is dear to open and a burst is over before one runs. One goes
- * after a long rest in which all were seldom busy at once - the time a thread would have waited
- * without it, the same need from the other side. How much ran says nothing: a thread that never
- * rests fills one executor and has no use for a second.
+ * after a long rest of its own: next to nothing ran on it, nor did the threads that live there.
+ * That the others were idle says nothing: a game's main thread filled one while the process's own
+ * played its graphics between turns, busy with no thread, and lost its executor every half minute.
  */
 
 /**
@@ -19,21 +19,26 @@
  * @property {number} windowMs
  * @property {number} share  the part of a window a thread waited that is need
  * @property {number} openAfter  for how many windows running
- * @property {number} closeAfter  how many windows running one must be spare
- * @property {number} keep  the part of `share` all may be busy at once then
+ * @property {number} closeAfter  how many windows running one must rest
+ * @property {number} used  the part of a window from which one is in use
  */
 
-/** @type {Readonly<NeedRule>} `share` and `openAfter` are chosen, not measured yet. */
+/** @type {Readonly<NeedRule>} `share`, `openAfter` and `used` are chosen, not measured yet. */
 export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, openAfter: 3,
-    closeAfter: 30, keep: 0.5 });
+    closeAfter: 30, used: 0.01 });
 
-const [FROM, WAITED, ALL_BUSY, SHARE, OVER, RESTED, COLUMNS] = [0, 1, 2, 3, 4, 5, 6];
+/** The most executors a process has (`cpu.cores`). */
+const MOST = 32;
+const [FROM, WAITED, SHARE, OVER, COLUMNS] = [0, 1, 2, 3, 4];
 
 /** @param {Readonly<NeedRule>} [rule] */
 export function createExecutorNeed(rule = NEED_RULE){
     // In an array: added to at every slice, a variable a closure moves is a number made anew.
     const now = new Float64Array(COLUMNS);
     now[FROM] = -1;
+    /** By executor: the host ms used in this window, and the windows it rested. */
+    const usedMs = new Float64Array(MOST);
+    const rested = new Float64Array(MOST);
     // Asked at every turn, so kept as an answer and not worked out.
     let wantsMore = false;
     return {
@@ -41,46 +46,58 @@ export function createExecutorNeed(rule = NEED_RULE){
         waited(ms){
             now[WAITED] += ms;
         },
-        /** Host ms every open executor ran a thread at once. @param {number} ms */
-        allBusy(ms){
-            now[ALL_BUSY] += ms;
-        },
         /**
-         * Ends the window once it is over, over an idle stretch as many as fitted in it.
-         *
-         * @param {number} at  the host's clock @param {number} open  executors, the process's own
-         *     among them @param {boolean} opening  one asked for is on its way: what waits
-         *     meanwhile is waiting for that one
-         * @returns {boolean} whether a window ended
+         * Host ms a thread ran on executor `index`, or one that lives there ran anywhere.
+         * @param {number} index @param {number} ms
          */
-        look(at, open, opening){
+        used(index, ms){
+            usedMs[index] += ms;
+        },
+        /** Whether the window is over at `at`. @param {number} at */
+        over(at){
             if (now[FROM] < 0)
             {
                 now[FROM] = at;
             }
-            const took = at - now[FROM];
-            const windows = Math.floor(took / rule.windowMs);
-            if (windows < 1)
+            return at - now[FROM] >= rule.windowMs;
+        },
+        /**
+         * Ends the window once it is over, over an idle stretch as many as fitted in it.
+         *
+         * @param {number} at  the host's clock @param {{ index: number }[]} open  the executors
+         *     past the process's own @param {boolean} opening  one asked for is on its way: what
+         *     waits meanwhile is waiting for that one
+         * @returns {boolean} whether a window ended
+         */
+        look(at, open, opening){
+            if (!this.over(at))
             {
                 return false;
             }
+            const took = at - now[FROM];
+            const windows = Math.floor(took / rule.windowMs);
             now[SHARE] = Math.min(1, now[WAITED] / took);
             now[OVER] = now[SHARE] >= rule.share && !opening ? now[OVER] + windows : 0;
-            const spare = open > 1 && !opening
-                && now[WAITED] + now[ALL_BUSY] < took * rule.share * rule.keep;
             wantsMore = now[OVER] >= rule.openAfter;
-            now[RESTED] = spare ? now[RESTED] + windows : 0;
+            for (let which = 0; which < open.length; which++)
+            {
+                const { index } = open[which];
+                rested[index] = opening || usedMs[index] >= took * rule.used ? 0
+                    : rested[index] + windows;
+            }
+            usedMs.fill(0);
             now[FROM] = at;
-            now[WAITED] = now[ALL_BUSY] = 0;
+            now[WAITED] = 0;
             return true;
         },
         /** Whether one more is needed. */
         wantsMore: ()=>wantsMore,
-        /** Whether one can go. */
-        wantsFewer: ()=>now[RESTED] >= rule.closeAfter,
-        /** One was asked for or let go: both are counted afresh. */
+        /** Whether executor `index` can go. @param {number} index */
+        spare: index=>rested[index] >= rule.closeAfter,
+        /** One was asked for or let go: all is counted afresh. */
         changed(){
-            now[OVER] = now[RESTED] = 0;
+            now[OVER] = 0;
+            rested.fill(0);
             wantsMore = false;
         },
         /** The last window's share. */
