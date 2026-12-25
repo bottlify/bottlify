@@ -86,6 +86,32 @@ test('a polygon mode set makes nothing, before its code is optimised', async t=>
     assert.deepEqual([...gl.glGetIntegerv(GL.POLYGON_MODE)], [GL.FILL, GL.LINE]);
 });
 
+test('a program put in use makes nothing', async()=>{
+    const { gl } = rig();
+    const programs = [0, 1].map(()=>{
+        const program = gl.glCreateProgram();
+        for (const [kind, source] of /** @type {[number, string][]} */ ([
+            [GL.VERTEX_SHADER, 'void main(){ gl_Position = gl_Vertex; }'],
+            [GL.FRAGMENT_SHADER, 'void main(){ gl_FragColor = vec4(1.0); }']]))
+        {
+            const shader = gl.glCreateShader(kind);
+            gl.glShaderSource(shader, [source]);
+            gl.glCompileShader(shader);
+            gl.glAttachShader(program, shader);
+        }
+        gl.glLinkProgram(program);
+        return program;
+    });
+    const made = await bytesMadeIn('opengl/context-glsl.js', ()=>{
+        for (let turn = 0; turn < 3000; turn++)
+        {
+            gl.glUseProgram(programs[turn % 2]);
+        }
+    });
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.ok(made / 3000 < 8, `${made / 3000} bytes a call`);
+});
+
 test('a copy of the frame into a texture makes no record of what it reads', async()=>{
     const { gl, shown } = rig();
     gl.glBindTexture(GL.TEXTURE_2D, 1);

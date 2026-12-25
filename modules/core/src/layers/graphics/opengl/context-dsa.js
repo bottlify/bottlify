@@ -698,7 +698,7 @@ export function installDirectStateCalls(context, kernel){
             }
             return boundFramebuffers(read ? { read: name } : { draw: name }, ()=>(targeted
                 ? context[call](read ? GL.READ_FRAMEBUFFER : GL.DRAW_FRAMEBUFFER, ...rest)
-                : context[call](...rest)));
+                : context[call].apply(context, rest)));
         },
 
         /**

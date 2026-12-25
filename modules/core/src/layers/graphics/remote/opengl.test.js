@@ -563,6 +563,7 @@ async function bitmapThrough(internal, remote){
     const opengl = createOpengl({ run: glRun, guest: shared.guest, holds: roomy.api.hold,
         scratch: { allocate: size=>(next += size + 15 & ~15) - (size + 15 & ~15) },
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{}, backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }), frameQueued: ()=>null,
         describeDrawable: hdc=>(hdc === 0x20 ? { key: 'dc:0x20', width: SIDE, height: SIDE,
             memory: true } : { key: 'window', width: 16, height: 16 }),

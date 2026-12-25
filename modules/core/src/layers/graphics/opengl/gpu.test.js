@@ -13,7 +13,9 @@ import { ownBytes } from './objects.js';
 import { decodeS3tc } from './texture.js';
 import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
 import { createGlContext } from './context.js';
-import { STILL_FRAMES, createGpuRenderer, describeSnapshot } from './gpu.js';
+import {
+    KEPT_SPARE_FRAMES, STILL_FRAMES, createGpuRenderer, describeSnapshot,
+} from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -699,6 +701,8 @@ test('the device buffers of client ranges no draw reads any more are given back'
     await swap(1);
     assert.ok(held() >= 8);
     await swap(3 * KEPT_FRAMES);
+    assert.ok(held() >= 8, 'their buffers wait for other ranges a while');
+    await swap(KEPT_SPARE_FRAMES);
     assert.equal(held(), 0);
 });
 

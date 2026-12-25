@@ -418,7 +418,7 @@ const KEPT_SPARE_BYTES = 8 << 20;
  * And for how many frames, a minute's: lists whose lengths move want now more of a size and now
  * fewer, and a buffer given back is one made again.
  */
-const KEPT_SPARE_FRAMES = 3600;
+export const KEPT_SPARE_FRAMES = 3600;
 /** How much larger a spare than what is asked is still taken, before a buffer is made. */
 const SPARE_REACH = 4;
 
@@ -6283,16 +6283,15 @@ export function createGpuRenderer(services){
         {
             return 0;
         }
-        /** @type {number[]} */
-        const counts = [];
+        let fewest = Infinity;
         for (const attachment of bound.fbo.attachments.values())
         {
             if (attachment.kind === 'texture' && attachment.layered)
             {
-                counts.push(attachmentLayers(attachment));
+                fewest = Math.min(fewest, attachmentLayers(attachment));
             }
         }
-        return counts.length > 0 ? Math.max(1, Math.min(...counts)) : 0;
+        return fewest === Infinity ? 0 : Math.max(1, fewest);
     };
 
     /**

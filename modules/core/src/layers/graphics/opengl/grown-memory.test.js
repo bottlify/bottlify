@@ -17,6 +17,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { bufferReaching } from '@bottlify/cellar';
 import { GL } from './constants.js';
+import { createGpuRenderer } from './gpu.js';
 import { createOpenglRoot } from './root.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
@@ -194,7 +195,7 @@ const walk = async(t, owners, swaps, grows, processor)=>{
         queue: fake.queue, presentTo: ()=>{} });
     const root = createOpenglRoot(/** @type {any} */ ({ run: { memory, place, give: ()=>{} },
         holds: scratches.hold, guest: portOver(new Uint8Array(0x10000)),
-        backend: ()=>backend, compressedTextures: true,
+        backend: ()=>backend, createRenderer: createGpuRenderer, compressedTextures: true,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) }));
     const gl = /** @type {any} */ (root.CreateContext({ processor }));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
