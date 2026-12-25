@@ -29,11 +29,14 @@ import { createWriteStamps } from './write-stamps.js';
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
 
+/** The longest copy the stash holds in one room: a level of 2048 by 2048. */
+export const STASH_BYTES = 16 << 20;
 /**
  * The bytes the stash holds at the most: the copies claims make of lends not read yet. A lend
- * takes none; a claim's copy that finds no room waits for the lend's read.
+ * takes none; a claim's copy that finds no room waits for the lend's read. Twice the longest
+ * copy, as the first step lies apart from the others: its half never holds one whole.
  */
-export const STASH_BYTES = 16 << 20;
+const STASH_MOST = 2 * STASH_BYTES;
 /**
  * What of it is in the run's memory from the start, and what it grows by, given back once empty
  * a while: Doom 3 wrote 0.6 MiB of a stash placed whole.
@@ -172,7 +175,7 @@ function placeIn(table, base, address, length){
  * @param {number} [step]  those it begins with and grows by, `stash` for one placed whole
  * @returns {Lending}
  */
-export function placeLending(run, stash = STASH_BYTES, step = Math.min(stash, STASH_STEP)){
+export function placeLending(run, stash = STASH_MOST, step = Math.min(stash, STASH_STEP)){
     const shape = { slots: LEND_SLOTS, stash, step };
     const bytes = lendingBytes(shape);
     const at = run.place(bytes + WATCH_BYTES, { name: 'stash' });

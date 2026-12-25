@@ -217,15 +217,15 @@ test('a run made with machineMemory reports it, and a block past it is refused, 
 
 // A Windows commits no more than its RAM and page file hold. A bottle of 512 MiB with no disk
 // for a page file promised a machine of 1.25 GiB the pages its RAM did not have.
-// Four blocks and the processes' tables fit in it, so there are five children at once.
+// Five blocks of 100 MiB at once have no room there, whatever a process takes beside its own.
 test('a machine\'s memory past the RAM and page file is the commit limit, said; the children'
     + ' past it are refused their block', { timeout: 300_000 }, async()=>{
     const { codes, said, cpu } = /** @type {any} */ (await runParentOnItsOwnThread(
-        { machineMemory: 1280 * MiB }, 120_000, { parent: parentOf(5, 2), child }));
+        { machineMemory: 1280 * MiB }, 120_000, { parent: parentOf(5, 1), child }));
     assert.equal(cpu.machineMemory.limit, MEMORY_SIZE, 'no page file: the RAM alone');
     assert.ok(said.some((/** @type {string} */ line)=>/^machineMemory: machineMemory of 1280 MiB is past the commit limit, the RAM and page file of 512 MiB/
         .test(line)), `said: ${said}`);
-    assert.equal(codes.length, 10, 'every child ran');
+    assert.equal(codes.length, 5, 'every child ran');
     assert.ok(codes.every(told), `codes ${codes}`);
     assert.ok(codes.includes(0), `a child had its block: ${codes}`);
     assert.ok(codes.some((/** @type {number} */ code)=>code !== 0), `a child was refused: ${codes}`);

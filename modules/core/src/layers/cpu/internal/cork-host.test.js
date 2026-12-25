@@ -11,7 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
-import { bufferNow } from '../../../system/buffer-now.js';
+import { bufferNow, liesIn } from '../../../system/buffer-now.js';
 import { FRAME_CHECK, FRAME_SEAM, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
@@ -4275,7 +4275,7 @@ test('a range producer writes into disjoint guest frames and releases them on fa
     const fill = h.writePhysicalInto;
     fill(at, 4, (part, offset)=>{
         const held = offset ? second : first;
-        assert.equal(part.buffer, held.buffer);
+        assert.ok(liesIn(part, held));
         assert.equal(part.byteOffset, held.byteOffset);
         assert.equal(part.length, 2);
         part.fill(offset + 7);
@@ -4289,7 +4289,7 @@ test('a range producer writes into disjoint guest frames and releases them on fa
     assert.deepEqual([...h.readPhysical(at, 4)], [8, 7, 9, 9]);
     fill(at, 4, (part, offset)=>{
         const held = offset ? second : first;
-        assert.equal(part.buffer, held.buffer);
+        assert.ok(liesIn(part, held));
         assert.equal(part.byteOffset, held.byteOffset);
         part[1] += 1;
     }, true);
