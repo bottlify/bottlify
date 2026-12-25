@@ -1896,11 +1896,13 @@ export function createScheduler(options){
         soonAgain: 0,
         spun: /** @type {Map<string, number>} */ (new Map()),
     };
+    /** Whether executor `index` was closed a moment before `at`. @param {number} index @param {number} at */
+    const closedJustBefore = (index, at)=>needs.changes.some(one=>one.index === index
+        && !one.opened && at - one.at < SOON_AGAIN_MS);
     /** @param {number} index @param {boolean} opened */
     const noteNeed = (index, opened)=>{
         const at = wall();
-        if (opened && needs.changes.some(one=>one.index === index && !one.opened
-            && at - one.at < SOON_AGAIN_MS))
+        if (opened && closedJustBefore(index, at))
         {
             needs.soonAgain++;
         }
