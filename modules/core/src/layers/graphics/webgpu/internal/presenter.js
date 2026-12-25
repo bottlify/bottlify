@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { atRunsEnd } from '../../../../system/run-scratch.js';
+import { wholeViews } from '../../../../system/whole-views.js';
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
 import { FORMAT, createRunScreen, rectBytes } from './run-screen.js';
@@ -90,24 +90,9 @@ const six = value=>(value << 2) | (value >>> 4);
  *     composed once a frame, not at every draw of the burst.
  */
 
-/**
- * Whole-buffer views, kept while the buffer they view is the one asked of:
- * a surface is expanded a row at a time out of one memory into one target,
- * and a view made for every row would cost what it saves.
- */
-const views = {
-    /** @type {ArrayBufferLike | null} */ in16Of: null,
-    /** @type {Uint16Array<ArrayBufferLike>} */ in16: new Uint16Array(0),
-    /** @type {ArrayBufferLike | null} */ in32Of: null,
-    /** @type {Uint32Array<ArrayBufferLike>} */ in32: new Uint32Array(0),
-    /** @type {ArrayBufferLike | null} */ outOf: null,
-    /** @type {Uint32Array<ArrayBufferLike>} */ out: new Uint32Array(0),
-};
-atRunsEnd(()=>{
-    views.in16Of = views.in32Of = views.outOf = null;
-    views.in16 = new Uint16Array(0);
-    views.in32 = views.out = new Uint32Array(0);
-});
+/** A surface is expanded a row at a time, and a view made for every row would cost what it saves. */
+const halvesOf = wholeViews(Uint16Array);
+const wordsOf = wholeViews(Uint32Array);
 
 /** A 5-6-5 pixel as its B, G, R, A word, for every pixel there is; made when first needed. */
 let wide565 = new Uint32Array(0);
@@ -155,20 +140,10 @@ const paletteWords = palette=>{
  * @param {number} toAt  the target's first word, in its buffer
  */
 function expandWords(row, width, bitCount, palette, out, inAt, toAt){
-    if (views.outOf !== out.buffer)
-    {
-        views.outOf = out.buffer;
-        views.out = new Uint32Array(out.buffer, 0, Math.floor(out.buffer.byteLength / 4));
-    }
-    const target = views.out;
+    const target = wordsOf(out.buffer);
     if (bitCount === 32)
     {
-        if (views.in32Of !== row.buffer)
-        {
-            views.in32Of = row.buffer;
-            views.in32 = new Uint32Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 4));
-        }
-        const source = views.in32;
+        const source = wordsOf(row.buffer);
         const from = inAt >>> 2;
         for (let x = 0; x < width; x++)
         {
@@ -187,12 +162,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
                     | (six((word >>> 5) & 0x3f) << 8) | five(word & 0x1f)) >>> 0;
             }
         }
-        if (views.in16Of !== row.buffer)
-        {
-            views.in16Of = row.buffer;
-            views.in16 = new Uint16Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 2));
-        }
-        const source = views.in16;
+        const source = halvesOf(row.buffer);
         const from = inAt >>> 1;
         for (let x = 0; x < width; x++)
         {
@@ -200,11 +170,11 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         }
         return;
     }
-    const words = paletteWords(palette);
+    const colours = paletteWords(palette);
     const bytes = new Uint8Array(row.buffer, inAt, width);
     for (let x = 0; x < width; x++)
     {
-        target[toAt + x] = words[bytes[x]];
+        target[toAt + x] = colours[bytes[x]];
     }
 }
 
