@@ -83,7 +83,7 @@
  ],
  "core/src/layers/graphics/d3d10/render.js": [
   "counts ? counting : NO_VIEWS",
-  "occluding.size > 0 ? occluding : NO_VIEWS"
+  "occluding"
  ],
  "core/src/layers/graphics/d3d10/shader-fixtures.js": [
   "components"
@@ -313,6 +313,7 @@
   "caches"
  ],
  "core/src/layers/graphics/webgpu/internal/device-answers.js": [
+  "counts",
   "owed"
  ],
  "core/src/layers/graphics/webgpu/ledger.js": [
@@ -719,6 +720,9 @@
  ],
  "core/src/system/enumerations.js": [
   "items"
+ ],
+ "core/src/system/names-held.js": [
+  "this.places"
  ],
  "core/src/system/registry.js": [
   "names",
