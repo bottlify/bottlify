@@ -3594,6 +3594,8 @@ at 1.7 GB; as ASTC 132. A DXT5 block has no bit to spare for ASTC's header, so n
 colour stays within two steps of 255 where a block has one alpha and six elsewhere, alpha has four
 steps in place of eight. Made pictures against BC3's own decode: colour 44 to 54 dB, a smooth alpha
 45, one cut out exact, a normal kept in green and alpha 0.9 degrees further off on the mean (BC3
-itself is 0.4 off its source). What a texture holds is not guessed at: all go one way. DXT1's
+itself is 0.4 off its source). Doom 3's frames on SwiftShader, seven of one recording, 640x480,
+against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by eye; decoded to RGBA8
+they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
 fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
 Not seen on a phone. *2026-12-25.*
