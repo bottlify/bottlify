@@ -30,6 +30,7 @@ import { Cut, cutWorth } from './cut-module.js';
 import { same } from './stored-functions.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
+import { pieceKeys } from './record-frame.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { WordPage } from './record-words.js';
@@ -612,16 +613,42 @@ export function createStore(state){
             sending = null;
         }
     };
+    /** A record's bytes, the caller's own, null for none: at once where the store answers so.
+     * @param {any} store @param {string} key
+     * @returns {Uint8Array | null | Promise<Uint8Array | null>} */
+    const partOf = (store, key)=>{
+        const now = store.readCurrent?.(key, (/** @type {Uint8Array} */ bytes)=>bytes.slice());
+        const later = ()=>(typeof store.get === 'function' ? store.get(key) : null);
+        return now instanceof Promise ? now.then(got=>(got === undefined ? later() : got))
+            : now === undefined ? later() : now;
+    };
     /** The read of `storedBlocks`, which a flush waits for before it writes them back. */
     const blocksRead = (async()=>{
         const store = storeHere();
         try
         {
             let length = 0;
+            // Before the record they were added to: laid into it meanwhile, they are read twice,
+            // and the other way round they were read in neither.
+            const asked = typeof store?.append !== 'function' ? []
+                : pieceKeys(blocksKey()).map(key=>partOf(store, key));
+            const pieces = (asked.some(part=>part instanceof Promise) ? await Promise.all(asked)
+                : /** @type {(Uint8Array | null)[]} */ (asked)).filter(part=>part !== null);
             /** @param {Uint8Array} bytes @param {boolean} lent */
             const table = (bytes, lent)=>{
-                length = bytes.length;
-                return StoredBlocks.fromBytes(bytes, !lent);
+                length = pieces.reduce((sum, piece)=>sum + piece.length, bytes.length);
+                if (pieces.length === 0)
+                {
+                    return StoredBlocks.fromBytes(bytes, !lent);
+                }
+                const whole = new Uint8Array(length);
+                let at = 0;
+                for (const part of [bytes, ...pieces])
+                {
+                    whole.set(part, at);
+                    at += part.length;
+                }
+                return StoredBlocks.fromBytes(whole, true);
             };
             const reading = store?.readCurrent?.(blocksKey(), table);
             const current = reading instanceof Promise ? await reading : reading;
@@ -629,11 +656,11 @@ export function createStore(state){
             {
                 const bytes = typeof store?.get === 'function'
                     ? await store.get(blocksKey()) : null;
-                storedBlocks = bytes === null ? StoredBlocks.empty() : table(bytes, false);
+                storedBlocks = table(bytes ?? NO_MODULE, false);
             }
             else
             {
-                storedBlocks = current ?? StoredBlocks.empty();
+                storedBlocks = current ?? table(NO_MODULE, false);
             }
             // The map grows by appends, a block met again in another run appended again:
             // past half of it such repeats, it is put whole once more, as it reads. An append

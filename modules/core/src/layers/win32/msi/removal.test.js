@@ -29,7 +29,7 @@ import { logHost } from '../../log/testing.fixture.js';
 
 const PRODUCT = '{6D7A2B10-1111-4222-8333-944455556666}';
 
-/** @type {import('./session.js').Machine} */
+/** @type {import('./machine.js').Machine} */
 const MACHINE = {
     windows: windowsVersion(), computerName: 'PC', userName: 'User', userSid: 'S-1-5-21-1',
     language: 0x409, screenWidth: 1024, screenHeight: 768, colorBits: 32,

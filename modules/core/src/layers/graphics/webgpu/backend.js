@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
@@ -68,12 +69,13 @@ const MapMode = {
  * the mapped bytes. Any result kept by the caller must own its storage.
  *
  * @template T
+ * @param {ReturnType<typeof createDeviceAnswers>} answers
  * @param {any} staging @param {(bytes: Uint8Array) => T} consume
  */
-async function mappedRead(staging, consume){
+async function mappedRead(answers, staging, consume){
     try
     {
-        await staging.mapAsync(MapMode.READ);
+        await answers.of(staging.mapAsync(MapMode.READ), 'what is read back');
         try
         {
             return consume(new Uint8Array(staging.getMappedRange()));
@@ -151,7 +153,15 @@ export function createBackend(options){
     // The GPU's own time per pass, where the device can stamp it.
     const gpuTimer = createGpuTimer({ device, run: options.run,
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
-    const shaders = createShaderCache({ device });
+    const answers = createDeviceAnswers({ device, say: options.late });
+    const shaders = createShaderCache({ device, answers });
+    /** @param {any} descriptor @returns {Promise<any>} */
+    const renderPipeline = descriptor=>answers.of(device.createRenderPipelineAsync(descriptor),
+        `the pipeline ${descriptor.label ?? ''}`);
+    /** @param {any} descriptor @returns {Promise<any>} */
+    const computePipeline = descriptor=>answers.of(
+        /** @type {any} */ (device).createComputePipelineAsync(descriptor),
+        `the compute pipeline ${descriptor.label ?? ''}`);
     /** Every cache of GPU objects by state there is, for the report. @type {Set<ObjectCache<any, any>>} */
     const caches = new Set();
     /** Every owner's cuts, by which the caches they share turn. */
@@ -182,7 +192,7 @@ export function createBackend(options){
         ] });
         const readModule = await shaders.build({ code: depthReadShader(stencil),
             label: `${label}:read` });
-        const read = await /** @type {any} */ (device).createComputePipelineAsync({
+        const read = await computePipeline({
             label: `${label}:read`,
             layout: device.createPipelineLayout({ label: `${label}:read`,
                 bindGroupLayouts: [readLayout] }),
@@ -197,7 +207,7 @@ export function createBackend(options){
             bindGroupLayouts: [writeLayout] });
         const face = { compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'replace' };
         /** @param {string} entryPoint @param {number} bit -1 for the depth */
-        const make = (entryPoint, bit)=>device.createRenderPipelineAsync({
+        const make = (entryPoint, bit)=>renderPipeline({
             label: `${label}:write:${bit}`,
             layout: writePipelineLayout,
             vertex: { module: writeModule, entryPoint: 'vertexMain' },
@@ -414,7 +424,7 @@ export function createBackend(options){
             return {
                 bindGroupLayout: layouts.group,
                 vertexLayout: layout,
-                gpu: await device.createRenderPipelineAsync({
+                gpu: await renderPipeline({
                     label: generated.label,
                     layout: layouts.pipeline,
                     vertex: {
@@ -1423,7 +1433,7 @@ export function createBackend(options){
                 encoder.copyBufferToBuffer(
                     range.buffer, range.from, staging, range.at, range.length);
             }
-            return ()=>mappedRead(staging, mapped=>placed.map(range=>mapped.slice(
+            return ()=>mappedRead(answers, staging, mapped=>placed.map(range=>mapped.slice(
                 range.at + range.offset - range.from,
                 range.at + range.offset - range.from + range.size)));
         },
@@ -1468,7 +1478,7 @@ export function createBackend(options){
                     return [];
                 }
                 // Given back whatever becomes of the read: a lost device answers none.
-                return mappedRead(readback.buffer, mapped=>[...new BigUint64Array(
+                return mappedRead(answers, readback.buffer, mapped=>[...new BigUint64Array(
                     mapped.buffer, mapped.byteOffset, readback.count)].map(Number));
             };
         },
@@ -1522,7 +1532,7 @@ export function createBackend(options){
                     : surface.height,
                 depthOrArrayLayers: 1 });
             return async()=>{
-                await staging.mapAsync(MapMode.READ);
+                await answers.of(staging.mapAsync(MapMode.READ), 'what is read back');
                 const mapped = new Uint8Array(staging.getMappedRange());
                 const rowBytes = columns * texel;
                 const data = new Uint8Array(rowBytes * rows);
@@ -1586,7 +1596,7 @@ export function createBackend(options){
             const staging = device.createBuffer({ label: 'depth-readback', size,
                 usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
             encoder.copyBufferToBuffer(words, 0, staging, 0, size);
-            return ()=>mappedRead(staging, bytes=>{
+            return ()=>mappedRead(answers, staging, bytes=>{
                 if (consume)
                 {
                     const values = depthReadValues(bytes, count, built.stencil);
@@ -2023,7 +2033,7 @@ export function createBackend(options){
                 return Promise.reject(
                     new Error('A render pipeline needs an explicit pipeline layout'));
             }
-            return device.createRenderPipelineAsync(descriptor);
+            return renderPipeline(descriptor);
         },
 
         /**
@@ -2039,7 +2049,7 @@ export function createBackend(options){
                 return Promise.reject(
                     new Error('A compute pipeline needs an explicit pipeline layout'));
             }
-            return /** @type {any} */ (device).createComputePipelineAsync(descriptor);
+            return computePipeline(descriptor);
         },
 
         /** @param {Parameters<typeof shaders.build>[0]} request */
@@ -2252,6 +2262,7 @@ export function createBackend(options){
             disposed = true;
             carriedFirst = null;
             gpuTimer.dispose();
+            answers.dispose();
             depthReads?.forEach(room=>room.release());
             depthReads?.clear();
             uniforms.release();

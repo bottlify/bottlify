@@ -609,7 +609,10 @@ flowchart TB
   about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
   is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
-  engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
+  engine thread and a warning goes to the console. What the device still
+  owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,
+  so nothing waits for it for ever, and an answer owed for over five seconds is said once
+  (`webgpu/internal/device-answers.js`). A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another
   device on the same canvas, so what its windows draw themselves is still seen. The canvas goes
   black, the frames nobody can show are counted (`lost` in the presenter's figures), and the first

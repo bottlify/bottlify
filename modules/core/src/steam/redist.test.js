@@ -215,13 +215,19 @@ test('an app\'s install scripts and the runtimes it carries are installed into i
                 .values.find((/** @type {any} */ one)=>one.name === name).data;
             assert.deepEqual(value('SOFTWARE\\VC\\Runtimes\\x64', 'Version'),
                 [...latin1('14.24.2\0')], 'and its registry values');
-            assert.deepEqual(value('SOFTWARE\\Vendor', 'Dir'), [...latin1('C:\\App\0')]);
+            // "On 64 bit Windows, Steam writes to the Wow6432Node path in the registry"
+            // (Steamworks' InstallScripts page).
+            assert.deepEqual(value('SOFTWARE\\Wow6432Node\\Vendor', 'Dir'),
+                [...latin1('C:\\App\0')]);
             assert.equal(existsSync(join(app, '.bottlify', 'drive_c', 'Program Files')), false);
 
             // A 32-bit machine has no 64-bit runtime: the scripts' registry alone.
             await rm(join(app, '.bottlify'), { recursive: true });
             const narrow = await installRedistributables(app, ['game.vdf'], 'x86');
             assert.equal(narrow.at(-1), 'redistributables: 0 file(s), 1 registry value(s)');
+            const own = JSON.parse(await readFile(join(app, '.bottlify', 'registry.json'), 'utf8'));
+            assert.deepEqual(own.roots[0].key.keys[0].keys.map((/** @type {any} */ key)=>key.name),
+                ['Vendor'], 'which has one view');
         }
         finally
         {
@@ -256,6 +262,61 @@ test('a Steam app installs on the machine it is told, whatever its program\'s wi
     {
         await rm(app, { recursive: true, force: true });
     }
+});
+
+/**
+ * A package of the given tables, its columns named.
+ *
+ * @param {Record<string, [string[], any[][]]>} tables
+ */
+const packageOf = tables=>({ table: (/** @type {string} */ table)=>(tables[table]
+    ? { columns: tables[table][0].map(name=>({ name })), rows: tables[table][1] } : null) });
+
+test('a package\'s keys go into its component\'s view of a 64-bit machine\'s registry', ()=>{
+    const COMPONENT_64BIT = 0x100;
+    const db = packageOf({
+        Directory: [['Directory', 'Directory_Parent', 'DefaultDir'], [
+            ['TARGETDIR', null, 'SourceDir'], ['SystemFolder', 'TARGETDIR', '.'],
+            ['System64Folder', 'TARGETDIR', '.']]],
+        Component: [['Component', 'Directory_', 'Attributes', 'Condition'], [
+            ['Narrow', 'SystemFolder', 0, null],
+            ['Wide', 'System64Folder', COMPONENT_64BIT, null]]],
+        Registry: [['Registry', 'Root', 'Key', 'Name', 'Value', 'Component_'], [
+            ['r1', 2, 'SOFTWARE\\Vendor', 'Of', 'narrow', 'Narrow'],
+            ['r2', 2, 'SOFTWARE\\Vendor', 'Of', 'wide', 'Wide'],
+            ['r3', 0, 'CLSID\\{1}', null, 'narrow', 'Narrow'],
+            ['r4', 0, '.ext', null, 'narrow', 'Narrow'],
+            ['r5', 1, 'Software\\Vendor', 'Of', 'narrow', 'Narrow']]],
+    });
+    const keys = (/** @type {'x86' | 'amd64'} */ machine)=>
+        applyPackage(db, new Map(), machine).registry.map(({ key })=>key);
+    assert.deepEqual(keys('amd64'), ['SOFTWARE\\Wow6432Node\\Vendor', 'SOFTWARE\\Vendor',
+        'Wow6432Node\\CLSID\\{1}', '.ext', 'Software\\Vendor']);
+    assert.deepEqual(keys('x86'),
+        ['SOFTWARE\\Vendor', 'CLSID\\{1}', '.ext', 'Software\\Vendor'],
+        'a 32-bit machine has one view, and no 64-bit component');
+});
+
+test('a package\'s conditions read the machine as Windows Installer describes it', ()=>{
+    const conditions = ['VersionNT64 = 601', 'Msix64 = 6', 'Msix64 >= 601', 'Intel', 'NOT Intel',
+        'VersionNT = 601 AND WindowsBuild = 7601', 'ProgramFilesFolder ~= "C:\\Program Files\\"',
+        'ServicePackLevel = 1', 'Privileged AND ALLUSERS = 1'];
+    const db = packageOf({
+        Directory: [['Directory', 'Directory_Parent', 'DefaultDir'], [
+            ['TARGETDIR', null, 'SourceDir'], ['WindowsFolder', 'TARGETDIR', '.']]],
+        Component: [['Component', 'Directory_', 'Attributes', 'Condition'],
+            conditions.map((condition, at)=>[`c${at}`, 'WindowsFolder', 0, condition])],
+        Registry: [['Registry', 'Root', 'Key', 'Name', 'Value', 'Component_'],
+            conditions.map((_, at)=>[`r${at}`, 1, 'Software\\On', String(at), 'yes', `c${at}`])],
+    });
+    const held = (/** @type {'x86' | 'amd64'} */ machine)=>
+        applyPackage(db, new Map(), machine).registry.map(({ name })=>conditions[Number(name)]);
+    assert.deepEqual(held('amd64'), ['VersionNT64 = 601', 'Msix64 = 6', 'Intel',
+        'VersionNT = 601 AND WindowsBuild = 7601', 'ServicePackLevel = 1',
+        'Privileged AND ALLUSERS = 1'], 'Msix64 is the processor\'s level, Intel set beside it');
+    assert.deepEqual(held('x86'), ['Intel', 'VersionNT = 601 AND WindowsBuild = 7601',
+        'ProgramFilesFolder ~= "C:\\Program Files\\"', 'ServicePackLevel = 1',
+        'Privileged AND ALLUSERS = 1']);
 });
 
 /** A PE image of a machine, as much of one as says which. @param {number} machine */

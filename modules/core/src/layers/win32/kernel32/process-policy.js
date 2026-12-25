@@ -1365,8 +1365,9 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const kind = type >>> 0;
+                const at = wholeAddress(into);
                 const size = processInformationSize(kind);
-                if (size === undefined || (length >>> 0) !== size || wholeAddress(into) === 0)
+                if (size === undefined || (length >>> 0) !== size || at === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -1383,7 +1384,7 @@ export function createProcessPolicyFunctions(host){
                         bytes[0] = 1;
                     }
                 }
-                bytes.forEach((byte, at)=>guest.set8(wholeAddress(into) + at, byte));
+                bytes.forEach((byte, index)=>guest.set8(at + index, byte));
                 return 1;
             },
         },
