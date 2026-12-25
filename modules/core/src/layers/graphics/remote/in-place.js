@@ -325,13 +325,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     };
 
     /**
-     * The bytes copied out: what `readBytes` is asked for, and a span that lies
-     * nowhere as one - frames not one after another, or lends over parts of it.
-     * Zeros where no RAM is, said the first time. Into `out` from `from` when given, the
-     * caller's (`readInto`).
-     *
-     * An address goes from here on as it came, and how far along beside it: past 2^30 each sum
-     * of the two handed to another function is an object in V8, some twenty a draw.
+     * The bytes copied out, into `out` from `from` when given: each from the newest lend over it,
+     * else the memory, zeros where no RAM is. An address goes on as it came, how far along beside
+     * it: past 2^30 each sum handed to another function is an object in V8, some twenty a draw.
      *
      * @param {number} address @param {number} length
      * @param {Uint8Array} [out] @param {number} [from]

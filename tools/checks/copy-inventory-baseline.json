@@ -410,8 +410,10 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/remote/in-place.js": {
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/graphics/remote/lending.js": {
+   "block into block (.set)": 1
   },
   "src/layers/graphics/remote/played-fixtures.js": {
    "block into block (.set)": 1

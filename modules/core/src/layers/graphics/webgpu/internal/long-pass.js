@@ -12,12 +12,6 @@
 
 import { errorText } from '../../../../system/error-text.js';
 
-/** The answer of a browser that keeps it. */
-export const KEPT = 'kept';
-
-/** The most draws by index a pass has where the browser does so. */
-export const SHORT_PASS = 480;
-
 const COLUMNS = 32;
 /** Past where Safari turns, with room for one that turns a little later. */
 const DRAWS = 600;
@@ -116,7 +110,7 @@ export async function keepsLongPass(device, queue, answers){
                 return k < DRAWS ? 'forgotten' : 'not measured: a draw was seen that must not be';
             }
         }
-        return KEPT;
+        return 'kept';
     }
     catch (e){
         return `not measured: ${errorText(e)}`;

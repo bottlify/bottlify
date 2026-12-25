@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { errorText } from '../../../system/error-text.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
@@ -18,7 +19,6 @@ import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js'
 import { generateFixedFunction } from './internal/fixedfunction.js';
 import { decodeFvf } from './internal/vertexformat.js';
 import { ObjectCache } from './internal/object-cache.js';
-import { KEPT, SHORT_PASS, keepsLongPass } from './internal/long-pass.js';
 import { createUploads } from './internal/uploads.js';
 import { Cuts, scopeOf } from './internal/scope.js';
 import {
@@ -118,6 +118,8 @@ const OPAQUE_BLACK = { r: 0, g: 0, b: 0, a: 1 };
 /** A group bound with no dynamic offsets. @type {number[]} */
 /** What the report says of long passes while there was none. */
 const NOT_ASKED = 'not asked: no pass was so long';
+/** The most draws by index a pass with a stencil reference has where the browser forgets it. */
+const SHORT_PASS = 480;
 const NO_OFFSETS = /** @type {any} */ (Object.freeze([]));
 
 /**
@@ -178,9 +180,13 @@ export function createBackend(options){
     let longPass = NOT_ASKED;
     const askLongPass = ()=>{
         longPass = 'not answered yet';
-        void keepsLongPass(device, queue, answers).then(answer=>{
+        // Loaded here: most programs have no such pass.
+        void import('./internal/long-pass.js').then(({ keepsLongPass })=>
+            keepsLongPass(device, queue, answers)).then(answer=>{
             longPass = answer;
-            shortPass = answer === KEPT ? Infinity : shortPass;
+            shortPass = answer === 'kept' ? Infinity : shortPass;
+        }, e=>{
+            longPass = `not measured: ${errorText(e)}`;
         });
     };
     /** Every cache of GPU objects by state there is, for the report. @type {Set<ObjectCache<any, any>>} */
