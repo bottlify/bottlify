@@ -66,6 +66,9 @@ export function idleRounds({ now = ()=>performance.now() } = {}){
     let most = 0;
     let reason = /** @type {number} */ (ROUND.STRAIGHT);
 
+    /** @param {number} from @returns {Record<string, number>} */
+    const named = from=>Object.fromEntries(NAMES.map((name, at)=>[name, all[from + at]])
+        .filter(([, count])=>count !== 0));
     const begin = ()=>{
         all.fill(0, row, row + REASONS);
         length = 0;
@@ -111,19 +114,10 @@ export function idleRounds({ now = ()=>performance.now() } = {}){
             }
         },
 
-        /**
-         * Every round by its reason, and of the longest row that never waited its rounds, its
-         * milliseconds and its reasons (`row due`). Numbers alone, one deep: what prints a
-         * layer's figures leaves out what lies deeper.
-         *
-         * @returns {Record<string, number>}
-         */
-        report(){
-            /** @param {number} from @param {string} before */
-            const named = (from, before)=>NAMES.map((name, at)=>[`${before}${name}`,
-                all[from + at]]).filter(([, count])=>count !== 0);
-            return Object.fromEntries([...named(0, ''), ['row', most],
-                ['row ms', Math.round(times[2])], ...named(longest, 'row ')]);
-        },
+        /** Every round by its reason: numbers one deep, as a report prints a layer's figures. */
+        report: ()=>named(0),
+
+        /** The longest row that never waited: its rounds, its milliseconds and its reasons. */
+        longest: ()=>({ rounds: most, ms: Math.round(times[2]), ...named(longest) }),
     };
 }

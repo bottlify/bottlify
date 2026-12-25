@@ -175,6 +175,7 @@ export function processController(deps){
                     pacing: /** @type {any} */ (pacing).counts?.() ?? null,
                     // The run loop's rounds that ran nothing, by why (`idle-rounds.js`).
                     idleRounds: rounds.report(),
+                    idleRow: rounds.longest(),
                     // What the program holds of its RAM, and the bundle's pools
                     // where this process mounted it (a bundle the run's system
                     // mounted is the system's to report). The run's cache is a

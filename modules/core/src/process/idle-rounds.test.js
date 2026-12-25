@@ -45,7 +45,8 @@ test('the longest row of rounds that never waited is told with what it was made 
     }
     rounds.turned(true, false);
     assert.deepEqual(rounds.report(), { straight: 1, due: 5, rung: 40, fetch: 20, gave: 1,
-        slept: 40, row: 61, 'row ms': 1, 'row rung': 40, 'row fetch': 20, 'row gave': 1 });
+        slept: 40 });
+    assert.deepEqual(rounds.longest(), { rounds: 61, ms: 1, rung: 40, fetch: 20, gave: 1 });
 });
 
 test('a round is counted with nothing made', async()=>{
