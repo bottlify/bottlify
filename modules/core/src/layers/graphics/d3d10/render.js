@@ -2510,7 +2510,8 @@ export function createRenderer(services){
         {
             const room = holds('d3d10/passing', length, true);
             putBytes(room.bytes, 0, data, from, length);
-            mergeBehind(resource, resource, start, length, ()=>room.bytes, room.release);
+            mergeBehind(resource, resource, start, length, ()=>room.bytes,
+                ()=>room.release());
             return;
         }
         if (!fresh && gpuWritten(resource))
@@ -2655,10 +2656,12 @@ export function createRenderer(services){
             const bytesOf = ()=>(room ? room.bytes : from.bytes.subarray(left, left + size));
             if (to.gpu)
             {
-                mergeBehind(destination, source, offset, size, bytesOf, room?.release);
+                mergeBehind(destination, source, offset, size, bytesOf,
+                    room ? ()=>room.release() : undefined);
                 return;
             }
-            behindFrame(destination, source, ()=>put(bytesOf(), 0), room?.release);
+            behindFrame(destination, source, ()=>put(bytesOf(), 0),
+                room ? ()=>room.release() : undefined);
         });
     };
 
@@ -6483,7 +6486,7 @@ export function createRenderer(services){
                 const room = holds('d3d10/passing', from.bytes.length, true);
                 putBytes(room.bytes, 0, from.bytes);
                 behindFrame(destination, source, ()=>copy({ ...from, bytes: room.bytes }),
-                    room.release);
+                    ()=>room.release());
             });
         },
 

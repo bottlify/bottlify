@@ -62,11 +62,11 @@ const LARGE = 1 << 20;
  */
 export function holderOf(descriptor){
     const label = descriptor.label ?? '';
-    for (const [pattern, holder] of LABELLED)
+    for (let k = 0; k < LABELLED.length; k++)
     {
-        if (pattern.test(label))
+        if (LABELLED[k][0].test(label))
         {
-            return holder;
+            return LABELLED[k][1];
         }
     }
     const usage = descriptor.usage ?? 0;

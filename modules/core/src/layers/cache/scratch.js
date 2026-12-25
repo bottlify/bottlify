@@ -96,8 +96,8 @@ const URGENT = Object.freeze({ urgent: true });
  */
 
 /**
- * Memory one object keeps for its life (`hold`): `bytes` until `release`, which may be handed
- * on alone, or until `until`'s object is collected. `again` returns the whole room, zeroed for
+ * Memory one object keeps for its life (`hold`): `bytes` until `release`, a method, or until
+ * `until`'s object is collected. `again` returns the whole room, zeroed for
  * `length` bytes unless the caller writes them all (`whole`); null if released, too small or over
  * twice what this store and the `previous` need. `refit` swaps the room under the hold for one of
  * `length`, so its owner needs no other; `NoRoom` thrown, the room is as it was.
@@ -156,9 +156,11 @@ class HeldRoom {
         // A block of the cache holds what its last holder left in it; shared memory, so
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
         whole || zero(got.bytes, 0, length);
-        this.bytes = got.bytes.subarray(0, length);
-        // Its own: holders hand it on alone, as a brush's or a frame's `free`.
-        this.release = ()=>rooms.letGo(this);
+        this.bytes = got.bytes.length === length ? got.bytes : got.bytes.subarray(0, length);
+    }
+
+    release(){
+        this.rooms.letGo(this);
     }
 
     /** @param {object} owner */
