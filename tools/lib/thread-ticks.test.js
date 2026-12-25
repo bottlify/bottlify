@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { countTicks, tickScript } from './thread-ticks.mjs';
+import { countTicks, describeTimer, tickScript } from './thread-ticks.mjs';
 
 test('a thread\'s ticks are counted, and the silence going on is among the longest', ()=>{
     const count = countTicks();
@@ -49,4 +49,11 @@ test('a thread that is busy sends none, and one that turns its loop does', async
     await until(asleep + 2);
     await thread.terminate();
     said.close();
+});
+
+test('a timer that came late or not at all is told by its longest silence', ()=>{
+    assert.equal(describeTimer([1000, 2000, 3010, 9010, 10_010], 1000),
+        'timers of the engine\'s thread: 4 came of 9 due, silent for 6.0 s at the longest,'
+        + ' from 3 s on');
+    assert.match(describeTimer([1000], 1000), /not measured, 1 came of one set to 1 s/);
 });

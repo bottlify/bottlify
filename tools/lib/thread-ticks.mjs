@@ -52,3 +52,21 @@ export function listenToTicks(){
     new BroadcastChannel(CHANNEL).onmessage = ({ data })=>count.came(data, performance.now());
     return { read: ()=>count.read(performance.now()) };
 }
+
+/**
+ * What a timer of a thread's own says of its others, by the times it came at.
+ * @param {number[]} came  ms @param {number} every  what it was set to
+ */
+export function describeTimer(came, every){
+    if (came.length < 2)
+    {
+        return `timers of the engine's thread: not measured, ${came.length} came of one set to ${
+            every / 1000} s`;
+    }
+    const gaps = came.slice(1).map((at, n)=>at - came[n]);
+    const longest = Math.max(...gaps);
+    const due = Math.round((came[came.length - 1] - came[0]) / every);
+    return `timers of the engine's thread: ${gaps.length} came of ${due} due, silent for ${
+        (longest / 1000).toFixed(1)} s at the longest, from ${
+        (came[gaps.indexOf(longest)] / 1000).toFixed(0)} s on`;
+}

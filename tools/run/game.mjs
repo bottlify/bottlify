@@ -106,6 +106,7 @@ import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
 import { describeLoadWindow, describeOpening, openingOf } from '../lib/run-opening.mjs';
+import { describeTimer } from '../lib/thread-ticks.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -2232,6 +2233,7 @@ function describe(result, context, calls, symbols){
     const opening = openingOf(seconds, result.openedLine ?? null);
     say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
     say(`  ${describeOpening(seconds, opening)}`);
+    say(`  ${describeTimer(seconds.map((/** @type {any} */ { at })=>at), 1000)}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
