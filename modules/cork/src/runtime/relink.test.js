@@ -11,20 +11,24 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calleesWorth } from './relink.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { calleesWorth, createRelink } from './relink.js';
 
-/** Callees 0x1000, 0x1004, ... with these counts. @param {number[]} counts */
-const sampled = counts=>new Map(counts.map((times, k)=>[0x1000 + 4 * k, times]));
 /** @param {number[]} counts */
 const total = counts=>counts.reduce((sum, times)=>sum + times, 0);
-/** How many of `counts`' callees are worth it, at most `most`.
+/** The callees worth it of 0x1000, 0x1004, ... met `counts` times, at most `most`.
  * @param {number[]} counts @param {number} [most] @param {number} [doubt] */
-const worth = (counts, most = 32, doubt = 1)=>
-    calleesWorth(sampled(counts), total(counts), most, doubt).length;
+const taken = (counts, most = 32, doubt = 1)=>{
+    const targets = Uint32Array.from(counts, (_, k)=>0x1000 + 4 * k);
+    return [...targets.subarray(0, calleesWorth(targets, Uint32Array.from(counts), counts.length,
+        total(counts), most, doubt))];
+};
+/** How many they are. @param {Parameters<typeof taken>} of */
+const worth = (...of)=>taken(...of).length;
 
 test('a call that goes to one callee, or to a few, has them all formed in', ()=>{
-    assert.deepEqual(calleesWorth(sampled([48]), 48, 32), [0x1000]);
-    assert.deepEqual(calleesWorth(sampled([21, 24, 3]), 48, 32), [0x1000, 0x1004, 0x1008]);
+    assert.deepEqual(taken([48]), [0x1000]);
+    assert.deepEqual(taken([21, 24, 3]), [0x1000, 0x1004, 0x1008]);
     assert.equal(worth(Array.from({ length: 8 }, ()=>6)), 8, 'eight, a sample in eight each');
 });
 
@@ -33,12 +37,11 @@ test('callees are given by address, whichever had more samples', ()=>{
     // which one is called twice as often.
     for (const counts of [[21, 24, 19], [24, 19, 21], [19, 21, 24], [30, 16, 18], [13, 3, 0]])
     {
-        const taken = calleesWorth(sampled(counts), total(counts), 32);
-        assert.deepEqual(taken, [...taken].sort((a, b)=>a - b), `${counts}`);
+        const given = taken(counts);
+        assert.deepEqual(given, [...given].sort((a, b)=>a - b), `${counts}`);
     }
-    assert.deepEqual(calleesWorth(sampled([16, 32]), 48, 32), [0x1000, 0x1004]);
-    assert.deepEqual(calleesWorth(sampled([78, 6, 7, 5]), 96, 32),
-        [0x1000, 0x1004, 0x1008, 0x100c]);
+    assert.deepEqual(taken([16, 32]), [0x1000, 0x1004]);
+    assert.deepEqual(taken([78, 6, 7, 5]), [0x1000, 0x1004, 0x1008, 0x100c]);
     // Evenly over twenty-four, every reading's samples a different draw: one order.
     let seed = 12345;
     const next = ()=>(seed = seed * 1103515245 + 12345 >>> 0) / 2 ** 32;
@@ -49,8 +52,8 @@ test('callees are given by address, whichever had more samples', ()=>{
         {
             counts[Math.floor(next() * 24)]++;
         }
-        const taken = calleesWorth(sampled(counts), 24 * 8, 32);
-        assert.deepEqual(taken, [...taken].sort((a, b)=>a - b), `draw ${draw}: ${counts}`);
+        const given = taken(counts);
+        assert.deepEqual(given, [...given].sort((a, b)=>a - b), `draw ${draw}: ${counts}`);
     }
 });
 
@@ -77,8 +80,7 @@ test('callees a little above the rest by chance are not formed in for an eighth 
 
 test('one callee that takes a share of a call spread over many others is formed in alone',
     ()=>{
-        assert.deepEqual(calleesWorth(sampled([60, ...Array.from({ length: 196 }, ()=>1)]), 256,
-            32), [0x1000]);
+        assert.deepEqual(taken([60, ...Array.from({ length: 196 }, ()=>1)]), [0x1000]);
     });
 
 test('no more callees than a call may have formed in, and none seen once unless nothing is'
@@ -86,4 +88,36 @@ test('no more callees than a call may have formed in, and none seen once unless 
     assert.equal(worth(Array.from({ length: 12 }, ()=>16), 8), 8);
     assert.equal(worth([1]), 0);
     assert.equal(worth([1], 32, 0), 1, 'a test that looks after one sample');
+});
+
+test('a scene that stands, its calls sampled and looked at over and over, makes nothing', async()=>{
+    const words = new DataView(new ArrayBuffer(0x100));
+    const SITES = 40, CALLEES = 3, AT = 0x20;
+    const callee = (/** @type {number} */ k)=>0x90001000 + 16 * k;
+    // Regions that hold every call with all it goes to: all there is to do was done.
+    const records = Array.from({ length: 3 }, ()=>({ facts: {}, targets: Array.from(
+        { length: SITES }, (_, i)=>[0x80001000 + 8 * i, Array.from({ length: CALLEES },
+            (_unused, k)=>callee(k))]) }));
+    const counts = { predictDue: 0, predictNoShare: 0, predictReformsOut: 0, predictNoRegion: 0,
+        predictHeld: 0 };
+    const { sampleCalls, reformStep } = createRelink({ settings: { callTargets: true,
+        predictAfter: 48, callWindow: 1024, reformWait: 0, maxRegionBlocks: 64, batchRegions: 8 },
+    table: {}, layout: { callProfile: AT }, view: ()=>words, counts, CALL_SITES_CAP: 16384,
+    byPage: new Map([[0x80001, new Set(records)]]), regions: new Set(records), corkRetired: 0,
+    facts: { holds: ()=>true }, logOf: ()=>undefined });
+    let turn = 0;
+    const bytes = await bytesPerCall(()=>{
+        sampleCalls();
+        for (let i = 0; i < 16; i++, turn++)
+        {
+            words.setUint32(AT + 8 + i * 8, 0x80001000 + 8 * (turn % SITES), true);
+            words.setUint32(AT + 12 + i * 8, callee(turn % CALLEES), true);
+        }
+        sampleCalls();
+        assert.equal(reformStep(null), false);
+    }, { calls: 20_000 });
+    assert.ok(counts.predictHeld > 1000 && counts.predictHeld === counts.predictDue,
+        JSON.stringify(counts));
+    // The address of each call looked at, a third of one a reading, is a number on the heap.
+    assert.ok(bytes < 24, `${bytes.toFixed(1)} bytes a reading`);
 });
