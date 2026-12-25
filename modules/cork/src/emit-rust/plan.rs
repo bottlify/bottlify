@@ -14,6 +14,7 @@ use crate::edges::{Edges, RESET, WINDOW};
 use crate::form::{Kind, Region};
 use crate::tables::*;
 use crate::x87;
+use crate::x87_stack::is_x87;
 
 const REGS: usize = 8;
 
@@ -977,7 +978,7 @@ impl Planner<'_> {
                 }
                 let mut c = p;
                 while c >= 0 && c != from && !self.region.code(&self.region.blocks[c]).iter()
-                    .any(|one| matches!(one.op, CALL | HLT)) {
+                    .any(|one| matches!(one.op, CALL | HLT) || is_x87(one)) {
                     c = self.plan.inherit[c];
                 }
                 if c == from {

@@ -749,27 +749,9 @@ impl Emitter<'_> {
         let Some(Compare { a, c, .. }) = self.x87.compare.take() else {
             return false;
         };
-        const GT: u8 = 0x64;
-        match cc >> 1 {
-            1 => {
-                self.b.get(a).get(c).op(f64s::GE).op(op::EQZ);
-            }
-            2 | 7 => {
-                self.b.get(a).get(c).op(f64s::LT).get(a).get(c).op(GT).op(op::OR).op(op::EQZ);
-            }
-            3 => {
-                self.b.get(a).get(c).op(GT).op(op::EQZ);
-            }
-            5 => {
-                self.b.get(a).get(a).op(f64s::NE).get(c).get(c).op(f64s::NE).op(op::OR);
-            }
-            _ => {
-                self.b.i32(0);
-            }
-        }
-        if cc & 1 == 1 {
-            self.b.op(op::EQZ);
-        }
+        flags::float_condition(&mut self.b, |b, which| {
+            b.get(if which == 0 { a } else { c });
+        }, cc);
         self.x87.fused += 1;
         true
     }

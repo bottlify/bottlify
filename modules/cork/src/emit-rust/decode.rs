@@ -88,7 +88,8 @@ pub struct Ins {
     pub r: u16,
     pub w: u16,
     pub u: u16,
-    /// Its opcode: the byte, 256 more after 0f, and a group's row and one from bit 9.
+    /// Its opcode: the byte, 256 more after 0f, and a group's row and one from bit 9; an x87
+    /// one's with bit 15, the first byte's low three bits and the second byte.
     pub opcode: u16,
     pub ops: [Operand; 3],
 }
@@ -228,6 +229,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     if (0xd8..=0xdf).contains(&opcode) {
         let m = c.modrm();
         let map = (opcode - 0xd8) as usize;
+        // Named by its two bytes, as the JavaScript's text of it is.
+        text = (0x8000 | map << 8) as u16 | m as u16;
         entry = if m < 0xc0 { X87_MEM[map * 8 + (m >> 3 & 7) as usize] }
             else { X87_REG[map * 64 + (m & 63) as usize] };
     } else if opcode == 0x0f {

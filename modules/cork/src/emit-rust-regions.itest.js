@@ -33,6 +33,8 @@ const FRAME = 4096;
 /** Regions a batch, as one of a loading program has. */
 const BATCH = 4;
 const SEEDS = 200;
+/** Programs with the x87's instructions among them. */
+const X87_SEEDS = 1500;
 /** Of the batches of each option set, the share of regions the Rust is known to take. */
 const LEAST = 0.3;
 
@@ -188,3 +190,45 @@ test('regions formed in a translator, their calls predicted and noted: the same 
     assert.ok(predicted > 100 && cold > 0, `${predicted} predicted, ${cold} left as cold`);
     assert.ok(taken >= LEAST * regions, `${taken} of ${regions} taken`);
 });
+
+test('seeded x87 programs, entered at any top under each precision: every one taken, the same',
+    ()=>{
+        // Exact x87 state and an interrupt word are the JavaScript's alone.
+        const sets = /** @type {any[]} */ ([...OPTIONS, ...RUN_OPTIONS])
+            .filter(({ precise, processors = 1 })=>!precise && processors === 1).map(batchOptions);
+        const precisions = /** @type {const} */ (['mixed', 'wide', 'narrow', undefined]);
+        const met = new Set();
+        const asked = Array.from({ length: X87_SEEDS }, (_, seed)=>{
+            const code = integerProgram(seed + 1, undefined, 0.3 + seed % 5 * 0.15);
+            const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
+            region.blocks.forEach(({ instructions })=>instructions.forEach(({ op })=>
+                op[0] === 'f' && met.add(op)));
+            const { layout, features, options, job } = sets[seed % sets.length];
+            return ()=>{
+                const { module, rows, bodies } = emitBatch([{ region, ...job,
+                    copies: seed % 2 === 0, entryTop: (seed >> 1) % 8, checked: seed % 3 === 0,
+                    precision: precisions[(seed >> 2) % 4] }], layout, features, options);
+                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            };
+        });
+        emitFirstBy(null);
+        const wanted = asked.map(emit=>emit());
+        const { emitter, told } = rustEmitter(memory, 1024);
+        emitFirstBy(emitter);
+        try
+        {
+            asked.forEach((emit, seed)=>{
+                const { module, rows, bodies } = emit();
+                assert.ok(module.equals(wanted[seed].module), `seed ${seed + 1}: the module`);
+                assert.deepEqual(rows, wanted[seed].rows, `seed ${seed + 1}: the rows`);
+                assert.deepEqual(bodies, wanted[seed].bodies, `seed ${seed + 1}: the bodies`);
+            });
+        }
+        finally
+        {
+            emitFirstBy(null);
+        }
+        assert.deepEqual([...told.why], []);
+        assert.equal(told.taken.regions, X87_SEEDS);
+        assert.ok(met.size >= 80, `${met.size} of the x87's operations met`);
+    });

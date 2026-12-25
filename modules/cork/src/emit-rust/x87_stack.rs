@@ -13,7 +13,7 @@ use crate::tables::*;
 
 /// Of the class x87.js emits: `fwait` too.
 pub fn is_x87(one: &Ins) -> bool {
-    one.opcode == 0x9b || matches!(one.opcode & 0x1ff, 0xd8..=0xdf)
+    one.opcode == 0x9b || one.opcode & 0x8000 != 0
 }
 
 /// A stack state: the top in bits 0-2, register k's local in bits 3k+3 to 3k+5. -1 is no state.

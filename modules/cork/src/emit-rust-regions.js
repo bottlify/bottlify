@@ -307,6 +307,10 @@ const hex = byte=>byte.toString(16).padStart(2, '0');
 
 /** An opcode as the decoder names it. @param {number} opcode */
 function opcodeText(opcode){
+    if (opcode & 0x8000)
+    {
+        return `${hex(0xd8 | opcode >> 8 & 7)} ${hex(opcode & 255)}`;
+    }
     return `${opcode & 256 ? '0f ' : ''}${hex(opcode & 255)}${
         opcode >> 9 ? ` /${(opcode >> 9) - 1}` : ''}`;
 }
