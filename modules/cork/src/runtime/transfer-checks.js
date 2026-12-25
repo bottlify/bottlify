@@ -128,11 +128,14 @@ export function createTransferChecks(state){
         const path = paths[kind];
         checked[path]++;
         const v = view();
+        const asked = top;
         if (top < 0)
         {
             top = v.getUint8(layout.x87Top);
         }
-        const predicted = kind === TransferPath.predicted;
+        // Neither looks at the hash: the label is one of the caller's own.
+        const back = kind === TransferPath.back;
+        const predicted = kind === TransferPath.predicted || back;
         const home = slotOf(eip, layout.hashShift);
         const found = probe(v, base, count, home, eip, top);
         const full = found < 0 ? null : readSlot(v, base + found * Tables.HASH_SLOT, found);
@@ -197,6 +200,10 @@ export function createTransferChecks(state){
             if (address !== eip || !target)
             {
                 reasons.push('wrong prediction');
+            }
+            if (back && asked >= 0 && target && target.entryTop !== asked)
+            {
+                reasons.push('another x87 top');
             }
         }
         const pages = target && pagesOf(target);
