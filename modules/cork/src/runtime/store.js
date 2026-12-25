@@ -60,8 +60,9 @@ export function createStore(state){
         copiesCode, readsHere, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
-     * The regions this run took from the store, by store key: their entries, whose byte
-     * (`Tables.USED`) says at the run's end whether any executor entered them.
+     * The regions this run took from the store, by store key: their entries with their tops
+     * (`keyOf`). The entry's byte (`Tables.USED`) says at the run's end whether any executor
+     * entered it.
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
@@ -878,7 +879,7 @@ export function createStore(state){
         }
         if (one.cached !== null)
         {
-            takenHere.set(storeKey(one), one.region.entry);
+            takenHere.set(storeKey(one), keyOf(one.region.entry, one.entryTop));
             one.came = moduleBytes instanceof Cut ? 'cut'
                 : moduleBytes === undefined ? 'instance' : 'module';
             counts.cacheHits++;
@@ -1490,12 +1491,19 @@ export function createStore(state){
         // and forgotten at once it was translated again at every start).
         if (store !== null && typeof store.forget === 'function')
         {
-            for (const [key, entry] of takenHere)
+            for (const [key, at] of takenHere)
             {
-                if (!rt.entered.ever(entry))
+                const entry = Math.floor(at / 16);
+                if (rt.entered.ever(entry))
                 {
-                    store.forget(key);
-                    counts.forgotten++;
+                    continue;
+                }
+                store.forget(key);
+                counts.forgotten++;
+                const record = rt.recordOf.get(entries.entryOf(entry, at % 16));
+                if (record?.entry === entry)
+                {
+                    rt.forgotten(record, store);
                 }
             }
         }
