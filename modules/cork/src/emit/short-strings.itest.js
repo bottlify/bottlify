@@ -162,7 +162,7 @@ test('a rep movs or stos of a count its block set leaves what the interpreter le
     assert.ok(translated > 150, `${translated} programs ran translated code`);
 });
 
-test('a string compare answers in ecx: a rep movs after it takes its answer, not the count set', async()=>{
+test('a string compare answers in ecx: a rep movs after it takes that, not a count set', async()=>{
     // pcmpistri xmm0, xmm0, 0x0c and pcmpestri of three elements: found at once, ecx 0.
     const compares = [[0x66, 0x0f, 0x3a, 0x63, 0xc0, 0x0c],
         [0xb8, ...le(3), 0xba, ...le(3), 0x66, 0x0f, 0x3a, 0x61, 0xc0, 0x0c]];
