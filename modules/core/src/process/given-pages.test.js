@@ -10,12 +10,12 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 
 import { openRunCache } from './run-cache.js';
-import { touchedPages } from './touched-pages.js';
+import { givenPages } from './given-pages.js';
 
 const MIB = 1 << 20;
 const PAGE = 65536;
 
-test('what was touched is told with who held it as it grew, and stays told once they let go',
+test('what was given out is told with who held it as it grew, and stays told once they let go',
     async()=>{
         const memory = await createMemory({ memory: { hot: 32 * MIB, limit: 64 * MIB },
             threads: 4 });
@@ -23,9 +23,9 @@ test('what was touched is told with who held it as it grew, and stays told once 
             sweepMs: Infinity });
         /** What the figures say of it. */
         const told = ()=>{
-            const { touched } = run.figures();
-            assert.ok(touched);
-            return touched;
+            const { given } = run.figures();
+            assert.ok(given);
+            return given;
         };
         try
         {
@@ -34,16 +34,16 @@ test('what was touched is told with who held it as it grew, and stays told once 
             {
                 assert.ok(run.reader.put(name, new Uint8Array(MIB)));
             }
-            const touched = told();
-            assert.ok(touched.bytes >= 12 * MIB && touched.bytes <= 32 * MIB, `${touched.bytes}`);
-            assert.ok(touched.most.cache >= 12 * MIB, `${touched.most.cache}`);
-            const { atBytes, frames, cache, placed, taken, free } = touched.most;
-            assert.equal(atBytes, touched.bytes);
+            const given = told();
+            assert.ok(given.bytes >= 12 * MIB && given.bytes <= 32 * MIB, `${given.bytes}`);
+            assert.ok(given.most.cache >= 12 * MIB, `${given.most.cache}`);
+            const { atBytes, frames, cache, placed, taken, free } = given.most;
+            assert.equal(atBytes, given.bytes);
             assert.equal(frames + cache + placed + taken + free, atBytes, 'every page has one');
             names.forEach(name=>run.reader.drop(name));
             const after = told();
-            assert.equal(after.bytes, touched.bytes, 'none is given back');
-            assert.deepEqual(after.most, touched.most);
+            assert.equal(after.bytes, given.bytes, 'none is given back');
+            assert.deepEqual(after.most, given.most);
         }
         finally
         {
@@ -52,10 +52,10 @@ test('what was touched is told with who held it as it grew, and stays told once 
         }
     });
 
-test('on the timer the pages are walked only as 8 MiB more were touched', ()=>{
+test('on the timer the pages are walked only as 8 MiB more were given', ()=>{
     let touched = 0;
     let walks = 0;
-    const seen = touchedPages({ first: 4, count: 1,
+    const seen = givenPages({ first: 4, count: 1,
         figures: ()=>/** @type {any} */ ({ touched, touchedFree: 0 }),
         holderOf: ()=>{
             walks++;

@@ -1328,7 +1328,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const settling = viewsOf(node)?.settle(node, offset, length);
             if (settling)
             {
-                return settling.then(()=>this.readInto(node, offset, length, put));
+                return this.readSettled(settling, node, offset, length, put);
             }
             try
             {
@@ -1343,6 +1343,19 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 // blocks are here.
             }
             return readIntoInPieces(node, offset, length, put);
+        },
+
+        /**
+         * `readInto` once the file's views are in it. A function of its own, as every rare road
+         * here that needs a closure: one written in `readInto` has JavaScriptCore make a scope
+         * at each of its calls.
+         *
+         * @param {Promise<any>} settling @param {any} node @param {number} offset
+         * @param {number} length @param {(bytes: Uint8Array, at: number) => void} put
+         * @returns {Promise<number>}
+         */
+        readSettled(settling, node, offset, length, put){
+            return settling.then(()=>this.readInto(node, offset, length, put));
         },
 
         /**
@@ -1370,24 +1383,30 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                     this.sayFull(node);
                     throw e;
                 }
-                return outside(()=>{
-                    for (let tries = 0; tries < ROOM_TRIES
-                        && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                return this.writeWithRoom(node, offset, bytes);
+            }
+        },
+
+        /** `write` again after a full disk, room made first. @param {any} node
+         * @param {number} offset @param {Uint8Array} bytes @returns {number} */
+        writeWithRoom(node, offset, bytes){
+            return outside(()=>{
+                for (let tries = 0; tries < ROOM_TRIES
+                    && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                {
+                    try
                     {
-                        try
+                        return this.writeOnce(node, offset, bytes);
+                    }
+                    catch (e){
+                        if (!diskFull(e))
                         {
-                            return this.writeOnce(node, offset, bytes);
-                        }
-                        catch (_e){
-                            if (!diskFull(_e))
-                            {
-                                throw _e;
-                            }
+                            throw e;
                         }
                     }
-                    return this.writeOnce(node, offset, bytes, true);
-                });
-            }
+                }
+                return this.writeOnce(node, offset, bytes, true);
+            });
         },
 
         /**
@@ -1499,10 +1518,16 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 }
                 // The guest's buffer may change while it is parked; what it
                 // asked to write is what it passed at the call.
-                const held = bytes.slice();
-                return fetchedAgain(()=>this.write(node, offset, held), miss,
-                    `${held.length} bytes at ${offset} not written`);
+                return this.writeFetched(node, offset, bytes.slice(), miss);
             }
+        },
+
+        /** `writeOrFetch` with the blocks under it missing: once they came.
+         * @param {any} node @param {number} offset @param {Uint8Array} held @param {any} miss
+         * @returns {Promise<number>} */
+        writeFetched(node, offset, held, miss){
+            return fetchedAgain(()=>this.write(node, offset, held), miss,
+                `${held.length} bytes at ${offset} not written`);
         },
 
         /**

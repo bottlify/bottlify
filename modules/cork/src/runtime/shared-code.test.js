@@ -60,6 +60,10 @@ test('the write watch fills the caller list from its start and answers how many'
     assert.equal(out.length, 2, 'the list keeps its room');
 });
 
+test('the record of two executors, in the program\'s RAM, takes no word a page', ()=>{
+    assert.ok(sharedCodeBytes(2) < 1 << 20, `${sharedCodeBytes(2)} bytes`);
+});
+
 test('a page stays held while any executor holds code on it', ()=>{
     const m = memory();
     const [a, b] = [0, 1].map(index=>executor(m, index));
@@ -236,10 +240,13 @@ test('threads taking and leaving one page\'s code at once: whoever holds some fi
 test('an executor that ended as it let a page go holds up no other, one alive still does', ()=>{
     const m = memory();
     const [gone, b, c] = [0, 1, 2].map(index=>executor(m, index));
+    gone.hold(9);
     assert.equal(gone.leaving(5), true);
+    assert.equal(b.heldElsewhere(9), true);
     assert.equal(b.leaving(6), false, 'one at a time');
     b.executorGone(0);
     assert.equal(b.leaving(6), true);
+    assert.equal(b.heldElsewhere(9), false, 'and holds none itself');
     c.executorGone(0);
     assert.equal(c.leaving(7), false, 'b is alive, and at it');
     b.left();

@@ -547,7 +547,7 @@ export function commandSet(slots, table){
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
         const placed = run.lie.words;
-        const base = whole ? run.lie.at | 0 : 0;
+        const base = whole ? run.lie.at >>> 0 : 0;
         const near = whole ? null : run.near.lay(/** @type {GuestSpan} */ (records).guest,
             /** @type {GuestSpan} */ (records).address, end);
         run.records = records;
@@ -556,7 +556,8 @@ export function commandSet(slots, table){
         const call = run.call;
         // A batch can end at or beyond byte 2^32 in the run's memory.
         // Places in words are held whole (`| 0`): V8 else took them for fractions in some runs,
-        // by what it had compiled first, and boxed a number or more for every record.
+        // by what it had compiled first, and boxed a number or more for every record. In the
+        // run's memory, which may be 16 GiB, a place has 32 bits (`>>> 0`).
         const last = Math.floor(end / 4) | 0;
         let made = 0;
         /** The last call marked 2 and not made, and where the walk goes on once it is. */
@@ -592,7 +593,7 @@ export function commandSet(slots, table){
                 }
             }
             let own = placed;
-            let args = base + at + ARGS | 0;
+            let args = base + at + ARGS >>> 0;
             if (near !== null)
             {
                 own = run.record;
