@@ -329,6 +329,8 @@ const EMITTED = {
     277: '176ceb2f97bee55d',
     // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
     278: '1435940af8cae515',
+    // Where the flags are known dead past a way out, the record is neither emptied nor stored.
+    284: '5c27179e28f8ec04',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -1467,31 +1467,32 @@ test('each change to the imported memory, globals, table or functions separates 
     }
 });
 
-test('a point keeps each register distinct when the range takes the place of ebx', ()=>{
+test('a point keeps each local of the state apart: a placed ebx, long mode\'s sixteen', ()=>{
     const region = formRegion(()=>0xf4, CODE);
     openTables();
     try
     {
-        for (const placed of [false, true])
+        for (const given of [{}, { placed: true }, { bits: /** @type {const} */ (64) }])
         {
-            const layout = { ...ownLayout({ ramSize: 16 << 20 }), placed };
+            const { placed, ...asked } = /** @type {{ placed?: boolean, bits?: 64 }} */ (given);
+            const layout = { ...ownLayout({ ramSize: 16 << 20, ...asked }),
+                ...placed ? { placed } : {} };
             const context = prepareModule(new ModuleBuilder(), layout,
                 { simd: true, tailCalls: true }, {}, { hash: true, callReturn: true });
             const emitter = new RegionEmitter(context, region);
-            assert.ok(emitter.pathStores);
+            assert.equal(emitter.pathStores, asked.bits !== 64);
             const { range, regLocal } = emitter.width;
-            for (let mask = 0; mask < 256; mask++)
-            {
-                const written = new LocalSet(range === undefined ? [] : [range]);
-                for (let r = 0; r < 8; r++)
-                {
-                    if (mask & 1 << r)
-                    {
-                        written.add(regLocal[r]);
-                    }
-                }
-                assert.equal(emitter.snapshot(written), mask << 2);
-            }
+            const { kind, res, op1, op2, cin, flags } = Local;
+            const locals = [...regLocal, kind, res, op1, op2, cin, flags];
+            const bits = locals.map(local=>new LocalSet([local]).stateBits());
+            bits.forEach((bit, i)=>assert.equal(bit !== 0 && (bit & bit - 1) === 0, true,
+                `local ${locals[i]}: one bit`));
+            assert.equal(new Set(bits).size, locals.length, 'each its own');
+            assert.equal(new LocalSet(locals).stateBits(), bits.reduce((all, bit)=>all | bit, 0));
+            // What is no state is none of theirs.
+            const scratch = new LocalSet([Local.t0, 24, 31, 39, 48,
+                ...range === undefined ? [] : [range]]).stateBits();
+            assert.ok(bits.every(bit=>(scratch & bit) === 0));
         }
     }
     finally

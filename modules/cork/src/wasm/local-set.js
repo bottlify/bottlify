@@ -126,9 +126,12 @@ export class LocalSet {
         return this;
     }
 
-    /** The first 32 locals as a mask for a snapshot of the i386 state. */
-    lowWord(){
-        return this.length === 0 ? 0 : chunkAt(this.chunk)[this.at];
+    /** The locals of the guest's state in one word (`storeBit`): those below 24 at their own
+     * bits, 40 to 47 at the eight above. */
+    stateBits(){
+        const words = chunkAt(this.chunk);
+        return (this.length > 0 ? words[this.at] & 0xffffff : 0)
+            | (this.length > 1 ? (words[this.at + 1] & 0xff00) << 16 : 0);
     }
 
     /** @param {number} local */

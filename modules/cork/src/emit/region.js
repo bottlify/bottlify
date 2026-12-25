@@ -1793,7 +1793,9 @@ const NO_ADDRESSES = Object.freeze([]);
 // then the tail's branch depth.
 const AT = 0, DEPTH = 1, CODE = 2, EMPTY_RECORD = 3, POINT = 4, LINK = 5, EXIT_WORDS = 6;
 const DYNAMIC = -1;
-const SOURCE = 0, SNAPSHOT = 1, STORES = 2, POINT_WORDS = 3;
+/** A point's row: its block or call, what some way to it wrote and what every way did as
+ * `storeBit`s, and what it stores. */
+const SOURCE = 0, WRITTEN = 1, MUST = 2, STORES = 3, POINT_WORDS = 4;
 const RETURN_STORE = -1, FULL_STORE = -2;
 /** The columns of a tail's row (`exitTails`): the ways out alike, chained through `LINK`. */
 const TAIL_CODE = 0, TAIL_EMPTIED = 1, TAIL_ENTRY = 2, TAIL_HEAD = 3, TAIL_WAYS = 4;
@@ -1870,12 +1872,16 @@ class Fixups {
     }
 }
 
-// In a placed 32-bit layout the range takes ebx's parameter and ebx
-// moves past local 31. The snapshot keeps ebx in its usual bit.
-const EBX_BIT = WIDTH_32.regLocal[3];
+/** Where a register's local past 31 (long mode's upper ones, a placed layout's ebx) has its
+ * bit in a word of the state's locals (`LocalSet.stateBits`): 40 to 47 at bits 24 to 31,
+ * whose own locals are scratch. */
+const UPPER_BIT = 16;
 
-/** @param {number} local */
-const storeBit = local=>1 << (local >= 32 ? EBX_BIT : local);
+/** A local of the guest's state as a bit. @param {number} local */
+const storeBit = local=>1 << (local >= 32 ? local - UPPER_BIT : local);
+
+/** The local a bit of `storeBit` is. @param {number} bit */
+const localOf = bit=>(bit >= 24 ? bit + UPPER_BIT : bit);
 
 /** The record's fields as `storeBit`s. */
 const RECORD_BITS = RECORD_FIELDS.reduce((bits, { local })=>bits | storeBit(local), 0);
@@ -2356,8 +2362,6 @@ export class RegionEmitter extends Reused {
         /** Whether some store of the record may follow a way that did not write
          * it (`planPaths`): then its fields are loaded, not left in the block. */
         this.recordMixed = false;
-        // Only i386 uses path stores. Its registers and flags fit in the
-        // low sixteen local bits, so two snapshots share a word.
         this.points = this.kept.points;
         this.pointWords = 0;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
@@ -4559,13 +4563,14 @@ export class RegionEmitter extends Reused {
     /**
      * What a point must store, as bits of `storedLocals`.
      * @param {number} point @param {boolean} returning @param {ArrayLike<LocalSet>} onEntry
+     * @param {boolean} [emptied]  the flags are written before they are read past it
      */
-    dirtyAt(point, returning, onEntry){
+    dirtyAt(point, returning, onEntry, emptied = false){
         const { points, storedLocals: stored } = this;
         const source = points.get(point + SOURCE);
         const entered = source > 0 ? onEntry[source - 1] : null;
-        const written = points.get(point + SNAPSHOT) & 0xffff;
-        const must = points.get(point + SNAPSHOT) >>> 16;
+        const written = points.get(point + WRITTEN);
+        const must = points.get(point + MUST);
         // Exit tails share their stores. Only a return can omit fields
         // of a record its own block wrote on every path.
         const mine = returning && (must & 1 << Local.kind) !== 0;
@@ -4573,6 +4578,10 @@ export class RegionEmitter extends Reused {
         for (let k = 0; k < stored.length; k++)
         {
             const local = stored[k];
+            if (emptied && this.isRecordField(local))
+            {
+                continue;
+            }
             if ((written & storeBit(local)) || ((entered === null || entered.has(local))
                 && (!mine || !this.isRecordField(local))))
             {
@@ -4631,14 +4640,25 @@ export class RegionEmitter extends Reused {
         const all = 2 ** stored.length - 1;
         const { exits, points } = this;
         const { kept: sites, count: calls } = this.callSites;
-        // Only i386 plans these paths. At most five non-carried registers,
-        // five record fields and the flags word give 2048 possible masks.
-        const ways = wordTable(all + 1);
+        // The masks the ways out need and how many need each, by open addressing: two words a
+        // slot, a mask one more than it is, so that 0 is a free one.
+        const slots = 1 << 33 - Math.clz32(this.exitWords / EXIT_WORDS + 1);
+        const ways = wordTable(2 * slots);
+        const slotOf = (/** @type {number} */ mask)=>{
+            let slot = Math.imul(mask, 0x9e3779b1) >>> 1 & slots - 1;
+            while (ways[2 * slot] !== 0 && ways[2 * slot] !== mask + 1)
+            {
+                slot = slot + 1 & slots - 1;
+            }
+            ways[2 * slot] = mask + 1;
+            return 2 * slot + 1;
+        };
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const need = this.dirtyAt(exits.get(row + POINT), false, onEntry);
+            const need = this.dirtyAt(exits.get(row + POINT), false, onEntry,
+                exits.get(row + EMPTY_RECORD) !== 0);
             exits.set(row + LINK, need);
-            ways[need]++;
+            ways[slotOf(need)]++;
         }
         // Keep the most frequent masks in stable order. A negative count
         // marks a mask already considered, including the mandatory first one.
@@ -4646,18 +4666,18 @@ export class RegionEmitter extends Reused {
         this.kindMasks = masks;
         masks[0] = all;
         let kinds = 1;
-        ways[all] = -ways[all];
+        ways[slotOf(all)] *= -1;
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const need = exits.get(row + LINK);
-            const count = ways[need];
+            const count = ways[slotOf(need)];
             if (count <= 0)
             {
                 continue;
             }
-            ways[need] = -count;
+            ways[slotOf(need)] = -count;
             let at = kinds;
-            while (at > 1 && count > -ways[masks[at - 1]])
+            while (at > 1 && count > -ways[slotOf(masks[at - 1])])
             {
                 if (at < EXIT_KINDS)
                 {
@@ -4710,8 +4730,7 @@ export class RegionEmitter extends Reused {
             for (; stores; stores &= stores - 1)
             {
                 const bit = 31 - Math.clz32(stores & -stores);
-                this.noteRead(exposed, bit === EBX_BIT ? width.regLocal[3] : bit,
-                    points.get(point + SNAPSHOT) >>> 16);
+                this.noteRead(exposed, localOf(bit), points.get(point + MUST));
             }
         }
         for (let k = 0; k < calls; k++)
@@ -4725,7 +4744,7 @@ export class RegionEmitter extends Reused {
                 if ((site.written.has(local) || entered.has(local))
                     && this.recordTakes(must, site.written, local))
                 {
-                    this.noteRead(site.exposed, local, this.snapshot(must));
+                    this.noteRead(site.exposed, local, must.stateBits());
                 }
             }
         }
@@ -5520,9 +5539,16 @@ export class RegionEmitter extends Reused {
     exitCode(code, emptied){
         if (emptied)
         {
-            this.clearRecord();
+            this.emptyRecord();
         }
         this.b.i32const(code).localSet(Local.t0);
+    }
+
+    /** The record empty for a way out that plans its stores and past which the flags are written
+     * before they are read: no field is due (`dirtyAt`), and the kind, where the stores it shares
+     * take it, is no mark that a record lies in the block. */
+    emptyRecord(){
+        this.b.i32const(0).localSet(Local.kind);
     }
 
     /**
@@ -6514,17 +6540,6 @@ export class RegionEmitter extends Reused {
         }
     }
 
-    /** @param {LocalSet | null | undefined} set */
-    snapshot(set){
-        if (!set)
-        {
-            return 0;
-        }
-        const ebx = this.width.regLocal[3];
-        const bits = set.lowWord();
-        return ebx === EBX_BIT ? bits : bits & ~(1 << EBX_BIT) | (set.has(ebx) ? 1 << EBX_BIT : 0);
-    }
-
     /** A way out without a fixup takes the full epilogue. A call
      * returning to it must reload every field that epilogue can read.
      * @param {LastingWords} rows @param {number} end */
@@ -6569,12 +6584,12 @@ export class RegionEmitter extends Reused {
         this.pointWords += POINT_WORDS;
         // A return starts a segment whose exposed reads belong to the
         // call site, independently of other copies of its block.
-        const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
+        const written = !segment || segment.entry ? 0 : this.b.written?.stateBits() ?? 0;
         this.points.set(at + SOURCE, !segment ? 0 : segment.after === null
             ? segment.block + 1 : ~segment.after.number);
         const zeroed = emptied ? RECORD_BITS : 0;
-        this.points.set(at + SNAPSHOT, (written & 0xffff)
-            | (this.snapshot(segment?.must) | zeroed) << 16);
+        this.points.set(at + WRITTEN, written);
+        this.points.set(at + MUST, (segment?.must.stateBits() ?? 0) | zeroed);
         this.points.set(at + STORES,
             kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
@@ -8118,7 +8133,7 @@ export class RegionEmitter extends Reused {
         {
             // Its kind of way out stores the record's fields from the locals
             // (`planPaths`): emptied here, as `emptied` cannot come before them.
-            this.clearRecord();
+            this.emptyRecord();
         }
         // This way out has the owed lanes; the block's way on still owes them.
         this.settleLows(false);
@@ -8152,11 +8167,7 @@ export class RegionEmitter extends Reused {
             // What the code written later writes, as the body's account of its locals has it.
             if (emptied && this.pathStores)
             {
-                for (let m = 0; m < this.recordFields.length; m++)
-                {
-                    const { local } = this.recordFields[m];
-                    this.b.touch(local, 3);
-                }
+                this.b.touch(Local.kind, 3);
             }
             this.b.touch(Local.t0, 3);
         }
