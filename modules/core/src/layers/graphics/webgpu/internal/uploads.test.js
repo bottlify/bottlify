@@ -26,7 +26,7 @@ const textureOf = (/** @type {any} */ backend, format = 'bc1-rgba-unorm', size =
 const blocks = (/** @type {any} */ texture, fill = 1)=>({ texture, format: 'bc1-rgba-unorm',
     mipLevel: 0, width: 16, height: 16, bytesPerRow: 32, data: new Uint8Array(128).fill(fill) });
 
-test('uploads between frames are submitted by the piece, and none waits for a frame', ()=>{
+test('uploads between frames are submitted by the piece, and none waits for a frame', async()=>{
     const { gpu, backend } = rig(6 * 1024);
     const textures = Array.from({ length: 5 }, ()=>textureOf(backend));
     textures.forEach(texture=>backend.uploadTexture(blocks(texture)));
@@ -35,10 +35,12 @@ test('uploads between frames are submitted by the piece, and none waits for a fr
     const stagings = gpu.calls.filter((/** @type {any} */ call)=>call.op === 'createBuffer'
         && call.descriptor.label?.startsWith('staging:')).map((/** @type {any} */ call)=>
         call.createBuffer);
+    await turn();
     assert.deepEqual(stagings.map((/** @type {any} */ one)=>one.destroyed === true),
         [true, true, false], 'one for a piece, and those submitted are let go of');
     backend.beginFrame().end();
     assert.equal(gpu.count('submit'), 4);
+    await turn();
     assert.ok(stagings.every((/** @type {any} */ one)=>one.destroyed), 'the rest ahead of the frame');
     assert.equal(backend.uploadFigures().submits, 3);
     backend.dispose();
@@ -208,7 +210,7 @@ test('random uploads, frames and destroyed textures: the same texels under the s
 });
 
 test('the buffers texels become blocks in are one till the submit, and whoever is bound to them is'
-    + ' told as they go', ()=>{
+    + ' told as they go', async()=>{
     const gpu = createFakeDevice();
     let told = 0;
     const uploads = createUploads({ device: gpu.device, queue: gpu.queue, onLetGo: ()=>{
@@ -221,6 +223,7 @@ test('the buffers texels become blocks in are one till the submit, and whoever i
     uploads.pass(gpu.device.createBuffer({ size: 4, usage: 0 }), 0, first, 1, 1);
     assert.equal(told, 0);
     uploads.flush();
+    await turn();
     assert.deepEqual([told, first.destroyed, larger.destroyed], [1, true, true]);
     uploads.dispose();
 });

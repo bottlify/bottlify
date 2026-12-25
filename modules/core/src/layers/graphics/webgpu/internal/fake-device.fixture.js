@@ -293,7 +293,9 @@ export function pipelineRefusal(descriptor, features){
  *           occlusionSamples?: (index: number) => number,
  *           workDone?: boolean, features?: string[], pipelineDelayMs?: number,
  *           quiet?: boolean, empty?: boolean, limits?: Record<string, number>,
- *           programs?: Record<string, (draw: any) => void> }} [options]
+ *           programs?: Record<string, (draw: any) => void>,
+ *           refuseCopy?: (copy: { source: any, destination: any, size: any }) => string | null }}
+ *        [options]
  *        `occlusionSamples` is what the occlusion query at each slot of a query
  *        set resolves to, standing in for the rasteriser; zero when absent.
  *        `workDone` gives the queue an `onSubmittedWorkDone` whose answers the
@@ -306,6 +308,7 @@ export function pipelineRefusal(descriptor, features){
  *        what a draw of it writes into the pass's first attachment, run at submit
  *        with its pipeline, the draw's scissor, its bound textures' levels and its
  *        buffers' bytes.
+ *        `refuseCopy` names what a copy into a texture is refused with, if it is.
  *        `quiet` keeps no log of calls and does no more per call than a
  *        device that renders must: what a buffer or texture holds is still
  *        kept, so read-backs answer, but nothing a test would look at. For a
@@ -369,11 +372,22 @@ export function createFakeDevice(options = {}){
     /** @param {string} message */
     const refuse = message=>{
         errors.push(message);
+        if (scopes.length > 0)
+        {
+            scopes[scopes.length - 1] ??= { message };
+            return;
+        }
+        heard({ error: { message } });
+    };
+    /** @param {any} event  an `uncapturederror` */
+    const heard = event=>{
         for (const listener of errorListeners)
         {
-            listener({ error: { message } });
+            listener(event);
         }
     };
+    /** The error scopes pushed, each the first error it caught. @type {any[]} */
+    const scopes = [];
     let nextId = 0;
     /** The optional features the device was made with. */
     const features = new Set(options.features ?? []);
@@ -429,7 +443,8 @@ export function createFakeDevice(options = {}){
         }
         // What a GPUTexture says of itself, read by whoever decides how to use one.
         const texture = object('texture', { descriptor, usage: descriptor.usage ?? 0,
-            format: descriptor.format, sampleCount: descriptor.sampleCount ?? 1 });
+            label: descriptor.label ?? '', format: descriptor.format,
+            sampleCount: descriptor.sampleCount ?? 1 });
         const kept = KEPT_FORMATS[descriptor.format];
         const block = /^bc\d/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
         if (block)
@@ -926,6 +941,12 @@ export function createFakeDevice(options = {}){
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyBufferToTexture = (from, to, extent)=>{
             closed('copyBufferToTexture');
+            const refused = options.refuseCopy?.({ source: from, destination: to, size: extent });
+            if (refused)
+            {
+                encoder.invalid = true;
+                refuse(refused);
+            }
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
@@ -1125,6 +1146,11 @@ export function createFakeDevice(options = {}){
                 errorListeners.push(listener);
             }
         },
+        dispatchEvent: heard,
+        pushErrorScope: ()=>{
+            scopes.push(null);
+        },
+        popErrorScope: async()=>scopes.pop(),
         createTexture,
         createCommandEncoder,
         createShaderModule,

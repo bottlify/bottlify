@@ -73,7 +73,7 @@ import {
     lockedFor, LockedReads, packVertices, indexBounds, scanIndices, ScannedIndices, topologyOf,
     vertexRange,
 } from './gpu-layout.js';
-import { indexKind } from './kept-ranges.js';
+import { KEPT_FRAMES, indexKind } from './kept-ranges.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
 import { createGlCompute, createGlMemory } from './gpu-compute.js';
@@ -305,6 +305,7 @@ const ASTC_FORMATS = Object.freeze({
  * @property {any} backend
  * @property {(descriptor: any) => any} createSampler
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
+ * @property {() => void} [unkept]  told that a client range a draw was named is not here
  * @property {boolean} [dumpDraws]  describe every draw of the last frame
  * @property {number} [dumpEvery]  the same for every this-many-th frame, the last
  *           `DUMPS_KEPT` of them kept (`diagnostics().dumps`)
@@ -1123,6 +1124,8 @@ export function createGpuRenderer(services){
         // Lists not scanned, their draws taken to read their buffers whole (`readsWhole`).
         rangesWhole: 0,
         indexScansBuilt: 0, indexScansReused: 0, keptUploads: 0, keptReused: 0,
+        // Frames in which a draw was named a client range this side did not have (`unkept`).
+        rangesLacked: 0,
         // Two draws joined into the one draw call their combined range reads
         // exactly as.
         merged: 0,
@@ -1930,18 +1933,12 @@ export function createGpuRenderer(services){
         }
         return blocks;
     };
-    /**
-     * A level keeps its home until a carry moves it or it leaves its texture.
-     * @type {WeakMap<object, { copy: TextureRecord, texture: any, format: string,
-     *     kind: string, level: number, face: number, asData: boolean }>}
-     */
-    const homes = new WeakMap();
     /** @param {import('./objects.js').TextureLevel} image */
     const releaseHome = image=>{
-        const home = homes.get(image);
+        const home = image.home;
         if (home)
         {
-            homes.delete(image);
+            image.home = undefined;
             image.releaseHome = undefined;
             releaseCopy(home.copy);
         }
@@ -1951,7 +1948,7 @@ export function createGpuRenderer(services){
      * @param {number} level @param {number} face
      */
     const settle = (image, record, level, face)=>{
-        const previous = homes.get(image);
+        const previous = image.home;
         if (previous?.copy === record)
         {
             previous.level = level;
@@ -1961,10 +1958,10 @@ export function createGpuRenderer(services){
         releaseHome(image);
         record.users++;
         image.releaseHome = releaseHome;
-        homes.set(image, { copy: record, texture: record.gpu.texture, format: record.format,
+        image.home = { copy: record, texture: record.gpu.texture, format: record.format,
             kind: record.kind ?? 'f', level, face,
             asData: !!record.storage && record.storage.conversion === null
-                && !record.storage.depth });
+                && !record.storage.depth };
     };
     /**
      * A level's extent on the device: its rows, and its layers (an array's, a volume's
@@ -2018,7 +2015,7 @@ export function createGpuRenderer(services){
             {
                 continue;
             }
-            const home = homes.get(image);
+            const home = image.home;
             if (home)
             {
                 const { rows, layers } = extentOf(texture, image);
@@ -2047,7 +2044,7 @@ export function createGpuRenderer(services){
      * @param {number} rows @param {number} layers
      */
     const carryHome = (image, record, level, face, recording, rows, layers)=>{
-        const home = /** @type {NonNullable<ReturnType<typeof homes.get>>} */ (homes.get(image));
+        const home = /** @type {import('./objects.js').LevelHome} */ (image.home);
         const { width, height } = image;
         if (home.format === record.format)
         {
@@ -2083,7 +2080,7 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * A level the device holds alone read back where it lies (`homes`), every layer, once
+     * A level the device holds alone read back where it lies (its `home`), every layer, once
      * what was recorded has run and its writes are there (`applyWrites`): its bytes,
      * `decode`d, or null where it lies in no copy of `format` (null: any).
      *
@@ -2094,12 +2091,12 @@ export function createGpuRenderer(services){
      */
     const readSurface = (context, texture, key, format, decode = null)=>{
         const image = texture.levels.get(key);
-        if (texture.view || !image || !homes.has(image))
+        if (texture.view || !image || !image.home)
         {
             return null;
         }
         applyWrites(texture, key, image, recordingOf(context));
-        const home = homes.get(image);
+        const home = image.home;
         if (!home || (format !== null && home.format !== format))
         {
             return null;
@@ -2149,7 +2146,7 @@ export function createGpuRenderer(services){
         {
             textureFor(texture, recording);
         }
-        const home = homes.get(image);
+        const home = image.home;
         const dirty = texture.dirty.has(key);
         if (!home || (!dirty && !image.blockWrites))
         {
@@ -2234,7 +2231,7 @@ export function createGpuRenderer(services){
             wholeArea.height = image.height;
             return wholeAreas;
         }
-        if (homes.has(image))
+        if (image.home)
         {
             return rects;
         }
@@ -2932,7 +2929,7 @@ export function createGpuRenderer(services){
             stats.uploads++;
             // Blocks written into a level drawn into this copy from its home of blocks go
             // there, and the level is drawn again: the home stays the exact one.
-            const home = homes.get(image);
+            const home = image.home;
             if (!bcFormat && image.compressed && home && home.texture !== record.gpu.texture)
             {
                 sendBlockWrites(image, home.texture, home.format, home.level, home.face,
@@ -3108,21 +3105,44 @@ export function createGpuRenderer(services){
      * @param {number} face @param {string} bcFormat
      */
     const uploadEncoded = (record, recording, ordered, image, level, face, bcFormat)=>{
-        const { width, height } = image;
         stats.encoded.levels++;
-        stats.encoded.texelBytes += width * height * 4;
+        stats.encoded.texelBytes += image.width * image.height * 4;
+        const waits = spilledTexels.names.get(image);
+        if (waits === undefined)
+        {
+            encodeTexels(image.texels, record, recording, ordered, image, level, face, bcFormat);
+            return;
+        }
+        encodeWaiting(waits, record, recording, ordered, image, level, face, bcFormat);
+    };
+    /**
+     * `encodeTexels` of texels read where they wait in the store. Apart, as its closure would
+     * make a scope for every level sent.
+     *
+     * @param {string} waits @param {any} record @param {Recording} recording
+     * @param {boolean} ordered @param {import('./objects.js').TextureLevel} image
+     * @param {number} level @param {number} face @param {string} bcFormat
+     */
+    const encodeWaiting = (waits, record, recording, ordered, image, level, face, bcFormat)=>
+        readLevel(waits, ()=>null, (/** @type {Uint8Array} */ texels)=>
+            encodeTexels(texels, record, recording, ordered, image, level, face, bcFormat));
+    /**
+     * @param {Uint8Array | null} texels @param {any} record @param {Recording} recording
+     * @param {boolean} ordered @param {import('./objects.js').TextureLevel} image
+     * @param {number} level @param {number} face @param {string} bcFormat
+     */
+    const encodeTexels = (texels, record, recording, ordered, image, level, face, bcFormat)=>{
+        const { width, height } = image;
         const pitch = width * 4;
         const bandRows = Math.max(1, Math.floor(UPLOAD_PIECE / (pitch * 4))) * 4;
-        readLevel(spilledTexels.names.get(image), ()=>image.texels, texels=>{
-            for (let y = 0; y < height; y += bandRows)
-            {
-                const rows = Math.min(bandRows, height - y);
-                const request = areaRequest(record.gpu.texture, bcFormat, level, width, rows, 0,
-                    y, face);
-                request.encode = BLOCKS_AS[/** @type {keyof typeof BLOCKS_AS} */ (bcFormat)];
-                uploadRows(recording, ordered, request, texels, y * pitch, pitch, pitch, rows);
-            }
-        });
+        for (let y = 0; y < height; y += bandRows)
+        {
+            const rows = Math.min(bandRows, height - y);
+            const request = areaRequest(record.gpu.texture, bcFormat, level, width, rows, 0, y,
+                face);
+            request.encode = BLOCKS_AS[/** @type {keyof typeof BLOCKS_AS} */ (bcFormat)];
+            uploadRows(recording, ordered, request, texels, y * pitch, pitch, pitch, rows);
+        }
     };
     /**
      * A compressed level sent as its blocks: what was written since alone where the device
@@ -5423,6 +5443,12 @@ export function createGpuRenderer(services){
         const target = targetOf(surfaces, scene.target ?? null, recordingOf(context));
         if (!target)
         {
+            // With attachments and none drawn into, there is nothing to see.
+            if (scene.target?.fbo.attachments.size === 0)
+            {
+                lose('a draw into a framebuffer object with no attachments ran nothing: what its'
+                    + ' shaders write elsewhere is lost');
+            }
             return;
         }
         const drawnBy = pipelineOf(scene, layout, topology, target);
@@ -6580,7 +6606,7 @@ export function createGpuRenderer(services){
         // Extrapolating level 0 for an isolated mip can cost hundreds of MiB.
         const copy = hasBase(texture) ? textureFor(texture, recording) : null;
         const past = !!image && !holdsLevel(texture, copy, image, level);
-        if (past && !homes.get(image)?.copy.standalone && !rendersInto(image))
+        if (past && !image.home?.copy.standalone && !rendersInto(image))
         {
             lose(`a level of ${image.sized?.name ?? 'blocks'} past its texture's chain was drawn`
                 + ' into: a draw renders into no level of that form, and the level keeps what'
@@ -6638,7 +6664,7 @@ export function createGpuRenderer(services){
      */
     const ownSurfaceOf = (texture, image, key, recording)=>{
         const { rows, layers } = extentOf(texture, image);
-        const home = homes.get(image);
+        const home = image.home;
         let own = home?.copy.standalone ? home.copy : undefined;
         if (!own)
         {
@@ -6843,41 +6869,36 @@ export function createGpuRenderer(services){
         return Math.ceil(length / step) * step;
     };
     let keptSpareBytes = 0;
-    /** @param {number} size */
+    /**
+     * The spare nearest to `size` from above, half as much again at most: lists whose lengths
+     * move every frame would else leave each other's waiting, and a new one made beside them.
+     *
+     * @param {number} size
+     */
     const spareKept = size=>{
+        let best = -1;
         for (let index = keptSpares.length - 1; index >= 0; index--)
         {
-            const buffer = keptSpares[index];
-            if (buffer.size === size)
+            const held = keptSpares[index].size;
+            if (held >= size && held <= size * 1.5
+                && (best < 0 || held < keptSpares[best].size))
             {
-                keptSpares[index] = keptSpares[keptSpares.length - 1];
-                keptSpares.pop();
-                keptSpareBytes -= size;
-                return buffer;
+                best = index;
             }
         }
-        return null;
-    };
-    /** The kept ranges with a buffer here. @type {Set<import('./kept-ranges.js').KeptRange>} */
-    const keptHeld = new Set();
-    /** The kept ranges by the frames since one was drawn, their buffers' bytes; and the spares. */
-    const keptByAge = ()=>{
-        const ages = { drawnLast: { count: 0, bytes: 0 }, within60: { count: 0, bytes: 0 },
-            older: { count: 0, bytes: 0 }, spares: { count: keptSpares.length,
-                bytes: keptSpareBytes } };
-        for (const { buffer, drawnIn } of keptHeld)
+        if (best < 0)
         {
-            const frames = backend.frames.presents - drawnIn;
-            const age = frames <= 1 ? ages.drawnLast : frames <= 60 ? ages.within60 : ages.older;
-            age.count++;
-            age.bytes += buffer.size;
+            return null;
         }
-        return ages;
+        const buffer = keptSpares[best];
+        keptSpares[best] = keptSpares[keptSpares.length - 1];
+        keptSpares.pop();
+        keptSpareBytes -= buffer.size;
+        return buffer;
     };
     /** @param {import('./kept-ranges.js').KeptRange} entry */
     const letGoOfKept = entry=>{
         const buffer = entry.buffer;
-        keptHeld.delete(entry);
         keptSpares.push(buffer);
         keptSpareBytes += buffer.size;
         while (keptSpareBytes > KEPT_SPARE_BYTES)
@@ -6886,6 +6907,24 @@ export function createGpuRenderer(services){
             keptSpareBytes -= oldest.size;
             backend.releaseDynamicBuffer?.(oldest);
         }
+        buffer.sparedIn = stats.frames;
+    };
+    /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
+    const releaseSpares = ()=>{
+        // By their places: an iterator would make an object for each.
+        let stay = 0;
+        for (let index = 0; index < keptSpares.length; index++)
+        {
+            const buffer = keptSpares[index];
+            if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
+            {
+                keptSpares[stay++] = buffer;
+                continue;
+            }
+            keptSpareBytes -= buffer.size;
+            backend.releaseDynamicBuffer?.(buffer);
+        }
+        keptSpares.length = stay;
     };
 
     /**
@@ -6898,42 +6937,62 @@ export function createGpuRenderer(services){
         const bytes = entry.bytes;
         if (bytes)
         {
-            if (!entry.buffer)
-            {
-                const size = keptSize(entry.length);
-                const buffer = spareKept(size) ?? backend.createDynamicBuffer({
-                    size,
-                    usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
-                        | BufferUsage.COPY_DST | CHECK_USAGE,
-                    label: 'gl-kept-client-range', keep: false, gpuOnly: true });
-                entry.buffer = buffer;
-                entry.drop = letGoOfKept;
-                keptHeld.add(entry);
-            }
             try
             {
+                if (!entry.buffer)
+                {
+                    const size = keptSize(entry.length);
+                    entry.buffer = spareKept(size) ?? backend.createDynamicBuffer({
+                        size,
+                        usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
+                            | BufferUsage.COPY_DST | CHECK_USAGE,
+                        label: 'gl-kept-client-range', keep: false, gpuOnly: true });
+                    entry.drop = letGoOfKept;
+                }
                 entry.buffer.replace(bytes, entry.at, entry.length);
             }
             catch (e){
                 // Failed uploads must be retried even without a new client write.
                 entry.stale = true;
+                lackedRange();
                 throw e;
             }
+            entry.stale = false;
             stats.keptUploads++;
         }
         else
         {
             stats.keptReused++;
         }
-        if (!entry.buffer)
+        return boundKept(entry, bound);
+    };
+    /**
+     * A kept range's copy bound; false where there is none of what it was last handed, which the
+     * side that hands them is told of.
+     *
+     * @param {import('./kept-ranges.js').KeptRange} entry
+     * @param {{ gpu: any, offset: number }} bound
+     */
+    const boundKept = (entry, bound)=>{
+        if (!entry.buffer || entry.stale)
         {
+            lackedRange();
             return false;
         }
         entry.buffer.markRead();
-        entry.drawnIn = backend.frames.presents;
         bound.gpu = entry.buffer.gpu;
         bound.offset = 0;
         return true;
+    };
+    /** The frame a range was last found lacking in, said once for all of its draws. */
+    let lackedIn = -1;
+    const lackedRange = ()=>{
+        if (lackedIn !== stats.frames)
+        {
+            lackedIn = stats.frames;
+            stats.rangesLacked++;
+            services.unkept?.();
+        }
     };
 
     /**
@@ -6945,15 +7004,28 @@ export function createGpuRenderer(services){
      */
     const keptIndices = request=>{
         const indices = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
+        const taken = indices.ring?.taken;
+        if (taken)
+        {
+            return boundKept(taken, indicesNow) ? /** @type {any} */ (taken) : null;
+        }
         const entry = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
             indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring);
-        const bytes = entry.bytes;
-        if (bytes)
+        return takeKept(entry, indices.type, request.count) ? /** @type {any} */ (entry) : null;
+    };
+    /**
+     * A range of indices as `keep` answered it: copied where it was handed, with the bounds of
+     * its indices, which last as long as the copy.
+     *
+     * @param {import('./kept-ranges.js').KeptRange} entry @param {number} type
+     * @param {number} count
+     */
+    const takeKept = (entry, type, count)=>{
+        if (entry.bytes)
         {
-            indexBounds(bytes, indices.type, request.count, entry.at, /** @type {any} */ (entry));
+            indexBounds(entry.bytes, type, count, entry.at, /** @type {any} */ (entry));
         }
-        // The bounds last as long as the range's device copy.
-        return keptCopy(entry, indicesNow) ? /** @type {any} */ (entry) : null;
+        return keptCopy(entry, indicesNow);
     };
 
     /** The vertices the draw being laid out reaches. */
@@ -7209,7 +7281,6 @@ export function createGpuRenderer(services){
                 return false;
             }
         }
-        const drawn = scene();
         if (request.indices?.bytes === null && !keptList)
         {
             lose(`a draw's indices at 0x${request.indices.offset.toString(16)} were neither`
@@ -7225,6 +7296,38 @@ export function createGpuRenderer(services){
             ? whole ? scanIndices(/** @type {Uint8Array} */ (request.indices.bytes),
                 request.indices.type, request.count, SCANNED, request.indices.from, false)
                 : scannedIndicesFor(request.indices, request.count) : null;
+        // The client ranges are taken before the draw may be left for what its programs are: the
+        // side that does not draw counts them taken, and hands them no more until written.
+        const instances = request.instances ?? 1;
+        if (instances === 0)
+        {
+            return true;
+        }
+        const baseInstance = request.baseInstance ?? 0;
+        const { min, max } = vertexRange(request, keptList ?? split ?? scanned,
+            rangeNow);
+        // A draw inside a locked range reads the whole range, once an epoch
+        // and frame: the passes of a surface drawn from it bind that copy.
+        const lock = lockedFor(request, min, max);
+        const from = firstClientVertex(layout.slots, lock?.first ?? min);
+        /**
+         * What a dumped draw reads, checked against the GPU after the frame: the
+         * program's bytes at the call - its memory as this side reads it, a buffer
+         * object's store - beside where the GPU has them.
+         *
+         * @type {CheckedRange[] | null}
+         */
+        const checks = dumpDraws && checking
+            && recordingOf(context).checked < CHECKED_FRAME_BYTES ? [] : null;
+        // Lists of each length, filled again for the next draw: its command keeps its own.
+        /** @type {{ gpu: any, offset: number }[]} */
+        const slots = slotLists[layout.slots.length] ??= new Array(layout.slots.length);
+        for (let index = 0; index < layout.slots.length; index++)
+        {
+            slots[index] = slotBound(context, request, layout.slots[index], from, index,
+                lock, instances, baseInstance, min, max, checks, whole);
+        }
+        const drawn = scene();
         // A geometry shader reads each primitive's vertices whole, adjacent
         // ones included, in the order it takes them.
         const geometryLayout = drawn.programs.glsl?.linked.geometryLayout ?? null;
@@ -7271,35 +7374,6 @@ export function createGpuRenderer(services){
         {
             // Too few vertices for one of its primitives: nothing is drawn.
             return true;
-        }
-        const instances = request.instances ?? 1;
-        if (instances === 0)
-        {
-            return true;
-        }
-        const baseInstance = request.baseInstance ?? 0;
-        const { min, max } = vertexRange(request, keptList ?? split ?? scanned,
-            rangeNow);
-        // A draw inside a locked range reads the whole range, once an epoch
-        // and frame: the passes of a surface drawn from it bind that copy.
-        const lock = lockedFor(request, min, max);
-        const from = firstClientVertex(layout.slots, lock?.first ?? min);
-        /**
-         * What a dumped draw reads, checked against the GPU after the frame: the
-         * program's bytes at the call - its memory as this side reads it, a buffer
-         * object's store - beside where the GPU has them.
-         *
-         * @type {CheckedRange[] | null}
-         */
-        const checks = dumpDraws && checking
-            && recordingOf(context).checked < CHECKED_FRAME_BYTES ? [] : null;
-        // Lists of each length, filled again for the next draw: its command keeps its own.
-        /** @type {{ gpu: any, offset: number }[]} */
-        const slots = slotLists[layout.slots.length] ??= new Array(layout.slots.length);
-        for (let index = 0; index < layout.slots.length; index++)
-        {
-            slots[index] = slotBound(context, request, layout.slots[index], from, index,
-                lock, instances, baseInstance, min, max, checks, whole);
         }
         /** @type {{ gpu: any, offset: number, format: string, count: number } | null} */
         let indices = null;
@@ -8984,10 +9058,10 @@ export function createGpuRenderer(services){
             }
             // A level the device holds as BC blocks: they are read back and decoded, as the
             // blocks the program gave would decode.
-            return readSurface(context, texture, key, null, bytes=>(homes.get(image)?.format
+            return readSurface(context, texture, key, null, bytes=>(image.home?.format
                 .startsWith('bc') ? decodeS3tc(bytes, /** @type {number} */ (
                     image.compressedFormat), image.width, image.height)
-                : homes.get(image)?.format === TEXTURE_FORMAT ? bytes : null));
+                : image.home?.format === TEXTURE_FORMAT ? bytes : null));
         },
 
         /**
@@ -9001,13 +9075,13 @@ export function createGpuRenderer(services){
          */
         readBlocks(context, texture, key){
             const image = texture.levels.get(key);
-            const format = image?.compressed ? homes.get(image)?.format : undefined;
+            const format = image?.compressed ? image.home?.format : undefined;
             return format?.startsWith('bc') ? readSurface(context, texture, key, format) : null;
         },
 
         /**
          * A sized level's bytes as the device holds them, where its bytes there are the
-         * level's own (`homes` `asData`): its data, every slice. Null elsewhere.
+         * level's own (`home` `asData`): its data, every slice. Null elsewhere.
          *
          * @param {object} context @param {import('./objects.js').TextureObject} texture
          * @param {number} key  the level's key (`levelKey`)
@@ -9015,7 +9089,7 @@ export function createGpuRenderer(services){
          */
         readData(context, texture, key){
             const image = texture.levels.get(key);
-            const home = image && homes.get(image);
+            const home = image?.home;
             return home?.asData && !image?.sized?.compressed
                 ? readSurface(context, texture, key, home.format) : null;
         },
@@ -9119,6 +9193,7 @@ export function createGpuRenderer(services){
         draw: drawAssembled,
         drawImmediate,
         copyToTexture,
+        takeKept,
         copyImage,
 
         /**
@@ -9126,9 +9201,9 @@ export function createGpuRenderer(services){
          * blocks let go once uploaded, or the level drawn or copied into
          * there. What this side holds of it is not what a read-back answers.
          *
-         * @param {object} level @returns {boolean}
+         * @param {import('./objects.js').TextureLevel} level @returns {boolean}
          */
-        deviceHolds: level=>homes.has(level),
+        deviceHolds: level=>level.home !== undefined,
 
         /**
          * The frame recorded since the last swap is replayed and shown; the
@@ -9146,6 +9221,10 @@ export function createGpuRenderer(services){
             const recording = cutOff(context);
             newest = recording;
             stats.frames++;
+            if (stats.frames % KEPT_FRAMES === 0)
+            {
+                releaseSpares();
+            }
             if (dumpDraws)
             {
                 dumpLine(recording, `frame ${stats.frames - 1}: draws=${recording.drawCount}`
@@ -9518,7 +9597,7 @@ export function createGpuRenderer(services){
             texelsHeld: texelStore.line(),
             resident: pipelines.size,
             samplers: samplers.size,
-            keptRanges: keptByAge(),
+            keptSpares: { count: keptSpares.length, bytes: keptSpareBytes },
             unflushed,
             waiting: { ...waiting },
             failures: [...failures],

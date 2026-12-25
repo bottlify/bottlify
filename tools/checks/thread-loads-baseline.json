@@ -837,6 +837,7 @@
   "core/src/layers/graphics/webgpu/internal/shaders.js",
   "core/src/layers/graphics/webgpu/internal/stage-words.js",
   "core/src/layers/graphics/webgpu/internal/textures.js",
+  "core/src/layers/graphics/webgpu/internal/upload-batch.js",
   "core/src/layers/graphics/webgpu/internal/uploads.js",
   "core/src/layers/graphics/webgpu/internal/vertexformat.js",
   "core/src/layers/graphics/webgpu/internal/viewport.js",
