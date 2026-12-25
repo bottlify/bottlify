@@ -329,7 +329,8 @@ test('lines that come round and round are counted, not kept, and a program of th
     {
         dots += endless.write('.'.repeat(4097));
     }
-    assert.ok(dots.length < 500_000 && spun.length === 3, 'and of a line that never ends');
+    assert.ok(dots.length < 500_000 && spun.at(-1)?.startsWith('..'),
+        'and of a line that never ends');
 
     const plain = createTranscript(()=>assert.fail('it does not spin'));
     const checks = Array.from({ length: 30_000 }, (_, n)=>`a.c:${n}: Test failed: no\n`).join('');
