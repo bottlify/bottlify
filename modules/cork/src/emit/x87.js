@@ -1335,7 +1335,7 @@ function x87WriteSingles(e, commit){
     {
         if ((x.singles.stale & 1 << k) !== 0)
         {
-            e.b.localGet(x.single[k]).op(F64.promoteF32).localSet(x.base + k);
+            e.b.localGet(singleOf(e, k)).op(F64.promoteF32).localSet(x.base + k);
         }
     }
     if (commit)
@@ -2906,7 +2906,7 @@ function emitForm(cx){
                 if (src.kind === 'x87')
                 {
                     const from = localOf(cx, Number(src.reg));
-                    b.localGet(x.single[from]).localSet(singleOf(e, into));
+                    b.localGet(singleOf(e, from)).localSet(singleOf(e, into));
                     copyExact(cx, from, into);
                     pushFloat(cx, numericAt(cx, from));
                 }
@@ -2985,7 +2985,7 @@ function emitForm(cx){
                 {
                     const i = /** @type {number} */ (dst.reg);
                     const to = localOf(cx, i);
-                    b.localGet(x.single[from]).localSet(singleOf(e, to));
+                    b.localGet(singleOf(e, from)).localSet(singleOf(e, to));
                     dirty(cx, i);
                     markRegister(cx, (state.top + i) & 7, true);
                     copyExact(cx, from, to);
@@ -2996,7 +2996,7 @@ function emitForm(cx){
                     prepare(e, dst, THROUGH);
                     noteStore(e, 4);
                     const offset = accessAddress(e, dst);
-                    b.localGet(x.single[from]).store('f32', ramAt(offset));
+                    b.localGet(singleOf(e, from)).store('f32', ramAt(offset));
                 }
                 if (op === 'fstp')
                 {
@@ -3171,8 +3171,8 @@ function emitForm(cx){
             if (viaFloats && cx.clear)
             {
                 const k = localOf(cx, 0);
-                b.localGet(x.single[k]).op(op === 'fchs' ? F32.neg : F32.abs)
-                    .localSet(x.single[k]);
+                b.localGet(singleOf(e, k)).op(op === 'fchs' ? F32.neg : F32.abs)
+                    .localSet(singleOf(e, k));
                 setFloat(cx, k, numericAt(cx, k));
                 dirty(cx, 0);
                 return finish(cx);
@@ -3201,10 +3201,10 @@ function emitForm(cx){
                 // A float's square root is the 24-bit one; a negative's is a NaN, left.
                 const k = localOf(cx, 0);
                 const result = floatTemp(cx, 0);
-                b.localGet(x.single[k]).op(F32.sqrt).localTee(result);
+                b.localGet(singleOf(e, k)).op(F32.sqrt).localTee(result);
                 finite(cx);
                 unlessFloat(cx);
-                b.localGet(result).localSet(x.single[k]);
+                b.localGet(result).localSet(singleOf(e, k));
                 setFloat(cx, k, true);
                 dirty(cx, 0);
                 return finish(cx);
@@ -3512,10 +3512,10 @@ function emitForm(cx){
                 const mine = floatTemp(cx, 0);
                 const theirs = floatTemp(cx, 1);
                 const result = floatTemp(cx, 2);
-                b.localGet(x.single[into]).localSet(mine);
+                b.localGet(singleOf(e, into)).localSet(mine);
                 if (src.kind === 'x87')
                 {
-                    b.localGet(x.single[localOf(cx, Number(src.reg))]);
+                    b.localGet(singleOf(e, localOf(cx, Number(src.reg))));
                 }
                 else
                 {
@@ -3548,7 +3548,7 @@ function emitForm(cx){
                     finite(cx);
                     unlessFloat(cx);
                 }
-                b.localGet(result).localSet(x.single[into]);
+                b.localGet(result).localSet(singleOf(e, into));
                 setFloat(cx, into, true);
                 dirty(cx, target);
                 if (op.endsWith('p'))
