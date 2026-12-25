@@ -77,6 +77,8 @@ let high = 0;
 let spent = 0;
 let fixed = false;
 let limit = Infinity;
+/** The memory a worker's range lies in (`placeWorkerWorkspace`). @type {WebAssembly.Memory | null} */
+let workerMemory = null;
 const FULL = Symbol('optional tables full');
 
 /** @returns {string} */
@@ -144,6 +146,7 @@ export function atWorkspaceEnd(forget){
 
 function giveRangesBack(){
     placedIn = null;
+    workerMemory = null;
     fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
@@ -633,11 +636,16 @@ export const WORKER_WORKSPACE_BYTES = 512 * 1024;
  * @param {WebAssembly.Memory} memory @param {number} offset @param {number} bytes
  */
 export function placeWorkerWorkspace(memory, offset, bytes){
-    // One buffer for the memory however it grows: by its buffer of the moment the same range was
-    // another's after each growth, and all a translator keeps between batches was made anew.
-    placeWorkspace(bufferReaching(memory, offset + bytes), offset, bytes, wanted=>{
+    // Known by its memory: by the buffer, which is another object once the memory grew, the same
+    // range was another's, and all a translator keeps between batches was made anew.
+    if (memory === workerMemory && offset === base && bytes === size)
+    {
+        return;
+    }
+    placeWorkspace(memory.buffer, offset, bytes, wanted=>{
         throw new Error(`cork: a translation wanted ${wanted} bytes of tables past the`
             + ` ${bytes} its worker was given`);
     }, ()=>{});
     fixed = true;
+    workerMemory = memory;
 }
