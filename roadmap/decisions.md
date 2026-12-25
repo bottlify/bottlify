@@ -3542,4 +3542,5 @@ otherwise, and what is unsure or not looked up is given to every Windows and cou
 withheld wrongly stops it. The Wow64 calls stay on XP, whose 64-bit edition had them. No regression: run as XP, five of Wine's
 tests end earlier than before, as they would there - advapi32:registry, iphlpapi:iphlpapi and
 shlwapi:string import Vista's functions by name, kernel32:process and kernel32:locale call what
-GetProcAddress did not find. *2026-12-25.*
+GetProcAddress did not find. The engine's own libraries reach such a function still
+(`ownAddressOf`): Visual C++ 2013's threads run on XP, over locks XP has no name for. *2026-12-25.*

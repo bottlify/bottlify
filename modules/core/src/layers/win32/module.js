@@ -7205,7 +7205,7 @@ export function createWin32Module(){
                     modules.find(library)?.addressOf?.(name) ?? 0,
                 kernel32: ()=>libraries['KERNEL32.dll'],
                 kernel32Address: (/** @type {string} */ name)=>
-                    modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
+                    modules.find('KERNEL32.dll')?.ownAddressOf?.(name) ?? 0,
                 allocateCode: (/** @type {number} */ bytes)=>heap.allocateCode(bytes),
                 wallNow: ()=>kernel.wallNow(),
                 setRegisters, ...floatResults ? { fpu: floatResults } : {} });

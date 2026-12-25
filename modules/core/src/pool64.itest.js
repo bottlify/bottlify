@@ -18,7 +18,7 @@ for (const cores of [1, 2])
 {
     test(`the thread pool hands a context back whole (executors ${cores})`,
         { timeout: 120_000 }, async()=>{
-            const app = await createApp({ cpu: { cores }, exitNotice: false,
+            const app = await createApp({ windows: 'auto', cpu: { cores }, exitNotice: false,
                 executable: new Uint8Array(await readFile(
                     new URL('../test/fixtures/pool64.exe', import.meta.url))) });
             /** @type {string[]} */
