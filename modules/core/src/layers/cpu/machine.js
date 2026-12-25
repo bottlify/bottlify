@@ -9,7 +9,7 @@
  * a process exists asks: a run's own thread, which may never load the layer.
  */
 
-import { runsJavaScriptCore } from './internal/gc-nudge.js';
+import { paysForLength } from './internal/gc-nudge.js';
 
 /**
  * Guest RAM when nobody says otherwise. A gigabyte, because a program of this
@@ -20,7 +20,7 @@ import { runsJavaScriptCore } from './internal/gc-nudge.js';
  *
  * @param {boolean} [byLength]
  */
-export const defaultMemorySize = (byLength = runsJavaScriptCore())=>(byLength ? 512 : 1024) << 20;
+export const defaultMemorySize = (byLength = paysForLength())=>(byLength ? 512 : 1024) << 20;
 
 /** The most executors a process has: an x86 affinity mask has 32 bits, a processor each. */
 export const MAX_EXECUTORS = 32;

@@ -22,6 +22,15 @@ export function runsJavaScriptCore(agent = globalThis.navigator?.userAgent ?? ''
 }
 
 /**
+ * Whether the engine pays for a WebAssembly memory's whole length, written or not: JavaScriptCore
+ * makes every page a memory grew by resident (`tools/run/webkit-probe/memory-length.html`), V8
+ * a page only as it is written. The one place that says so, for whoever chooses by it.
+ *
+ * @param {string} [agent]
+ */
+export const paysForLength = agent=>runsJavaScriptCore(agent);
+
+/**
  * Whether this thread is known to run on V8: Blink's browsers, by the names they carry and those
  * on iOS do not, and node. An engine not known is not V8.
  *
