@@ -38,7 +38,7 @@ import { Mark } from '../internal/mark.js';
 import { ArrayRecord, unpackWord } from './arrays.js';
 import { GL } from './constants.js';
 import { PROGRAM_LIMITS, parseProgram } from './arb-program.js';
-import { createProgramObject } from './objects.js';
+import { createProgramObject, localsOf } from './objects.js';
 import { utf8, windows1252 } from '../../../system/text.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} bytes */
@@ -469,7 +469,7 @@ export function installProgramCalls(context, kernel){
             {
                 const object = /** @type {import('./objects.js').ProgramObject} */ (program);
                 written++;
-                if (putParameter(object.local, index * 4, values))
+                if (putParameter(localsOf(object), index * 4, values))
                 {
                     object.localVersion++;
                 }

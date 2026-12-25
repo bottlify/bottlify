@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    Level, createShareGroup, createTextureObject, knownOf, levelKey, markDirty, replaceBytes,
+    DirtyLevels, Level, createProgramObject, createShareGroup, createTextureObject, knownOf,
+    levelKey, localsOf, markDirty, replaceBytes,
     textureEdits, unionRect,
 } from './objects.js';
 import { GL } from './constants.js';
@@ -168,4 +169,60 @@ test('a level given blocks or rid of them is an edit, its texels are not', ()=>{
     edits = textureEdits;
     level.texels = new Uint8Array(64);
     assert.equal(textureEdits, edits);
+});
+
+test('the levels written are a map over lists that keep their room: every call answers as a Map'
+    + ' of the same calls', ()=>{
+    const own = new DirtyLevels();
+    /** @type {Map<number, any>} */
+    const model = new Map();
+    let state = 7;
+    const below = (/** @type {number} */ n)=>(state = Math.imul(state, 1103515245) + 12345
+        & 0x7fffffff) % n;
+    for (let step = 0; step < 5000; step++)
+    {
+        const key = below(7) * 32 + below(3);
+        const what = below(10);
+        if (what < 5)
+        {
+            const rects = below(3) ? [{ x: step, y: 0, width: 1, height: 1 }] : null;
+            own.set(key, rects);
+            model.set(key, rects);
+        }
+        else if (what < 8)
+        {
+            assert.equal(own.delete(key), model.delete(key));
+        }
+        else if (what === 8 && below(20) === 0)
+        {
+            own.clear();
+            model.clear();
+        }
+        else
+        {
+            /** @type {[number, any][]} */
+            const told = [];
+            /** @type {[number, any][]} */
+            const expected = [];
+            const each = (/** @type {typeof own | typeof model} */ of, /** @type {any[]} */ into)=>
+                of.forEach((/** @type {any} */ rects, /** @type {number} */ at)=>{
+                    into.push([at, rects]);
+                    at % 3 === 1 && of.delete(at);
+                });
+            each(own, told);
+            each(model, expected);
+            assert.deepEqual(told, expected);
+        }
+        assert.deepEqual([own.size, own.has(key), own.get(key), own.keys()],
+            [model.size, model.has(key), model.get(key), [...model.keys()]]);
+    }
+});
+
+test('programs of no local parameter set read one list of zeros, and one set has its own', ()=>{
+    const [one, other] = [1, 2].map(name=>createProgramObject(name, 0, 96));
+    assert.equal(one.local, other.local);
+    localsOf(one)[4] = 0.5;
+    assert.equal(localsOf(one), one.local);
+    assert.equal(one.local[4], 0.5);
+    assert.ok(other.local.every(value=>value === 0));
 });

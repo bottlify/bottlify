@@ -505,7 +505,7 @@ export class TextureLevels extends TextureMap
  *           buffer's version the level was last made from
  * @property {{ samples: number, fixed: boolean }} [multisample]  a multisample texture's
  *           (3.2): the samples asked and whether their locations are fixed
- * @property {Map<number, DirtyRect[] | null>} dirty   the level keys written
+ * @property {DirtyLevels} dirty   the level keys written
  *           since a copy kept elsewhere last read them, each with the
  *           rectangles written or `null` for the whole level
  * @property {{ root: TextureObject, minLevel: number, numLevels: number, minLayer: number,
@@ -577,6 +577,29 @@ export function levelKey(level, face = 0){
  *           actually changes a value, never on one that repeats it
  */
 
+/** The zeros programs of so many local parameters read until one is set, shared by all of them.
+ * @type {Map<number, Float32Array>} */
+const NO_LOCALS = new Map();
+/** @param {number} count */
+const noLocals = count=>{
+    let zeros = NO_LOCALS.get(count);
+    if (zeros === undefined)
+    {
+        NO_LOCALS.set(count, zeros = new Float32Array(count * 4));
+    }
+    return zeros;
+};
+
+/** A program's local parameters to write: its own from the first. @param {ProgramObject} program */
+export function localsOf(program){
+    const { local } = program;
+    if (local === NO_LOCALS.get(local.length / 4))
+    {
+        program.local = new Float32Array(local.length);
+    }
+    return program.local;
+}
+
 /**
  * A program object: empty and targetless until it is bound, its string the
  * last one that loaded -- a failed load leaves what was there before.
@@ -594,7 +617,7 @@ export function createProgramObject(name, target, localParameters){
         text: '',
         parsed: null,
         version: 0,
-        local: new Float32Array(localParameters * 4),
+        local: noLocals(localParameters),
         // Bumped only when a glProgramLocalParameter4fARB write actually
         // changes a value, never on a call that repeats it -- the uniform
         // cache in gpu.js reads this to skip a rebuild that would land the
@@ -852,7 +875,7 @@ export function createTextureObject(name, target){
         borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
-        dirty: new Map(),
+        dirty: new DirtyLevels(),
         knownAt: -1,
         complete: false,
         baseLevel: 0,
@@ -888,6 +911,94 @@ export function unionRect(a, b){
 }
 
 /**
+ * The levels of a texture written since the device had them, by their keys (`levelKey`): each
+ * the rectangles written, or null for the whole. A Map's calls over two lists that keep their
+ * room: a load marks and sends every level once, and a Map made its table anew for each.
+ */
+export class DirtyLevels
+{
+    constructor(){
+        /** @type {number[]} */
+        this.levels = [];
+        /** @type {(DirtyRect[] | null)[]} */
+        this.rects = [];
+        this.size = 0;
+    }
+
+    /** @param {number} key */
+    indexOf(key){
+        for (let k = 0; k < this.size; k++)
+        {
+            if (this.levels[k] === key)
+            {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {number} key */
+    has(key){
+        return this.indexOf(key) >= 0;
+    }
+
+    /** @param {number} key @returns {DirtyRect[] | null | undefined} */
+    get(key){
+        const at = this.indexOf(key);
+        return at < 0 ? undefined : this.rects[at];
+    }
+
+    /** @param {number} key @param {DirtyRect[] | null} rects */
+    set(key, rects){
+        const known = this.indexOf(key);
+        const at = known < 0 ? this.size++ : known;
+        this.levels[at] = key;
+        this.rects[at] = rects;
+        return this;
+    }
+
+    /** @param {number} key */
+    delete(key){
+        const at = this.indexOf(key);
+        if (at < 0)
+        {
+            return false;
+        }
+        this.size--;
+        for (let k = at; k < this.size; k++)
+        {
+            this.levels[k] = this.levels[k + 1];
+            this.rects[k] = this.rects[k + 1];
+        }
+        this.rects[this.size] = null;
+        return true;
+    }
+
+    clear(){
+        this.rects.fill(null);
+        this.size = 0;
+    }
+
+    /**
+     * In the order they were written; `each` may delete the level it is told of, as of a Map.
+     *
+     * @param {(rects: DirtyRect[] | null, key: number) => void} each @param {any} [self]
+     */
+    forEach(each, self){
+        for (let k = 0; k < this.size;)
+        {
+            const key = this.levels[k];
+            each.call(self, this.rects[k], key);
+            k += k < this.size && this.levels[k] === key ? 1 : 0;
+        }
+    }
+
+    keys(){
+        return this.levels.slice(0, this.size);
+    }
+}
+
+/**
  * Records that a level's rectangle needs to reach the GPU copy. `null`
  * (a full redefine, or a rectangle wide enough to say "the whole level" would
  * be) always wins over a smaller rectangle recorded before or after it, so a
@@ -916,19 +1027,36 @@ export function markDirty(texture, key, rect){
         texture.dirty.set(key, [rect]);
         return;
     }
-    addRect(texture, key, existing, rect);
+    addRect(existing, rect);
+    // A view's level of some layers is its root's whole (`ViewDirty`).
+    texture.dirty.set(key, existing);
 }
 
 /**
- * Apart from `markDirty`: its closures would make a scope for each level a load defines.
+ * `rect` put among a level's, in their own list, which the level keeps.
  *
- * @param {TextureObject} texture @param {number} key
  * @param {DirtyRect[]} existing @param {DirtyRect} rect
  */
-function addRect(texture, key, existing, rect){
-    if (!existing.some(held=>contains(held, rect)))
+function addRect(existing, rect){
+    for (let k = 0; k < existing.length; k++)
     {
-        texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
+        if (contains(existing[k], rect))
+        {
+            return;
+        }
+    }
+    let kept = 0;
+    for (let k = 0; k < existing.length; k++)
+    {
+        if (!contains(rect, existing[k]))
+        {
+            existing[kept++] = existing[k];
+        }
+    }
+    existing[kept++] = rect;
+    while (existing.length > kept)
+    {
+        existing.pop();
     }
 }
 

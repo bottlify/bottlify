@@ -1674,18 +1674,61 @@ export function createGpuRenderer(services){
         {
             return cached.sampler;
         }
-        return madeSampler(texture, filtered, compared);
+        SAMPLED[0] = filtered ? 1 : 0;
+        SAMPLED[1] = compared ? 1 : 0;
+        for (let k = 0; k < SAMPLED_BY.length; k++)
+        {
+            SAMPLED[k + 2] = texture.parameters.get(SAMPLED_BY[k]) ?? NaN;
+        }
+        let sampler = knownSampler();
+        if (sampler === null)
+        {
+            sampler = madeSampler(texture.parameters, filtered, compared);
+            samplersBy.push({ by: SAMPLED.slice(), sampler });
+        }
+        const kept = cached ?? { version: 0, sampler, filtered, compared };
+        kept.version = texture.parametersVersion;
+        kept.sampler = sampler;
+        kept.filtered = filtered;
+        kept.compared = compared;
+        cached ?? samplerByTexture.set(texture, kept);
+        return sampler;
+    };
+    /** The parameters a sampler is made of, and those of the one asked for after `filtered` and
+     * `compared`: a load's every texture asks, for one of a few made. */
+    const SAMPLED_BY = [GL.TEXTURE_MAG_FILTER, GL.TEXTURE_MIN_FILTER, GL.TEXTURE_WRAP_S,
+        GL.TEXTURE_WRAP_T, GL.TEXTURE_WRAP_R, GL.TEXTURE_MAX_ANISOTROPY, GL.TEXTURE_MIN_LOD,
+        GL.TEXTURE_MAX_LOD, GL.TEXTURE_BASE_LEVEL, GL.TEXTURE_MAX_LEVEL, TEX.TEXTURE_COMPARE_FUNC];
+    const SAMPLED = new Float64Array(SAMPLED_BY.length + 2);
+    /** The samplers by what they were asked with, several for one of `samplers`.
+     * @type {{ by: Float64Array, sampler: any }[]} */
+    const samplersBy = [];
+    /** The one asked for as `SAMPLED` says. A parameter not set is NaN, and equal to itself here. */
+    const knownSampler = ()=>{
+        for (let i = 0; i < samplersBy.length; i++)
+        {
+            const { by, sampler } = samplersBy[i];
+            let k = 0;
+            while (k < SAMPLED.length && Object.is(by[k], SAMPLED[k]))
+            {
+                k++;
+            }
+            if (k === SAMPLED.length)
+            {
+                return sampler;
+            }
+        }
+        return null;
     };
 
     /**
-     * `samplerFor` a texture whose parameters changed: apart, since its closures would make
+     * The sampler of parameters not asked with before: apart, since its closures would make
      * a context at every call of `samplerFor`.
      *
-     * @param {{ parameters: Map<number, number>, parametersVersion: number }} texture
+     * @param {Map<number, number>} parameters
      * @param {boolean} filtered @param {boolean} compared
      */
-    const madeSampler = (texture, filtered, compared)=>{
-        const parameters = texture.parameters;
+    const madeSampler = (parameters, filtered, compared)=>{
         const mag = FILTERS[parameters.get(GL.TEXTURE_MAG_FILTER) ?? GL.LINEAR]
             ?? FILTERS[GL.LINEAR];
         const min = FILTERS[parameters.get(GL.TEXTURE_MIN_FILTER) ?? GL.NEAREST_MIPMAP_LINEAR]
@@ -1732,8 +1775,6 @@ export function createGpuRenderer(services){
                 descriptor.addressModeV}/${descriptor.addressModeW}`, ...descriptor });
             samplers.set(descriptor, sampler);
         }
-        samplerByTexture.set(texture, { version: texture.parametersVersion, sampler, filtered,
-            compared });
         return sampler;
     };
 
@@ -2858,23 +2899,22 @@ export function createGpuRenderer(services){
         return extrapolated;
     };
 
-    /**
-     * The texture the last levels were given to (`levelsGiven`), not yet on the device.
-     *
-     * @type {{ context: object, texture: import('./objects.js').TextureObject,
-     *     alive: (texture: import('./objects.js').TextureObject) => boolean } | null}
-     */
+    /** The texture the last levels were given to (`levelsGiven`), not yet on the device.
+     * @type {import('./objects.js').TextureObject | null} */
     let givenTexture = null;
+    /** By which context, and how that one tells whether the texture is still a program's. */
+    let givenBy = /** @type {any} */ (null);
+    /** @type {(texture: import('./objects.js').TextureObject) => boolean} */
+    let givenAlive = ()=>false;
     /** The texture levels were last given to taken to the device, as a draw would. */
     const uploadGiven = ()=>{
         const given = givenTexture;
         givenTexture = null;
         // One with no base level is incomplete: nothing goes up until it has one.
-        if (given && !given.texture.view && given.texture.dirty.size > 0
-            && given.alive(given.texture)
-            && hasBase(given.texture) && recordingInto(given.context))
+        if (given && !given.view && given.dirty.size > 0 && givenAlive(given)
+            && hasBase(given) && recordingInto(givenBy))
         {
-            textureFor(given.texture, recordingOf(given.context));
+            textureFor(given, recordingOf(givenBy));
         }
     };
 
@@ -9166,10 +9206,12 @@ export function createGpuRenderer(services){
          * @param {(texture: import('./objects.js').TextureObject) => boolean} alive
          */
         levelsGiven(context, texture, alive){
-            if (givenTexture?.texture !== texture)
+            if (givenTexture !== texture)
             {
                 uploadGiven();
-                givenTexture = { context, texture, alive };
+                givenTexture = texture;
+                givenBy = context;
+                givenAlive = alive;
             }
         },
         uploadGiven,
