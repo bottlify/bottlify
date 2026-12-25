@@ -37,14 +37,15 @@ const atOnceRing = run=>placeRings(run, { calls: AT_ONCE_BYTES, replies: 64 }).c
  * @param {number} [more]  the lendings it has room for beside its own
  * @param {number} [cacheBytes]  room beside them for a cache opened in the run, as a run's is
  * @param {number} [reserve]  address room past the RAM, which a place reaching grows into
+ * @param {number} [stash]  the lending's
  */
 export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1, cacheBytes = 0,
-    reserve = 0)
+    reserve = 0, stash = STASH_BYTES)
 {
     const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
         + (1 + more) * (AT_ONCE_BYTES + 4096) + (8 << 20) + cacheBytes, reserve } });
     const at = run.place(ramBytes);
-    const lending = placeLending(run, STASH_BYTES);
+    const lending = placeLending(run, stash);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
     const frames = tableAt < 0 ? -1 : at + tableAt;
     /** Where the lender put a span, for the borrower. @param {number} address @param {number} length */

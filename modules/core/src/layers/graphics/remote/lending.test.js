@@ -442,9 +442,9 @@ test('a lend refused is counted by why: not in the memory',
             [1, 0, 0, 0]);
     });
 
-test('a lend made ahead that no one room of the stash holds is refused, never one in pieces,'
-    + ' which no reader reads by its number', async()=>{
-    const { lender, read } = await pair(24 << 20);
+test('a lend made ahead that no one room of the stash holds has its room in pieces, and is refused'
+    + ' where the stash has less free than it', async()=>{
+    const { lender, read } = await pair(40 << 20);
     // The stash filled by the copies of 16 claimed lends of 1 MiB, every other one
     // read: 8 MiB free, in rooms of 1 MiB.
     const kept = [];
@@ -461,9 +461,10 @@ test('a lend made ahead that no one room of the stash holds is refused, never on
     {
         read(kept[at], at << 20);
     }
-    assert.equal(lender.lend(16 << 20, 3 << 20, 'other', true), -1, 'to be fenced');
-    assert.ok(lender.lend(16 << 20, 1 << 19, 'other', true) >= 0, 'one a room holds');
-    assert.deepEqual([lender.diagnostics().pieced, lender.diagnostics().aheadRoomless], [0, 1]);
+    assert.ok(lender.lend(16 << 20, 3 << 20, 'other', true) >= 0);
+    assert.deepEqual([lender.diagnostics().pieced, lender.diagnostics().aheadRoomless], [1, 0]);
+    assert.equal(lender.lend(20 << 20, 6 << 20, 'other', true), -1, 'to be fenced');
+    assert.deepEqual([lender.diagnostics().pieced, lender.diagnostics().aheadRoomless], [1, 1]);
 });
 
 test('a claim whose copy finds no room sends the batch and waits for the read', async()=>{

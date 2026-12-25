@@ -632,6 +632,57 @@ test('seeded lends, a call\'s and those made ahead of it, read as lent while the
     }
 });
 
+test('a lend made ahead whose copy lies in pieces of the stash is read at any place and length by'
+    + ' every road, as it was lent, and gives its room back', async()=>{
+    const LENT = 0x40000;
+    const { run, ram, lending, placed, borrowing } = await lendingOver(0x140000, -1, 1, 0, 0,
+        1 << 20);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, placed, borrowing);
+    const memory = createInPlace({ borrower, forward: ()=>{} });
+    const free = lender.diagnostics().stashFree;
+    // The stash full of copies of 32 KiB, every other one read.
+    const small = Array.from({ length: 32 }, (_, at)=>lender.lend(LENT + at * 0x8000, 0x8000));
+    small.forEach((_, at)=>assert.equal(lender.claim(LENT + at * 0x8000, 1), true));
+    small.forEach((lend, at)=>at % 2 && borrower.lends.borrow(lend, ()=>{}));
+    ram.subarray(0, LENT).forEach((_, at)=>void (ram[at] = at * 7 + (at >> 8)));
+    const was = ram.slice(0, LENT);
+    const lend = lender.lend(0, LENT, 'other', true);
+    assert.ok(lend >= 0);
+    memory.ahead(lend, 0, LENT);
+    assert.equal(lender.claim(0, LENT), true);
+    assert.equal(lender.diagnostics().pieced, 1, 'in pieces');
+    ram.fill(0xee, 0, LENT);
+    // A newer one, in one place, over the middle.
+    const over = lender.lend(0x9000, 0x100);
+    memory.take(over, 0x9000, 0x100);
+    was.fill(0xee, 0x9000, 0x9100);
+    for (const [at, length] of [[0, LENT], [0x7fff, 3], [0x7ffe, 4], [0x8000, 0x8000], [1, 1],
+        [0x8f00, 0x300], [0x3fffc, 4], [0xffff, 0x10002], [0x12345, 0x4321]])
+    {
+        const want = was.subarray(at, at + length);
+        const said = `${length} at ${at}`;
+        assert.deepEqual(memory.readBytes(at, length), want, said);
+        assert.deepEqual(new Uint8Array(memory.window(at, length)), want, `a window of ${said}`);
+        const into = new Uint8Array(length + 2);
+        memory.readInto(at, length, into, 1);
+        assert.deepEqual(into.subarray(1, 1 + length), want, `into another, ${said}`);
+        const folded = new Uint8Array(length);
+        memory.foldRuns(at, length, (seed, done, bytes, from = 0, size = 0)=>{
+            folded.set(bytes.subarray(from, from + size), done);
+            return seed;
+        }, 0);
+        assert.deepEqual(folded, want, `folded, ${said}`);
+    }
+    assert.equal(memory.readU32(0x7ffe), new DataView(was.buffer).getUint32(0x7ffe, true));
+    memory.unlend();
+    assert.equal(lender.settled(lend), true);
+    small.forEach((one, at)=>at % 2 || borrower.lends.borrow(one, ()=>{}));
+    lender.lend(0, 1);
+    assert.equal(lender.diagnostics().stashFree, free, 'its room and its list of pieces are back');
+});
+
 /**
  * A lend of guest frame 1 made ahead and claimed, the frame out since and guest frame 2 come to
  * lie in the page it left: 0xaa as it was lent, 0xcc what lies there now.
