@@ -156,7 +156,7 @@ export function createBridgeModule(){
              */
             const state = {
                 /** The calls executors waited long for, by name; null with one executor. */
-                longAnswers: ()=>cpu.longAnswers?.()?.map((/** @type {any} */ row)=>{
+                longAnswers: ()=>cpu.longAnswers()?.map((/** @type {any} */ row)=>{
                     const { asked, ...figures } = row;
                     return { name: NO_CALL[asked] ?? (asked === state.callbacks.sentinel()
                         ? '(a callback\'s return)' : state.dispatcher.nameOfTrap(asked)

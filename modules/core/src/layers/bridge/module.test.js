@@ -80,6 +80,7 @@ async function bridge(record = 0){
                 return { id, address: 0x00900000 + id * 16 };
             },
             /** @param {any} fn */
+            longAnswers: ()=>null,
             onTrap: fn=>{
                 onTrap = fn;
             },
