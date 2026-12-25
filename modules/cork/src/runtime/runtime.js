@@ -660,6 +660,38 @@ export function createCorkRuntime(env){
                 note(eip, top, hotness);
             }
         },
+        /** Where the program ran lately, for an executor that is to run it next: each region's
+         * entry and x87 top, one after the other. @returns {number[]} */
+        enteredLately(){
+            const list = [];
+            for (const { entry, entryTop } of rt.regions)
+            {
+                if (rt.entered.lately(entry))
+                {
+                    list.push(entry, entryTop & 7);
+                }
+            }
+            return list;
+        },
+        /**
+         * Asks for the region at `eip` as for the hottest code, and says how that stands: it is
+         * here, it is not to be had, or it is still asked for (null).
+         *
+         * @param {number} eip @param {number} top @returns {boolean | null}
+         */
+        warm(eip, top){
+            if (entries.entryOf(eip, top) >= 0)
+            {
+                return true;
+            }
+            if (!settings.translate || barrenHas(eip, top) || !translatable(eip)
+                || closedIn.has(eip) || coveredIn(coveredOut, eip, top))
+            {
+                return false;
+            }
+            this.noteHot(eip, top, 256);
+            return null;
+        },
         seedRecords,
         attachTranslator,
         /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
