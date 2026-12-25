@@ -171,7 +171,7 @@ export function createRelink(state){
         layout, ramOf, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
         finishBatch, forgetClosed, formAt, freeTranslator, logOf, placedLive,
-        precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
+        precisionFlags, precisionJob, recordAt, regions, stampOf, translatorReady
     } = rt;
     /** The chunks of running regions a relink still has to gather, or null between
      * relinks. @type {RegionRecord[][] | null} */
@@ -1186,7 +1186,7 @@ export function createRelink(state){
             return null;
         }
         noteFormedAnew(as);
-        return { region, entryTop, stamp: stamp(region.pages), cached: null,
+        return { region, entryTop, stamp: stampOf(region), cached: null,
             ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
             flat: !rt.mapped, byMap: record.byMap === true, checked: record.checked === true,
             ...as };

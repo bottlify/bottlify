@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { formRegion, hashRegion } from '../region.js';
-import { piece, random } from '../testing/seeded-pieces.js';
+import { machine, piece, random } from '../testing/seeded-pieces.js';
 import { createCodeWrites } from './code-writes.js';
 import { FRAME_CHECK } from '@bottlify/cellar';
 import { mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
@@ -22,6 +22,7 @@ import { PageFlag } from './pages.js';
 import { sharedCodeBytes } from './shared-code.js';
 import { baseState } from './state.js';
 import { regionOfSummary, sourcesOf, startAt, startsOf, summaryOf } from './summary.js';
+import { memoryTranslationStore } from './cache.js';
 
 const CODE = 0x2000, RAM = 1 << 20;
 
@@ -205,4 +206,46 @@ test('what a stored region covers is read from its summary, with no list made of
     assert.deepEqual(startsIn(stands), full.entries);
     assert.equal(stands.starts, null, 'its list was made');
     assert.deepEqual(startsIn(full), full.entries);
+});
+
+test('a region the store holds is published with no list of its pages made', async()=>{
+    const store = memoryTranslationStore();
+    const { code } = piece(3, 40, 7);
+    const run = async()=>{
+        const m = machine({ store, bundleId: 'test' });
+        m.write(0x2000, code);
+        m.runtime.noteHot(0x2000, 0, 64);
+        for (let turn = 0; turn < 40 && m.runtime.entryOf(0x2000) < 0; turn++)
+        {
+            await m.runtime.translatePending();
+        }
+        assert.ok(m.runtime.entryOf(0x2000) >= 0);
+        return m;
+    };
+    const first = await run();
+    await first.runtime.flush();
+    // What stands for a stored region, by one of them.
+    const region = formRegion(at=>code[at - 0x2000] ?? 0xf4, 0x2000, {});
+    const standing = /** @type {any} */ (regionOfSummary(0x2000, region.hash,
+        summaryOf(region, 0), { read: at=>code[at - 0x2000] ?? 0xf4, formable: ()=>true,
+            form: ()=>region }));
+    const pages = /** @type {PropertyDescriptor} */ (
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(standing), 'pages'));
+    let lists = 0;
+    Object.defineProperty(Object.getPrototypeOf(standing), 'pages', { ...pages, get(){
+        lists++;
+        return pages.get?.call(this);
+    } });
+    try
+    {
+        assert.deepEqual([...standing.pages], [2]);
+        assert.equal(lists, 1, 'it counts');
+        const second = await run();
+        assert.equal(second.runtime.diagnostics().cacheHits, 1);
+        assert.equal(lists, 1);
+    }
+    finally
+    {
+        Object.defineProperty(Object.getPrototypeOf(standing), 'pages', pages);
+    }
 });

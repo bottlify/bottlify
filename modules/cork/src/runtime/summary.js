@@ -401,6 +401,14 @@ export function eachCall(summary, entryTop, each){
     }
 }
 
+/** Where a summary's pages begin in it, `summary[PAGES]` of them (`ownPageAt`): walked where they
+ * lie, as a set of them made for each region met was garbage. @param {RegionSummary} summary */
+export const pagesFrom = summary=>partAt(summary, 0, HEADER, PAGES);
+
+/** The page at a place of those, or -1 for one the region has no code on.
+ * @param {RegionSummary} summary @param {number} i @returns {number} */
+export const ownPageAt = (summary, i)=>((summary[i] & OWN) !== 0 ? summary[i] >>> PAGE_BITS : -1);
+
 /** What `emptyCode` says of a block start: 0 for one that does something.
  * @param {RegionSummary} summary @param {number} start */
 export function emptyAt(summary, start){
