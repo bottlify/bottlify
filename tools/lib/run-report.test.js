@@ -293,13 +293,16 @@ test('frame lines separate the current runs from backing over time', ()=>{
     assert.match(line, /faults: real 8, later 9, brought back 15, timed out 0, failed 2/);
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
+    assert.match(line, /^frames: none has a home, code reads the frame table; 3 mapped/);
+    assert.match(describeFrames({ ...runs, home: 2 }), /^frames: at home 50.0 % of 4; 3 mapped/);
+    assert.match(describeFrames({ ...runs, home: 0 }), /^frames: at home 0.0 % of 4;/);
 });
 
 test('the line of a flat process\'s run says why it was left and how its frames lay then', ()=>{
     const runHomes = { strays: 3, kept: 0, pieces: 0, largest: [], homeWaits: 5,
         homeWaitUs: 7300, homeWaitMostUs: 2100, wentHome: 40 };
-    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off their'
-        + ' homes, 0 of them for what others have there; 40 gone home before;'
+    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off'
+        + ' homes of their own, 0 of them for what others have there; 40 gone home before;'
         + ' homes waited for 5 times, 7.3 ms in all, 2.1 at most');
     const line = describeRun({ runHomes, runLeft: { ...runHomes, strays: 328, kept: 167,
         pieces: 2, largest: [{ frame: 0x40, length: 118 }, { frame: 1, length: 49 }],

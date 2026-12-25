@@ -994,7 +994,7 @@ export function describeFrameAudit(audit){
  * @param {{ runHomes: any, runLeft: any }} cork
  */
 export function describeRun({ runHomes, runLeft }){
-    const homes = (/** @type {any} */ at)=>`${at.strays} frames off their homes,`
+    const homes = (/** @type {any} */ at)=>`${at.strays} frames off homes of their own,`
         + ` ${at.kept} of them for what others have there${at.kept === 0 ? ''
             : ` in ${at.pieces} pieces: ${at.largest.map((/** @type {any} */ one)=>
                 `${one.length} at 0x${(one.frame * 0x10000).toString(16)}`).join(', ')}`};`
@@ -1007,7 +1007,8 @@ export function describeRun({ runHomes, runLeft }){
 }
 
 /**
- * A run can cross kinds. Backing counts include pages since evicted.
+ * The share at home is what flat code reaches; the rest goes by the frame table. A run can
+ * cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */
 export function describeFrames(runs, backing){
@@ -1029,7 +1030,10 @@ export function describeFrames(runs, backing){
         ? Object.entries(/** @type {Record<string, number[]>} */ (backing.callers))
             .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') || 'none'
         : 'not measured';
-    return `frames: ${runs.mapped} mapped (${runs.away} paged out) in`
+    const all = runs.mapped + runs.away;
+    const homes = runs.home === undefined ? 'none has a home, code reads the frame table'
+        : `at home ${all === 0 ? 'none' : `${(100 * runs.home / all).toFixed(1)} %`} of ${all}`;
+    return `frames: ${homes}; ${runs.mapped} mapped (${runs.away} paged out) in`
         + ` ${runs.runs} runs of one delta,`
         + ` ${runs.deltas} distinct deltas; the largest ${largest || 'none'};`
         + ` frames/runs by kind: ${kinds}; ${history}; host map/unmap by caller: ${callers}`;

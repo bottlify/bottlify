@@ -928,11 +928,12 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
 /**
  * One delta addresses a run. The largest deltas count frames across runs.
  * Each kind counts [frames, runs]. Only local runs split on a kind change.
- * Null counts contiguous holes regardless of delta.
+ * Null counts contiguous holes regardless of delta. `home`: in a process of one run, the
+ * frames where flat code finds them; those past the last home are never there.
  *
  * @param {WebAssembly.Memory} memory
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
- *     entryBytes?: number }} layout
+ *     entryBytes?: number, runBase?: number }} layout
  * @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf]
  */
 export function frameRuns(memory, layout, kindOf){
@@ -977,7 +978,9 @@ export function frameRuns(memory, layout, kindOf){
     }
     const largest = [...byDelta].sort((a, b)=>b[1] - a[1]).slice(0, 4)
         .map(([delta, frames])=>({ delta, frames }));
-    return { mapped, away, runs, deltas: byDelta.size, largest, kinds };
+    const home = layout.runBase === undefined ? undefined
+        : byDelta.get((layout.runBase - layout.ramBase) >>> 0) ?? 0;
+    return { mapped, away, runs, deltas: byDelta.size, largest, kinds, home };
 }
 
 /**

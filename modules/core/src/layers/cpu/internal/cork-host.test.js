@@ -2013,6 +2013,15 @@ test('a loop whose accesses share a look goes to the frame table as it is, each 
         assert.deepEqual([windowsOwn, framesMapped], [0, false]);
     });
 
+test('a report counts the frames at home, those past the last home not among them', async()=>{
+    const { h } = await flatHost(READ);
+    const { mapped, home } = h.corkDiagnostics().frameRuns;
+    assert.ok(mapped > 0 && home === mapped, `${home} of ${mapped}`);
+    assert.ok(h.back(0x20000000, 0x20030000));
+    const past = h.corkDiagnostics().frameRuns;
+    assert.deepEqual([past.mapped, past.home], [mapped + 3, home]);
+});
+
 test('a store off the run, beside code in its page, is made by the table, none left', async()=>{
     // L: mov eax, [ebx]; add eax, [ebx+4]; mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L;
     // hlt - the pointer loaded each turn, so its accesses are looked at together.
