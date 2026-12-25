@@ -5,7 +5,13 @@
  */
 
 import { blockIndex, callsOut } from '../region.js';
-import { i32Table, u8Table } from './workspace.js';
+import { u8Table, wordTable } from './workspace.js';
+
+/** @typedef {import('./workspace.js').Words} Words */
+
+/** @type {Words} */
+const NO_WORDS = new Int32Array(0);
+const NO_BYTES = new Uint8Array(0);
 
 // A call jumps to a formed callee, but flags are observable at every call.
 // A trap or a switch can enter a block without carrying its memory checks.
@@ -16,26 +22,49 @@ export const RESET = 8;
 export const TEST = 16;
 export const HINT = 32;
 
-/** @typedef {{ first: Int32Array, to: Int32Array }} Paths */
+/** By block, the first of its ways in `to`; `first[count]` past the last's.
+ * @typedef {{ count: number, first: Words, to: Words }} Paths */
 
 /**
  * Edges stay in the original order. Only the two permutations change when
  * the loop planner chooses the order of the emitted blocks.
  */
 export class BlockEdges {
+    count = 0;
+    /** @type {Paths | null} */
+    incoming = null;
+    /** @type {import('../region.js').BlockIndex | null} */
+    original = null;
+    /** @type {Words} */
+    placed = NO_WORDS;
+    /** @type {Words} */
+    order = NO_WORDS;
+    /** @type {Words} */
+    first = NO_WORDS;
+    /** @type {Uint8Array} */
+    exposed = NO_BYTES;
+    /** @type {Words} */
+    to = NO_WORDS;
+    /** @type {Uint8Array} */
+    use = NO_BYTES;
+    /** What `lists` answered, `listed` of them this region's. @type {Paths[]} */
+    paths = [];
+    listed = 0;
+
     /**
+     * The edges of a region, over those of the one before.
      * @param {import('../region.js').Block[]} blocks
      * @param {Map<number, number[]>} returns
      * @param {boolean} callReturn
      */
-    constructor(blocks, returns, callReturn){
-        const count = blocks.length;
-        /** @type {Paths | null} */
+    over(blocks, returns, callReturn){
+        const count = this.count = blocks.length;
         this.incoming = null;
-        this.original = blockIndex(blocks);
-        this.placed = i32Table(count);
-        this.order = i32Table(count);
-        this.first = i32Table(count + 1);
+        this.listed = 0;
+        const original = this.original = blockIndex(blocks);
+        this.placed = wordTable(count);
+        this.order = wordTable(count);
+        this.first = wordTable(count + 1);
         this.exposed = u8Table(count);
         let bound = 0;
         for (let i = 0; i < count; i++)
@@ -44,7 +73,7 @@ export class BlockEdges {
             bound += exit.targets.length + 1 + (exit.table?.entries.length ?? 0)
                 + (returns.get(start)?.length ?? 0);
         }
-        this.to = i32Table(bound);
+        this.to = wordTable(bound);
         this.use = u8Table(bound);
         let end = 0;
         for (let i = 0; i < count; i++)
@@ -55,7 +84,7 @@ export class BlockEdges {
             const branch = kind === 'jcc' || kind === 'loop';
             const falls = branch || kind === 'fallthrough';
             const direct = falls || kind === 'jump';
-            const away = callReturn && callsOut(block, this.original);
+            const away = callReturn && callsOut(block, original);
             const jumps = direct || kind === 'call' || away
                 || kind === 'indirect' && (table !== undefined || predicted);
             this.exposed[i] = direct ? 0 : 1;
@@ -112,11 +141,24 @@ export class BlockEdges {
             }
             this.first[i + 1] = end;
         }
+        return this;
+    }
+
+    /** Done with: nothing of the region's is held, nor a table, a view of the run's memory. */
+    clear(){
+        this.incoming = this.original = null;
+        this.placed = this.order = this.first = this.to = NO_WORDS;
+        this.exposed = this.use = NO_BYTES;
+        for (let k = 0; k < this.listed; k++)
+        {
+            this.paths[k].first = this.paths[k].to = NO_WORDS;
+        }
+        this.listed = 0;
     }
 
     /** @param {number} from @param {number} end @param {number} target @param {number} use */
     add(from, end, target, use){
-        const at = this.original.get(target);
+        const at = this.indexOf(target);
         if (at === undefined)
         {
             if (use & FLAGS)
@@ -130,15 +172,20 @@ export class BlockEdges {
         return end + 1;
     }
 
+    /** A block's place among those the region was formed with. @param {number} start */
+    indexOf(start){
+        return /** @type {import('../region.js').BlockIndex} */ (this.original).get(start);
+    }
+
     /** @param {number} start */
     get(start){
-        const at = this.original.get(start);
+        const at = this.indexOf(start);
         return at === undefined ? undefined : this.placed[at];
     }
 
     /** @param {number} start */
     has(start){
-        return this.original.has(start);
+        return this.indexOf(start) !== undefined;
     }
 
     /** A hint depends on predecessor order. Only the flag record itself varies by function. */
@@ -148,9 +195,9 @@ export class BlockEdges {
 
     /** @param {number} mask @param {boolean} [reverse] */
     lists(mask, reverse = false){
-        const count = this.order.length;
-        const first = i32Table(count + 1);
-        const to = i32Table(this.first[count]);
+        const { count } = this;
+        const first = wordTable(count + 1);
+        const to = wordTable(this.first[count]);
         let end = 0;
         // Predecessors must stay in emitting order. Count them first, then
         // fill each row backwards so its cursor becomes its start again.
@@ -195,7 +242,7 @@ export class BlockEdges {
         }
         // A branch and its fallthrough can name the same block.
         end = 0;
-        const seen = i32Table(count);
+        const seen = wordTable(count);
         for (let i = 0; i < count; i++)
         {
             let at = first[i];
@@ -211,6 +258,11 @@ export class BlockEdges {
             }
         }
         first[count] = end;
-        return { first, to };
+        const paths = this.paths[this.listed] ??= { count, first, to };
+        this.listed++;
+        paths.count = count;
+        paths.first = first;
+        paths.to = to;
+        return paths;
     }
 }

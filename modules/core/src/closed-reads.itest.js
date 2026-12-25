@@ -26,7 +26,7 @@ const RESERVE = 0x2000;
 const RESERVE_COMMIT = 0x3000;
 const [NOACCESS, READWRITE, GUARDED] = [1, 4, 0x104];
 const FUNCTIONS = ['ExitProcess', 'VirtualAlloc', 'VirtualFree', 'VirtualProtect',
-    'CreateFileMappingA', 'MapViewOfFile', 'UnmapViewOfFile'];
+    'CreateFileMappingA', 'MapViewOfFile', 'UnmapViewOfFile', 'CreateThread', 'Sleep'];
 /** The exit code of each end: an exception's code turned left by a byte, its low half. */
 const ENDS = new Map([[0x05c0, 'access violation'], [0x0180, 'guard page'], [1, 'zero'],
     [2, 'old bytes']]);
@@ -105,6 +105,11 @@ const OFF_ESP = {
     'an x87 store': offEsp(0x31, 0xc0, 0xd9, 0xee, 0xdd, 0x5c, 0x24, 0xe0),
 };
 
+/** A frame's handler that exits with the exception. @param {(name: string) => number[]} call */
+const handlerOf = call=>[0x8b, 0x44, 0x24, 0x04, 0x8b, 0x00,    // mov eax, [esp+4]; mov eax, [eax]
+    0xc1, 0xc0, 8, 0x25, ...u32(0xffff),                        // rol eax, 8; and eax, 0xffff
+    0x50, ...call('ExitProcess')];
+
 /**
  * A program that reads a dword of its own `reads` times through one function, then the
  * address `made` leaves in edi through it. Its frame's handler exits with the exception.
@@ -135,9 +140,7 @@ const programOf = (made, reads, reader)=>buildExe({
         assert.ok(main.length <= HANDLER);
         const bytes = new Array(0x240).fill(0xcc);
         bytes.splice(0, main.length, ...main);
-        const handler = [0x8b, 0x44, 0x24, 0x04, 0x8b, 0x00,    // mov eax, [esp+4]; mov eax, [eax]
-            0xc1, 0xc0, 8, 0x25, ...u32(0xffff),                // rol eax, 8; and eax, 0xffff
-            0x50, ...call('ExitProcess')];
+        const handler = handlerOf(call);
         bytes.splice(HANDLER, handler.length, ...handler);
         bytes.splice(READER, reader.length, ...reader);
         return bytes;
@@ -173,6 +176,64 @@ for (const [name, { made, ends, flat = ends }] of Object.entries(CASES))
             { table: ends, flat, interpreted: ends });
         });
 }
+
+/**
+ * A program whose second thread reads a page of the first's turn upon turn, until the first
+ * closes it by VirtualProtect once it has read it `HOT` times: the reader's handler exits with
+ * the exception, and with none come in five seconds the first exits with 3.
+ */
+const closedByAnother = ()=>buildExe({
+    imports: { 'KERNEL32.dll': FUNCTIONS },
+    data: { turns: u32(0), old: u32(0), page: u32(0) },
+    codeSize: 0x240,
+    code: ({ iat, at, code })=>{
+        const [READER, HANDLER] = [0x180, 0x200];
+        const call = (/** @type {string} */ name)=>[0xff, 0x15, ...u32(iat(name))];
+        const site = { call, at };
+        // The page's address kept; CreateThread(0, 0, READER, 0, 0, 0)
+        const main = [...written(site), 0x89, 0x3d, ...u32(at('page')), ...push(0), ...push(0),
+            ...push(0), ...push(code(READER)), ...push(0), ...push(0), ...call('CreateThread')];
+        // W: Sleep(1); cmp [turns], HOT; jb W
+        const wait = [...push(1), ...call('Sleep'), 0x81, 0x3d, ...u32(at('turns')), ...u32(HOT)];
+        main.push(...wait, 0x72, -(wait.length + 2) & 0xff, ...protect(site, NOACCESS),
+            ...push(5000), ...call('Sleep'), ...push(3), ...call('ExitProcess'));
+        assert.ok(main.length <= READER);
+        // push HANDLER; push fs:[0]; mov fs:[0], esp; mov ebx, [page];
+        // L: mov eax, [ebx]; add dword [turns], 1; jmp L
+        const reader = [...push(code(HANDLER)), 0x64, 0xff, 0x35, ...u32(0), 0x64, 0x89, 0x25,
+            ...u32(0), 0x8b, 0x1d, ...u32(at('page')), 0x8b, 0x03, 0x83, 0x05, ...u32(at('turns')),
+            1, 0xeb, 0xf5];
+        const bytes = new Array(0x240).fill(0xcc);
+        bytes.splice(0, main.length, ...main);
+        bytes.splice(READER, reader.length, ...reader);
+        const handler = handlerOf(call);
+        bytes.splice(HANDLER, handler.length, ...handler);
+        return bytes;
+    },
+});
+
+test('a page one thread closes by VirtualProtect faults the reads of a loop on another executor,'
+    + ' by the table and flat', { timeout: 4 * CASE_MS }, async()=>{
+    for (const flatSpace of [false, true])
+    {
+        const app = await createApp({ executable: closedByAnother(), memorySize: 2 ** 30,
+            exitNotice: false, cpu: { cores: 2 },
+            cork: { config: { flatSpace, hotThreshold: 2, worker: false } } });
+        try
+        {
+            const code = await app.run({ timeoutMs: CASE_MS });
+            const { cork, executors } = app.diagnostics().find(
+                (/** @type {{ name: string }} */ layer)=>layer.name === 'cpu').metrics;
+            assert.equal(cork.oneRun, flatSpace, 'addressed as asked');
+            assert.equal(ENDS.get(code >>> 0), 'access violation', `exit ${code}`);
+            assert.ok(executors[0].instructions > HOT, 'read on another executor');
+        }
+        finally
+        {
+            app.dispose();
+        }
+    }
+});
 
 /**
  * Off esp, by how far below it: a stack's page is had wherever its reserve is, given yet or

@@ -320,6 +320,41 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // At 64 bits a block tests a pointer's alignment once; flat, accesses off one sum of registers
+    // take their displacement in the instruction.
+    275: '9aa13d57947d0bd1',
+    // A module imports the functions it calls and no other.
+    276: '77859eddab2783c2',
+    // Flat code holds esp to its thread's stack where it moves it, not to the run.
+    277: '176ceb2f97bee55d',
+    // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
+    278: '1435940af8cae515',
+    // A dispatch's table has the labels its function is entered with.
+    279: '37e2b10f0d621dab',
+    // A dispatch no jump goes back to is a block, not a loop.
+    280: '7eca19c25e167776',
+    // An if of a branch alone is a br_if.
+    283: '2e6d50784a96c30b',
+    // A region's function reads each place its instance is given once.
+    291: '684d6296a525ccd1',
+    // A label a function is not entered with stops the run.
+    292: '30bbc5fa4c71d21b',
+    293: '1435940af8cae515',
+    // By the frame table a region takes its frames to have no closed page, and leaves at one.
+    294: '0c888749317b2062',
+    // Those of 279 to 292 over 294.
+    296: '7a90acd63f2a3118',
+    // A way out in a loop within one instruction stores what the loop writes past it too.
+    295: 'ec8951d75f111aae',
+    // Those of 295 and 296.
+    297: 'fc6898a9e7c6c654',
+    290: 'aa03cfbad8d46e58',
+    // Those of 290 and 297.
+    300: '33c0b4116ae1d266',
+    // A double loaded into the x87 that no operation takes is made quiet.
+    302: '33c0b4116ae1d266',
+    // A region's copies look at the x87 top before they go back into it.
+    311: '4f9a2de6d64d4681',
     // A region's copies look at the x87 top before they go back into it.
     310: '80fb331187bcee88',
 };
@@ -518,6 +553,16 @@ function digest(){
             code: [0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xe8, 0xd9, 0xfe, 0xd9, 0xf0, 0xd9, 0xf3, 0xd9,
                 0xf1, 0xd9, 0xfd, 0xd9, 0xf4, 0xd9, 0xf2, 0xf4] }).wasm);
     }
+    // Two operands off one pointer, 16 bytes apart: movaps xmm0, [rbx]; movaps [rbx+16], xmm0; hlt.
+    hash.update('aligned:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, bits: 64, space: 2 ** 33,
+        code: [0x0f, 0x28, 0x03, 0x0f, 0x29, 0x43, 0x10, 0xf4] }).wasm);
+    // An address the instruction computes itself, after one off its registers' sum:
+    // mov eax, [esp+8]; mov ecx, [esp+12]; bt [ecx+0x520], eax; hlt.
+    hash.update('own address:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8b, 0x44, 0x24, 8, 0x8b, 0x4c, 0x24, 12, 0x0f, 0xa3, 0x81, 0x20, 5, 0, 0, 0xf4],
+    }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

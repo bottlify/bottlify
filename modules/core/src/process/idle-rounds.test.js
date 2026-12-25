@@ -16,7 +16,8 @@ test('a wait says why it ended', ()=>{
     assert.equal(reasonOf('handled', 3, ROUND.WOKEN), ROUND.RUNG);
     assert.equal(reasonOf('woke', 3, ROUND.FETCH), ROUND.FETCH);
     assert.equal(reasonOf('woke', null, ROUND.WOKEN), ROUND.WOKEN);
-    assert.equal(reasonOf(undefined, null, ROUND.WOKEN), ROUND.TRIP, 'the event loop\'s');
+    assert.equal(reasonOf(undefined, null, ROUND.WOKEN), ROUND.SLEPT, 'a page\'s timer');
+    assert.equal(reasonOf(undefined, null, ROUND.WOKEN, false), ROUND.TRIP, 'the event loop\'s');
 });
 
 test('the longest row of rounds that never waited is told with what it was made of', ()=>{

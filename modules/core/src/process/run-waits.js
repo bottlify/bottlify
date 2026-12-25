@@ -52,6 +52,75 @@ export function lookingForAnswer(bridge){
 }
 
 /**
+ * A slice that ended on a host call waits here for its answer, as long as `lookingForAnswer`
+ * says: how many microtasks it took. One promise is awaited and the ticks are microtasks of one
+ * function: an await is 199 bytes of garbage and such a microtask 31 (node 24), and a thread
+ * parked for long is looked for so at every round.
+ *
+ * @param {Parameters<typeof lookingForAnswer>[0]} bridge
+ * @returns {(thread: { awaitingHost?: boolean }) => Promise<number>}
+ */
+export function answerSoon(bridge){
+    const looking = lookingForAnswer(bridge);
+    /** @type {{ awaitingHost?: boolean }} */
+    let thread;
+    /** @type {(ticks: number) => void} */
+    let settle;
+    let ticks = 0;
+    const look = ()=>{
+        if (looking(thread, ticks))
+        {
+            ticks++;
+            queueMicrotask(look);
+            return;
+        }
+        settle(ticks);
+    };
+    const begin = (/** @type {typeof settle} */ resolve)=>{
+        settle = resolve;
+        look();
+    };
+    return ran=>{
+        thread = ran;
+        ticks = 0;
+        return new Promise(begin);
+    };
+}
+
+/**
+ * The callers parked on an empty message queue, let look once a turn of the run loop, and what
+ * a turn knew of them. Those of one turn wait on one promise, made with the first: a promise
+ * and a function each, and a list a turn, were made anew at every look.
+ */
+export function parkedCallers(){
+    /** @type {Promise<void> | null} */
+    let turn = null;
+    /** @type {() => void} */
+    let release = ()=>{};
+    const keep = (/** @type {() => void} */ resolve)=>{
+        release = resolve;
+    };
+    return {
+        /** How many are parked now. */
+        parked: 0,
+        /** How many there were as this turn let them look, and when, in guest time. */
+        asking: 0,
+        looked: Float64Array.of(-Infinity),
+        /** Settles at the next turn's look. @returns {Promise<void>} */
+        park(){
+            this.parked++;
+            return turn ??= new Promise(keep);
+        },
+        /** Lets all of them look: one that parks again waits for the next turn's. */
+        look(){
+            this.parked = 0;
+            turn = null;
+            release();
+        },
+    };
+}
+
+/**
  * The other executors answered while the run loop yields to the event loop,
  * each time their bell rings meanwhile. A trap of theirs is otherwise
  * answered when the next turn begins, and a yield the browser stretched - to
@@ -121,25 +190,6 @@ export function answeringWhile(bell, answer){
 const ANSWERING_LOOK_MS = 2;
 
 /**
- * Consecutive turns retiring no guest instruction at all before the run loop
- * stops spinning on the event loop and waits on a timer instead.
- *
- * Both waits are needed and neither will do alone. A machine whose threads are
- * running while one of its calls is parked has to come back at once, because
- * the turn after this one is real work -- and a zero timeout is clamped to four
- * milliseconds, and to more once they nest, which is that much wall clock per
- * turn for nothing. A machine where nothing ran at all has nothing to come back
- * to: only the host can change its mind, and spinning until it does burns a
- * processor to arrive no sooner while starving the very I/O it is waiting on.
- *
- * So the loop spins while the guest is still getting work done and backs off
- * once it stops. The count is small because of which way it is worse to be
- * wrong: a few spare turns cost microseconds and one turn too many on a timer
- * costs milliseconds.
- */
-const IDLE_SPINS_BEFORE_TIMER = 4;
-
-/**
  * How long the run loop sleeps between looks when nothing can run, unless
  * something wakes it sooner.
  *
@@ -180,12 +230,15 @@ export const SOUND_PUMP_MS = 1;
  * @param {number} state.suspended  Host calls suspended on the host, the
  *     callers parked on the guest's own queue left out.
  * @param {number} state.spun       Turns in a row that retired no instruction.
+ * @param {boolean} [state.runnable]  A thread can run now.
  * @param {boolean} [state.others]  The process's other executors still run its
  *     threads, the last turn having left without waiting for them.
- * @param {boolean} [state.ready]  A thread can run now, and the last turn did not have it.
+ * @param {boolean} [state.ready]  One can, and the last turn did not have it.
  * @returns {{ phase: string, timer: boolean } | null} null to go straight on.
  */
-export function idleWait({ fetching, idlers, suspended, spun, others = false, ready = false }){
+export function idleWait({ fetching, idlers, suspended, spun, others = false, ready = false,
+    runnable = false })
+{
     if (ready || idlers === 0 && suspended === 0)
     {
         return null;
@@ -197,10 +250,12 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false, re
     {
         return null;
     }
-    // A turn the others ran retired nothing here and still resets the count:
-    // with a call waiting on the host, the loop would come straight back for
-    // as long as they run. Their bell ends the wait as the answer does.
-    const timer = spun >= IDLE_SPINS_BEFORE_TIMER || others && suspended > 0;
+    // With a thread to run the next turn is work, and the host is only given the event loop on
+    // the way. With none, or one that retired nothing, the loop sleeps at once: whatever it
+    // waits for ends the sleep itself - the answer, the bytes, the others' bell, the run's.
+    // A turn the others ran retired nothing here and does not count as spun: with a call
+    // waiting on the host, it is their bell that is waited for, or the answer.
+    const timer = !runnable || spun > 0 || others && suspended > 0;
     const on = fetching > 0 ? 0 : idlers > 0 ? 2 : 4;
     return IDLE_WAITS[on + (timer ? 1 : 0)];
 }

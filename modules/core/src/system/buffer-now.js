@@ -25,6 +25,27 @@ export function bufferNow(memory){
 }
 
 /**
+ * Whether a memory has another buffer, as this thread sees it, than at the last ask: it grew, and
+ * its views are to be taken again. By the object, as a shared memory's length is a number made at
+ * every ask. True the first time.
+ *
+ * @param {{ buffer: ArrayBufferLike }} memory
+ * @returns {() => boolean}
+ */
+export function growthOf(memory){
+    /** @type {ArrayBufferLike | null} */
+    let seen = null;
+    return ()=>{
+        if (memory.buffer === seen)
+        {
+            return false;
+        }
+        seen = memory.buffer;
+        return true;
+    };
+}
+
+/**
  * Whether a view lies in a memory. A shared memory has many buffers, one more each time it grows
  * or is asked how long it is, so the objects differ where the memory is one: Cellar knows a run
  * by the mark in its head (`copyWithinRun`, of nothing here).

@@ -14,6 +14,7 @@ import { batchWords, readAnswer, writeRequest } from './batch-record.js';
 import { ownLayout } from './layout.js';
 import { formRegion } from '../region.js';
 import { translatorWorkerUrl } from './runtime.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 /** @param {Worker} worker @param {number} [state] */
 function lend(worker, state = 1){
@@ -104,8 +105,8 @@ test('a loan reports the last job in its own word and sends only the answer',
             assert.equal(loan.load(4), jobs.length);
             assert.equal(Atomics.load(ready.progress, 0), jobs.length);
             const batch = readAnswer(words, reply.record);
-            assert.equal(batch.results.length, jobs.length);
-            assert.ok(batch.results.every(result=>result.ok));
+            assert.equal(resultsOf(batch).length, jobs.length);
+            assert.ok(resultsOf(batch).every(result=>result.ok));
             done();
             await released();
         }

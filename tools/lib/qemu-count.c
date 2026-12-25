@@ -14,7 +14,8 @@
  * qemu-count.mjs to name by V8's own list. At every fdatasync the guest makes (the measured
  * program's mark) the totals are printed, and to the file COUNT_BLOCKS names, if it is given, a
  * line a block that ran since the mark before - the mark, its address, its instructions since and
- * how many it has - and a line `end` with the mark, so that a file cut short is seen.
+ * how many it has, and with COUNT_TEXT set its machine code in hex - and a line `end` with the
+ * mark, so that a file cut short is seen.
  *
  * COUNT_CACHES names a file for a model of a processor's caches: each thread has its own first
  * and second level, translation buffers and jump targets, the least lately used let go. Nothing
@@ -204,9 +205,26 @@ static void tell_caches(void)
 }
 
 /* A block with no symbol: where it is, its instructions, how often it ran and by the last mark. */
-typedef struct { uint64_t at; uint64_t size; uint64_t runs; uint64_t told; } Unnamed;
+typedef struct { uint64_t at; uint64_t size; uint64_t runs; uint64_t told; char *text; } Unnamed;
 static GPtrArray *unnamed;
 static FILE *blocks;
+static int texts;
+
+/* A block's machine code in hex. */
+static char *text_of(struct qemu_plugin_tb *tb, size_t count)
+{
+    GString *text = g_string_new(" ");
+    for (size_t i = 0; i < count; i++)
+    {
+        struct qemu_plugin_insn *insn = qemu_plugin_tb_get_insn(tb, i);
+        const unsigned char *data = qemu_plugin_insn_data(insn);
+        for (size_t k = 0; k < qemu_plugin_insn_size(insn); k++)
+        {
+            g_string_append_printf(text, "%02x", data[k]);
+        }
+    }
+    return g_string_free(text, FALSE);
+}
 
 /* Pieces of mangled C++ names (`_ZN2v88internal8compiler...`). */
 static const char *const COMPILE_NAMES[] = { "8compiler", "6maglev", "10turboshaft", "Deoptimizer",
@@ -266,6 +284,7 @@ static void translated(qemu_plugin_id_t id, struct qemu_plugin_tb *tb)
         Unnamed *block = g_new0(Unnamed, 1);
         block->at = qemu_plugin_tb_vaddr(tb);
         block->size = count;
+        block->text = texts ? text_of(tb, count) : "";
         g_mutex_lock(&lock);
         g_ptr_array_add(unnamed, block);
         g_mutex_unlock(&lock);
@@ -318,9 +337,9 @@ static void on_syscall(qemu_plugin_id_t id, unsigned int cpu, int64_t number, ui
             uint64_t runs = __atomic_load_n(&block->runs, __ATOMIC_RELAXED);
             if (runs != block->told)
             {
-                fprintf(blocks, "%d %llx %llu %llu\n", marks, (unsigned long long)block->at,
+                fprintf(blocks, "%d %llx %llu %llu%s\n", marks, (unsigned long long)block->at,
                     (unsigned long long)((runs - block->told) * block->size),
-                    (unsigned long long)block->size);
+                    (unsigned long long)block->size, block->text);
                 block->told = runs;
             }
         }
@@ -348,6 +367,7 @@ QEMU_PLUGIN_EXPORT int qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_
 {
     const char *file = getenv("COUNT_BLOCKS");
     unnamed = g_ptr_array_new();
+    texts = getenv("COUNT_TEXT") != NULL;
     blocks = file ? fopen(file, "w") : NULL;
     const char *model = getenv("COUNT_CACHES");
     const char *second = getenv("COUNT_SECOND_KB");

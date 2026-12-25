@@ -9,7 +9,8 @@
  * engine, makes the scope of a closure as the function it is written in is entered: a closure in
  * an `if`, a `catch`, a ternary, or past an early return costs an object a call where it is never
  * reached. ReadFile and WriteFile made 2353 of them in a thousand calls. The cure is the rare road
- * in a function of its own. With it, `[a, b] = [b, a]`, which makes a list to change two over.
+ * in a function of its own. With it, what a call makes only to take apart: `[a, b] = [b, a]`,
+ * `let [a, b] = [x, y]`, and an empty default (`options = {}`), made at each call without one.
  *
  * What is there already is in `rare-closures-baseline.json`, by file and function, and only
  * shrinks: `--write` takes off what is gone; `--anew` makes it anew, for a merge of others' code.
@@ -33,8 +34,9 @@ const HOT = ['modules/core/src/layers/{memory,cpu,bridge,kernel,filesystem,graph
     'modules/core/src/app.js', 'modules/core/src/{process,host}',
     'modules/core/src/system', 'modules/cork/src/emit', 'modules/cork/src/runtime',
     'modules/cork/src/wasm'];
-const ADVICE = 'a scope made at every call for a closure made only sometimes, or a list to change'
-    + ' two variables over; put the rare road into a function of its own, or use a third variable';
+const ADVICE = 'a scope made at every call for a closure made only sometimes, a list to set'
+    + ' variables from, or an empty default: put the rare road into a function of its own, set the'
+    + ' variables one by one, make the default once';
 const NOT_SHIPPED = /\.(?:i?test|fixture|setup|preload)\.js$|\/testing\/|\.x(?:86|64)\.js$/;
 /** A function called to make the functions it holds, by its name. */
 const FACTORY = /^(?:create|open|make|build|install|register|place|define|start)/;
@@ -76,12 +78,44 @@ function sometimes(inner, outer){
 }
 
 /** @param {any} node */
+const isEmpty = node=>node.type === 'ObjectExpression' && node.properties.length === 0
+    || node.type === 'ArrayExpression' && node.elements.length === 0;
+
+/**
+ * A list or an empty object a call makes only to take apart: what it is, null where it is none.
+ * What a module makes as it loads, or a function that makes others, is made once.
+ *
+ * @param {any} node @returns {string | null}
+ */
+function madeEachCall(node){
+    if (node.type === 'AssignmentExpression' && node.left.type === 'ArrayPattern'
+        && node.right.type === 'ArrayExpression')
+    {
+        return 'a list to change over';
+    }
+    const list = node.type === 'VariableDeclarator' && node.id.type === 'ArrayPattern'
+        && node.init?.type === 'ArrayExpression';
+    const spare = node.type === 'AssignmentPattern' && isEmpty(node.right);
+    if (!list && !spare)
+    {
+        return null;
+    }
+    let owner = node.parent;
+    while (owner !== null && !FUNCTION.test(owner.type))
+    {
+        owner = owner.parent;
+    }
+    return owner === null || FACTORY.test(nameOf(owner)) ? null
+        : list ? 'a list to set variables from' : `an empty default of ${nameOf(owner)}`;
+}
+
+/** @param {any} node */
 const nameOf = node=>node.id?.name ?? node.parent?.id?.name ?? node.parent?.key?.name
     ?? node.parent?.left?.property?.name ?? node.parent?.left?.name ?? '(anonymous)';
 
 /**
- * The functions of a source that are given a scope for closures they make only sometimes, and the
- * places two variables change over by a list.
+ * The functions of a source that are given a scope for closures they make only sometimes, and
+ * what their calls make to take apart (`madeEachCall`).
  *
  * @param {string} text @returns {{ line: number, what: string }[]}
  */
@@ -94,10 +128,10 @@ export function rareClosures(text){
     /** @param {any} node @param {any} parent */
     const link = (node, parent)=>{
         node.parent = parent;
-        if (node.type === 'AssignmentExpression' && node.left.type === 'ArrayPattern'
-            && node.right.type === 'ArrayExpression')
+        const what = madeEachCall(node);
+        if (what !== null)
         {
-            found.push({ line: node.loc.start.line, what: 'a list to change over' });
+            found.push({ line: node.loc.start.line, what });
         }
         for (const [key, value] of Object.entries(node))
         {

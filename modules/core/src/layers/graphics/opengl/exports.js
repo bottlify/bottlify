@@ -538,6 +538,7 @@ const LIST_TYPES = new Map([
  *           With one, every context draws on the device; without, on the
  *           processor -- which is what a headless build does.
  * @property {(descriptor: any) => any} [createSampler]
+ * @property {import('./root.js').OpenglRootServices['createRenderer']} [createRenderer]
  *           What the device samples textures with; needed alongside `backend`.
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *           Told of every frame a swap queues on the device; what it answers
@@ -671,6 +672,7 @@ export function createOpengl(services){
         free: services.scratch?.free,
         backend: services.backend,
         createSampler: services.createSampler,
+        createRenderer: services.createRenderer,
         frameQueued: services.frameQueued,
         divergence: (detail, severity)=>services.divergence?.('OpenGL', detail, severity),
         raster: services.raster,

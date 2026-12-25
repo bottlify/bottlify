@@ -122,7 +122,7 @@ class Machines {
         {
             if (KINDS.includes(kind))
             {
-                names[name] = { kind, refs, waiters: object.waiters.map(idOf),
+                names[name] = { kind, refs, waiters: object.waiters.list().map(idOf),
                     ...kind === 'event' ? { signalled: object.signalled }
                         : kind === 'semaphore' ? { count: object.count }
                             : { owner: object.owner ? idOf(object.owner) : null,

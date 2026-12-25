@@ -347,7 +347,7 @@ async function run(seed, which, guests, buffer){
     {
         trace.push(`${object.name}: ${JSON.stringify({ signalled: object.signalled,
             owner: object.owner?.name, recursion: object.recursion, abandoned: object.abandoned,
-            count: object.count, waiters: object.waiters?.map((/** @type {any} */ one)=>one.name),
+            count: object.count, waiters: object.waiters?.list().map((/** @type {any} */ one)=>one.name),
             word: object.word, hostKeeps: object.hostKeeps })}`);
     }
     return trace;

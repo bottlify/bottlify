@@ -18,8 +18,9 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
 } from './run-waits.js';
+import { HOST_MS, hostNow, readHost } from '../system/host-clock.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
@@ -56,7 +57,7 @@ const DIVERGENCES_KEPT = 128;
 
 /**
  * @param {Record<string, any>} deps  the process's parts it reads, by the names `app.js`
- *     gives them; `blocks`, `fetched`, `fetching`, `mainModule`, `mountedBlocks` and
+ *     gives them; `blocks`, `fetched`, `fetching`, `mainModule` and
  *     `paused` asked for, since they are set as the process runs
  * @returns {any}  the AppController
  */
@@ -73,7 +74,7 @@ export function processController(deps){
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
-    const { blocks, fetched, fetching, mainModule, mountedBlocks, paused } = deps;
+    const { blocks, fetched, fetching, mainModule, paused } = deps;
     /** The run cache's channels answered between turns (`run-cache.js` answerAsked). */
     const cacheAsked = options.cache?.answerAsked ?? null;
     /** The graphics layer's rings played between turns, where the build has the layer. */
@@ -177,14 +178,9 @@ export function processController(deps){
                     // The run loop's rounds that ran nothing, by why (`idle-rounds.js`).
                     idleRounds: rounds.report(),
                     idleRow: rounds.longest(),
-                    // What the program holds of its RAM, and the bundle's pools
-                    // where this process mounted it (a bundle the run's system
-                    // mounted is the system's to report). The run's cache is a
-                    // kind of the run's account, counted there once.
-                    bytesHeld: {
-                        guest: guestHeld(),
-                        heaps: mountedBlocks() ? blocks()?.held?.() ?? {} : {},
-                    },
+                    // What the program holds of its RAM. The run's cache, the bundle's
+                    // blocks in it, is a kind of the run's account, counted there once.
+                    bytesHeld: { guest: guestHeld() },
                 },
             }] : []];
         // The buffers of a megabyte or more (`system/buffers.js`), this
@@ -225,11 +221,26 @@ export function processController(deps){
         async run({ maxTurns = Infinity, timeoutMs = null } = {}){
             stopAsked.value = false;
             let worked = 0;
-            const startedAt = performance.now();
+            /** When the run began and the sound was last pumped, and the clock as read: cells, as a
+             * fraction in a variable of this function is an object each time it moves. */
+            const times = new Float64Array([performance.now(), -Infinity, 0]);
+            const [BEGAN, PUMPED, AT] = [0, 1, 2];
+            const readClock = pacing.now === undefined || pacing.now === hostNow ? ()=>{
+                times[AT] = HOST_MS[0];
+            } : ()=>{
+                times[AT] = pacing.now();
+            };
             // Read at the top of a turn, where a bounded wait has just
             // returned: a machine sleeping between looks overruns by one
             // look at most.
-            const expired = ()=>timeoutMs !== null && performance.now() - startedAt >= timeoutMs;
+            const expired = ()=>{
+                if (timeoutMs === null)
+                {
+                    return false;
+                }
+                readHost();
+                return HOST_MS[0] - times[BEGAN] >= timeoutMs;
+            };
             // How many turns in a row have retired nothing. This is what tells
             // a machine waiting on its own next instruction from one waiting on
             // the host, which are the same shape from here and want opposite
@@ -244,8 +255,9 @@ export function processController(deps){
              * @type {number | null}
              */
             let othersRung = null;
-            /** When the sound was last pumped (`SOUND_PUMP_MS`). */
-            let pumpedAt = -Infinity;
+            const noteLook = ()=>{
+                idlers.looked[0] = clock.virtualTime();
+            };
             // What a turn hands the pacing, kept for the run and filled in
             // place: a record, an array and closures a turn were garbage at
             // thousands of turns a second.
@@ -255,12 +267,12 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false, ready: false };
+            const idle = { ...pending, others: false, ready: false, runnable: false };
             const guest = { instructions: 0 };
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
             let wake;
-            const looking = lookingForAnswer(bridge);
+            const answered = answerSoon(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -313,15 +325,19 @@ export function processController(deps){
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
                     // sound is pumped so that a cursor read there is current.
+                    // The machine's clock is read by this, as a slice begins and as it ends,
+                    // and no more (`HOST_MS`): each read is an object, and a turn asked nine
+                    // times. Not here: an async function makes one of what it holds.
                     creditClock();
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
                     // 270 bytes a turn, and what else waits on a promise has the next
-                    // yield, a few milliseconds off. A phase of its own, as what the
-                    // resumed call does is this turn's cost.
+                    // yield, a few milliseconds off; those parked on an empty queue are
+                    // let look below. A phase of its own, as what the resumed call does
+                    // is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    if (bridge.suspended() > idlers.parked)
                     {
                         await SETTLED;
                     }
@@ -329,7 +345,7 @@ export function processController(deps){
 
                     // A suspended call waiting on the guest can resume below. Only
                     // one waiting on the host needs a trip to the event loop.
-                    const queued = idlers.value.length;
+                    const queued = idlers.parked;
                     idlers.asking = queued;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
@@ -347,10 +363,10 @@ export function processController(deps){
                     const sound = soundOutput();
                     if (sound)
                     {
-                        const at = pacing.now?.() ?? performance.now();
-                        if (at - pumpedAt >= SOUND_PUMP_MS)
+                        readClock();
+                        if (times[AT] - times[PUMPED] >= SOUND_PUMP_MS)
                         {
-                            pumpedAt = at;
+                            times[PUMPED] = times[AT];
                             journal.begin('pump', journal.PhaseKind.HOST);
                             sound.pump();
                             journal.end('pump');
@@ -420,16 +436,11 @@ export function processController(deps){
                     // arrive -- a message loop with an empty queue -- gets to look
                     // again. Taken as a batch: a waiter that goes back to waiting
                     // must not be released twice by its own turn.
-                    if (idlers.value.length > 0)
+                    if (idlers.parked > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
-                        idlers.looked[0] = clock.virtualTime();
-                        const waiting = idlers.value;
-                        idlers.value = [];
-                        for (const release of waiting)
-                        {
-                            release();
-                        }
+                        noteLook();
+                        idlers.look();
                         await SETTLED;
                         journal.end('idlers');
                     }
@@ -461,7 +472,8 @@ export function processController(deps){
                     // What came by now - an answer in the yield, a message a caller found -
                     // rang before the wait: its thread is ready, and nothing would end the
                     // wait but the look. Not twice running for one that then ran nothing.
-                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
+                    idle.runnable = kernel.threadReady();
+                    idle.ready = spun > 0 && !idle.ready && idle.runnable;
                     const wait = idleWait(idle);
                     if (wait)
                     {
@@ -476,7 +488,7 @@ export function processController(deps){
                         // Looking cost several thousand clamped timeouts a run.
                         const due = wait.timer && fetching() === 0
                             ? nextTimerDue() : null;
-                        if (due !== null && clock.skipTo(due) > 0)
+                        if (due !== null && clock.skipTo(due))
                         {
                             journal.end(wait.phase);
                             continue;
@@ -516,7 +528,8 @@ export function processController(deps){
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake));
+                        rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs, wake,
+                            wait.timer));
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -629,12 +642,7 @@ export function processController(deps){
                     if (step.ran?.awaitingHost)
                     {
                         const { ran } = step;
-                        let ticks = 0;
-                        while (looking(ran, ticks))
-                        {
-                            await SETTLED;
-                            ticks++;
-                        }
+                        const ticks = await answered(ran);
                         kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
@@ -643,8 +651,9 @@ export function processController(deps){
                     // counted as a spin, every one went round the event loop and,
                     // with a thread in GetMessage, slept on a timer while the
                     // others waited for their traps to be answered.
-                    spun = step.instructions === 0 && !step.elsewhere ? spun + 1 : 0;
-                    rounds.turned(step.instructions === 0 && !step.elsewhere, step.ran !== null);
+                    const empty = step.instructions === 0 && step.worked === 0 && !step.elsewhere;
+                    spun = empty ? spun + 1 : 0;
+                    rounds.turned(empty, step.ran !== null);
                     othersRung = step.elsewhere && step.rung !== undefined ? step.rung : null;
 
                     // The guest ran for real, so its clock moves. Nothing else in
@@ -661,7 +670,8 @@ export function processController(deps){
                     // its own work took, and on a machine this slow that really is
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
-                    creditClock();
+                    // Its mirrors in the guest's memory hear of it as the next turn begins.
+                    creditClock(undefined, !step.ran, false);
 
                     if (step.ran)
                     {
@@ -679,7 +689,7 @@ export function processController(deps){
                         // where only such threads exist means the machine is
                         // waiting on us, and the wait above is where that is
                         // paid for.
-                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.value.length > 0)
+                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.parked > 0)
                         {
                             continue;
                         }

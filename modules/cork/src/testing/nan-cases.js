@@ -42,9 +42,11 @@ const chosen = (a, c)=>{
  * `st`, `xmm1` (its low half) and `memory` before it; `left` (the x87 stack), `xmm0` and
  * `stored` after it, a double's bits each, the stacks from ST(0). `precise`: answered so by
  * such code alone - which of two NaNs goes on, a signalling one quieted as it is moved.
+ * `tier: false`: an instruction the wasm tier leaves to the model.
  *
  * @typedef {{ name: string, code: number[], st: bigint[], xmm1?: bigint, memory?: Held,
- *     left?: bigint[], xmm0?: bigint, stored?: Held, precise?: boolean }} NanCase
+ *     left?: bigint[], xmm0?: bigint, stored?: Held, precise?: boolean,
+ *     tier?: boolean }} NanCase
  */
 
 const absolute = [DATA_AT & 0xff, DATA_AT >>> 8 & 0xff, DATA_AT >>> 16 & 0xff, 0];
@@ -88,7 +90,25 @@ export function x87Cases(){
         cases.push({ name: `fstp qword of ${hex(nan)}`, code: [0xdd, 0x1d, ...absolute],
             st: [nan], stored: { at: 0, size: 8, bits: quiet }, precise: nan !== quiet });
         cases.push({ name: `fld qword of ${hex(nan)}`, code: [0xdd, 0x05, ...absolute], st: [],
-            memory: { at: 0, size: 8, bits: nan }, left: [quiet], precise: nan !== quiet });
+            memory: { at: 0, size: 8, bits: nan }, left: [quiet] });
+        // Quieted as it was loaded, whichever way it leaves with no arithmetic between.
+        const load = [0xdd, 0x05, ...absolute], store = [0xdd, 0x1d, ...absolute];
+        for (const [way, code, stored] of /** @type {[string, number[], Held][]} */ ([
+            ['fstp qword', store, { at: 0, size: 8, bits: quiet }],
+            ['fxch and fstp qword', [0xd9, 0xe8, 0xd9, 0xc9, ...store],
+                { at: 0, size: 8, bits: quiet }],
+            ['fld st(0) and fstp qword', [0xd9, 0xc0, ...store], { at: 0, size: 8, bits: quiet }],
+            ['fchs and fstp qword', [0xd9, 0xe0, ...store],
+                { at: 0, size: 8, bits: quiet ^ 1n << 63n }],
+            // An 80-bit one's significand: the bit before the fraction, and eleven after it.
+            ['fstp tbyte', [0xdb, 0x3d, ...absolute],
+                { at: 0, size: 8, bits: 1n << 63n | (quiet & FRACTION) << 11n }],
+            ['fnsave', [0xdd, 0x35, ...absolute],
+                { at: 28, size: 8, bits: 1n << 63n | (quiet & FRACTION) << 11n }]]))
+        {
+            cases.push({ name: `fld qword of ${hex(nan)}, ${way}`, code: [...load, ...code],
+                st: [], memory: { at: 0, size: 8, bits: nan }, stored, tier: way !== 'fnsave' });
+        }
         cases.push({ name: `fadd qword of ${hex(nan)}`, code: [0xdc, 0x05, ...absolute],
             st: [ONE_AND_HALF], memory: { at: 0, size: 8, bits: nan }, left: [quiet] });
     }

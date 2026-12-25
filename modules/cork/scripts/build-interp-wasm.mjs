@@ -164,6 +164,8 @@ try
         // memory.copy and memory.fill for a `rep movs`/`rep stos` done a page at once,
         // as translated code does them.
         '-mbulk-memory',
+        // The compare-and-exchange a locked instruction stores by.
+        '-matomics',
         '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
         // Position-independent: data and stack where each instance is told.
         '-fPIC', '-Wl,--experimental-pic', '-Wl,-shared',
