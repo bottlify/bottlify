@@ -18,8 +18,9 @@ const [WS_OVERLAPPEDWINDOW, WS_VISIBLE] = [0x00cf0000, 0x10000000];
 const HEAP_ZERO = 8;
 const FOREVER = 0xffffffff;
 
-/** What a frame calls, by library: a name and its arguments, the same order in every frame.
- * @type {Record<string, [string, import('./width-program.mjs').Argument[]][]>} */
+/** What a frame calls, by library: a name, its arguments, and where its answer is kept, the same
+ * order in every frame.
+ * @type {Record<string, [string, import('./width-program.mjs').Argument[], string?][]>} */
 export const FRAME_CALLS = {
     'KERNEL32.dll': [
         ['QueryPerformanceCounter', [at('out')]], ['QueryPerformanceFrequency', [at('out')]],
@@ -37,6 +38,8 @@ export const FRAME_CALLS = {
         ['VirtualQuery', [at('out'), at('out'), 28]], ['GlobalMemoryStatus', [at('out')]],
         ['GetModuleHandleA', [at('user')]], ['GetProcAddress', [held('library'), at('proc')]],
         ['GetFileAttributesA', [at('absent')]], ['lstrlenA', [at('user')]],
+        ['lstrcmpiA', [at('user'), at('other')]], ['lstrcmpA', [at('user'), at('other')]],
+        ['CompareStringA', [0x409, 1, at('user'), -1, at('other'), -1]],
         ['MultiByteToWideChar', [0, 0, at('user'), -1, at('out'), 64]],
         ['WideCharToMultiByte', [0, 0, at('out'), -1, at('text'), 64, 0, 0]],
         ['OutputDebugStringA', [at('empty')]],
@@ -53,6 +56,10 @@ export const FRAME_CALLS = {
         ['IsIconic', [held('window')]], ['IsWindowVisible', [held('window')]],
         ['GetWindowLongA', [held('window'), -16]], ['GetSystemMetrics', [0]],
         ['SetCursor', [0]], ['MapVirtualKeyA', [0x20, 0]],
+        ['SetCursorPos', [40, 40]], ['SetCursorPos', [41, 41]],
+        ['GetDC', [held('window')], 'context'],
+        ['ReleaseDC', [held('window'), held('context')]],
+        ['wsprintfA', [at('text'), at('format'), 12, at('user')], 'varied'],
         ['SetRect', [at('out'), 1, 2, 3, 4]], ['PtInRect', [at('out'), 1, 2]],
         ['SetTimer', [held('window'), 1, 10, 0]], ['KillTimer', [held('window'), 1]],
         ['SendMessageA', [held('window'), WM_USER, 1, 2]],
@@ -70,16 +77,18 @@ export const FRAME_CALLS = {
 const CRT_CALLS = /** @type {[string, import('./width-program.mjs').Argument[]][]} */ ([
     ['malloc', [100]], ['rand', []], ['time', [0]], ['clock', []],
     ['sprintf', [at('text'), at('format'), 12, at('user')]], ['strlen', [at('text')]],
+    ['sprintf', [at('text'), at('fraction'), 0x40000000, 0x40091eb8, 7]],
     ['sscanf', [at('text'), at('reads'), at('out')]], ['atoi', [at('text')]],
     ['strcmp', [at('text'), at('user')]], ['memset', [at('out'), 0, 64]],
     ['localtime', [at('zero')]], ['_stricmp', [at('text'), at('user')]],
 ]);
 
-/** @param {{ only?: string }} [shape]  `only`: that one call alone, to look at it */
+/** @param {{ only?: string }} [shape]  `only`: those calls alone, by a comma, to look at them */
 export function frameCallsProgram({ only } = {}){
+    const wanted = (/** @type {string} */ name)=>!only || only.split(',').includes(name);
     const calls = Object.entries(FRAME_CALLS).flatMap(([library, each])=>each.map(call=>
-        /** @type {const} */ ([library, ...call]))).filter(([, name])=>!only || name === only);
-    const crt = CRT_CALLS.filter(([name])=>!only || name === only);
+        /** @type {const} */ ([library, ...call]))).filter(([, name])=>wanted(name));
+    const crt = CRT_CALLS.filter(([name])=>wanted(name));
     return widthProgram(32, {
         imports: {
             'KERNEL32.dll': [...new Set(['CreateEventA', 'CreateMutexA', 'CreateSemaphoreA',
@@ -92,8 +101,9 @@ export function frameCallsProgram({ only } = {}){
             'msvcrt.dll': [...new Set(['free', ...CRT_CALLS.map(([name])=>name)])],
         },
         data: { out: 1024, text: 256, message: 64, section: 64, cls: 40, zero: 8, event: 4,
-            manual: 4, semaphore: 4, mutex: 4, slot: 4, library: 4, window: 4, heap: 4, block: 4 },
-        text: { user: 'user32.dll', proc: 'GetDC', absent: 'C:\\absent.cfg', empty: '',
+            manual: 4, semaphore: 4, mutex: 4, slot: 4, library: 4, window: 4, heap: 4, block: 4,
+            context: 4 },
+        text: { user: 'user32.dll', other: 'USER32.dlm', fraction: '%.2f %d', proc: 'GetDC', absent: 'C:\\absent.cfg', empty: '',
             format: '%d fps, %s', reads: '%d', name: 'frames' },
         routines: { procedure: { args: 4, body: w=>{
             // The four as they came: past the return address and the frame's own two words.
@@ -131,9 +141,17 @@ export function frameCallsProgram({ only } = {}){
             w.keep('block');
             w.call('HeapFree', [held('heap'), 0, held('block')]);
         }
-        for (const [, name, args] of calls)
+        for (const [, name, args, kept] of calls)
         {
             w.call(name, args);
+            if (kept === 'varied')
+            {
+                w.put(0x83, 0xc4, 4 * args.length); // add esp: its caller takes them back
+            }
+            else if (kept)
+            {
+                w.keep(kept);
+            }
         }
         for (const [name, args] of crt)
         {
