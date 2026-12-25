@@ -21,6 +21,7 @@ import { formBatch } from './first-batch.js';
 import { relinkBatch, relinkPages } from './emit-built.js';
 import { createLiveBytes } from './live-bytes.js';
 import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
+import { PageRuns } from './page-runs.js';
 import { PageFlag } from './pages.js';
 import { formRegion } from '../region.js';
 import { resultOf, resultsOf } from '../testing/batch-results.fixture.js';
@@ -335,7 +336,7 @@ test('what is written as a translator reads it costs a region, not an answer', (
             ram,
             form: { maxBlocks: 128 },
             around: { buffer: seen.buffer, held: null, seen: { at: 0, mask: (1 << 16) - 1 },
-                stacks: { pages: [3] }, stubs: [], most: 64, fresh: {},
+                stacks: { runs: [3, 4] }, stubs: [], most: 64, fresh: {},
                 claimed: { buffer: seen.buffer, at: words.byteOffset, length: words.length,
                     ticket: ticketOf(round), before: [] } },
         }, scribble);
@@ -368,3 +369,47 @@ test('what is written as a translator reads it costs a region, not an answer', (
         `${formed} regions formed, ${changed} written since`);
     assert.ok(unchanged >= 10, `${unchanged} batches with nothing written since`);
 });
+
+test('a process of one executor, its stacks told as runs, forms what bits of them have formed',
+    ()=>{
+        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 12 });
+        const pages = pagesFor(layout, tablesSize(layout));
+        const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+        const bytes = new Uint8Array(memory.buffer);
+        const next = random(11);
+        const pick = (/** @type {number} */ most)=>Math.floor(next() * most);
+        // Two calls each, into pages of stacks and others: call, call, inc eax, ret.
+        const starts = Array.from({ length: 48 }, (_, i)=>0x10000 + i * 0x800);
+        for (const at of starts)
+        {
+            const calls = [0, 5].flatMap(from=>[0xe8, ...new Uint8Array(Int32Array.of(
+                starts[pick(starts.length)] - (at + from + 5)).buffer)]);
+            bytes.set([...calls, 0x40, 0xc3], layout.ramBase + at);
+        }
+        let less = 0;
+        for (let round = 0; round < 40; round++)
+        {
+            const bits = new Int32Array(new SharedArrayBuffer(2 ** 20 / 8));
+            const stacks = new PageRuns();
+            for (let count = pick(6); count > 0; count--)
+            {
+                const first = 0x10 + pick(24);
+                const last = first + pick(5);
+                stacks.add(first, last);
+                for (let page = first; page <= last; page++)
+                {
+                    bits[page >>> 5] |= 1 << (page & 31);
+                }
+            }
+            const jobs = [0, 1, 2].map(()=>({ entry: starts[pick(starts.length)], entryTop: 0 }));
+            const formedBy = (/** @type {import('./first-batch.js').Marks['stacks']} */ told)=>
+                formBatch({ jobs, ram: relinkPages(memory.buffer, layout, []), form: {},
+                    around: { buffer: bits.buffer, held: null, seen: null, claimed: null,
+                        stacks: told, stubs: [], most: 64, fresh: {} } })
+                    .firsts.map(first=>[first.entry, 'none' in first ? first.none : first.hash]);
+            const formed = formedBy({ runs: stacks.bounds });
+            assert.deepEqual(formed, formedBy({ at: 0 }), `round ${round}`);
+            less += Number(formed.length < formedBy(null).length);
+        }
+        assert.ok(less > 5, `${less} rounds a stack kept a callee out of`);
+    });
