@@ -77,6 +77,8 @@ const VIEW_SHAPE = Object.freeze({
  *             noOverwrite: boolean) => void} unmap
  * @property {(resource: any, mapType?: number) => Promise<void> | null} [pending]
  *     The GPU work a map of this resource has to wait for, if any.
+ * @property {(resource: any, subresource: number) => boolean} [stillRead]  whether a map would
+ *     wait for a copy out of it
  * @property {(resource: any) => Promise<void> | null} [readBack]
  *     The GPU's copy of the first subresource brought into the host bytes,
  *     settled when it has arrived; null when the host bytes are current.
@@ -204,7 +206,8 @@ class Resource extends ComObject {
             return E_INVALIDARG;
         }
         const pending = this.pendingReadback(mapType);
-        if (pending && (flags & D3D10_MAP_FLAG_DO_NOT_WAIT) !== 0)
+        if ((flags & D3D10_MAP_FLAG_DO_NOT_WAIT) !== 0
+            && (pending || this.#options.storage.stillRead?.(this, subresource)))
         {
             return DXGI_ERROR_WAS_STILL_DRAWING;
         }
