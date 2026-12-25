@@ -403,16 +403,15 @@ export function screenExtent(draw){
 /**
  * A D3DCOLOR (A8R8G8B8 as one DWORD) as the four floats a shader reads.
  *
- * @param {number} dword
+ * @param {number} dword @param {{ r: number, g: number, b: number, a: number }} [into]
  * @returns {{ r: number, g: number, b: number, a: number }}
  */
-export function colorToFloats(dword){
-    return {
-        r: ((dword >>> 16) & 0xff) / 255,
-        g: ((dword >>> 8) & 0xff) / 255,
-        b: (dword & 0xff) / 255,
-        a: (dword >>> 24) / 255,
-    };
+export function colorToFloats(dword, into = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }){
+    into.r = ((dword >>> 16) & 0xff) / 255;
+    into.g = ((dword >>> 8) & 0xff) / 255;
+    into.b = (dword & 0xff) / 255;
+    into.a = (dword >>> 24) / 255;
+    return into;
 }
 
 /**
@@ -1510,6 +1509,33 @@ function stageConstantsOf(model){
  * A frame's commands, in a list kept with its arena: an array emptied by its length gives
  * its storage back, and grew a new one every frame.
  */
+/**
+ * A pass a frame records, the frame's arena's and written over by a later one: its colour to
+ * clear to and its depth attachment with it.
+ */
+const blankPass = ()=>({ kind: 'pass', target: /** @type {any} */ (null),
+    depth: /** @type {any} */ (null), extra: /** @type {any} */ (undefined),
+    clearColor: /** @type {any} */ (undefined), clearValue: /** @type {any} */ (undefined),
+    colour: { r: 0.5, g: 0.5, b: 0.5, a: 0.5 }, clear: false,
+    clearDepth: /** @type {number | undefined} */ (undefined),
+    clearStencil: /** @type {number | undefined} */ (undefined),
+    depthStencilAttachment: /** @type {any} */ (undefined), attachment: blankAttachment(),
+    readsDepth: false, occlusion: false, targetId: /** @type {string | undefined} */ (undefined) });
+const blankAttachment = ()=>({ view: /** @type {any} */ (null),
+    depthReadOnly: /** @type {boolean | undefined} */ (undefined),
+    depthLoadOp: /** @type {string | undefined} */ (undefined),
+    depthStoreOp: /** @type {string | undefined} */ (undefined), depthClearValue: 0.5,
+    stencilReadOnly: /** @type {boolean | undefined} */ (undefined),
+    stencilLoadOp: /** @type {string | undefined} */ (undefined),
+    stencilStoreOp: /** @type {string | undefined} */ (undefined), stencilClearValue: 0 });
+/** Holds none of the surfaces it named. @param {ReturnType<typeof blankPass>} pass */
+const emptyPass = pass=>{
+    pass.target = pass.depth = pass.attachment.view = null;
+    pass.extra = pass.depthStencilAttachment = undefined;
+};
+/** What a clear of a whole target clears it to, until the pass has it. */
+const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
+
 class CommandList {
     constructor(){
         /** @type {any[]} The first `length` are the frame's. */
@@ -3755,6 +3781,8 @@ export function createRenderer(options){
     const rooms = { rows: scratchOf('d3d/rows'), widened: scratchOf('d3d/widened'),
         decoded: scratchOf('d3d/decoded') };
     const passing = Object.values(rooms);
+    /** @param {typeof passing[number]} room */
+    const roomShown = room=>room.shown();
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
     // One id or several, comma-separated: a picture painted by a family of
@@ -7114,10 +7142,7 @@ export function createRenderer(options){
      * of. What the frames being recorded and replayed hold is in none of them.
      */
     const settleRooms = ()=>{
-        for (const room of passing)
-        {
-            room.shown();
-        }
+        passing.forEach(roomShown);
         for (let at = arenas.length - 1; at >= 0; at--)
         {
             if (++arenas[at].idle > SETTLE_FRAMES)
@@ -7130,7 +7155,8 @@ export function createRenderer(options){
     };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
-            { draws: /** @type {any[]} */ ([]), commands: new CommandList() });
+            { draws: /** @type {any[]} */ ([]), commands: new CommandList(),
+                passes: /** @type {ReturnType<typeof blankPass>[]} */ ([]), passesTaken: 0 });
         madeArenas.push(arena);
         return arena;
     };
@@ -7231,6 +7257,10 @@ export function createRenderer(options){
             const arena = arenas.pop() ?? madeArena();
             arena.reset();
             arena.commands.clear();
+            for (; arena.passesTaken > 0; arena.passesTaken--)
+            {
+                emptyPass(arena.passes[arena.passesTaken - 1]);
+            }
             recording = {
                 commands: arena.commands, pending: null, pipelineCount: 0,
                 pass: null, viewport: null,
@@ -7455,10 +7485,22 @@ export function createRenderer(options){
         model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
-            clear: clearColor !== undefined, clearValue: clearColor,
-            depthStencilAttachment: undefined, readsDepth: false, occlusion: false,
-            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
+        const { arena } = frame;
+        const pass = arena.passes[arena.passesTaken++] ??= blankPass();
+        pass.target = target;
+        pass.depth = depth;
+        pass.extra = extra;
+        pass.clearColor = pass.clearValue = undefined;
+        pass.clear = clearColor !== undefined;
+        if (clearColor !== undefined)
+        {
+            pass.clearColor = pass.clearValue = Object.assign(pass.colour, clearColor);
+        }
+        pass.clearDepth = clearDepth;
+        pass.clearStencil = clearStencil;
+        pass.depthStencilAttachment = undefined;
+        pass.readsDepth = false;
+        pass.targetId = liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined;
         frame.commands.push(pass);
         frame.pass = pass;
         frame.viewport = null;
@@ -12062,7 +12104,8 @@ export function createRenderer(options){
             if (full || (areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
                 && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth))
             {
-                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color) : undefined;
+                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color, CLEARED)
+                    : undefined;
                 // Under D3DRS_SRGBWRITEENABLE the clear's colour is encoded as
                 // a draw's is (Wine's d3d9 clear_test: 0x7f clears as 0xbb);
                 // the pass clears the target's plain view, so it is encoded
@@ -13989,26 +14032,22 @@ export function createRenderer(options){
 
     /** @param {any} command a pass command with a depth target @param {boolean} load */
     function depthAttachment(command, load){
-        if (command.readsDepth)
-        {
-            return { view: command.depth.view, depthReadOnly: true,
-                ...hasStencil(command.depth.format) ? { stencilReadOnly: true } : {} };
-        }
-        const depth = load ? undefined : command.clearDepth;
-        const stencil = load ? undefined : command.clearStencil;
-        /** @type {any} */
-        const attachment = {
-            view: command.depth.view,
-            depthLoadOp: depth === undefined ? 'load' : 'clear',
-            depthStoreOp: 'store',
-            depthClearValue: depth === undefined ? 1 : depth,
-        };
-        if (hasStencil(command.depth.format))
-        {
-            attachment.stencilLoadOp = stencil === undefined ? 'load' : 'clear';
-            attachment.stencilStoreOp = 'store';
-            attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
-        }
+        // What is not said is undefined, which WebGPU reads as absent.
+        const { attachment } = command;
+        const reads = command.readsDepth;
+        const depth = load || reads ? undefined : command.clearDepth;
+        const stencil = load || reads ? undefined : command.clearStencil;
+        const stencilled = hasStencil(command.depth.format);
+        attachment.view = command.depth.view;
+        attachment.depthReadOnly = reads ? true : undefined;
+        attachment.depthLoadOp = reads ? undefined : depth === undefined ? 'load' : 'clear';
+        attachment.depthStoreOp = reads ? undefined : 'store';
+        attachment.depthClearValue = depth === undefined ? 1 : depth;
+        attachment.stencilReadOnly = reads && stencilled ? true : undefined;
+        attachment.stencilLoadOp = reads || !stencilled ? undefined
+            : stencil === undefined ? 'load' : 'clear';
+        attachment.stencilStoreOp = reads || !stencilled ? undefined : 'store';
+        attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
         return attachment;
     }
 }
