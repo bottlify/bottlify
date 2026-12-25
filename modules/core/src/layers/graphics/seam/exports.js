@@ -134,6 +134,9 @@ export function createGraphicsLibraries(deps){
                 openglCallsUndoubted: gl ? gl.ringLeft : 0,
                 // And of these, the ones of runs played without binds and pointers too.
                 openglCallsUnbound: gl ? gl.ringUnbound : 0,
+                // Calls that wrote a parameter what it held, which made no record, and how often
+                // what was kept to tell was made unknown.
+                openglRepeats: gl ? gl.repeats : null,
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,

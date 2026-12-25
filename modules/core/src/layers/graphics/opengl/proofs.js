@@ -13,7 +13,10 @@
  */
 
 import { GL } from './constants.js';
+import { GL_PROOFS } from '../seam/block.js';
+import { PROGRAM_LIMITS } from './arb-program.js';
 import { STORE_BYTES, proofBytes } from '../seam/routines/proof.js';
+import { REPEATS_BYTES } from '../seam/routines/repeat.js';
 
 /** @typedef {import('../seam/routines/proof.js').Proof} Proof */
 
@@ -43,7 +46,7 @@ export const PROOFS = {
     // Another target the block does not keep: always a doubt, so its bind is always played.
     glBindBufferARB: by([0, 1], 1024,
         { only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
-    glBindProgramARB: by([0, 1], 256),
+    glBindProgramARB: by([0, 1], 256, { binds: true }),
     glMatrixMode: by([0]),
     glEnableVertexAttribArrayARB: by([0], 32),
     glDisableVertexAttribArrayARB: by([0], 32),
@@ -173,8 +176,8 @@ addFamilies();
 
 /** Gives each its places. @returns {number} the bytes they all take */
 function placeProofs(){
-    // The stores' table lies first (`storeCode`).
-    let bytes = STORE_BYTES;
+    // The stores' table lies first (`storeCode`), then the parameters' (`REPEATS`).
+    let bytes = STORE_BYTES + REPEATS_BYTES;
     for (const proof of new Set(Object.values(PROOFS)))
     {
         if (proof.key)
@@ -185,6 +188,19 @@ function placeProofs(){
     }
     return bytes;
 }
+
+/** The calls that write a program's parameter, one table for all (`routines/repeat.js`). */
+const REPEATS_AT = GL_PROOFS + STORE_BYTES;
+const ENVIRONMENT = { values: 2, limit: PROGRAM_LIMITS.vertex.envParameters, at: REPEATS_AT };
+const LOCAL = { values: 2, limit: PROGRAM_LIMITS.vertex.localParameters, at: REPEATS_AT,
+    own: true };
+/** @type {Record<string, import('../seam/routines/repeat.js').Repeat>} */
+export const REPEATS = {
+    glProgramEnvParameter4fvARB: { ...ENVIRONMENT, pointer: true },
+    glProgramEnvParameter4fARB: ENVIRONMENT,
+    glProgramLocalParameter4fvARB: { ...LOCAL, pointer: true },
+    glProgramLocalParameter4fARB: LOCAL,
+};
 
 /** The bytes of a context's proved arguments, whole pages. */
 export const PROOF_BYTES = (placeProofs() + 4095) & ~4095;
