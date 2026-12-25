@@ -238,6 +238,38 @@ export function digestOf(){
     return hash.digest('hex');
 }
 
+/** What a position-independent module asks for (`dylink.0`): bytes, and places in a table.
+ * @param {Uint8Array<ArrayBuffer>} bytes */
+function placeOf(bytes){
+    const [found] = WebAssembly.Module.customSections(new WebAssembly.Module(bytes), 'dylink.0');
+    const section = new Uint8Array(found);
+    let at = 0;
+    const next = ()=>{
+        let value = 0;
+        for (let shift = 0; ; shift += 7)
+        {
+            const byte = section[at++];
+            value |= (byte & 0x7f) << shift;
+            if (byte < 0x80)
+            {
+                return value;
+            }
+        }
+    };
+    // Its first part: a kind, a length, the memory's size and alignment, the table's.
+    if (next() !== 1)
+    {
+        throw new Error('build-emit-rust: no memory information in the module');
+    }
+    next();
+    const [statics, align, places] = [next(), next(), next()];
+    if (align > 4)
+    {
+        throw new Error(`build-emit-rust: statics aligned to 2^${align}, past 16`);
+    }
+    return { statics, places };
+}
+
 function build(){
     const { text, names } = tablesOf();
     writeFileSync(new URL('tables.rs', SOURCES), text);
@@ -252,9 +284,15 @@ function build(){
         execFileSync('rustc', ['--edition', '2021', '--crate-type', 'cdylib', '--target',
             'wasm32-unknown-unknown', '-C', 'opt-level=3', '-C', 'panic=abort', '-C', 'lto=fat',
             '-C', 'codegen-units=1', '-C', 'strip=symbols', '-C', 'overflow-checks=off',
-            '-C', 'target-feature=+bulk-memory', '-D', 'warnings', '-o', out,
+            '-C', 'target-feature=+bulk-memory,+mutable-globals',
+            // Position-independent, in a memory it is given: as the interpreter's tier is.
+            '-C', 'relocation-model=pic', '-C', 'link-arg=--experimental-pic',
+            '-C', 'link-arg=-shared', '-C', 'link-arg=--import-memory',
+            // The same bytes wherever the tree lies.
+            `--remap-path-prefix=${fileURLToPath(SOURCES)}=`, '-D', 'warnings', '-o', out,
             fileURLToPath(new URL('lib.rs', SOURCES))], { stdio: 'inherit' });
         const bytes = readFileSync(out);
+        const { statics, places } = placeOf(bytes);
         const compiler = execFileSync('rustc', ['--version']).toString().trim();
         const base64 = bytes.toString('base64');
         const lines = [];
@@ -273,6 +311,9 @@ function build(){
             '/** The compiler that built it. */',
             `export const COMPILER = '${compiler}';`,
             '',
+            '/** The bytes its statics take, and the places its functions take in a table. */',
+            `export const STATICS = ${statics}, TABLE = ${places};`,
+            '',
             '/** The operations by the number a refusal names one with. */',
             `export const OPERATIONS = '${names.join(' ')}'.split(' ');`,
             '',
@@ -282,7 +323,7 @@ function build(){
             "].join('');",
             '',
         ].join('\n'));
-        console.log(`emit-rust: ${bytes.length} bytes, ${compiler}`);
+        console.log(`emit-rust: ${bytes.length} bytes, statics ${statics}, ${compiler}`);
     }
     finally
     {

@@ -8,22 +8,22 @@
 
 use core::mem::{align_of, size_of};
 use core::ops::{Index, IndexMut};
-use core::ptr::addr_of_mut;
-
-/// What a region may take. Pages nothing touched cost nothing.
-pub const ROOM: usize = 32 << 20;
-#[repr(align(16))]
-struct Room(#[allow(dead_code)] [u8; ROOM]);
-static mut BYTES: Room = Room([0; ROOM]);
 
 pub struct Arena {
+    at: *mut u8,
+    bytes: usize,
     used: usize,
     pub most: usize,
 }
 
 impl Arena {
     pub const fn new() -> Self {
-        Arena { used: 0, most: 0 }
+        Arena { at: core::ptr::null_mut(), bytes: 0, used: 0, most: 0 }
+    }
+
+    /// The room, 16 bytes aligned.
+    pub fn place(&mut self, at: *mut u8, bytes: usize) {
+        *self = Arena { at, bytes, used: 0, most: 0 };
     }
 
     pub fn clear(&mut self) {
@@ -35,10 +35,10 @@ impl Arena {
         let align = align_of::<E>();
         let at = (self.used + align - 1) & !(align - 1);
         let end = at + count * size_of::<E>();
-        assert!(end <= ROOM);
+        assert!(end <= self.bytes);
         self.used = end;
         self.most = self.most.max(end);
-        T { p: unsafe { (addr_of_mut!(BYTES) as *mut u8).add(at) as *mut E }, n: count as u32 }
+        T { p: unsafe { self.at.add(at) as *mut E }, n: count as u32 }
     }
 
     pub fn table<E: Copy>(&mut self, count: usize, value: E) -> T<E> {

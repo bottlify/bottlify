@@ -11,8 +11,9 @@
 //! `region.js` and `emit/` do under their plainest options, byte for byte. A region with an
 //! instruction or a shape outside the slice is answered as not its own, with the reason.
 //!
-//! Everything lies in this module's one memory: the code read, the tables, the wasm bytes. A
-//! region's tables are taken from one arena by moving an index, which the next region sets back.
+//! It runs in the guest's own memory, its statics, its stack and its tables' room where it is
+//! told, and reads the code where it lies. A region's tables are taken from one arena by moving
+//! an index, which the next region sets back.
 
 #![no_std]
 
@@ -65,20 +66,10 @@ const ANSWER: usize = 32;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
 
-/// The code's room: images are copied in once and a region names its image's place in it.
-const CODE_ROOM: usize = 1 << 20;
-static mut CODE: [u8; CODE_ROOM] = [0; CODE_ROOM];
-
-/// Where the caller puts the images' bytes.
+/// Gives the emitter the room its tables are taken from.
 #[no_mangle]
-pub extern "C" fn code_at() -> *mut u8 {
-    addr_of_mut!(CODE) as *mut u8
-}
-
-/// The bytes the room holds.
-#[no_mangle]
-pub extern "C" fn code_room() -> usize {
-    CODE_ROOM
+pub extern "C" fn place(at: *mut u8, bytes: usize) {
+    unsafe { (*addr_of_mut!(ARENA)).place(at, bytes) }
 }
 
 /// Where the answer's words are.
@@ -93,14 +84,14 @@ pub extern "C" fn arena_most() -> usize {
     unsafe { (*addr_of!(ARENA)).most }
 }
 
-/// Emits the region at `entry` of the `length` bytes from `from` in the code's room, which lie at
-/// the guest address `at`; answers `Why`, the answer's words written.
+/// Emits the region at `entry` of the `length` bytes of code at `from`, whose guest address is
+/// `at`; answers `Why`, the answer's words written.
 #[no_mangle]
-pub extern "C" fn emit(from: usize, length: usize, at: u32, entry: u32, ram_size: u32) -> u32 {
+pub extern "C" fn emit(from: *mut u8, length: usize, at: u32, entry: u32, ram_size: u32) -> u32 {
     // One thread, one call at a time, and nothing here calls back in: the only borrows of these.
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
     arena.clear();
-    let code = T::over(code_at(), CODE_ROOM).part(from, length);
+    let code = T::over(from, length);
     let (why, detail) = region::translate(arena, code, at, entry, ram_size, out);
     out[0] = why as u32;
     out[1] = detail;

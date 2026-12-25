@@ -6,11 +6,12 @@
 
 /**
  * The trial emitter in Rust (`emit-rust/`): the integer part of the 32-bit translator as one
- * wasm module, from a region's bytes to its module's. One call a region; what it answers lies
- * in its memory until the next.
+ * wasm module, from a region's bytes to its module's. It runs in the guest's memory and reads the
+ * code where it lies. One call a region; what it answers lies there until the next.
  */
 
-import { MODULE_BASE64, OPERATIONS } from './emit-rust.bytes.js';
+import { MODULE_BASE64, OPERATIONS, STATICS, TABLE } from './emit-rust.bytes.js';
+import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
 export const WHY = Object.freeze(['emitted', 'operation', 'undecodable', 'forming', 'helper',
@@ -25,48 +26,52 @@ export const Answer = Object.freeze({
     SOURCES: 26, SOURCES_LENGTH: 27, SOURCE_BYTES: 28, SOURCE_BYTES_LENGTH: 29,
 });
 
+/** What it takes of the memory besides its statics: a stack, and room for a region's tables, of
+ * which only what the largest region met has used is ever written. */
+const STACK = 256 << 10;
+const TABLES = 32 << 20;
+/** The bytes an instance is placed in, 16 bytes aligned. */
+export const PLACE_BYTES = Math.ceil(STATICS / 16) * 16 + STACK + TABLES;
+
 /** The emitter's module, compiled. */
 export const compileRustEmitter = ()=>new WebAssembly.Module(
-    Uint8Array.from(atob(MODULE_BASE64), character=>character.charCodeAt(0)));
+    /** @type {Uint8Array<ArrayBuffer>} */ (withSharedMemoryImport(
+        Uint8Array.from(atob(MODULE_BASE64), character=>character.charCodeAt(0)))));
 
-/** An instance: one thread's, its own memory. @param {WebAssembly.Module} [module] */
-export function createRustEmitter(module = compileRustEmitter()){
-    const exports = /** @type {any} */ (new WebAssembly.Instance(module, {}).exports);
-    const memory = /** @type {WebAssembly.Memory} */ (exports.memory);
+/**
+ * An instance in the memory the guest's code lies in: one thread's, `PLACE_BYTES` from `at` its
+ * own.
+ *
+ * @param {WebAssembly.Memory} memory  shared @param {number} at
+ * @param {WebAssembly.Module} [module]
+ */
+export function createRustEmitter(memory, at, module = compileRustEmitter()){
+    const stack = at + Math.ceil(STATICS / 16) * 16;
+    const pointer = (/** @type {number} */ value, mutable = false)=>
+        new WebAssembly.Global({ value: 'i32', mutable }, value);
+    const exports = /** @type {any} */ (new WebAssembly.Instance(module, { env: {
+        memory, __memory_base: pointer(at), __stack_pointer: pointer(stack + STACK, true),
+        __indirect_function_table: new WebAssembly.Table({ element: 'anyfunc', initial: TABLE }),
+        __table_base: pointer(0),
+    } }).exports);
+    exports.__wasm_apply_data_relocs();
+    exports.place(stack + STACK, TABLES);
     const bytes = new Uint8Array(memory.buffer);
-    const code = exports.code_at();
-    const room = exports.code_room();
     const words = new Uint32Array(memory.buffer, exports.answer_at(), 32);
-    let used = 0;
     return {
         /** The answer's words (`Answer`). */
         words,
         bytes,
         exports,
-        /** Puts an image in; answers its place, which `emit` takes. @param {Uint8Array} image */
-        load(image){
-            const from = used;
-            if (from + image.length > room)
-            {
-                throw new RangeError(`emit-rust: ${from + image.length} bytes, past ${room}`);
-            }
-            bytes.set(image, code + from);
-            used += image.length;
-            return from;
-        },
-        /** Lets go of the images. */
-        clear(){
-            used = 0;
-        },
         /**
-         * Emits the region at `entry` of the image of `length` bytes put in at `from`, which lies
-         * at the guest address `at`; answers why it is not this emitter's, 0 where it is.
+         * Emits the region at `entry` of the `length` bytes of code at `from` in the memory, whose
+         * guest address is `at`; answers why it is not this emitter's, 0 where it is.
          *
          * @type {(from: number, length: number, at: number, entry: number, ramSize: number)
          *     => number}
          */
         emit: exports.emit,
-        /** The module emitted last, in the emitter's memory. */
+        /** The module emitted last, in the memory. */
         wasm: ()=>bytes.subarray(words[Answer.WASM],
             words[Answer.WASM] + words[Answer.WASM_LENGTH]),
         /** What the last region was refused for. */

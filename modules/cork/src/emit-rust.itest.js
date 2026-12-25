@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import { corpus, HOST } from '../../../tools/lib/emit-corpus.mjs';
 import { digestOf, MINE, tablesOf } from '../scripts/build-emit-rust.mjs';
 import { emitRegion, finishModule, prepareModule } from './emit/region.js';
-import { Answer, compileRustEmitter, createRustEmitter } from './emit-rust.js';
+import { Answer, compileRustEmitter, createRustEmitter, PLACE_BYTES } from './emit-rust.js';
 import { SOURCE_SHA256 } from './emit-rust.bytes.js';
 import { formRegion } from './region.js';
 import { ownLayout } from './runtime/layout.js';
@@ -31,6 +31,13 @@ const TAKEN = 316;
 const SEEDS = 4000;
 /** Long ones: so many, of so many instructions at most. */
 const LONG = 150, LONGEST = 900;
+
+/** Where the code lies in the memory, and the emitter past it: at no round place. */
+const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
+const guestMemory = ()=>{
+    const pages = Math.ceil((EMITTER_AT + PLACE_BYTES) / 65536);
+    return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
+};
 
 before(placeTestWorkspace);
 
@@ -98,9 +105,9 @@ function answered(rust){
 
 /** @param {Iterable<{ name: string, code: Uint8Array, at: number, entry: number }>} regions */
 function compare(regions){
-    const rust = createRustEmitter();
+    const memory = guestMemory();
+    const rust = createRustEmitter(memory, EMITTER_AT);
     let loaded = null;
-    let from = 0;
     let taken = 0;
     /** @type {{ name: string, why: string }[]} */
     const left = [];
@@ -108,11 +115,10 @@ function compare(regions){
     {
         if (loaded !== asked.code)
         {
-            rust.clear();
-            from = rust.load(asked.code);
+            rust.bytes.set(asked.code, CODE_AT);
             loaded = asked.code;
         }
-        if (rust.emit(from, asked.code.length, asked.at, asked.entry, RAM) !== 0)
+        if (rust.emit(CODE_AT, asked.code.length, asked.at, asked.entry, RAM) !== 0)
         {
             left.push({ name: asked.name, why: rust.refusal() });
             continue;
@@ -130,7 +136,8 @@ test('the module is built from the sources beside it, its tables from the decode
     assert.equal(readFileSync(new URL('./emit-rust/tables.rs', import.meta.url), 'utf8'),
         tablesOf().text, 'decode/table.js or helpers.js changed: run build-emit-rust.mjs');
     assert.equal(SOURCE_SHA256, digestOf(), 'emit-rust/ changed: run build-emit-rust.mjs');
-    assert.deepEqual(WebAssembly.Module.imports(compileRustEmitter()), []);
+    assert.ok(WebAssembly.Module.imports(compileRustEmitter()).every(({ kind })=>
+        kind !== 'function'), 'it calls nothing outside');
 });
 
 test('the corpus: each region it takes is the JavaScript\'s, byte for byte', ()=>{
