@@ -1345,8 +1345,7 @@ function createDevice(options = {}){
         indexCount: /** @type {number | undefined} */ (undefined), startIndex: 0, baseVertex: 0,
         instanceCount: /** @type {number | undefined} */ (undefined), startInstance: 0 };
     /**
-     * A direct draw. The passes before one through a tessellator or a geometry shader may read
-     * what it asked after it returns, and are given their own.
+     * A direct draw: whoever draws it reads what it asked before it returns.
      *
      * @param {number} vertexCount @param {number} startVertex
      * @param {number | undefined} indexCount @param {number} startIndex @param {number} baseVertex
@@ -1362,8 +1361,7 @@ function createDevice(options = {}){
         directDraw.baseVertex = baseVertex;
         directDraw.instanceCount = instanceCount;
         directDraw.startInstance = startInstance;
-        const { gs, hs, ds } = state.pipeline.stages;
-        draw(gs.shader || hs.shader || ds.shader ? { ...directDraw } : directDraw);
+        draw(directDraw);
     };
 
     /**

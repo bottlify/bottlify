@@ -86,11 +86,11 @@ flowchart TB
   waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
-  copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
-  number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
+  copies it into one room, read where it lies, and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
-  lend (Cellar's `room`) and its claim never waits for that read; where the stash has no one
-  room it is refused (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
+  lend (Cellar's `room`), in pieces where there is no one room (read by `readBegun`), and its
+  claim never waits for that read; where the stash has less free it is refused
+  (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
   waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
   room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that

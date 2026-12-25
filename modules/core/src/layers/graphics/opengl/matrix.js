@@ -54,7 +54,9 @@ const SPARE_CELLS = 5;
  * Where a context's matrices are placed: the run's memory as this thread opened it.
  *
  * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
- *     give: (at: number) => void }} MatrixRun
+ *     give: (at: number) => void,
+ *     renewed?: (at: number, lay: (buffer: ArrayBufferLike) => void) => void }} MatrixRun
+ *     `renewed`: told how a place's views are made on another of the memory's buffers
  */
 
 /**
@@ -95,40 +97,25 @@ const SPARE_CELLS = 5;
  * @returns {Matrices}
  */
 export function placeMatrices(run, units){
-    const cells = STACK_LIMITS.modelview + STACK_LIMITS.projection
+    const count = STACK_LIMITS.modelview + STACK_LIMITS.projection
         + units * STACK_LIMITS.texture + SPARE_CELLS;
-    const at = run.place(cells * CELL);
-    const all = new Float64Array(bufferReaching(run.memory, at + cells * CELL), at, cells * 16);
-    let next = 0;
-    /** @param {number} count */
-    const cut = count=>{
-        const view = all.subarray(next * 16, (next + count) * 16);
-        next += count;
-        return view;
-    };
+    const at = run.place(count * CELL);
     /** @param {number} limit @returns {MatrixStack} */
-    const stack = limit=>{
-        const stackCells = cut(limit);
-        const current = stackCells.subarray(0, 16);
-        identity(current);
-        return { current, cells: stackCells, depth: 0, limit };
-    };
-    const modelview = stack(STACK_LIMITS.modelview);
-    const projection = stack(STACK_LIMITS.projection);
-    const texture = Array.from({ length: units }, ()=>stack(STACK_LIMITS.texture));
+    const stack = limit=>({ current: IDENTITY, cells: IDENTITY, depth: 0, limit });
     let given = false;
-    return {
+    /** @type {Matrices} */
+    const matrices = {
         version: 0,
-        modelview,
-        projection,
-        texture,
-        textureCurrents: texture.map(each=>each.current),
-        operand: cut(1),
-        product: cut(1),
-        mvp: cut(1),
+        modelview: stack(STACK_LIMITS.modelview),
+        projection: stack(STACK_LIMITS.projection),
+        texture: Array.from({ length: units }, ()=>stack(STACK_LIMITS.texture)),
+        textureCurrents: [],
+        operand: IDENTITY,
+        product: IDENTITY,
+        mvp: IDENTITY,
         mvpVersion: -1,
-        inverse: cut(1),
-        transposed: cut(1),
+        inverse: IDENTITY,
+        transposed: IDENTITY,
         give(){
             if (!given)
             {
@@ -137,6 +124,38 @@ export function placeMatrices(run, units){
             }
         },
     };
+    lay(matrices, new Float64Array(bufferReaching(run.memory, at + count * CELL), at, count * 16));
+    for (const { current } of [matrices.modelview, matrices.projection, ...matrices.texture])
+    {
+        identity(current);
+    }
+    run.renewed?.(at, buffer=>{
+        lay(matrices, new Float64Array(buffer, at, count * 16));
+        // What a scene took of them is taken again.
+        matrices.version++;
+    });
+    return matrices;
+}
+
+/** The matrices as views of their cells, one after another. @param {Matrices} matrices
+ * @param {Float64Array} all */
+function lay(matrices, all){
+    let next = 0;
+    /** @param {number} count */
+    const cut = count=>all.subarray(next * 16, (next += count) * 16);
+    for (const stack of [matrices.modelview, matrices.projection, ...matrices.texture])
+    {
+        stack.cells = cut(stack.limit);
+        stack.current = stack.cells.subarray(0, 16);
+    }
+    matrices.texture.forEach(({ current }, unit)=>{
+        matrices.textureCurrents[unit] = current;
+    });
+    matrices.operand = cut(1);
+    matrices.product = cut(1);
+    matrices.mvp = cut(1);
+    matrices.inverse = cut(1);
+    matrices.transposed = cut(1);
 }
 
 /**

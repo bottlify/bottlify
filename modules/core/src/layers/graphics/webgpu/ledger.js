@@ -67,6 +67,8 @@ const COLLECTED = Object.freeze({ createBindGroup: 'bind group', createSampler: 
  * registry holds: a method may reach its object, and that would then never be collected.
  */
 const HELD = Symbol('held');
+/** The same where nothing is named: the bytes, a texture's below zero, 0 once gone. */
+const BYTES = Symbol('bytes');
 const DESTROY = Symbol('destroy');
 const CREATE_VIEW = Symbol('createView');
 
@@ -133,12 +135,16 @@ const ledgers = new WeakMap();
  * however many machines of a run share the device.
  *
  * @param {any} device
+ * @param {boolean} [named]  whether what is alive is told by name, holder and shape: for a report,
+ *     which a shipped bundle does without, as each object made is then a record, its words and an
+ *     entry with the collector. Without it the bytes and the counts are kept, and what was dropped
+ *     without a destroy() stays in them.
  */
-export function trackDevice(device){
+export function trackDevice(device, named = import.meta.BOTTLIFY_DIAGNOSTICS !== false){
     let ledger = ledgers.get(device);
     if (ledger === undefined)
     {
-        ledger = openLedger(device);
+        ledger = openLedger(device, named);
         ledgers.set(device, ledger);
     }
     return ledger;
@@ -228,9 +234,9 @@ const byFormat = from=>{
  * Wraps the device's own createBuffer and createTexture on the instance: every
  * object made on it goes through them, whoever makes it.
  *
- * @param {any} device
+ * @param {any} device @param {boolean} named
  */
-function openLedger(device){
+function openLedger(device, named){
     /** @type {Map<string, Weight>} */
     const buffers = new Map();
     /** @type {Map<string, Weight>} */
@@ -243,6 +249,8 @@ function openLedger(device){
         Object.fromEntries(GPU_HOLDERS.map(name=>[name, { count: 0, bytes: 0, peakBytes: 0 }])));
     /** The bytes of the buffers and of the textures held, each a sum kept as it changes. */
     const heldBytes = new Float64Array(2);
+    /** And how many, where nothing is named. */
+    const heldCount = new Float64Array(2);
     let liveBytes = 0;
     let peakBytes = 0;
     const made = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0 };
@@ -325,6 +333,29 @@ function openLedger(device){
         resource.destroy = destroyed;
         return resource;
     };
+    /** The same where nothing is named. @type {typeof follow} */
+    const followBare = (resource, labels, _descriptor, _label, bytes)=>{
+        weighed(labels === buffers ? 0 : 1, bytes);
+        resource[BYTES] = labels === buffers ? bytes : -bytes;
+        resource[DESTROY] = resource.destroy;
+        resource.destroy = destroyedUnnamed;
+        return resource;
+    };
+    const counted = named ? follow : followBare;
+    /** @param {0 | 1} kind @param {number} bytes */
+    const weighed = (kind, bytes)=>{
+        heldCount[kind] += Math.sign(bytes);
+        heldBytes[kind] += bytes;
+        liveBytes = heldBytes[0] + heldBytes[1];
+        peakBytes = Math.max(peakBytes, liveBytes);
+    };
+    /** An object's destroy(), where nothing is named. @this {any} */
+    function destroyedUnnamed(){
+        const bytes = this[BYTES];
+        this[BYTES] = 0;
+        bytes !== 0 && weighed(bytes < 0 ? 1 : 0, -Math.abs(bytes));
+        return this[DESTROY]();
+    }
     /** An object's destroy(). @this {any} */
     function destroyed(){
         const held = this[HELD];
@@ -346,11 +377,11 @@ function openLedger(device){
         const buffer = createBuffer(descriptor);
         made.buffers++;
         made.bufferBytes += bytes;
-        if (bytes >= LARGE)
+        if (named && bytes >= LARGE)
         {
             note('allocated', 'buffer', descriptor, `${bytes} bytes`);
         }
-        return follow(buffer, buffers, descriptor,
+        return counted(buffer, buffers, descriptor,
             descriptor.label || `usage 0x${(descriptor.usage ?? 0).toString(16)}`, bytes);
     };
     const createTexture = device.createTexture.bind(device);
@@ -359,18 +390,18 @@ function openLedger(device){
         const texture = createTexture(descriptor);
         made.textures++;
         made.textureBytes += bytes;
-        if (bytes >= LARGE)
+        if (named && bytes >= LARGE)
         {
             note('allocated', 'texture', descriptor, `${descriptor.format} ${bytes} bytes`);
         }
-        if (texture.createView)
+        if (named && texture.createView)
         {
             texture[CREATE_VIEW] = texture.createView;
             texture.createView = viewed;
         }
-        return follow(texture, textures, descriptor, descriptor.label || descriptor.format, bytes);
+        return counted(texture, textures, descriptor, descriptor.label || descriptor.format, bytes);
     };
-    for (const [name, kind] of Object.entries(COLLECTED))
+    for (const [name, kind] of named ? Object.entries(COLLECTED) : [])
     {
         const original = device[name]?.bind(device);
         if (original)
@@ -389,8 +420,8 @@ function openLedger(device){
     // What the device was last asked to make, shaders and pipelines among
     // them: a GPU process that crashes takes the device with it and says
     // nothing of why, and what it was compiling or allocating then is the lead.
-    for (const name of ['createShaderModule', 'createRenderPipeline', 'createRenderPipelineAsync',
-        'createComputePipeline', 'createComputePipelineAsync'])
+    for (const name of named ? ['createShaderModule', 'createRenderPipeline',
+        'createRenderPipelineAsync', 'createComputePipeline', 'createComputePipelineAsync'] : [])
     {
         const original = device[name]?.bind(device);
         if (original)
@@ -417,8 +448,10 @@ function openLedger(device){
          * labels and kinds; the most it came to; what was made since the ledger
          * was opened; what was dropped without destroy() and has been collected; and of the
          * kinds with no destroy(), how many the collector has not taken yet (`byCollector`).
+         * Without names the bytes and counts alone, what was dropped among them.
          */
-        diagnostics: ()=>({
+        /** @returns {any} */
+        diagnostics: ()=>(named ? {
             live: total(Object.values(holders)),
             peakBytes,
             holders: Object.fromEntries(Object.entries(holders).map(([name, held])=>
@@ -435,6 +468,8 @@ function openLedger(device){
             byCollector: Object.fromEntries(Object.entries(byCollector).map(([kind, one])=>
                 [kind, { ...one, alive: one.made - one.taken }])),
             droppedWithoutDestroy: { ...total(dropped.values()), kinds: heaviestKinds(dropped) },
-        }),
+        } : { buffers: { count: heldCount[0], bytes: heldBytes[0] },
+            textures: { count: heldCount[1], bytes: heldBytes[1] }, peakBytes,
+            made: { ...made }, names: 'not measured: a shipped bundle keeps none' }),
     };
 }

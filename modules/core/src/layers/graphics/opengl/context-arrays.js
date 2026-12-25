@@ -1328,10 +1328,8 @@ export function installArrayCalls(context, kernel){
             return true;
         }
         buffer.away = false;
-        const again = buffer.held?.again?.(size, buffer.size, whole);
-        if (again)
+        if (buffer.held?.again?.(size, buffer.size, whole))
         {
-            buffer.data = again;
             return true;
         }
         if (size === 0)
@@ -1343,10 +1341,8 @@ export function installArrayCalls(context, kernel){
         let held;
         try
         {
-            const other = buffer.held?.refit?.(size, whole);
-            if (other)
+            if (buffer.held?.refit?.(size, whole))
             {
-                buffer.data = other;
                 return true;
             }
             held = kernel.holdBuffer(size, whole);
@@ -1364,7 +1360,6 @@ export function installArrayCalls(context, kernel){
             return false;
         }
         letGoOfStore(buffer);
-        buffer.data = held.bytes;
         buffer.held = held;
         held.until(buffer);
         return true;
@@ -1396,7 +1391,6 @@ export function installArrayCalls(context, kernel){
             buffer.held.release();
             buffer.held = null;
         }
-        buffer.data = EMPTY_STORE;
     };
 
     /**

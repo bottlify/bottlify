@@ -19,7 +19,7 @@
  */
 
 import { ownedBytes } from '../internal/held-bytes.js';
-import { LEVEL_SLOTS, LevelBytes, ownBytes, replaceBytes } from './objects.js';
+import { HeldBlocks, LevelBytes, ownBytes, putOwn, replaceBytes } from './objects.js';
 
 /**
  * A kind of a level's bytes: `bytesOf` names the bytes a value holds and
@@ -35,17 +35,9 @@ import { LEVEL_SLOTS, LevelBytes, ownBytes, replaceBytes } from './objects.js';
 /** @param {Spillable['property']} property @returns {Spillable} */
 const kindOf = property=>(property === 'compressed'
     ? { property, bytesOf: value=>(value?.bytes instanceof Uint8Array ? value.bytes : null),
-        made: (bytes, format)=>({ format, bytes }), names: new WeakMap() }
+        made: (bytes, format)=>new HeldBlocks(format, bytes), names: new WeakMap() }
     : { property, bytesOf: value=>(value instanceof Uint8Array ? value : null),
         made: bytes=>bytes, names: new WeakMap() });
-
-/**
- * @param {import('./objects.js').Level} image @param {Spillable['property']} property
- * @param {any} value
- */
-const plain = (image, property, value)=>{
-    image[LEVEL_SLOTS[property]] = value;
-};
 
 /** A level's bytes of one kind waiting in the store under `key`: no reference to them. */
 class Waiting extends LevelBytes
@@ -130,7 +122,7 @@ export function createLevelSpill({ store, kinds, holds, lose }){
         store.with(key, bytes=>held.bytes.set(bytes));
         store.drop(key);
         const value = kind.made(ownedBytes(held), format);
-        plain(image, kind.property, value);
+        putOwn(image, kind.property, value);
         kind.names.delete(image);
         spilledOf.delete(key);
         counts.back++;
@@ -147,7 +139,7 @@ export function createLevelSpill({ store, kinds, holds, lose }){
          * @param {any} value
          */
         letGo(kind, image, key, value){
-            plain(image, kind.property, value);
+            putOwn(image, kind.property, value);
             kind.names.delete(image);
             spilledOf.delete(key);
             store.drop(key);
@@ -163,7 +155,7 @@ export function createLevelSpill({ store, kinds, holds, lose }){
     const waiting = (kind, texture, image, key, format)=>{
         kind.names.set(image, key);
         spilledOf.set(key, texture);
-        plain(image, kind.property, new Waiting(owner, kind, key, format));
+        putOwn(image, kind.property, new Waiting(owner, kind, key, format));
     };
 
     return {
@@ -193,7 +185,7 @@ export function createLevelSpill({ store, kinds, holds, lose }){
                 // offered again at the next pass; the cache giving it no room hands
                 // the bytes back, the level its own again.
                 if (!store.offer(key, bytes, back=>{
-                    plain(image, kind.property, kind.made(back, was?.format ?? 0));
+                    putOwn(image, kind.property, kind.made(back, was?.format ?? 0));
                     kind.names.delete(image);
                     spilledOf.delete(key);
                     counts.declined++;

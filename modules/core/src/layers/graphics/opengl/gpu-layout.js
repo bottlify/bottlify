@@ -945,25 +945,60 @@ export function indexBounds(bytes, type, count, from, into, look = true){
  */
 export class ScannedIndices {
     constructor(){
-        /** @type {Uint8Array | null} */
-        this.bytes = null;
         this.from = 0;
         this.count = 0;
         /** @type {'uint16' | 'uint32'} */
         this.format = 'uint16';
         this.min = 0;
         this.max = 0;
-        /** What `indices` reads, from `from`, and how wide each index is. */
+        // What `indices` reads, from `from`: the buffer object they were scanned out of, where its
+        // store lies now, or the bytes given; and how wide each index is.
+        /** @type {{ data: Uint8Array } | null} */
+        this.buffer = null;
         /** @type {Uint8Array} */
-        this.source = EMPTY_BYTES;
+        this.given = EMPTY_BYTES;
         this.size = 2;
         /** @type {Uint16Array | Uint32Array | null} */
         this.made = null;
     }
 
+    /** @returns {Uint8Array} */
+    get source(){
+        return this.buffer?.data ?? this.given;
+    }
+
+    /** The bytes as the device takes them; null for indices of a byte, which it does not.
+     * @returns {Uint8Array | null} */
+    get bytes(){
+        return this.size > 1 ? this.source : null;
+    }
+
+    /** Kept with its buffer object, whose store may move. @param {{ data: Uint8Array }} buffer */
+    of(buffer){
+        if (this.given === buffer.data)
+        {
+            this.buffer = buffer;
+            this.given = EMPTY_BYTES;
+        }
+        return this;
+    }
+
     /** @returns {Uint16Array | Uint32Array} */
     get indices(){
-        return this.made ??= listOf(this.source, this.from, this.size, this.count);
+        if (this.made !== null)
+        {
+            return this.made;
+        }
+        const { source } = this;
+        const list = listOf(source, this.from, this.size, this.count);
+        // Kept with its buffer object, a copy is kept too, and a view of the store (indices
+        // wide enough and on their alignment) is not.
+        if (this.buffer === null || this.size === 1
+            || (source.byteOffset + this.from) % this.size !== 0)
+        {
+            this.made = list;
+        }
+        return list;
     }
 }
 
@@ -1018,11 +1053,11 @@ export function scanIndices(bytes, type, count, into = new ScannedIndices(), fro
         widenBounds(bytes, from, size, count, into);
     }
     into.min = into.min < 0 ? 0 : into.min;
-    into.bytes = size > 1 ? bytes : null;
     into.from = from;
     into.count = count;
     into.format = size === 4 ? 'uint32' : 'uint16';
-    into.source = bytes;
+    into.buffer = null;
+    into.given = bytes;
     into.size = size;
     into.made = null;
     return into;

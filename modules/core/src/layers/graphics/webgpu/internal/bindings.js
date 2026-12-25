@@ -23,8 +23,9 @@
  *   buffer identity so a stale group cannot rebind the wrong one.
  */
 
+import { liesIn } from '../../../../system/buffer-now.js';
 import { fnv1aKey } from '../../../../system/hash.js';
-import { Use } from '../../../cache/scratch.js';
+import { Use, onNow } from '../../../cache/scratch.js';
 import { UniformBlock } from './kept-block.js';
 import { ObjectCache, generationOf } from './object-cache.js';
 
@@ -314,8 +315,8 @@ const PAGE_BYTES = 1 << 20;
  * browser's collector alone.
  */
 const PAGES_A_BUFFER = 4;
-/** @param {number} size */
-const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
+/** A whole number throughout: rounded as a fraction it was one on the heap. @param {number} size */
+const alignTo = size=>(size + UNIFORM_ALIGNMENT - 1) & -UNIFORM_ALIGNMENT;
 
 /**
  * @typedef {ReturnType<ReturnType<typeof createUniformPool>['recording']>} UniformRecording
@@ -520,6 +521,12 @@ export function createUniformPool(options){
                 words: new Uint32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
             pages.push(page);
+            const mine = page;
+            room.renewed = buffer=>{
+                mine.floats = onNow(mine.floats, buffer);
+                mine.bytes = onNow(mine.bytes, buffer);
+                staging = page.bytes;
+            };
         }
         capacity = staging.byteLength;
         ring = page.buffer;
@@ -583,6 +590,8 @@ export function createUniformPool(options){
     /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
      * @type {Recorded[]} */
     const spareRecorded = [];
+    /** How many of them wait: the list is never shortened, or it makes its store anew each time. */
+    let spareCount = 0;
     /** The uniforms of one recording, whose pages are held until it is replayed. */
     class Recorded {
         /** Whether it is a recording's; given back, it is another's to come. */
@@ -651,7 +660,7 @@ export function createUniformPool(options){
             {
                 this.open = false;
                 this.bytes = 0;
-                spareRecorded.push(this);
+                spareRecorded[spareCount++] = this;
             }
         }
     }
@@ -671,7 +680,7 @@ export function createUniformPool(options){
             for (const target of pages)
             {
                 const offset = view.byteOffset - target.floats.byteOffset;
-                if (target.holders && view.buffer === target.floats.buffer && offset >= 0
+                if (target.holders && liesIn(view, target.floats) && offset >= 0
                     && offset + view.byteLength <= target.floats.byteLength)
                 {
                     addressNow.gpu = target.buffer;
@@ -683,7 +692,7 @@ export function createUniformPool(options){
         },
 
         recording(){
-            const made = spareRecorded.pop() ?? new Recorded();
+            const made = spareCount > 0 ? spareRecorded[--spareCount] : new Recorded();
             made.open = true;
             return made;
         },

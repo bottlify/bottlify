@@ -517,3 +517,17 @@ test('the bounds of indices in guest memory are scanned into the caller\'s recor
     assert.deepEqual({ ...into }, indexBounds(whole, GL.UNSIGNED_SHORT, 1100, 2,
         { min: 0, max: 0, format: 'uint32' }));
 });
+
+test('indices kept with their buffer object are read where its store lies now: a list of a view is'
+    + ' made at each asking, one widened once', ()=>{
+    const buffer = { data: Uint8Array.from([1, 0, 2, 0, 3, 0]) };
+    const wide = scanIndices(buffer.data, GL.UNSIGNED_SHORT, 3).of(buffer);
+    const narrow = scanIndices(buffer.data, GL.UNSIGNED_BYTE, 3).of(buffer);
+    assert.deepEqual([...wide.indices], [1, 2, 3]);
+    const widened = narrow.indices;
+    assert.deepEqual([...widened], [1, 0, 2]);
+    buffer.data = buffer.data.slice();
+    assert.equal(wide.indices.buffer, buffer.data.buffer);
+    assert.equal(wide.bytes, buffer.data);
+    assert.equal(narrow.indices, widened);
+});

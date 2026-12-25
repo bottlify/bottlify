@@ -22,6 +22,7 @@
  */
 
 import { traced } from './ring-trace.js';
+import { keptNumber } from '../../../system/kept-numbers.js';
 import { intsOf, wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
@@ -221,7 +222,7 @@ export function commandWords(records){
 export function commandWord(all, index){
     if (all instanceof Uint32Array)
     {
-        return all[index];
+        return keptNumber(all, index);
     }
     if (all instanceof SpanWords)
     {
@@ -535,7 +536,7 @@ export function commandSet(slots, table){
         };
         run.call = {
             bytes: 0,
-            arg: index=>run.argWords[index],
+            arg: index=>keptNumber(run.argWords, index),
             argFloats: new Float32Array(args),
             argInts: run.argInts,
             argDoubles,

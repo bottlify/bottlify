@@ -34,7 +34,7 @@
 
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
-import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
+import { keptOf, letGoOf, lying, ownedBytes } from '../internal/held-bytes.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { hasFourthColour } from '../webgpu/internal/astc.js';
@@ -170,9 +170,9 @@ export class Level
         /** @type {TextureLevel['blockWrites']} */
         this.blockWrites = undefined;
         /** @type {any} */
-        this.heldTexels = fields.texels ?? null;
+        this.heldTexels = keptOf(fields.texels ?? null);
         /** @type {any} */
-        this.heldData = fields.data ?? null;
+        this.heldData = keptOf(fields.data ?? null);
         /** @type {any} */
         this.heldCompressed = fields.compressed ?? null;
     }
@@ -180,7 +180,7 @@ export class Level
     /** @returns {any} */
     get texels(){
         const held = this.heldTexels;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof LevelBytes ? held.read(this) : lying(held);
     }
 
     set texels(value){
@@ -191,14 +191,14 @@ export class Level
         }
         else
         {
-            this.heldTexels = value;
+            putOwn(this, 'texels', value);
         }
     }
 
     /** @returns {any} */
     get data(){
         const held = this.heldData;
-        return held instanceof LevelBytes ? held.read(this) : held;
+        return held instanceof LevelBytes ? held.read(this) : lying(held);
     }
 
     set data(value){
@@ -209,7 +209,7 @@ export class Level
         }
         else
         {
-            this.heldData = value;
+            putOwn(this, 'data', value);
         }
     }
 
@@ -242,6 +242,16 @@ export const LEVEL_SLOTS = { texels: 'heldTexels', data: 'heldData',
     compressed: 'heldCompressed' };
 
 /**
+ * `value` in a level's slot as its own bytes, whatever was there: by their hold where they lie
+ * in one, never as the view (`keptOf`); blocks have that within them (`HeldBlocks`).
+ *
+ * @param {Level} level @param {LevelBytesKind} kind @param {any} value
+ */
+export const putOwn = (level, kind, value)=>{
+    level[LEVEL_SLOTS[kind]] = kind === 'compressed' ? value : keptOf(value);
+};
+
+/**
  * A level's bytes of one kind where they are a plain value; undefined where they are made,
  * wait or are read elsewhere (`LevelBytes`), which looking here never starts.
  *
@@ -249,7 +259,7 @@ export const LEVEL_SLOTS = { texels: 'heldTexels', data: 'heldData',
  */
 export function ownBytes(level, kind){
     const held = /** @type {Level} */ (level)[LEVEL_SLOTS[kind]];
-    return held instanceof LevelBytes ? undefined : held;
+    return held instanceof LevelBytes ? undefined : kind === 'compressed' ? held : lying(held);
 }
 
 /**
@@ -348,7 +358,7 @@ function levelLeft(level, next){
             held.letGo(image);
             continue;
         }
-        const bytes = kind === 'compressed' ? held?.bytes : held;
+        const bytes = kind === 'compressed' ? held?.bytes : lying(held);
         if (bytes instanceof Uint8Array && !ownsBytes(next, bytes))
         {
             image[slot] = null;
@@ -477,7 +487,7 @@ export class TextureLevels extends TextureMap
  * @property {number} target
  * @property {Map<number, number>} parameters
  * @property {number} parametersVersion  changes when the sampler needs deriving again
- * @property {number[]} borderColour
+ * @property {Float64Array} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {TextureImage[]} images  what its image targets name (`imageOf`), by face
  * @property {number} knownAt  the count of texture edits the five below were found at:
@@ -495,7 +505,7 @@ export class TextureLevels extends TextureMap
  *           buffer's version the level was last made from
  * @property {{ samples: number, fixed: boolean }} [multisample]  a multisample texture's
  *           (3.2): the samples asked and whether their locations are fixed
- * @property {Map<number, DirtyRect[] | null>} dirty   the level keys written
+ * @property {DirtyLevels} dirty   the level keys written
  *           since a copy kept elsewhere last read them, each with the
  *           rectangles written or `null` for the whole level
  * @property {{ root: TextureObject, minLevel: number, numLevels: number, minLayer: number,
@@ -567,6 +577,29 @@ export function levelKey(level, face = 0){
  *           actually changes a value, never on one that repeats it
  */
 
+/** The zeros programs of so many local parameters read until one is set, shared by all of them.
+ * @type {Map<number, Float32Array>} */
+const NO_LOCALS = new Map();
+/** @param {number} count */
+const noLocals = count=>{
+    let zeros = NO_LOCALS.get(count);
+    if (zeros === undefined)
+    {
+        NO_LOCALS.set(count, zeros = new Float32Array(count * 4));
+    }
+    return zeros;
+};
+
+/** A program's local parameters to write: its own from the first. @param {ProgramObject} program */
+export function localsOf(program){
+    const { local } = program;
+    if (local === NO_LOCALS.get(local.length / 4))
+    {
+        program.local = new Float32Array(local.length);
+    }
+    return program.local;
+}
+
 /**
  * A program object: empty and targetless until it is bound, its string the
  * last one that loaded -- a failed load leaves what was there before.
@@ -584,7 +617,7 @@ export function createProgramObject(name, target, localParameters){
         text: '',
         parsed: null,
         version: 0,
-        local: new Float32Array(localParameters * 4),
+        local: noLocals(localParameters),
         // Bumped only when a glProgramLocalParameter4fARB write actually
         // changes a value, never on a call that repeats it -- the uniform
         // cache in gpu.js reads this to skip a rebuild that would land the
@@ -839,10 +872,10 @@ export function createTextureObject(name, target){
                 || target === GL.TEXTURE_2D_MULTISAMPLE_ARRAY ? BUFFER_DEFAULTS
                 : TEXTURE_DEFAULTS),
         parametersVersion: 0,
-        borderColour: [0, 0, 0, 0],
+        borderColour: new Float64Array(4),
         levels: new TextureLevels(),
         images: [],
-        dirty: new Map(),
+        dirty: new DirtyLevels(),
         knownAt: -1,
         complete: false,
         baseLevel: 0,
@@ -878,6 +911,94 @@ export function unionRect(a, b){
 }
 
 /**
+ * The levels of a texture written since the device had them, by their keys (`levelKey`): each
+ * the rectangles written, or null for the whole. A Map's calls over two lists that keep their
+ * room: a load marks and sends every level once, and a Map made its table anew for each.
+ */
+export class DirtyLevels
+{
+    constructor(){
+        /** @type {number[]} */
+        this.levels = [];
+        /** @type {(DirtyRect[] | null)[]} */
+        this.rects = [];
+        this.size = 0;
+    }
+
+    /** @param {number} key */
+    indexOf(key){
+        for (let k = 0; k < this.size; k++)
+        {
+            if (this.levels[k] === key)
+            {
+                return k;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {number} key */
+    has(key){
+        return this.indexOf(key) >= 0;
+    }
+
+    /** @param {number} key @returns {DirtyRect[] | null | undefined} */
+    get(key){
+        const at = this.indexOf(key);
+        return at < 0 ? undefined : this.rects[at];
+    }
+
+    /** @param {number} key @param {DirtyRect[] | null} rects */
+    set(key, rects){
+        const known = this.indexOf(key);
+        const at = known < 0 ? this.size++ : known;
+        this.levels[at] = key;
+        this.rects[at] = rects;
+        return this;
+    }
+
+    /** @param {number} key */
+    delete(key){
+        const at = this.indexOf(key);
+        if (at < 0)
+        {
+            return false;
+        }
+        this.size--;
+        for (let k = at; k < this.size; k++)
+        {
+            this.levels[k] = this.levels[k + 1];
+            this.rects[k] = this.rects[k + 1];
+        }
+        this.rects[this.size] = null;
+        return true;
+    }
+
+    clear(){
+        this.rects.fill(null);
+        this.size = 0;
+    }
+
+    /**
+     * In the order they were written; `each` may delete the level it is told of, as of a Map.
+     *
+     * @param {(rects: DirtyRect[] | null, key: number) => void} each @param {any} [self]
+     */
+    forEach(each, self){
+        for (let k = 0; k < this.size;)
+        {
+            const key = this.levels[k];
+            each.call(self, this.rects[k], key);
+            k += k < this.size && this.levels[k] === key ? 1 : 0;
+        }
+    }
+
+    keys(){
+        return this.levels.slice(0, this.size);
+    }
+}
+
+/**
  * Records that a level's rectangle needs to reach the GPU copy. `null`
  * (a full redefine, or a rectangle wide enough to say "the whole level" would
  * be) always wins over a smaller rectangle recorded before or after it, so a
@@ -906,19 +1027,36 @@ export function markDirty(texture, key, rect){
         texture.dirty.set(key, [rect]);
         return;
     }
-    addRect(texture, key, existing, rect);
+    addRect(existing, rect);
+    // A view's level of some layers is its root's whole (`ViewDirty`).
+    texture.dirty.set(key, existing);
 }
 
 /**
- * Apart from `markDirty`: its closures would make a scope for each level a load defines.
+ * `rect` put among a level's, in their own list, which the level keeps.
  *
- * @param {TextureObject} texture @param {number} key
  * @param {DirtyRect[]} existing @param {DirtyRect} rect
  */
-function addRect(texture, key, existing, rect){
-    if (!existing.some(held=>contains(held, rect)))
+function addRect(existing, rect){
+    for (let k = 0; k < existing.length; k++)
     {
-        texture.dirty.set(key, [...existing.filter(held=>!contains(rect, held)), rect]);
+        if (contains(existing[k], rect))
+        {
+            return;
+        }
+    }
+    let kept = 0;
+    for (let k = 0; k < existing.length; k++)
+    {
+        if (!contains(rect, existing[k]))
+        {
+            existing[kept++] = existing[k];
+        }
+    }
+    existing[kept++] = rect;
+    while (existing.length > kept)
+    {
+        existing.pop();
     }
 }
 
@@ -943,10 +1081,59 @@ export const EMPTY_STORE = new Uint8Array(0);
  * @returns {BufferObject}
  */
 export function createBufferObject(name){
-    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
-        immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
-        mapLength: 0, flushed: [], written: null,
-        version: 1, away: false, asked: false, blank: true, device: false };
+    return new BufferStore(name);
+}
+
+/**
+ * A buffer object. Its store is read where its hold lies now, and no view of it is kept.
+ *
+ * @implements {BufferObject}
+ */
+class BufferStore {
+    /** @param {number} name */
+    constructor(name){
+        this.name = name;
+        this.size = 0;
+        this.usage = GL.STATIC_DRAW;
+        this.access = GL.READ_WRITE;
+        /** @type {import('../../cache/scratch.js').Held | null} */
+        this.held = null;
+        this.immutable = false;
+        this.storageFlags = 0;
+        this.mapped = 0;
+        this.mapBlock = 0;
+        this.accessFlags = 0;
+        this.mapOffset = 0;
+        this.mapLength = 0;
+        /** @type {BufferObject['flushed']} */
+        this.flushed = [];
+        /** @type {BufferObject['written']} */
+        this.written = null;
+        this.version = 1;
+        this.away = false;
+        this.asked = false;
+        this.blank = true;
+        this.device = false;
+    }
+
+    /** @returns {Uint8Array} */
+    get data(){
+        return this.held?.bytes ?? EMPTY_STORE;
+    }
+}
+
+/** Blocks of an S3TC format a level or a rectangle of one holds. */
+export class HeldBlocks {
+    /** @param {number} format @param {Uint8Array} bytes */
+    constructor(format, bytes){
+        this.format = format;
+        this.kept = keptOf(bytes);
+    }
+
+    /** @returns {Uint8Array} */
+    get bytes(){
+        return lying(this.kept);
+    }
 }
 
 /**
@@ -1271,7 +1458,7 @@ export function attachmentLayers(attachment){
  * whoever reads one reads the other the same way (`gpu.js` samplerFor).
  *
  * @typedef {{ name: number, parameters: Map<number, number>, parametersVersion: number,
- *     borderColour: number[] }} SamplerObject
+ *     borderColour: Float64Array }} SamplerObject
  */
 
 /**

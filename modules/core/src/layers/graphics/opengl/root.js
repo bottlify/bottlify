@@ -14,6 +14,7 @@
  * the processor draws.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { askDigests } from './texel-digests.js';
 import { AliveTextures } from './alive-textures.js';
 import { createGlContext } from './context.js';
@@ -107,18 +108,21 @@ export function createOpenglRoot(services){
      * Where the contexts' matrices lie, given back by a context's deletion or
      * else by the root's `close`.
      *
-     * @type {Set<number>}
+     * Each with how its views are made on another buffer of the memory's.
+     *
+     * @type {Map<number, ((buffer: ArrayBufferLike) => void) | null>}
      */
-    const places = new Set();
+    const places = new Map();
     const given = services.run;
     /** @type {import('./matrix.js').MatrixRun | undefined} */
     const run = given && {
         memory: given.memory,
         place(bytes){
             const at = given.place(bytes);
-            places.add(at);
+            places.set(at, null);
             return at;
         },
+        renewed: (at, lay)=>void places.set(at, lay),
         // Once: a context deleted after the root closed gives nothing again.
         give(at){
             if (places.delete(at))
@@ -126,6 +130,25 @@ export function createOpenglRoot(services){
                 given.give(at);
             }
         },
+    };
+    /** The memory's length at the last look, and the one whose buffer the matrices lie on. */
+    let seen = 0;
+    let laidAt = 0;
+    /** The matrices on the memory's buffer of now, once it grew and stood since the last look, as
+     * the rooms held are (`cache/scratch.js`): these are placed in the run and in no room. */
+    const lookAtMemory = ()=>{
+        const byteLength = given?.memory.buffer.byteLength ?? 0;
+        const stood = byteLength === seen;
+        seen = byteLength;
+        if (given && stood && byteLength !== laidAt)
+        {
+            laidAt = byteLength;
+            const buffer = bufferReaching(given.memory, byteLength);
+            for (const lay of places.values())
+            {
+                lay?.(buffer);
+            }
+        }
     };
     const renderer = ()=>{
         if (gpu === undefined)
@@ -223,6 +246,7 @@ export function createOpenglRoot(services){
             // needed goes to the run's cache (`spill`).
             if (++swaps % SPILL_SWAPS === 0)
             {
+                lookAtMemory();
                 if (typeof gpu?.spill === 'function')
                 {
                     gpu.spill(alive);
@@ -261,7 +285,7 @@ export function createOpenglRoot(services){
          * back to the run. Nothing is made on the root after.
          */
         close(){
-            for (const at of places)
+            for (const at of places.keys())
             {
                 run?.give(at);
             }

@@ -175,9 +175,11 @@ export class PageMarks
      * @param {number} first  the buffer's first page
      * @param {number} count  how many pages it spans
      * @param {boolean} [all]  every one of them marked
+     * @param {number} [place]  where in its first page the buffer begins
      */
-    constructor(first, count, all = false){
+    constructor(first, count, all = false, place = 0){
         this.first = first;
+        this.place = place;
         this.count = count;
         this.words = new Uint32Array((count + 31) >>> 5);
         /** How many pages are marked. */
@@ -309,18 +311,18 @@ export class PageMarks
 export const pageMarksOf = (base, length, all = false)=>{
     const first = Math.floor(base / 4096);
     return new PageMarks(first,
-        length > 0 ? Math.floor((base + length - 1) / 4096) - first + 1 : 0, all);
+        length > 0 ? Math.floor((base + length - 1) / 4096) - first + 1 : 0, all,
+        base - first * 4096);
 };
 
 /**
- * Whether `[low, high)` of a buffer at `base` of `length` bytes holds all of
- * the page the buffer has of `page`.
+ * Whether `[low, high)` of a buffer of `length` bytes holds all of the page that begins at
+ * `start` of it, before its first byte for the page it begins in.
  *
- * @param {number} base @param {number} length @param {number} page
- * @param {number} low @param {number} high
+ * @param {number} length @param {number} start @param {number} low @param {number} high
  */
-const holdsPage = (base, length, page, low, high)=>Math.max(0, page * 4096 - base) >= low
-    && Math.min(length, (page + 1) * 4096 - base) <= high;
+const holdsPage = (length, start, low, high)=>Math.max(0, start) >= low
+    && Math.min(length, start + 4096) <= high;
 
 /** What of one page was sent: `ends`' first `count`, a start and an end a part, sorted, apart.
  * @typedef {{ count: number, ends: number[] }} PageParts */
@@ -510,10 +512,11 @@ const siftDown = (root, count)=>{
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
  *     dirty: PageMarks, parts?: SentParts }} tracked
- * @param {number} from @param {number} bytes  an address and a length
+ * @param {number} page @param {number} place  where from: a page, and the byte from its start
+ * @param {number} bytes
  */
-const takeWritten = (tracked, from, bytes)=>{
-    const pages = tracked.watch.take(from, bytes);
+const takeWritten = (tracked, page, place, bytes)=>{
+    const pages = tracked.watch.take(page * 4096 + place, bytes);
     for (let k = 0; k < pages.length; k++)
     {
         tracked.dirty.add(pages[k]);
@@ -533,7 +536,7 @@ const takeWritten = (tracked, from, bytes)=>{
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
  *     dirty: PageMarks, parts?: SentParts }} tracked
- * @param {number} base @param {number} length  the buffer's
+ * @param {number} length  the buffer's; where it begins, `dirty` knows
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
  *     its end (MinIndex and NumVertices as the program gave them): cut there, since
  *     the buffer's last page is often the next data's too
@@ -541,30 +544,35 @@ const takeWritten = (tracked, from, bytes)=>{
  *     answer still stands: only the others are asked, and marked here
  * @returns {number}  how many numbers it wrote into `WRITTEN_SPANS`, two a span
  */
-export function writtenSpans(tracked, base, length, from, reach, asked = null){
+export function writtenSpans(tracked, length, from, reach, asked = null){
     const spans = WRITTEN_SPANS;
     let count = 0;
-    const to = Math.min(reach, length);
+    // Places in a buffer held whole (`| 0`): V8 takes what comes of a float for one, and boxes it
+    // at each call it is handed to.
+    const to = Math.min(reach, length) | 0;
     if (to <= from)
     {
         return 0;
     }
     const dirty = tracked.dirty;
+    // Not its address: past 1 GiB one is an object made at each call it is handed to.
+    const { first: home, place: offset } = dirty;
     const parts = tracked.parts ??= new SentParts();
     // Page numbers whole, as the watch answers them: a buffer may lie past 4 GiB.
-    const last = Math.floor((base + to - 1) / 4096);
+    const first = home + (offset + from >>> 12) | 0;
+    const last = home + (offset + to - 1 >>> 12) | 0;
     if (asked === null)
     {
-        takeWritten(tracked, base + from, to - from);
+        takeWritten(tracked, home, offset + from, to - from);
     }
     else
     {
-        for (let page = asked.find(Math.floor((base + from) / 4096), last, false); page >= 0;
+        for (let page = asked.find(first, last, false); page >= 0;
             page = asked.find(page, last, false))
         {
             const known = asked.find(page, last, true);
             const end = known < 0 ? last : known - 1;
-            takeWritten(tracked, page * 4096, (end - page + 1) * 4096);
+            takeWritten(tracked, page, 0, (end - page + 1) * 4096);
             asked.mark(page, end);
         }
     }
@@ -572,12 +580,15 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
     {
         return 0;
     }
-    for (let page = dirty.find(Math.floor((base + from) / 4096), last, true); page >= 0;)
+    for (let page = dirty.find(first, last, true); page >= 0;)
     {
         const clear = dirty.find(page, last, false);
         const end = clear < 0 ? last : clear - 1;
-        const low = Math.max(from, page * 4096 - base);
-        const high = Math.min(to, (end + 1) * 4096 - base);
+        /** Where in the buffer the run's first page begins, and its last. */
+        const pageAt = (page - home << 12) - offset | 0;
+        const endAt = (end - home << 12) - offset | 0;
+        const low = Math.max(from, pageAt) | 0;
+        const high = Math.min(to, endAt + 4096) | 0;
         // The run less what was sent of its pages since they were written.
         let at = low;
         // The run's pages holding parts, ascending, kept for their deletion below.
@@ -605,8 +616,8 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
         }
         // Only its first and last pages can be held in part: those keep what
         // was sent of them, and the rest are sent whole.
-        const sentFrom = holdsPage(base, length, page, low, high) ? page : page + 1;
-        const sentTo = holdsPage(base, length, end, low, high) ? end : end - 1;
+        const sentFrom = holdsPage(length, pageAt, low, high) ? page : page + 1;
+        const sentTo = holdsPage(length, endAt, low, high) ? end : end - 1;
         if (sentFrom <= sentTo)
         {
             dirty.take(sentFrom, sentTo);
@@ -624,8 +635,8 @@ export function writtenSpans(tracked, base, length, from, reach, asked = null){
             {
                 continue;
             }
-            const start = Math.max(0, part * 4096 - base);
-            const stop = Math.min(length, (part + 1) * 4096 - base);
+            const start = Math.max(0, part === page ? pageAt : endAt);
+            const stop = Math.min(length, (part === page ? pageAt : endAt) + 4096);
             if (parts.add(part, Math.max(low, start), Math.min(high, stop), start, stop))
             {
                 dirty.take(part, part);

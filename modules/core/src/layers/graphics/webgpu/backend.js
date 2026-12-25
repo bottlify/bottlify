@@ -810,6 +810,8 @@ export function createBackend(options){
         }
         return sizing;
     };
+    /** What a compute pass is begun with, written over for each. */
+    const COMPUTE = { label: '' };
     /** Each location's colour attachment, written over by the next pass. @type {any[]} */
     const passAttachments = [];
     /**
@@ -820,9 +822,6 @@ export function createBackend(options){
     const PASS = { label: '', colorAttachments: /** @type {any[]} */ ([]),
         depthStencilAttachment: undefined, occlusionQuerySet: undefined,
         timestampWrites: undefined };
-
-    /** What `setBlendColour` hands over; fractions from the start, so that its fields hold numbers. */
-    const BLEND = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
     /**
      * An open pass: what each slot and group holds now, so that the same set again is no
@@ -850,8 +849,8 @@ export function createBackend(options){
             this.indexBound = null;
             this.indexFormat = '';
             this.indexOffset = -1;
-            /** The D3DCOLOR it blends by, where it was given one. @type {number | null} */
-            this.blendColour = null;
+            /** The colour it blends by, no number until it is given one. */
+            this.blendNow = new Float64Array(4).fill(NaN);
             /** @type {any[]} */
             this.groupsBound = [];
             /** @type {number[][]} */
@@ -870,7 +869,7 @@ export function createBackend(options){
             this.target = target;
             this.occlusion = occlusion;
             this.viewportNow = null;
-            this.blendColour = null;
+            this.blendNow.fill(NaN);
             return this;
         }
 
@@ -947,27 +946,17 @@ export function createBackend(options){
          * @param {{ r: number, g: number, b: number, a: number }} color
          */
         setBlendConstant(color){
-            this.blendColour = null;
-            this.raw.setBlendConstant(color);
-        }
-
-        /**
-         * The same given as a D3DCOLOR, which every draw that blends by it names: set where the
-         * pass has another, in one object written over, since WebGPU reads it at the call.
-         *
-         * @param {number} argb
-         */
-        setBlendColour(argb){
-            if (this.blendColour === argb)
+            const blend = this.blendNow;
+            if (blend[0] === color.r && blend[1] === color.g && blend[2] === color.b
+                && blend[3] === color.a)
             {
                 return;
             }
-            this.blendColour = argb;
-            BLEND.r = (argb >>> 16 & 0xff) / 255;
-            BLEND.g = (argb >>> 8 & 0xff) / 255;
-            BLEND.b = (argb & 0xff) / 255;
-            BLEND.a = (argb >>> 24) / 255;
-            this.raw.setBlendConstant(BLEND);
+            blend[0] = color.r;
+            blend[1] = color.g;
+            blend[2] = color.b;
+            blend[3] = color.a;
+            this.raw.setBlendConstant(color);
         }
 
         /**
@@ -1440,12 +1429,20 @@ export function createBackend(options){
         dispatch(work){
             closeCurrentPass();
             uploads.ran();
+            COMPUTE.label = work.label ?? 'dispatch';
             const pass = /** @type {any} */ (encoder)
-                .beginComputePass({ label: work.label ?? 'dispatch' });
+                .beginComputePass(COMPUTE);
             pass.setPipeline(work.pipeline);
-            (work.groups ?? [{ layout: work.layout, entries: work.entries ?? [] }])
-                .forEach((group, slot)=>pass.setBindGroup(slot,
-                    cache.get(group.layout, group.entries, work.label)));
+            for (let slot = 0; slot < (work.groups?.length ?? 0); slot++)
+            {
+                const { layout, entries } = /** @type {NonNullable<typeof work.groups>} */ (
+                    work.groups)[slot];
+                pass.setBindGroup(slot, cache.get(layout, entries, work.label));
+            }
+            if (!work.groups)
+            {
+                pass.setBindGroup(0, cache.get(work.layout, work.entries ?? [], work.label));
+            }
             if (Array.isArray(work.grid))
             {
                 pass.dispatchWorkgroups(work.grid[0], work.grid[1], work.grid[2]);

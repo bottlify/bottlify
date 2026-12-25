@@ -14,7 +14,7 @@
  * that reads it. The pages stay held meanwhile (`fence.js`).
  */
 
-import { IN_PLACE } from '@bottlify/cellar';
+import { IN_PIECES, IN_PLACE } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
 import { putBytes } from '../../../system/byte-source.js';
 import { writeMade } from '../../../system/port.js';
@@ -33,7 +33,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     /**
      * The lends the call being played may read, by their guest range, oldest first - those it was
      * given, and those made ahead of it that no call has read. `where`, where its bytes lie
-     * once a read began it (`NOT_BEGUN` before; an offset of the stash, or `IN_PLACE`);
+     * once a read began it (`NOT_BEGUN` before; an offset of the stash, `IN_PLACE` or `IN_PIECES`);
      * `in`, whether the device took its bytes in (`brought`); `ahead`, one no call was given;
      * `read`, whether a read of the call's reached it. The first `takenCount` hold a lend.
      *
@@ -86,11 +86,10 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         if (one.where === NOT_BEGUN)
         {
             one.where = lends.begin(one.lend);
-            // Lent whole (`lending.js`): never in pieces of the stash.
-            if (one.where < 0 && one.where !== IN_PLACE)
+            if (one.where === -1)
             {
-                throw notLent(one.lend, one.address, one.length, one.where === -1
-                    ? 'not lent when read' : 'stashed in pieces', lends.figures());
+                throw notLent(one.lend, one.address, one.length, 'not lent when read',
+                    lends.figures());
             }
         }
         return one.where;
@@ -336,6 +335,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             // or a newer one starts. Read only the gaps from the frame.
             let end = past;
             let source = -1;
+            /** The lend that owns the run, where its copy lies in pieces. */
+            let pieced = null;
             for (let t = newest; t >= 0; t--)
             {
                 const one = taken[t];
@@ -347,12 +348,21 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 {
                     end = Math.min(end, one.address + one.length);
                     const where = whereOf(one);
-                    source = where >= 0 ? where + at - one.address : placed(at, end - at);
+                    pieced = where === IN_PIECES ? one : null;
+                    source = where >= 0 ? where + at - one.address
+                        : pieced ? -1 : placed(at, end - at);
                     break;
                 }
             }
             const into = from + at - address;
-            if (source >= 0)
+            if (pieced)
+            {
+                if (!lends.readBegun(pieced.lend, at - pieced.address, end - at, out, into))
+                {
+                    throw notLent(pieced.lend, at, end - at, 'ended while read', lends.figures());
+                }
+            }
+            else if (source >= 0)
             {
                 putBytes(out, into, borrower.memory(source + end - at), source, end - at);
             }
@@ -423,7 +433,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         }
         const where = whereOf(newest);
         // Read in place, its pages held and its frames pinned: it lies where it was lent.
-        return where >= 0 ? where + address - newest.address : placed(address, length);
+        return where >= 0 ? where + address - newest.address
+            : where === IN_PIECES ? -1 : placed(address, length);
     };
 
     /** @param {number} signed @param {number} length */
@@ -561,7 +572,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         },
         /**
          * The bytes of the lend taken last, for who writes a capture: looked at by its number, no
-         * other lend over its range read by it.
+         * other lend over its range read by it. A call's own, so in one room (`WHOLE`).
          */
         lastTaken(){
             const one = taken[takenCount - 1];

@@ -22,6 +22,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { onNow } from '../../../cache/scratch.js';
 import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
 
@@ -253,6 +254,18 @@ class Lease {
         this.view = null;
     }
 
+    /** Unlocked: the bytes it was over are let go of, its place and length stay to be read. */
+    empty(){
+        this.bytes = EMPTY;
+        this.view = null;
+    }
+
+    /** The same bytes on another of the memory's buffers. @param {Uint8Array} bytes */
+    over(bytes){
+        this.bytes = bytes;
+        this.view = null;
+    }
+
     /**
      * The whole of the lock written, from `source`'s bytes `from` to `to`. A few are moved one by
      * one: a view of each side for sixty bytes of constants is more made than moved.
@@ -445,8 +458,18 @@ class DynamicBuffer {
                     + ' bytes');
             }
             this.#shadow = this.#options.room.bytes(this.#capacity, true);
+            this.#options.room.renewed = this.#renewal();
         }
         return this.#shadow;
+    }
+
+    /** What a room is to tell. Apart, or every look at the copy made what the closure closes over.
+     * @returns {(buffer: ArrayBufferLike) => void} */
+    #renewal(){
+        return buffer=>{
+            this.#shadow = onNow(this.#shadow, buffer);
+            this.#held && this.#lease?.over(this.#shadow);
+        };
     }
 
     /**
@@ -880,6 +903,7 @@ class DynamicBuffer {
             this.#rewritten(start, end - start);
         }
         this.#held = null;
+        this.#lease?.empty();
         this.#touch();
         if (this.#options.source)
         {

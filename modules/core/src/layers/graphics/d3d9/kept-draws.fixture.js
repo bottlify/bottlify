@@ -58,7 +58,8 @@ export const linesOf = calls=>calls.map(call=>JSON.stringify(call, (key, value)=
         const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
         return `${bytes.length}:${Buffer.from(bytes).toString('base64')}`;
     }
-    return value instanceof ArrayBuffer || value instanceof SharedArrayBuffer
+    return value instanceof ArrayBuffer
+        || (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)
         ? `${value.byteLength}:${Buffer.from(value).toString('base64')}` : value;
 }));
 

@@ -78,7 +78,8 @@ import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
-    BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
+    BINDING, BUFFER_VIEW_FORMATS, GEOMETRY_DRAW_BINDING,
+    NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
     constantsAtOffsets, layoutKey, linkCompute,
     RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
@@ -88,6 +89,7 @@ import { createDrawState, createPipelineKeys, keptState } from './pipeline-key.j
 import { LockFlags } from '../webgpu/internal/buffers.js';
 import { textureBreach } from '../webgpu/features.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
+import { createWordTable } from '../webgpu/internal/word-table.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
 
@@ -1307,8 +1309,7 @@ export function createRenderer(services){
             // What was just written is the host's, not the program's.
             if (backing.guest.tracked)
             {
-                writtenSpans(backing.guest.tracked, backing.guest.base, backing.guest.length, 0,
-                    backing.guest.length);
+                writtenSpans(backing.guest.tracked, backing.guest.length, 0, backing.guest.length);
             }
         }
         return backing.guest.base + at;
@@ -1359,9 +1360,9 @@ export function createRenderer(services){
         {
             room.release();
         }
-        const { tracked, base, length } = backing.guest;
+        const { tracked, length } = backing.guest;
         // These are no writes of the program's.
-        tracked && writtenSpans(tracked, base, length, 0, length);
+        tracked && writtenSpans(tracked, length, 0, length);
     };
 
     /**
@@ -1372,10 +1373,10 @@ export function createRenderer(services){
      * @returns {number}  how many numbers it left in `WRITTEN_SPANS`
      */
     const guestSpans = (backing, at, length)=>{
-        const { base, tracked } = backing.guest;
+        const { tracked } = backing.guest;
         if (tracked)
         {
-            return writtenSpans(tracked, base, backing.guest.length, at, at + length);
+            return writtenSpans(tracked, backing.guest.length, at, at + length);
         }
         WRITTEN_SPANS[0] = at;
         WRITTEN_SPANS[1] = at + length;
@@ -1483,7 +1484,7 @@ export function createRenderer(services){
             CHANGED.end = at + length;
             return CHANGED;
         }
-        const count = writtenSpans(tracked, base, backing.guest.length, at, at + length);
+        const count = writtenSpans(tracked, backing.guest.length, at, at + length);
         if (count === 0)
         {
             return null;
@@ -1515,7 +1516,7 @@ export function createRenderer(services){
         const { memory } = /** @type {GuestStorage} */ (services.guest);
         const { base, length, tracked } = backing.guest;
         // What it writes from here on is told from what is taken now.
-        tracked && writtenSpans(tracked, base, length, 0, length);
+        tracked && writtenSpans(tracked, length, 0, length);
         if (services.side === 'recorded')
         {
             noteRead(new GuestSpan(memory, base, length));
@@ -3444,19 +3445,13 @@ export function createRenderer(services){
         {
             return '';
         }
-        // Lists are made for what there is to say: at nearly every draw, nothing.
-        /** @type {(number | string)[] | undefined} */
-        let multisampled;
-        /** @type {(number | string)[] | undefined} */
-        let depth;
-        /** @type {(number | string)[] | undefined} */
-        let stencil;
-        /** @type {(number | string)[] | undefined} */
-        let biases;
-        /** @type {(number | string)[] | undefined} */
-        let sizes;
-        for (const texture of translationOf(stage.shader).textures)
+        // By index throughout: asked twice a draw, and a walk by `of` makes an iterator.
+        variantLength = 0;
+        const declares = translationOf(stage.shader);
+        const { textures, uavs, constantBuffers } = declares;
+        for (let index = 0; index < textures.length; index++)
         {
+            const texture = textures[index];
             const view = stage.shaderResources[texture.slot];
             const gpu = view ? viewOf(view) : null;
             if (!gpu)
@@ -3465,53 +3460,89 @@ export function createRenderer(services){
             }
             if (texture.dimension === RESOURCE_DIMENSION.TEXTURE2DMS && gpu.multisampled)
             {
-                (multisampled ??= []).push(texture.slot);
+                varies(VARIES.MULTISAMPLED, texture.slot, 0);
             }
             else if (gpu.sampleType === 'depth' && !gpu.multisampled && !depthFloats
                 && texture.returnType !== RETURN_TYPE.UINT
                 && texture.returnType !== RETURN_TYPE.SINT
                 && DEPTH_DIMENSIONS.has(texture.dimension))
             {
-                (depth ??= []).push(texture.slot);
+                varies(VARIES.DEPTH, texture.slot, 0);
             }
             else if (gpu.stencil)
             {
-                (stencil ??= []).push(texture.slot);
+                varies(VARIES.STENCIL, texture.slot, 0);
             }
         }
         // A sampler with a MipLODBias: WebGPU's have none, so the shader adds it.
-        for (const sampler of translationOf(stage.shader).samplers)
+        for (let index = 0; index < declares.samplers.length; index++)
         {
-            const state = stage.samplers[sampler.slot];
+            const state = stage.samplers[declares.samplers[index].slot];
             const bias = state ? stateDesc(state).MipLODBias ?? 0 : 0;
             if (bias)
             {
-                (biases ??= []).push(`${sampler.slot}:${Math.fround(bias)}`);
+                variantFloat[0] = bias;
+                varies(VARIES.BIAS, declares.samplers[index].slot, variantFloatWord[0]);
             }
         }
         // The formats of the views a pixel shader writes through, which its
         // storage textures are declared as.
-        const stored = translationOf(stage.shader).uavs.length > 0
-            ? Object.entries(uavFormatsOf(written)).map(([slot, format])=>`${slot}:${format}`)
-            : undefined;
+        for (let slot = 0; uavs.length > 0 && slot < written.length; slot++)
+        {
+            const format = storageFormatOf(written[slot]);
+            if (format !== null)
+            {
+                let number = storedFormats.indexOf(format);
+                number = number < 0 ? storedFormats.push(format) - 1 : number;
+                varies(VARIES.STORED, slot, number);
+            }
+        }
         // A constant buffer read at a computed register reaches as far as
         // the buffer bound, past what the shader declares (test_cb_relative_addressing).
-        for (const declared of translationOf(stage.shader).constantBuffers)
+        for (let index = 0; index < constantBuffers.length; index++)
         {
+            const declared = constantBuffers[index];
             const buffer = declared.indexed ? stage.constantBuffers[declared.slot] : null;
             const { first, count } = stage.constantWindows;
             const registers = buffer ? Math.min(MAX_CONSTANTS, count[declared.slot],
                 Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
-                (sizes ??= []).push(`${declared.slot}:${registers}`);
+                varies(VARIES.REACH, declared.slot, registers);
             }
         }
-        return multisampled || depth || biases || stored?.length || stencil || sizes
-            ? [multisampled, depth, biases, stored, stencil, sizes]
-                .map(list=>list?.join(',') ?? '').join('|')
-            : '';
+        return variantLength === 0 ? '' : variantNamed(variantWords, variantLength);
     };
+
+    /** What a variant's word says of a slot, in the order its key lists them. */
+    const VARIES = { MULTISAMPLED: 0, DEPTH: 1, BIAS: 2, STORED: 3, STENCIL: 4, REACH: 5 };
+    /** Two words for each thing a stage may say: its textures, samplers, views and buffers. */
+    const variantWords = new Int32Array(2 * (128 + 16 + 64 + 14));
+    let variantLength = 0;
+    const variantFloat = new Float32Array(1);
+    const variantFloatWord = new Int32Array(variantFloat.buffer);
+    /** The storage formats variants have named, each by its place. @type {string[]} */
+    const storedFormats = [];
+    /** @param {number} what  `VARIES` @param {number} slot @param {number} value */
+    const varies = (what, slot, value)=>{
+        variantWords[variantLength++] = what << 16 | slot;
+        variantWords[variantLength++] = value;
+    };
+    /** A variant's key of its words, made for those not met before. */
+    const variantNamed = createWordTable((words, length)=>{
+        /** @type {(number | string)[][]} */
+        const lists = [[], [], [], [], [], []];
+        for (let at = 0; at < length; at += 2)
+        {
+            const what = words[at] >>> 16;
+            const slot = words[at] & 0xffff;
+            variantFloatWord[0] = words[at + 1];
+            lists[what].push(what === VARIES.BIAS ? `${slot}:${variantFloat[0]}`
+                : what === VARIES.STORED ? `${slot}:${storedFormats[words[at + 1]]}`
+                    : what === VARIES.REACH ? `${slot}:${words[at + 1]}` : slot);
+        }
+        return lists.map(list=>list.join(',')).join('|');
+    });
 
     /** @param {import('./wgsl.js').BindGroupLayoutEntry[]} entries @param {string} label */
     const layoutFor = (entries, label)=>{
@@ -3689,6 +3720,8 @@ export function createRenderer(services){
     const passTargets = [];
     /** The factor it blends by. A frame's own would be copied as the frame first wrote it. */
     const passBlend = [0, 0, 0, 0];
+    /** The same as a pass takes it, written over: WebGPU reads it at the call. */
+    const BLEND = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
     /** The slices a clear is of. @type {any[]} */
     const CLEARED = [];
     /** Records a clear of one slice. @param {any} target @param {ArrayLike<number>} color */
@@ -3728,6 +3761,9 @@ export function createRenderer(services){
     };
     /** The state of the draw being recorded, filled anew at each: a draw keeps none of it. */
     const drawState = createDrawState();
+    /** What a geometry shader made of the draw being recorded; one kept copies it (`keptState`). */
+    const DRAWN_GEOMETRY = { shader: /** @type {any} */ (null), gs: /** @type {any} */ (null),
+        stage: /** @type {any} */ (null), stream: 0 };
 
     /** @param {any} state @returns {any} */
     const stateDesc = state=>{
@@ -4367,8 +4403,9 @@ export function createRenderer(services){
     /** What draws through a geometry shader and stream output are recorded with. */
     const geometryOf = ()=>{
         geometryPasses ??= createGeometry({
-            backend, BufferUsage, lose, diverge, computeFor, computed, idOf, translationOf,
-            bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
+            backend, BufferUsage, records: drawRecords, lose, diverge, computeFor, computed, idOf,
+            translationOf,
+            bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
             backingOf: resource=>backingOf(resource),
@@ -4382,8 +4419,9 @@ export function createRenderer(services){
     /** What draws through the tessellator are recorded with, made at the first. */
     const tessellationOf = ()=>{
         tessellation ??= createTessellation({
-            backend, BufferUsage, lose, computeFor, computed, idOf, translationOf,
-            bindingsFor: (stage, entries, uavs)=>bindingsFor(stage, entries, uavs),
+            backend, BufferUsage, records: drawRecords, lose, computeFor, computed, idOf,
+            translationOf,
+            bindingsFor: (stage, entries, uavs, run)=>bindingsFor(stage, entries, uavs, run),
             vertexLayouts: (inputLayout, program, strides)=>
                 vertexLayouts(inputLayout, program, strides),
             backingOf: resource=>backingOf(resource),
@@ -5643,6 +5681,18 @@ export function createRenderer(services){
         return null;
     };
 
+    /** The counters open are of this recording too, once each. */
+    const countsHere = ()=>{
+        for (const counter of occluding)
+        {
+            if (!recordingCounters.has(counter))
+            {
+                recordingCounters.add(counter);
+                counter.outstanding++;
+            }
+        }
+    };
+
     /**
      * The stand-ins of a draw's targets, as large as its depth buffer.
      *
@@ -5654,13 +5704,37 @@ export function createRenderer(services){
     /**
      * A draw's pipeline once those of the passes before it are there.
      *
-     * @param {Promise<any>} pipeline @param {Promise<any>[]} waits
+     * @param {Promise<any>} pipeline @param {Promise<any>[]} waits @param {number} count
      */
-    const behindPasses = (pipeline, waits)=>Promise.all([pipeline, ...waits]).then(([one])=>one);
+    const behindPasses = (pipeline, waits, count)=>{
+        // All built, as at nearly every draw, it waits for itself alone.
+        for (let index = 0; index < count; index++)
+        {
+            if (settledPipelines.get(waits[index])?.status !== 'fulfilled')
+            {
+                return Promise.all([pipeline, ...waits.slice(0, count)]).then(([one])=>one);
+            }
+        }
+        return pipeline;
+    };
 
-    /** @param {any[]} each  a dispatch's layouts @param {any[]} groups  what each binds */
-    const groupsBound = (each, groups)=>each.map((layout, index)=>({ layout,
-        entries: groups[index] }));
+    /** What a pass of several groups is run with, written over: the backend keeps none of it. */
+    const WORK = { pipeline: /** @type {any} */ (null),
+        groups: /** @type {{ layout: any, entries: any[] }[]} */ ([]),
+        grid: /** @type {any} */ (null), label: '' };
+    /** Its lists of groups, by their length. @type {(typeof WORK)['groups'][]} */
+    const WORK_GROUPS = [];
+    /** @param {any[]} each  a pass's layouts @param {any[][]} entries  what each group binds */
+    const workGroups = (each, entries)=>{
+        const groups = WORK_GROUPS[each.length] ??= Array.from(each,
+            ()=>({ layout: null, entries: [] }));
+        for (let slot = 0; slot < each.length; slot++)
+        {
+            groups[slot].layout = each[slot];
+            groups[slot].entries = entries[slot];
+        }
+        return groups;
+    };
 
     /**
      * A draw into the targets' layer `layerPass` names, or into their first where its primitives
@@ -5819,8 +5893,15 @@ export function createRenderer(services){
         // An indirect draw's first instance is on the GPU: its
         // per-instance streams are read by the vertex stage from there.
         state.indirect = !!draw.indirect && !tessellated && !drawnGeometry;
-        state.geometry = drawnGeometry ? { shader: geometryShader, gs: geometry.gs,
-            stage: geometry.stage, stream: drawnGeometry.stream } : null;
+        state.geometry = null;
+        if (drawnGeometry)
+        {
+            state.geometry = DRAWN_GEOMETRY;
+            state.geometry.shader = geometryShader;
+            state.geometry.gs = geometry.gs;
+            state.geometry.stage = geometry.stage;
+            state.geometry.stream = drawnGeometry.stream;
+        }
         state.vsVariant = variantOf(tessellated ? pipeline.stages.ds
             : pipeline.stages.vs);
         state.psVariant = variantOf(pipeline.stages.ps, pipeline.pixelViews ?? NO_VIEWS);
@@ -5881,13 +5962,9 @@ export function createRenderer(services){
             ? { gpu: argumentBuffer.gpu.gpu, offset: /** @type {any} */ (draw.indirect).offset }
             : null;
         counters.draws++;
-        for (const counter of occluding.size > 0 ? occluding : NO_VIEWS)
+        if (occluding.size > 0)
         {
-            if (!recordingCounters.has(counter))
-            {
-                recordingCounters.add(counter);
-                counter.outstanding++;
-            }
+            countsHere();
         }
         const copiedOut = standIns ? standInsIn(colour, standIns,
             /** @type {any} */ (depth)) : null;
@@ -5925,7 +6002,13 @@ export function createRenderer(services){
         {
             command.pixelStage.put(BINDING.EARLY_DEPTH, early.view);
         }
-        command.bind(tessellated?.group, drawnGeometry?.group);
+        if (drawnGeometry)
+        {
+            command.madeStage.begin(1);
+            command.madeStage.putWhole(GEOMETRY_DRAW_BINDING.vertices, drawnGeometry.vertices,
+                drawnGeometry.bytes);
+        }
+        command.bind(tessellated?.group, drawnGeometry ? command.madeStage.list : null);
         syncTwins(false);
         tessellated?.commands.forEach(record);
         if (!pulling)
@@ -5937,7 +6020,8 @@ export function createRenderer(services){
         // Not drawn when a pass before it could not be built: its
         // arguments would be whatever the buffer last held.
         command.pipeline = tessellated || drawnGeometry
-            ? behindPasses(pipelineFor(state, key), (tessellated ?? geometry).waits)
+            ? behindPasses(pipelineFor(state, key), (tessellated ?? geometry).waits,
+                tessellated ? tessellated.waits.length : geometry.waiting)
             : pipelineFor(state, key);
         command.target = target;
         command.into(standIns ?? colour);
@@ -5946,7 +6030,7 @@ export function createRenderer(services){
         reads.clear();
         if (drawnGeometry)
         {
-            command.indexBuffer = drawnGeometry.indexBuffer;
+            command.indices(drawnGeometry.indices, 'uint32', 0);
         }
         else if (indexBacking?.gpu && indexFormat)
         {
@@ -5988,8 +6072,11 @@ export function createRenderer(services){
         command.indexCount = drawnGeometry ? 0 : tessellated ? null : draw.indexCount ?? null;
         command.startIndex = drawnGeometry ? 0 : draw.startIndex ?? 0;
         command.baseVertex = drawnGeometry ? 0 : draw.baseVertex ?? 0;
-        command.indirect = drawnGeometry ? drawnGeometry.args : tessellated ? tessellated.args
-            : indirect;
+        command.indirect = tessellated ? tessellated.args : indirect;
+        if (drawnGeometry)
+        {
+            command.counted(drawnGeometry.args, drawnGeometry.argsAt);
+        }
         record(command);
         if (copiedOut)
         {
@@ -6054,8 +6141,36 @@ export function createRenderer(services){
     };
 
     /**
-     * The storage format each typed view over a texture writes in, by slot:
-     * what a compute shader's translation declares its storage textures as.
+     * The storage format a typed view over a texture writes in; null for a view of a buffer, for
+     * none, and, said, where WebGPU has none.
+     *
+     * @param {any} view
+     * @returns {string | null}
+     */
+    const storageFormatOf = view=>{
+        if (!view || view.dimensionName === 'BUFFER')
+        {
+            return null;
+        }
+        const dxgi = stateDesc(view).Format;
+        const format = /** @type {Record<number, string>} */ (STORAGE_TEXTURE_FORMAT)[dxgi]
+            || packedFormatOf(view, dxgi);
+        if (!format)
+        {
+            // Which format, so the loss the translation then reports
+            // names what a shader wrote into.
+            diverge(`a typed unordered-access view of ${dxgiNameOf(dxgi)} has no WebGPU storage`
+                + ' format');
+        }
+        return format;
+    };
+    /** @param {number} dxgi */
+    const dxgiNameOf = dxgi=>Object.keys(DXGI_FORMAT).find(
+        name=>/** @type {Record<string, number>} */ (DXGI_FORMAT)[name] === dxgi) ?? dxgi;
+
+    /**
+     * `storageFormatOf` each view bound, by slot: what a compute shader's translation declares
+     * its storage textures as.
      *
      * @param {readonly any[]} bound
      * @returns {Record<number, string>}
@@ -6064,23 +6179,10 @@ export function createRenderer(services){
         /** @type {Record<number, string>} */
         const formats = {};
         bound.forEach((view, slot)=>{
-            if (view && view.dimensionName !== 'BUFFER')
+            const format = storageFormatOf(view);
+            if (format !== null)
             {
-                const dxgi = stateDesc(view).Format;
-                const format = /** @type {Record<number, string>} */ (STORAGE_TEXTURE_FORMAT)[dxgi];
-                const packed = format ? null : packedFormatOf(view, dxgi);
-                if (format || packed)
-                {
-                    formats[slot] = /** @type {string} */ (format ?? packed);
-                }
-                else
-                {
-                    // Which format, so the loss the translation then reports
-                    // names what a shader wrote into.
-                    diverge(`a typed unordered-access view of ${Object.keys(DXGI_FORMAT).find(
-                        name=>/** @type {Record<string, number>} */ (DXGI_FORMAT)[name] === dxgi)
-                        ?? dxgi} has no WebGPU storage format`);
-                }
+                formats[slot] = format;
             }
         });
         return formats;
@@ -7325,7 +7427,7 @@ export function createRenderer(services){
             if (pipeline.stages.gs?.shader && !pipeline.stages.gs.shader.passThrough)
             {
                 const parts = geometryOf().pieces(pipeline, draw);
-                if (parts.length > 1)
+                if (parts !== null)
                 {
                     for (const part of parts)
                     {
@@ -7392,7 +7494,10 @@ export function createRenderer(services){
                 {
                     tessellated?.commands.forEach(record);
                 }
-                geometry?.commands.forEach(record);
+                for (let index = 0; index < (geometry?.count ?? 0); index++)
+                {
+                    record(geometry.commands[index]);
+                }
                 if (geometryShader.passThrough
                     ? geometryShader.rasterizedStream === SO_NO_RASTERIZED_STREAM
                     : !geometry?.drawn)
@@ -7824,12 +7929,9 @@ export function createRenderer(services){
                 }
                 // A read back that never arrived leaves the host bytes as they
                 // were, rather than a map waiting for ever.
-                for (const command of recorded)
+                for (let index = 0; index < recorded.length; index++)
                 {
-                    if (command.deliver)
-                    {
-                        command.deliver(null);
-                    }
+                    recorded[index].deliver?.(null);
                 }
             }
             catch (e){
@@ -8091,11 +8193,17 @@ export function createRenderer(services){
                             || built.reason}`);
                         continue;
                     }
-                    frame.dispatch(command.groups
-                        ? { pipeline: built.value.gpu, grid: command.grid, label: command.label,
-                            groups: groupsBound(built.value.layouts, command.groups) }
-                        : { pipeline: built.value.gpu, layout: built.value.layout,
-                            entries: command.entries, grid: command.grid, label: 'd3d10:cs' });
+                    if (command.groups)
+                    {
+                        WORK.pipeline = built.value.gpu;
+                        WORK.groups = workGroups(built.value.layouts, command.groups);
+                        WORK.grid = command.grid;
+                        WORK.label = command.label;
+                        frame.dispatch(WORK);
+                        continue;
+                    }
+                    frame.dispatch({ pipeline: built.value.gpu, layout: built.value.layout,
+                        entries: command.entries, grid: command.grid, label: 'd3d10:cs' });
                     continue;
                 }
                 if (command.kind === 'depthWrite')
@@ -8216,8 +8324,11 @@ export function createRenderer(services){
                     {
                         passBlend[channel] = blendFactor[channel];
                     }
-                    const [r, g, b, a] = passBlend;
-                    current.setBlendConstant({ r, g, b, a });
+                    BLEND.r = passBlend[0];
+                    BLEND.g = passBlend[1];
+                    BLEND.b = passBlend[2];
+                    BLEND.a = passBlend[3];
+                    current.setBlendConstant(BLEND);
                 }
                 for (let index = 0; index < pipeline.slots.length; index++)
                 {

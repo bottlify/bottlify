@@ -2090,6 +2090,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-kept-rooms.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Who keeps a view of a room of the run's cache is told when the memory grew and the view is made anew, or holds an old buffer an engine counts whole",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-kept-rooms.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-buffer-words.mjs",
    "category": "checks",
    "kind": "check",

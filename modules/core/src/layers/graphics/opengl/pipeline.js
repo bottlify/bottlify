@@ -52,7 +52,6 @@ import { stippleKeeps } from './legacy-state.js';
  * @property {readonly number[]} normal
  * @property {readonly (readonly number[])[]} texCoords  s, t, r, q per unit
  * @property {number} fogCoord
- * @property {number} [version]  raised where a part moved (`currentAttributes`)
  */
 
 /**
@@ -98,12 +97,21 @@ import { stippleKeeps } from './legacy-state.js';
  */
 
 /**
+ * The current attributes, each a list of doubles of the context's own; `version` is raised
+ * where a part moved (`currentAttributes`).
+ *
+ * @typedef {{ color: Float64Array, secondary: Float64Array, normal: Float64Array,
+ *     texCoords: Float64Array[], fogCoord: Float64Array, version?: number }} SceneCurrent
+ */
+
+/**
  * @typedef {Object} SceneFog
  * @property {number} mode
  * @property {number} density
  * @property {number} start
  * @property {number} end
- * @property {readonly number[]} colour  0..1
+ * @property {Float64Array} params  those three, as a block of uniforms has them
+ * @property {Float64Array} colour  0..1
  * @property {boolean} fromCoordinate
  */
 
@@ -159,7 +167,7 @@ import { stippleKeeps } from './legacy-state.js';
  * @property {SceneFog | null} fog  what the fixed stages fog by, null with fog off
  * @property {SceneFog} fogState  the same values, off or on: what a program may read
  * @property {readonly SceneUnit[]} units  the enabled, complete texture units
- * @property {PipelineVertex} current   the current attributes, for an array that is off
+ * @property {SceneCurrent} current   the current attributes, for an array that is off
  * @property {SceneBlend | null} blend   the factors and equations, when blending is on
  * @property {readonly number[]} [blendColor]  GL_BLEND_COLOR
  * @property {PerBuffer} [perBuffer]  each draw buffer's blending and colour mask, when
@@ -194,6 +202,7 @@ import { stippleKeeps } from './legacy-state.js';
  *     say: (detail: string) => void) => void} unrasterised  tells what the state asks of a
  *     primitive that a device's points, lines and triangles are not
  * @property {{ func: number, reference: number } | null} alphaTest
+ * @property {Float64Array} alphaReference  its reference, zero with the test off
  * @property {import('./raster.js').FragmentOperations} operations
  * @property {{ vertex: SceneProgram | null, fragment: SceneProgram | null,
  *     glsl?: import('./glsl-link.js').Executable | null }} programs

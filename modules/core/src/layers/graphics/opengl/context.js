@@ -91,6 +91,19 @@ import {
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { playPieces } from './commands.js';
 
+/**
+ * A hold's bytes as a listed call's next argument, there where the hold lies now. Of the list
+ * itself this has nothing: its holds are kept until it is collected.
+ *
+ * @param {any[]} saved @param {import('../../cache/scratch.js').Held} held
+ */
+const keepArgument = (saved, held)=>{
+    const at = saved.push(held.bytes) - 1;
+    held.renewed = ()=>{
+        saved[at] = held.bytes;
+    };
+};
+
 /** The words of `GL_BOUND` by their places among them, the first at 0. */
 const BOUND = /** @type {typeof GL_BOUND} */ (Object.freeze(Object.fromEntries(
     Object.entries(GL_BOUND).map(([name, at])=>[name, (at - GL_BOUND.ACTIVE_UNIT) / 4]))));
@@ -586,7 +599,7 @@ export function createGlContext(options = {}){
                         putBytes(held.bytes, 0, arg);
                         held.until(compiling);
                         compiling.held.push(held);
-                        saved.push(held.bytes);
+                        keepArgument(saved, held);
                     }
                     catch (e){
                         held?.release();
@@ -1581,9 +1594,9 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            const [front, back] = record(GL.POLYGON_MODE).values;
-            setNumbers(GL.POLYGON_MODE, 2, face === GL.BACK ? front : mode,
-                face === GL.FRONT ? back : mode);
+            const { values } = record(GL.POLYGON_MODE);
+            setNumbers(GL.POLYGON_MODE, 2, face === GL.BACK ? values[0] : mode,
+                face === GL.FRONT ? values[1] : mode);
         },
 
         /** @param {number} factor @param {number} units */
@@ -2803,10 +2816,10 @@ export function createGlContext(options = {}){
      * count of changes when it copied them.
      *
      * @type {{ color: Float64Array, secondary: Float64Array, normal: Float64Array,
-     *     texCoords: Float64Array[], fogCoord: number, version: number }}
+     *     texCoords: Float64Array[], fogCoord: Float64Array, version: number }}
      */
     const keptCurrent = { color: notYet(4), secondary: notYet(4), normal: notYet(3),
-        texCoords: [], fogCoord: 0, version: 0 };
+        texCoords: [], fogCoord: notYet(1), version: 0 };
     let keptTexCoordsVersion = -1;
 
     /** @param {Float64Array} own @param {ArrayLike<number>} values @returns {number} 1 where they differed */
@@ -2843,10 +2856,9 @@ export function createGlContext(options = {}){
                 changed |= copyChanged(now.texCoords[unit] ??= notYet(4), texCoords[unit]);
             }
         }
-        const fogCoord = record(GL.CURRENT_FOG_COORDINATE).values[0];
-        if (changed !== 0 || now.fogCoord !== fogCoord)
+        changed |= copyChanged(now.fogCoord, numbersOf(GL.CURRENT_FOG_COORDINATE, 1));
+        if (changed !== 0)
         {
-            now.fogCoord = fogCoord;
             now.version++;
         }
         return now;

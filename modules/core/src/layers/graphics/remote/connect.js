@@ -181,6 +181,27 @@ export const lentOf = senders=>{
 };
 
 /**
+ * Every root's fences by why, the longest time first, as one line: a report drops a deeper
+ * structure.
+ *
+ * @param {{ fencedFor?: () => Record<string, import('./channel.js').FencedFor> }[]} senders
+ */
+export const fencedLine = senders=>{
+    /** @type {Map<string, import('./channel.js').FencedFor>} */
+    const sum = new Map();
+    for (const [why, one] of senders.flatMap(sender=>Object.entries(sender.fencedFor?.() ?? {})))
+    {
+        const all = sum.get(why) ?? { fences: 0, ms: 0, mostMs: -1, bytes: 0, kind: '' };
+        const longer = one.mostMs > all.mostMs ? one : all;
+        sum.set(why, { fences: all.fences + one.fences, ms: all.ms + one.ms,
+            mostMs: longer.mostMs, bytes: longer.bytes, kind: longer.kind });
+    }
+    return [...sum].sort(([, a], [, b])=>b.ms - a.ms).map(([why, one])=>
+        `${why} ${one.fences} (${one.ms.toFixed(1)} ms, at most ${one.mostMs.toFixed(1)}`
+            + ` for ${one.bytes} bytes${one.kind && ` of ${one.kind}`})`).join('; ') || 'none';
+};
+
+/**
  * The worker's phase totals summed over every root that has reported them.
  *
  * @param {{ phases: () => import('./channel.js').WorkerPhases | null }[]} senders
@@ -962,6 +983,8 @@ export function connectGraphicsWorker(options){
                     }
                     return sum;
                 }, /** @type {Record<string, number>} */ ({})),
+                /** Why calls waited for the played side to read what was not lent. */
+                fencedFor: fencedLine(senders),
                 sent: senders.reduce((sum, sender)=>{
                     /** @type {Record<string, number>} */
                     const one = sender.sent();

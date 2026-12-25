@@ -16,6 +16,10 @@ import {
 import { createFakeDevice } from './checked-device.fixture.js';
 import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
 import { createUploads } from './uploads.js';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
+
+/** A staging buffer's place over `bytes`. @param {Uint8Array<ArrayBuffer>} bytes */
+const placeOf = bytes=>({ bytes, words: new Uint32Array(bytes.buffer) });
 
 /** @param {any} [options] */
 function uploader(options = {}){
@@ -60,7 +64,7 @@ test('rows are repacked to the copy alignment with the padding left zeroed', ()=
     });
 
     const packed = new Uint8Array(rows * 256);
-    repackRows(packed, 0, source, 0, rows, bytesPerRow, 256);
+    repackRows(placeOf(packed), 0, source, 0, rows, bytesPerRow, 256);
 
     assert.equal(packed.length, rows * 256);
     for (let row = 0; row < rows; row++){
@@ -76,9 +80,38 @@ test('rows are repacked to the copy alignment with the padding left zeroed', ()=
 test('an already-aligned pitch writes just the specified rows into the mapping', ()=>{
     const source = new Uint8Array(520).fill(7, 4, 516);
     const packed = new Uint8Array(512);
-    repackRows(packed, 0, source, 4, 2, 256, 256);
+    repackRows(placeOf(packed), 0, source, 4, 2, 256, 256);
     assert.deepEqual(packed, source.subarray(4, 516));
 });
+
+test('rows go over the same by words and by bytes, wherever they begin, and make nothing by words',
+    async()=>{
+        let seed = 7;
+        const next = (/** @type {number} */ below)=>{
+            seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+            return (seed >>> 8) % below;
+        };
+        const memory = Uint8Array.from({ length: 1 << 16 }, ()=>next(256));
+        for (let round = 0; round < 400; round++)
+        {
+            const step = next(2) ? 4 : 1;
+            const view = memory.subarray(next(64) * step, (1 << 16) - next(64));
+            const [rows, row] = [1 + next(6), (1 + next(300)) * step];
+            const pitch = Math.ceil(row / 256) * 256;
+            const [offset, at] = [next(50) * step, next(4) * 256];
+            const packed = new Uint8Array(at + rows * pitch);
+            const want = packed.slice();
+            for (let y = 0; y < rows; y++)
+            {
+                want.set(view.subarray(offset + y * row, offset + (y + 1) * row), at + y * pitch);
+            }
+            repackRows(placeOf(packed), at, view, offset, rows, row, pitch);
+            assert.deepEqual(packed, want, `round ${round}`);
+        }
+        const place = placeOf(new Uint8Array(64 * 2048));
+        const made = await bytesPerCall(()=>repackRows(place, 0, memory, 0, 32, 2000, 2048));
+        assert.ok(made < 2, `${made} bytes a level of 32 rows`);
+    });
 
 test('a compressed upload goes through a staging buffer, never a direct write', ()=>{
     const { gpu, copies, upload, staged } = uploader();

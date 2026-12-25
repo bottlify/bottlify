@@ -941,19 +941,14 @@ export function createFakeDevice(options = {}){
         /** @param {any} from @param {any} to @param {any} extent */
         encoder.copyBufferToTexture = (from, to, extent)=>{
             closed('copyBufferToTexture');
-            const refused = options.refuseCopy?.({ source: from, destination: to, size: extent });
-            if (refused)
-            {
-                encoder.invalid = true;
-                refuse(refused);
-            }
             // The dictionaries are read at the call, as a browser reads them: the caller may
             // fill them again for its next copy.
             const source = { ...from };
             const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
             const size = Array.isArray(extent) ? [...extent] : { ...extent };
             copied('copyBufferToTexture', source.buffer, destination.texture,
-                copyRefusal(source, destination, size));
+                options.refuseCopy?.({ source, destination, size })
+                    ?? copyRefusal(source, destination, size));
             deferred.push(()=>moveTexels(source, destination, size));
             calls.push({ op: 'copyBufferToTexture', encoder, source, destination, size });
         };
@@ -1053,8 +1048,12 @@ export function createFakeDevice(options = {}){
             calls.push({ op: 'resolveQuerySet', encoder, querySet, firstQuery, queryCount,
                 destination, destinationOffset });
         };
-        /** @param {any} source @param {any} destination @param {any} size */
-        encoder.copyTextureToTexture = (source, destination, size)=>{
+        /** @param {any} from @param {any} to @param {any} extent */
+        encoder.copyTextureToTexture = (from, to, extent)=>{
+            // Read at the call, as `copyBufferToTexture`'s.
+            const source = { ...from, ...from.origin ? { origin: { ...from.origin } } : {} };
+            const destination = { ...to, ...to.origin ? { origin: { ...to.origin } } : {} };
+            const size = Array.isArray(extent) ? [...extent] : { ...extent };
             copied('copyTextureToTexture', source.texture, destination.texture,
                 copyRefusal(source, destination, size));
             deferred.push(()=>moveTexels(source, destination, size));
@@ -1171,7 +1170,18 @@ export function createFakeDevice(options = {}){
             // WebGPU's rule a renderer has to keep: a buffer binding is no
             // smaller than its layout says the shader reads. A real device
             // refuses the frame the group is used in; this one refuses the
-            // call, so a test cannot pass over it.
+            // call, so a test cannot pass over it. Nor does a group lack a
+            // binding of its layout or bring another.
+            const wanted = descriptor.layout?.descriptor?.entries;
+            const given = descriptor.entries ?? [];
+            if (wanted && (given.length !== wanted.length || wanted.some(
+                (/** @type {any} */ one)=>!given.some((/** @type {any} */ entry)=>
+                    entry?.binding === one.binding))))
+            {
+                throw new Error(`a group of ${descriptor.layout.descriptor.label ?? 'a layout'}`
+                    + ` binds [${given.map((/** @type {any} */ entry)=>entry?.binding)}] where it takes`
+                    + ` [${wanted.map((/** @type {any} */ one)=>one.binding)}]`);
+            }
             for (const entry of descriptor.entries ?? [])
             {
                 const buffer = entry.resource?.buffer;
