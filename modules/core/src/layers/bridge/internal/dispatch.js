@@ -1326,17 +1326,18 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // The handler can still read its arguments and frame after another
-        // thread has entered the same function.
-        entry.args = argumentArray(args.length);
-        this.frames[this.depth] = undefined;
         // A parked call's EAX belongs to whatever wakes the thread, and it
         // carries the wait's own result. Writing a placeholder here would
-        // overwrite the answer before the guest ever sees it.
+        // overwrite the answer before the guest ever sees it. Its handler has
+        // returned, so its arguments and frame are the next call's.
         if (this.kinds[at] === PARKED_KIND)
         {
             return;
         }
+        // The handler can still read its arguments and frame after another
+        // thread has entered the same function.
+        entry.args = argumentArray(args.length);
+        this.frames[this.depth] = undefined;
         if (this.suspend === null)
         {
             throw new Error(
