@@ -2490,12 +2490,9 @@ class Dispatcher {
     }
 
     /**
-     * Every hook's own counters, for a frame report: how often it ran,
-     * how often it answered the call itself, how often the guest's own
-     * code ran instead, how often -- in oracle mode -- the two
-     * disagreed, and the wall time spent inside the handler call itself
-     * (every call, not sampled -- unlike the `trap` phase). One empty list
-     * where nothing is hooked, as every frame asks.
+     * Every hook's own counters, for a frame report: its calls, those it answered itself, those
+     * the guest's own code ran instead, those the two disagreed over in oracle mode, and the
+     * time inside the handler, every call's. One empty list where nothing is hooked.
      *
      * @returns {readonly { name: string, calls: number, handled: number,
      *     fellThrough: number, mismatches: number, ms: number }[]}
