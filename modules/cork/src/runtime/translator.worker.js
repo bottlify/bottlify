@@ -171,8 +171,7 @@ function connection(send, loan = null){
     }, ()=>loan === null || loan.load(STATE) === SERVING);
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, placed?: boolean,
-     *     current?: Int32Array,
-     *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
+     *     current?: Int32Array, record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
