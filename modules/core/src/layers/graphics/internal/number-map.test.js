@@ -53,8 +53,8 @@ test('every call answers as a Map of the same calls, a walk that deletes as it g
             }
             assert.deepEqual([own.size, own.has(key), own.get(key), own.keys(), own.values(),
                 [...own]],
-            [model.size, model.has(key), model.get(key), [...model.keys()], [...model.values()],
-                [...model]]);
+                [model.size, model.has(key), model.get(key), [...model.keys()], [...model.values()],
+                    [...model]]);
         }
     });
 

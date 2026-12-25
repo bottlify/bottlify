@@ -470,13 +470,7 @@ export function decodeClient(bytes, width, height, depth, format, type, state, e
     }
     const integer = INTEGER_CLIENT_FORMATS.has(format) || format === GL.STENCIL_INDEX;
     const little = !state.swapBytes;
-    // The pixels alone are read, a row at a time where others lie between: what a side reads is
-    // what the one that draws is lent, and a small part of a large image is not all of it.
-    const rowBytes = width * layout.pixelBytes;
-    const together = layout.rowStride === rowBytes
-        && (depth === 1 || layout.imageStride === rowBytes * height);
-    let view = sourceFields(bytes.subarray(layout.first,
-        layout.first + (together ? rowBytes * height * depth : rowBytes)));
+    const view = sourceFields(bytes);
     const out = new Float64Array((emit ? width : width * height * depth) * 4);
     const depthFormat = DEPTH_FORMATS.has(format) || format === GL.STENCIL_INDEX;
     if (!depthFormat)
@@ -494,12 +488,7 @@ export function decodeClient(bytes, width, height, depth, format, type, state, e
     {
         for (let y = 0; y < height; y++)
         {
-            let at = together ? (z * height + y) * rowBytes : 0;
-            if (!together && y + z > 0)
-            {
-                const from = layout.first + z * layout.imageStride + y * layout.rowStride;
-                view = sourceFields(bytes.subarray(from, from + rowBytes));
-            }
+            let at = layout.first + z * layout.imageStride + y * layout.rowStride;
             for (let x = 0; x < width; x++, texel += 4, at += layout.pixelBytes)
             {
                 if (packed)
