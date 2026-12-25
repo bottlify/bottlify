@@ -72,7 +72,7 @@ async function start({ entry, bundle, args, memory, concurrency, fakeGpu, graphi
         ...memory ? { memorySize: memory * 2 ** 20 } : {},
         ...fakeGpu ? {} : { gpuAdapter: 'software' }, device: { graphicsWorker } });
     page.ended = null;
-    app.run({ timeoutMs: 600_000 }).then((/** @type {number} */ code)=>{
+    app.run().then((/** @type {number} */ code)=>{
         page.ended = `exit ${code}`;
     }, (/** @type {any} */ error)=>{
         page.ended = `failed: ${error?.message ?? error}`;

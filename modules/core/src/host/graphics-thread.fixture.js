@@ -20,7 +20,7 @@ import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device
 /**
  * @param {Record<string, unknown>} open  the `open` message's options
  * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
- * @param {{ vendor?: string, features?: string[] }} [card]  its adapter
+ * @param {{ vendor?: string, features?: string[], empty?: boolean }} [card]  its adapter
  */
 export function graphicsThread(open, look, card){
     const { port1, port2 } = new MessageChannel();

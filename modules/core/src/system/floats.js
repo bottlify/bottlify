@@ -152,7 +152,9 @@ export function copyFloats(to, at, from, start = 0, count = from.length - start)
         to.set(from, at);
         return;
     }
-    const [into, given] = from instanceof Float32Array ? [wordsOf(to), wordsOf(from)] : [to, from];
+    const exact = from instanceof Float32Array;
+    const into = exact ? wordsOf(to) : to;
+    const given = exact ? wordsOf(from) : from;
     for (let k = 0; k < count; k++)
     {
         into[at + k] = given[start + k];
@@ -161,6 +163,18 @@ export function copyFloats(to, at, from, start = 0, count = from.length - start)
 
 /** Whether two arrays of floats hold the same bits. @param {Float32Array} a @param {Float32Array} b */
 export function sameFloats(a, b){
-    const [one, other] = [wordsOf(a), wordsOf(b)];
-    return one.length === other.length && one.every((word, k)=>word === other[k]);
+    const one = wordsOf(a);
+    const other = wordsOf(b);
+    if (one.length !== other.length)
+    {
+        return false;
+    }
+    for (let k = 0; k < one.length; k++)
+    {
+        if (one[k] !== other[k])
+        {
+            return false;
+        }
+    }
+    return true;
 }

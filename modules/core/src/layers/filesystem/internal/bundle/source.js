@@ -94,11 +94,15 @@ const SEPARATOR = String.fromCharCode(92);
  *        it lies there, as Windows reads a file, rather than kept on the way.
  * @param {boolean} [options.atOnce]
  *        Whether a call that cannot park may have a missing block (`FilePlace`).
+ * @param {(index: number) => void} [options.reached]
+ *        Told a kept block as the program's reads come to it, once while they stay in it.
+ * @param {{ bytes: number }} [options.taken]  Counts the bytes its reads took of kept blocks.
  * @returns {import('../memory-store.js').SourceStore & { unplaced: number,
  *     readInto: NonNullable<import('../memory-store.js').SourceStore['readInto']> }}
  */
 export function createBundleSource({
-    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false,
+    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false, reached = ()=>{},
+    taken = { bytes: 0 },
 })
 {
     /** @type {import('../memory-store.js').StoredEntry[]} */
@@ -168,6 +172,8 @@ export function createBundleSource({
 
     /** The blocks the read under way found not here. @type {MissingBlock[] | null} */
     let notHere = null;
+    /** The block `reached` was told last. */
+    let lastReached = -1;
     /** The part of a kept block being handed over, for `handPart`: a function made for each
      * would be garbage at every read. */
     const part = { from: 0, to: 0, into: 0,
@@ -201,9 +207,18 @@ export function createBundleSource({
             (notHere ??= []).push({ index: block.index, offset: block.offset,
                 packed: block.packed });
         }
-        else if (to === block.length)
+        else
         {
-            blocks.readThrough?.(block.index);
+            taken.bytes += to - from;
+            if (block.index !== lastReached)
+            {
+                lastReached = block.index;
+                reached(block.index);
+            }
+            if (to === block.length)
+            {
+                blocks.readThrough?.(block.index);
+            }
         }
     };
     /** @param {string} path @param {MissingBlock[]} lacking */

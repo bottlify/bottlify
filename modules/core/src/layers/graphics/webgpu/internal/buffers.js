@@ -444,7 +444,7 @@ class DynamicBuffer {
                 throw new TypeError(`"${this.label}" is handed no room in the run cache for its`
                     + ' bytes');
             }
-            this.#shadow = this.#options.room.bytes(this.#capacity).fill(0);
+            this.#shadow = this.#options.room.bytes(this.#capacity, true);
         }
         return this.#shadow;
     }

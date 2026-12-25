@@ -199,6 +199,12 @@ const lastWordsOf = run=>{
 };
 
 /**
+ * What closes a ring once its queued writes are done.
+ * @param {{ close(after?: () => void): void }} side @param {(() => void) | undefined} after
+ */
+const closingOf = (side, after)=>()=>side.close(after);
+
+/**
  * Only worker replies can defer an unfinished record in the run.
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {{ strings?: number, whileFull?: (() => void) | null, now?: () => number,
@@ -596,7 +602,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         close(after){
             if (last && flushing && !closed)
             {
-                flushing.then(()=>this.close(after));
+                flushing.then(closingOf(this, after));
                 return;
             }
             spare?.dispose();

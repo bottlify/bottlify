@@ -20,10 +20,11 @@ without it a title's films do not play. The title scenarios need a bundle under
 repository; without one they say so and stop. A bundle mounts at `C:\App` in
 the guest, its files directly in that directory.
 
-> **`oneRun: false` is the slow road: a bottle under 512 MB.** Its memory has no one run, every
+> **`oneRun: false` is the slow road: a small bottle.** Its memory has no one run, every
 > access of 32-bit code reads the frame table, and a program that does little else ran 1.45 times
-> slower (24.12.2026, node and Chromium alike). Measure speed at `--memory 1024`, or at both, and
-> never set a figure from one road beside one from the other. The report's cork section says which.
+> slower (24.12.2026, node and Chromium alike). The report's cork section says which road a run was
+> on and the size from which a bottle has the fast one (`flatBytesOf` in core's app.js); never set
+> a figure from one road beside one from the other.
 
 ## [`game.mjs`](game.mjs): a title, a run, a report
 
@@ -100,6 +101,7 @@ too).
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |
 | `--machine-memory MB` | 0 | every process of the run together (`machineMemory`); 0 bounds each process by `--memory` alone |
 | `--watch-left` | off | the rooms of the run's cache and the pages of its memory filled with a pattern as they are given back and looked at as they are taken again: a write between is printed as it is found, and in the report, with whose the room was (`watchLeft`) |
+| `--cache-hot JSON` | `{"blocks":32}` | MiB of a space of the run's cache in memory at most, by its name (`cache.hotMost`): `{"blocks":16,"texels":8,"translations":8}`; the player's is `cacheHot=` in its address |
 | `--disc FILE` | none | a disc image mounted as D: for the run, as the disc a program was installed from stays in the drive |
 | `--type text,after` | off | text typed into whatever has the focus, a character a presented frame from `after`, each a key press with its character. Repeatable |
 | `--paste text,after` | off | text put on the clipboard and pasted with Control-V at `after`. Repeatable |
@@ -406,7 +408,7 @@ Reading it:
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
   program's thread's; each with the most it came to. `reserve` at its end is the room
   the worker gives up where a frame's is refused, how many times it had to, and how many waits of
-  up to a second brought no room (one a frame at most): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
+  up to a second brought no room (one a second at first, then after 2, 4, 8 and 16): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the

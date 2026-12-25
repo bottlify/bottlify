@@ -216,7 +216,10 @@ const ROADS = {
     'point divisor': (gl, r)=>gl.glVertexBindingDivisor(r(ATTRIBS), r(3)),
     'taken from a ring\'s block': (gl, r, { buffers, taken })=>{
         // The words the routines keep: pointers and enables no call of the context brought.
-        const words = new Int32Array(POINTER_WORDS + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
+        // They lie somewhere in a ring, not at its start.
+        const first = r(4) * 8;
+        const ring = new Int32Array(first + POINTER_WORDS + GL_POINTERS.COUNT * GL_POINTERS.WORDS);
+        const words = ring.subarray(first);
         words.set(gl.drawSources);
         words.set(gl.boundWords, (GL_BOUND.ACTIVE_UNIT - FROM) / 4);
         words[3] ^= 1 << [0, 3, 8, 1, 6][r(5)];
@@ -229,7 +232,7 @@ const ROADS = {
         words.set(kind === KIND.GENERIC ? [bit, 4, GL.FLOAT, 0, 32, r(8) * 4]
             : [4, GL.FLOAT, 32, r(8) * 4], at + ARGUMENTS);
         words[at + BUFFER] = r(3) ? buffers[r(buffers.length)] : 0;
-        gl.takeBound(words, taken);
+        gl.takeBound(ring, first, taken);
     },
 };
 

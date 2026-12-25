@@ -11,7 +11,7 @@ import { DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, defaultMemorySize,
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
-import { createBell, createRemoteExecutor } from './internal/executor.js';
+import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
@@ -29,6 +29,7 @@ import {
     SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
+import { readWaited } from '../../system/waited.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -45,6 +46,10 @@ export const TRANSLATION_ZONE_BYTES = 256 * 1024 * 1024;
  * engine, the translator's state in it, its compiled code (`roadmap/decisions.md` A245).
  */
 const EXECUTOR_BYTES = 12 << 20;
+
+/** How long after an executor found no pages for its tables one is asked for again: chosen, the
+ * window by which a process's need of one is judged. */
+const ROOMLESS_MS = 1000;
 
 /**
  * Whether the tab's account has room for one more executor's worker, taken on
@@ -123,22 +128,8 @@ export function accountLosses(config, log){
     return { loss, memoryRefused };
 }
 
-/**
- * The record in the run's translation store of how many executors past the
- * process's own the last run of the bundle had running threads at once: one
- * byte, the count. It follows each run, falling as well as rising, so a
- * start-up burst once seen does not open workers every later run leaves idle.
- */
-export const EXECUTORS_OPENED_KEY = 'cpu/executors-opened';
-
-/**
- * How long an executor past the process's own runs no thread before its worker
- * is closed: an idle worker holds some tens of megabytes of the tab (its engine,
- * its translator, its compiled code), and one wanted again opens in some tens of
- * milliseconds, a stall a program pays at a change of scene rather than in
- * every frame of a game that runs fewer threads at once than it has processors.
- */
-export const EXECUTOR_IDLE_MS = 10_000;
+/** How many openings of executors a report names, the first of the run. */
+const OPENINGS_KEPT = 32;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired
@@ -531,13 +522,14 @@ export function createCpuModule(){
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
+             *          roomlessUntil: number,
              *          bell: ReturnType<typeof createBell> | null,
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
+             *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
-             *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
@@ -546,10 +538,10 @@ export function createCpuModule(){
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          loss: (detail: string) => void,
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
-             *          learned: { store: any, opened: number } | null, ranAtOnce: number,
+             *          ranAtOnce: number,
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
+             *          opened: { index: number, asked: number, open: number }[],
              *          closedIdle: number,
-             *          idleWatch: any,
              *          stretches: ReturnType<typeof stretchRecorder> | null,
              *          store: any, engine: any
              *          figures: import('@bottlify/cellar').Table | null }}
@@ -575,14 +567,18 @@ export function createCpuModule(){
                 openExecutor: null,
                 opening: new Map(),
                 unopened: new Set(),
+                // Until when none is opened, the last asked for having found no room for its pages.
+                roomlessUntil: 0,
                 // Those closed while idle (`closeExecutor`) whose workers are still going:
                 // one is opened again at its index only once its worker is gone.
                 closing: new Map(),
+                // When each was asked for and was open, on the clock the run's frames are
+                // timed by: what opening one costs a frame is read beside them.
+                opened: [],
                 // How many were closed while idle, and what they retired, still the process's.
                 closedIdle: 0,
                 retiredClosed: 0,
                 // The timer that closes idle executors, while any is open.
-                idleWatch: null,
                 bell: null,
                 // What the process placed in the run's memory for its life, given back
                 // once its executors are gone.
@@ -593,8 +589,7 @@ export function createCpuModule(){
                 // placed once the process has others.
                 unbroken: null,
                 beforeTrap: null,
-                // Told how long each crossing of this executor's thread took (`trapTimed`).
-                trapTimed: null,
+                afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
@@ -623,7 +618,6 @@ export function createCpuModule(){
                 // The store the executors this bundle's threads ran on at once are
                 // kept in, and what it holds, once read: none in a run that opens
                 // them all. And the most this run's threads ran on at once.
-                learned: null,
                 ranAtOnce: 0,
                 // The write watch over the host's page marks, made at the first watch.
                 writes: null,
@@ -790,8 +784,8 @@ export function createCpuModule(){
                 // threads (`executors`). The program is told it has a processor
                 // for each (`processorsFor`).
                 executors: Math.min(MAX_EXECUTORS, Math.max(1, config?.executors ?? 1)),
-                // How long one past the first runs no thread before it is closed.
-                executorIdleMs: config?.executorIdleMs ?? EXECUTOR_IDLE_MS,
+                // Before which none is opened, for a run that measures what one costs.
+                executorsFrom: performance.now() + (config?.executorsAfterMs ?? 0),
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
@@ -885,7 +879,7 @@ export function createCpuModule(){
             const wantExecutor = (/** @type {number} */ index)=>{
                 const open = state.openExecutor;
                 if (open === null || state.disposed || !(index >= 1 && index < settings.executors)
-                    || state.unopened.has(index))
+                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
                 {
                     return false;
                 }
@@ -893,8 +887,14 @@ export function createCpuModule(){
                 {
                     return true;
                 }
+                // No room for one is none for another, until some is let go of.
+                if (performance.now() < state.roomlessUntil)
+                {
+                    return false;
+                }
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
+                const asked = performance.now();
                 state.opening.set(index, closing.then(()=>open(index)).then(remote=>{
                     state.closedRows.delete(index);
                     state.opening.delete(index);
@@ -905,6 +905,10 @@ export function createCpuModule(){
                     }
                     state.remotes = [...state.remotes, remote]
                         .sort((a, b)=>a.index - b.index);
+                    if (state.opened.length < OPENINGS_KEPT)
+                    {
+                        state.opened.push({ index, asked, open: performance.now() });
+                    }
                     executorsHeld();
                     // Its worker gone without the process ending it (the tab's
                     // memory, a crash): no thread is placed on it again, the one
@@ -924,10 +928,14 @@ export function createCpuModule(){
                         loss(`executor ${index}'s worker went (${reason}): its threads`
                             + ' run on the others, the one it ran from its last state');
                     });
-                    watchIdle();
                     return undefined;
                 }, (/** @type {any} */ error)=>{
                     state.opening.delete(index);
+                    if (error?.code === NO_EXECUTOR_ROOM)
+                    {
+                        state.roomlessUntil = performance.now() + ROOMLESS_MS;
+                        return;
+                    }
                     state.unopened.add(index);
                     const why = String(error?.message ?? error);
                     state.executorsUnopened.push(why);
@@ -986,56 +994,29 @@ export function createCpuModule(){
                 }).finally(()=>state.closing.delete(index)));
             };
             /**
-             * Closes, every `EXECUTOR_IDLE_MS`, each executor that ran no slice since
-             * the last look (its `epoch` unchanged) and runs none now: a program
-             * opens as many as its threads want at once, and its busiest moment held
-             * them for its whole life.
+             * Lets executor `index` go where no thread runs on it: the scheduler's word that it
+             * is spare (`executor-need.js`).
+             *
+             * @param {number} index
+             * @returns {boolean} whether it goes
              */
-            const watchIdle = ()=>{
-                if (state.idleWatch !== null)
+            const releaseExecutor = index=>{
+                const remote = executorAt(state.remotes, index);
+                if (!remote || remote.busy())
                 {
-                    return;
+                    return false;
                 }
-                /** @type {Map<any, number>} */
-                const seen = new Map();
-                state.idleWatch = setInterval(()=>{
-                    for (const remote of state.remotes)
-                    {
-                        const epoch = remote.epoch();
-                        if (!remote.busy() && seen.get(remote) === epoch)
-                        {
-                            seen.delete(remote);
-                            closeExecutor(remote);
-                        }
-                        else
-                        {
-                            seen.set(remote, epoch);
-                        }
-                    }
-                    if (state.remotes.length === 0)
-                    {
-                        clearInterval(state.idleWatch);
-                        state.idleWatch = null;
-                    }
-                }, settings.executorIdleMs);
-                state.idleWatch.unref?.();
+                closeExecutor(remote);
+                return true;
             };
             /**
-             * The most of the process's other executors its threads ran on at once,
-             * as it rises (the scheduler's count): kept for the bundle's next run,
-             * which opens as many at its start.
+             * The most of the process's other executors its threads ran on at once, for the
+             * report (the scheduler's count).
              *
              * @param {number} count
              */
             const ranOnExecutors = (/** @type {number} */ count)=>{
                 state.ranAtOnce = Math.max(state.ranAtOnce, count);
-                const learned = state.learned;
-                if (learned !== null && state.ranAtOnce > 0 && state.ranAtOnce !== learned.opened)
-                {
-                    learned.opened = state.ranAtOnce;
-                    Promise.resolve(learned.store.put(EXECUTORS_OPENED_KEY,
-                        Uint8Array.of(learned.opened))).catch(()=>{});
-                }
             };
 
             /**
@@ -1094,6 +1075,42 @@ export function createCpuModule(){
                     started().traceWrite(at, length, name, store),
             } : null;
             current = state;
+            /**
+             * The clock of the program's writes over one machine. Apart from `watchWrites`, which
+             * every draw asks: JavaScriptCore makes the scope of a closure at each call.
+             *
+             * @param {any} host
+             */
+            const writeClockOf = host=>{
+                /** @type {number[]} */
+                const epochCounts = [];
+                return createWriteClock({
+                    // Every page, where the engine cannot say which.
+                    take(from, bytes, out){
+                        const count = host.takeWrites(from, bytes, out);
+                        if (count !== null)
+                        {
+                            return count;
+                        }
+                        for (let at = 0; at < bytes / 4096; at++)
+                        {
+                            out[at] = from / 4096 + at;
+                        }
+                        return bytes / 4096;
+                    },
+                    // One list, filled again: the clock reads it at once.
+                    epochs: ()=>{
+                        // An executor gone counts none, as one never there.
+                        epochCounts.fill(0);
+                        for (const remote of state.remotes)
+                        {
+                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
+                        }
+                        return epochCounts;
+                    },
+                }, forLife);
+            };
+
             return {
                 ...(trace ? { writeTrace: trace } : {}),
                 layout: {
@@ -1195,7 +1212,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const warmBody = (space, key)=>{
-                        if (cache.space(space).with(key, ()=>true, { wait: true }) === true)
+                        if (readWaited(cache.space(space), key, ()=>true) === true)
                         {
                             return true;
                         }
@@ -1210,8 +1227,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const bringBody = (space, key)=>{
-                        const here = ()=>cache.space(space).with(key, ()=>true, { wait: true })
-                            === true;
+                        const here = ()=>readWaited(cache.space(space), key, ()=>true) === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
@@ -1304,40 +1320,26 @@ export function createCpuModule(){
                             };
                             return remote;
                         });
-                        state.openExecutor = index=>(executorRoom(settings)
-                            ? openOne(index)
-                            : Promise.reject(new Error('the tab\'s memory has no room'
-                                + ' for its worker')));
-                        const store = hostConfig.cork?.store ?? null;
+                        state.openExecutor = async index=>{
+                            if (!executorRoom(settings))
+                            {
+                                throw new Error('the tab\'s memory has no room for its worker');
+                            }
+                            try
+                            {
+                                return await openOne(index);
+                            }
+                            catch (e){
+                                openAccount(settings.memoryBudget.tab,
+                                    { holder: settings.memoryHolder })
+                                    .give(EXECUTOR_BYTES, 'engine');
+                                throw e;
+                            }
+                        };
                         if (config?.eagerExecutors === true)
                         {
                             wantExecutors(settings.executors - 1);
                             await Promise.all(state.opening.values());
-                        }
-                        // A process beside another -- a helper a program starts and
-                        // waits on -- opens none ahead: a tiny scanner opening the
-                        // game's count of executors, each a worker with its own
-                        // translator, took seconds to start, past the wait of the
-                        // program that started it.
-                        else if (store !== null && config?.learnExecutors !== false)
-                        {
-                            // As many as the bundle's threads ran on at once in its
-                            // last run, opened now, during the start: one opened when
-                            // a thread first wants it comes some tens of milliseconds
-                            // late, a stall in the middle of a game, and one no
-                            // thread wants this time only sleeps until it is closed.
-                            // What ran at once before the answer is kept once it comes.
-                            Promise.resolve(store.get(EXECUTORS_OPENED_KEY))
-                                .catch(()=>null).then(bytes=>{
-                                    const had = bytes?.[0] ?? 0;
-                                    if (state.disposed || state.openExecutor === null)
-                                    {
-                                        return;
-                                    }
-                                    state.learned = { store, opened: had };
-                                    ranOnExecutors(0);
-                                    wantExecutors(Math.min(had, settings.executors - 1));
-                                });
                         }
                     }
                     state.cork = state.host.cork();
@@ -1379,16 +1381,15 @@ export function createCpuModule(){
                     // slice (`interruptProcess`): answered as at a crossing,
                     // and no crossing of this one's thread -- or put off to
                     // the next back edge where the scheduler says so.
-                    state.host.onInterrupt?.(()=>state.beforeTrap?.(false));
+                    state.host.onInterrupt?.(()=>{
+                        const answered = state.beforeTrap?.(false);
+                        state.afterTrap?.();
+                        return answered;
+                    });
                     state.host.onTrap((/** @type {number} */ id)=>{
                         state.beforeTrap?.(true);
-                        if (state.trapTimed === null)
-                        {
-                            return dispatch(id);
-                        }
-                        const began = performance.now();
                         const answer = dispatch(id);
-                        state.trapTimed(performance.now() - began);
+                        state.afterTrap?.();
                         return answer;
                     });
                     // Cork's tiers build a processor exception's record themselves
@@ -1639,6 +1640,8 @@ export function createCpuModule(){
                  * @param {number} address @param {number} length
                  */
                 wordsLent: (address, length)=>state.host?.wordsLent?.(address, length),
+                /** Lets go the modules this thread's translator holds, for a tool: how many. */
+                letGoModules: ()=>state.host?.cork().letGoModules?.() ?? 0,
                 /** A frame was presented: marked in a stretch being recorded. */
                 presented: ()=>state.host?.presented?.(),
                 /**
@@ -1698,6 +1701,10 @@ export function createCpuModule(){
                 ramInRun: ()=>started().ramInRun?.() === true,
                 /** @param {number} low @param {number} high */
                 pin: (low, high)=>started().pinRange?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                pinRun: (low, high)=>started().pinRun?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                unpinRun: (low, high)=>state.host?.unpinRun?.(low, high),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.
@@ -1949,6 +1956,9 @@ export function createCpuModule(){
                     state.host?.playProcessor?.(processor);
                 },
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
+                releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
+                /** Whether they open as they are needed, not all at the start. */
+                executorsByNeed: ()=>config?.eagerExecutors !== true,
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for
@@ -1956,6 +1966,9 @@ export function createCpuModule(){
                  * from the start, before the others are made.
                  */
                 processors: ()=>processorsFor({ executors: settings.executors }),
+                /** `work` as one step beside the guest's split locks (`CorkHost.lockHeld`). */
+                lockHeld: (/** @type {() => any} */ work)=>(state.host?.lockHeld
+                    ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
                 /**
@@ -2010,20 +2023,11 @@ export function createCpuModule(){
                  * back edge.
                  *
                  * @param {((crossing: boolean) => boolean | void) | null} handler
+                 * @param {(() => void) | null} [after]  told once either is answered
                  */
-                beforeTrap(handler){
+                beforeTrap(handler, after = null){
                     state.beforeTrap = handler;
-                },
-
-                /**
-                 * Who is told how long each crossing of this executor's thread
-                 * took to answer, its synchronous part: the scheduler, which
-                 * weighs which thread's calls this executor spends itself on.
-                 *
-                 * @param {((ms: number) => void) | null} handler
-                 */
-                trapTimed(handler){
-                    state.trapTimed = handler;
+                    state.afterTrap = after;
                 },
 
                 /**
@@ -2445,33 +2449,7 @@ export function createCpuModule(){
                     let writes = state.writes;
                     if (writes === null || writes.host !== host)
                     {
-                        /** @type {number[]} */
-                        const epochCounts = [];
-                        writes = state.writes = { host, clock: createWriteClock({
-                            // Every page, where the engine cannot say which.
-                            take(from, bytes, out){
-                                const count = host.takeWrites(from, bytes, out);
-                                if (count !== null)
-                                {
-                                    return count;
-                                }
-                                for (let at = 0; at < bytes / 4096; at++)
-                                {
-                                    out[at] = from / 4096 + at;
-                                }
-                                return bytes / 4096;
-                            },
-                            // One list, filled again: the clock reads it at once.
-                            epochs: ()=>{
-                                // An executor gone counts none, as one never there.
-                                epochCounts.fill(0);
-                                for (const remote of state.remotes)
-                                {
-                                    epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                                }
-                                return epochCounts;
-                            },
-                        }, forLife) };
+                        writes = state.writes = { host, clock: writeClockOf(host) };
                     }
                     return whole ? writes.clock.lastWrite(address, length)
                         : writes.clock.watch(address, length);
@@ -2642,15 +2620,17 @@ export function createCpuModule(){
                     executorsRefused: instance.executorsRefused,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,
+                    // The pages of those open, and how often there were none for one.
+                    executorRoom: instance.host?.executorRoom?.() ?? null,
                     // The executors asked for and not open yet, by index: a worker
                     // takes some tens of milliseconds to open, and more on a busy
                     // machine, so one asked for at a run's start may still be
                     // opening when a short run ends.
                     executorsOpening: [...instance.opening.keys()],
-                    // Those closed after `executorIdleMs` without a thread, and the
-                    // most this run's threads ran on at once, which its next run
-                    // opens at its start (`EXECUTORS_OPENED_KEY`).
+                    // Those let go as spare (`executor-need.js`), and the most this run's
+                    // threads ran on at once.
                     executorsClosed: instance.closedIdle,
+                    executorsOpened: [...instance.opened],
                     executorsRanAtOnce: instance.ranAtOnce,
                     // Collections brought forward on this thread for translated
                     // code let go (`releasedCode`), every process's on it together.
@@ -2763,8 +2743,6 @@ export function createCpuModule(){
                 // Every executor's worker gone before the machine is. One still
                 // opening closes itself once open.
                 current.openExecutor = null;
-                clearInterval(current.idleWatch);
-                current.idleWatch = null;
                 await Promise.allSettled([...current.opening.values(),
                     ...current.closing.values()]);
                 await Promise.all([...current.remotes, ...current.lostRemotes]

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createClock, createHostClock } from './time.js';
 
 /** A host clock we control, so intervals are exact rather than approximate. */
@@ -198,3 +199,23 @@ test('the guest\'s date is the host\'s again after a sleep not counted, or a dat
         alone.advance(500);
         assert.equal(alone.wallClock(), host.counter + 500, 'with no date to hold to');
     });
+
+test('a turn credited from the machine\'s clock hands no fraction from call to call', async()=>{
+    // Each fraction handed over is a number made where the call is not inlined; it was 51 bytes.
+    const TURNS = 10_000;
+    const { now, date } = createHostClock(()=>null);
+    const clock = createClock({ now, date });
+    const heard = new Float64Array(1);
+    clock.whenMoved(times=>{
+        heard[0] = times[0];
+    });
+    const credit = clock.creditFrom(now, 250);
+    const made = await bytesMadeIn('internal/time.js', ()=>{
+        for (let turn = 0; turn < TURNS; turn++)
+        {
+            credit();
+        }
+    }, { windows: 4 });
+    assert.ok(made / TURNS < 24, `${made / TURNS} bytes a turn`);
+    assert.ok(heard[0] > 0);
+});

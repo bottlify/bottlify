@@ -301,6 +301,8 @@ const EMITTED = {
     259: 'c8a117020b7027e0',
     // At the frame table, a frame whose one bit is SEAM is asked only whether the bytes cross it.
     261: '7c0b93d7eff5d06f',
+    // A register one block takes off esp is looked at where a later one is entered: none here.
+    273: '7c0b93d7eff5d06f',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

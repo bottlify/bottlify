@@ -231,6 +231,11 @@ export function commandWord(all, index){
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
+/** The view a span of records lies in on whole words, null for others.
+ * @param {ByteSource} records */
+const withinOf = records=>(records instanceof GuestSpan && records.within !== null
+    && (records.within.byteOffset + records.place) % 4 === 0 ? records.within : null);
+
 /**
  * The words a run's records are read from: their buffer's one view where they lie
  * aligned in it, from `wordBase`; otherwise their own, from 0. A view made per run was
@@ -239,6 +244,11 @@ export function commandWord(all, index){
  * @param {ByteSource} records @returns {CommandWords}
  */
 export function recordWords(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return wordsOf(within.buffer);
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? wordsOf(records.buffer) : commandWords(records);
 }
@@ -249,8 +259,8 @@ export function recordWords(records){
  *
  * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
  */
-export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
-    : recordWords(records));
+export const walkWords = (records, near)=>(records instanceof GuestSpan
+    && withinOf(records) === null ? near.of(records) : recordWords(records));
 
 /**
  * Whether the records' first `length` bytes lie together, `into` then told where: as signed
@@ -260,6 +270,13 @@ export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.o
  * @param {{ words: Int32Array, at: number }} into
  */
 export const placedRecords = (records, length, into)=>{
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        into.words = intsOf(within.buffer);
+        into.at = wordBase(records);
+        return true;
+    }
     if (records instanceof GuestSpan)
     {
         return records.guest.placedWords(records.address, Math.floor(length / 4), into);
@@ -275,6 +292,11 @@ export const placedRecords = (records, length, into)=>{
 
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? records.byteOffset >>> 2 : 0;
 }
@@ -547,7 +569,7 @@ export function commandSet(slots, table){
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
         const placed = run.lie.words;
-        const base = whole ? run.lie.at : 0;
+        const base = whole ? run.lie.at >>> 0 : 0;
         const near = whole ? null : run.near.lay(/** @type {GuestSpan} */ (records).guest,
             /** @type {GuestSpan} */ (records).address, end);
         run.records = records;
@@ -555,12 +577,15 @@ export function commandSet(slots, table){
         run.next = 0;
         const call = run.call;
         // A batch can end at or beyond byte 2^32 in the run's memory.
-        const last = Math.floor(end / 4);
+        // Places in words are held whole (`| 0`): V8 else took them for fractions in some runs,
+        // by what it had compiled first, and boxed a number or more for every record. In the
+        // run's memory, which may be 16 GiB, a place has 32 bits (`>>> 0`).
+        const last = Math.floor(end / 4) | 0;
         let made = 0;
         /** The last call marked 2 and not made, and where the walk goes on once it is. */
         let waiting = -1;
         let resume = -1;
-        for (let at = Math.floor(from / 4); at < last;)
+        for (let at = Math.floor(from / 4) | 0; at < last;)
         {
             const slot = near === null ? placed[base + at] : near.at(at);
             const entry = bySlot[slot];
@@ -590,7 +615,7 @@ export function commandSet(slots, table){
                 }
             }
             let own = placed;
-            let args = base + at + ARGS;
+            let args = base + at + ARGS >>> 0;
             if (near !== null)
             {
                 own = run.record;
@@ -644,7 +669,7 @@ export function commandSet(slots, table){
             {
                 refused(/** @type {string} */ (names.get(entry)), /** @type {number} */ (hr) >>> 0);
             }
-            at = resume < 0 ? at + length : resume;
+            at = (resume < 0 ? at + length : resume) | 0;
             resume = -1;
         }
         return made;

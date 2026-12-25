@@ -31,7 +31,10 @@ function machine(returns, more = {}){
         currentThread: ()=>thread,
         unwinder: {
             lookup: ()=>null,
-            resolve: async()=>null,
+            // eslint-disable-next-line require-yield -- a stand-in that asks no guest
+            *resolve(){
+                return null;
+            },
             known: (/** @type {number} */ rip)=>rip >= 0x400000 && rip < 0x500000,
             unwindRoutine: ()=>false,
             /** A leaf: the return address off the top of its stack. @param {any} context */
@@ -91,16 +94,19 @@ test('what a guarded routine raises ends it, and an unwind past it takes its gua
             report: (...what)=>log.push(what) });
 
         guard();
-        assert.deepEqual(await raise(), { handled: true, continuation: 'continued' });
+        assert.equal(await raise(), 'continued');
         assert.deepEqual(log[0], ['c0000005', '401000']);
         assert.equal(log[1].rip, sentinel, 'at the routine\'s return');
         assert.deepEqual([log[1].rsp, log[1].below], [stack + 8, stack - 32]);
         assert.equal(log[1].long.gpr[0], 7n, 'with the answer of one that failed');
 
         log.length = 0;
-        await seh.unwindEx(/** @type {any} */ ({ ...at, gpr: at.gpr.slice() }), 0, 0x402000, 0,
-            { code: 0xc0000027, flags: 2, address: 0 }, thread);
-        assert.equal((await raise()).handled, false, 'nothing guards it after');
+        await seh.run(seh.unwindEx(/** @type {any} */ ({ ...at, gpr: at.gpr.slice() }), 0,
+            0x402000, 0, { code: 0xc0000027, flags: 2, address: 0 }, thread));
+        log.length = 0;
+        void raise();
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        assert.deepEqual(log, [fault], 'nothing guards it after: the process ends of it');
     });
 
 test('_setjmp\'s x86-64 writes the buffer its handler writes, from the same registers', async()=>{

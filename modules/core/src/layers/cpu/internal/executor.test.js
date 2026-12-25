@@ -18,7 +18,8 @@ import { Worker, setEnvironmentData } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { TRANSLATION_WEIGHT } from './shared-charge.js';
-import { LAST_TURN_MS, createBell, createRemoteExecutor, openWorker } from './executor.js';
+import { createBell, createRemoteExecutor } from './executor.js';
+import { LAST_TURN_MS, openWorker } from '../../../system/open-worker.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
@@ -524,6 +525,10 @@ test('an executor\'s diagnostics are asked and answered on its link, between sli
                 slice = remote.step();
             }
         }
+        const { spent } = /** @type {any} */ (await remote.diagnostics());
+        assert.equal(spent.takenAfter.reduce((/** @type {number} */ sum,
+            /** @type {number} */ one)=>sum + one, 0), spent.slices, 'each slice given is counted');
+        assert.ok(spent.takenAfterMs >= 0 && spent.takenAfterMs < 60_000, `${spent.takenAfterMs}`);
         const answers = await Promise.all(asked);
         // Each asked as its slice was asked for: answered as it was taken or after it ran.
         answers.forEach((value, at)=>assert.ok(value?.spent.slices >= at, `answer ${at}`));

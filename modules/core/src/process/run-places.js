@@ -20,7 +20,7 @@ const MIB = 1 << 20;
 const MAPPED = 4 * MIB;
 
 /**
- * @typedef {{ at: number, bytes: number, by: string, id: number, touched: number,
+ * @typedef {{ at: number, bytes: number, by: string, id: number, name?: string, touched: number,
  *     byMib?: number[] }} PlacedRange
  */
 
@@ -42,34 +42,40 @@ function touchedIn(buffer, at, bytes){
 }
 
 /**
- * The run's pages by who holds them, and the ranges of those `taken` or `placed`, the longest
- * first: `touched` its bytes in 4 KiB parts not all zero, a long one's by MiB. A process's tables
- * are in `cache`. `runs`: the places made of whole pages. Reads every byte placed.
+ * The run's pages by who holds them, and the ranges `taken` or `placed`, the longest first:
+ * `touched`, bytes in 4 KiB parts not all zero; `name`, what they were placed as (a process's
+ * tables). `runs` the places of whole pages, `above` what is no frame's past the memory's low
+ * part. Reads all placed.
  *
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'pages' | 'figures'>} run
  * @returns {{ free: number, frames: number, cache: number, taken: number, placed: number,
- *     touched: number, runs: number, ranges: PlacedRange[] }}
- */
+ *     touched: number, runs: number, above: number, length: number, ranges: PlacedRange[],
+ *     watched?: { given: number, looked: number, found: number } }} */
 export function runPlaces({ memory, pages, figures }){
+    const { places, pages: pagesNow } = figures();
     const held = { free: 0, frames: 0, cache: 0, taken: 0, placed: 0 };
-    /** @type {{ at: number, bytes: number, by: string, id: number }[]} */
+    let above = 0;
+    /** @type {{ at: number, bytes: number, by: string, id: number, name?: string }[]} */
     const ranges = [];
     for (let page = pages.first; page < pages.first + pages.count; page++)
     {
-        const { by, id } = pages.holderOf(page);
+        const { by, id, name } = pages.holderOf(page);
         held[by] += PAGE;
+        above += by !== 'free' && by !== 'frames' && page >= pages.homesAt ? PAGE : 0;
         if (by !== 'taken' && by !== 'placed')
         {
             continue;
         }
         const last = ranges.at(-1);
-        if (last && last.by === by && last.id === id && last.at + last.bytes === page * PAGE)
+        if (last && last.by === by && last.id === id && last.name === name
+            && last.at + last.bytes === page * PAGE)
         {
             last.bytes += PAGE;
         }
         else
         {
-            ranges.push({ at: page * PAGE, bytes: PAGE, by, id });
+            ranges.push({ at: page * PAGE, bytes: PAGE, by, id,
+                ...name === undefined ? {} : { name } });
         }
     }
     const placed = ranges.map(range=>{
@@ -81,6 +87,7 @@ export function runPlaces({ memory, pages, figures }){
             : byMib.reduce((sum, one)=>sum + one, 0), ...byMib === null ? {} : { byMib } };
     });
     return { ...held, touched: placed.reduce((sum, one)=>sum + one.touched, 0),
-        runs: figures().places.runs,
+        runs: places.runs, above, length: memory.buffer.byteLength,
+        ...pagesNow.watched ? { watched: pagesNow.watched } : {},
         ranges: placed.sort((a, b)=>b.bytes - a.bytes) };
 }

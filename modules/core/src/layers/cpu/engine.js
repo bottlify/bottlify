@@ -214,7 +214,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
- *     Default 2^20 (`Tables.HASH_SLOTS`).
+ *     Default 2^20 (`Tables.HASH_SLOTS`), and by the bottle's RAM in the core
+ *     (`entrySlotsOf`).
  * @property {boolean} [precise]         Nothing relaxed for speed: the x87 exception flags,
  *     signalling NaNs, underflow and C1 kept as the processor keeps them, and the flags an
  *     instruction leaves undefined left as the instruction model leaves them rather than as the
@@ -925,6 +926,8 @@ export function engineContractProblem(engineModule, url){
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending
  *     Regions published; resolves when the batch is instantiated.
+ * @property {() => number} [letGoModules]  Lets go every module held, between slices, for a
+ *     tool that weighs them: how many.
  * @property {() => void} [releaseModules] Release this runtime's shared code at disposal.
  * @property {(index: number) => void} [executorGone] Another executor's worker ended.
  * @property {() => Promise<void>} flush  Writes the store's own bookkeeping (a directory

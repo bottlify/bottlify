@@ -778,8 +778,7 @@ export function createSceneBuilder(kernel){
         built.current = kernel.currentAttributes();
         // Blending and colour masks per draw buffer, when they differ.
         const perBuffer = side.perBuffer?.() ?? null;
-        built.blend = now.blendOn || perBuffer?.blend.some((/** @type {boolean} */ b)=>b)
-            ? now.blend : null;
+        built.blend = now.blendOn || perBuffer?.blend.includes(true) ? now.blend : null;
         built.perBuffer = perBuffer;
         // Each unit's sampler object (3.3), when a unit has one.
         built.samplers = side.boundSamplers?.() ?? null;

@@ -7,9 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, createMemory, openMemory }
+    from '@bottlify/cellar';
 import { settledBytes } from '../opengl/allocation.fixture.js';
-import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
+import { STASH_BYTES, createBorrower, createLender, placeLending, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -638,4 +639,31 @@ test('the played side sees a place whole, though its thread sees the memory shor
     assert.equal(seen(at), seen(at + 3), 'one that reaches is kept, the memory not asked');
     assert.throws(()=>borrower.memory(2 ** 33), RangeError, 'never one cut short');
     borrower.close();
+});
+
+test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is read where it lies,'
+    + ' and one that must be copied at once is refused, to be fenced', async()=>{
+    const MIB = 1 << 20;
+    const run = await createMemory({ memory: { hot: 256 * MIB } });
+    const lending = placeLending(run);
+    assert.equal(lending.stash, 4 * MIB);
+    const length = 16 * MIB;
+    const at = run.place(length);
+    const ram = new Uint8Array(run.memory.buffer, at, length);
+    const lender = createLender({ lending, identity: run.identity, ramAt: at, ramBytes: length,
+        lost: unexpected });
+    const borrower = createBorrower(lending, address=>at + address, openMemory(run.memory));
+    ram[0] = 3;
+    ram[length - 1] = 5;
+    for (const ahead of [false, true])
+    {
+        const slot = lender.lend(0, length, 'level', ahead);
+        assert.ok(slot >= 0, `ahead ${ahead}`);
+        const seen = new Uint8Array(length);
+        assert.ok(borrower.lends.copyInto(slot, seen));
+        assert.deepEqual([seen[0], seen[length - 1]], [3, 5]);
+        assert.ok(lender.settled(slot));
+    }
+    assert.equal(lender.lend(0, length, 'level', false, true), -1);
+    assert.ok(lender.lend(0, 4 * MIB, 'level', false, true) >= 0, 'one the stash holds');
 });

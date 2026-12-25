@@ -22,7 +22,7 @@
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
- *                                  [--cork-config JSON]
+ *                                  [--cork-config JSON] [--cache-hot JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
@@ -77,14 +77,17 @@ import { takeTab } from '../lib/take-tab.mjs';
 import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
+import { describeNeed, describeWakes,
+    describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
-    describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
+    describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
+    describeEntryHash,
+    describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
-    describeMemoryRoad,
-    describeTabMemory, describeWriteWatch,
+    describeMemoryRoad, describeSoundTaken, describeTabMemory,
+    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -92,9 +95,10 @@ import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/ver
 import { VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { disassemble } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
 import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/shader-asm.js';
-import { modeOf } from './play/modes.js';
+import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
+import { flatBytesOf } from '../../modules/core/src/app.js';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -349,6 +353,9 @@ function parse(argv){
         machineMemory: number('--machine-memory', 0),
         // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
         watchLeft: argv.includes('--watch-left'),
+        // MiB of each space of the run's cache in memory at most (`cache.hotMost`), as JSON.
+        cacheHot: argv.includes('--cache-hot')
+            ? JSON.parse(argv[argv.indexOf('--cache-hot') + 1]) : null,
         watch: number('--watch', 0),
         // With --watch: the files under this directory of the volume, counted
         // at every look and listed whenever they change.
@@ -826,7 +833,7 @@ async function poll(cdp, sessionId, expression, timeoutMs, gone = ()=>null){
             }
         }
         catch (e){
-            if (!/timed out/.test(e.message))
+            if (!(e instanceof Error && /timed out/.test(e.message)))
             {
                 throw e;
             }
@@ -1002,7 +1009,7 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    say(`  ${describeMemoryRoad(cork)}`);
+    say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
@@ -1035,6 +1042,7 @@ function describeCork(cork, say){
             + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
+    say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
@@ -1376,7 +1384,24 @@ function describe(result, context, calls, symbols){
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
+    for (const line of describeTogether(result.together))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeNeed(result.executorNeed, result.executorRoom))
+    {
+        say(`  ${line}`);
+    }
+    for (const line of describeWakes(result.wakes,
+        (result.executors?.remotes ?? []).map((/** @type {any} */ one)=>one.spent)))
+    {
+        say(`  ${line}`);
+    }
     const executors = result.executors;
+    for (const line of describeOpenings(executors?.opened ?? [], result.frameRecords ?? []))
+    {
+        say(`  ${line}`);
+    }
     if (executors?.refused)
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
@@ -1405,6 +1430,19 @@ function describe(result, context, calls, symbols){
                 + ` between turns ${seconds(own.betweenMs)}; retired`
                 + ` ${(own.hereRetired / 1e9).toFixed(1)} G, ${rate(own.hereRetired, own.hereMs)}`
                 + ' in its slices');
+        }
+        const series = /** @type {any[]} */ (result.series ?? []);
+        const half = series[Math.floor(series.length / 2)];
+        say(`    ${describeTakenOff('the run', takenOff({ own, remotes: (executors.remotes ?? [])
+            .map((/** @type {any} */ one)=>({ index: one.index,
+                slicesMs: one.spent?.slicesMs ?? null,
+                answerWaitMs: one.spent?.answerWaitMs ?? null })) }))}`);
+        if (series.length > 2)
+        {
+            // Its load and its play are not one figure.
+            say(`    ${describeTakenOff(`its last ${((series[series.length - 1].at - half.at)
+                / 1000).toFixed(0)} s`, takenOff(series[series.length - 1].executors,
+                half.executors))}`);
         }
         for (const one of executors.remotes ?? [])
         {
@@ -1595,7 +1633,9 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
+    result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
@@ -2130,6 +2170,8 @@ function describe(result, context, calls, symbols){
     }
     // How the page read the sound: the shared table a worklet reads, or the ring.
     say(`  sound drained through: ${result.drain ?? '?'}`);
+    say(`  ${describeSoundTaken((result.layers ?? [])
+        .find(layer=>layer.name === 'audio')?.metrics)}`);
     if (result.steady)
     {
         const steady = result.steady;
@@ -2668,6 +2710,7 @@ export async function game(options){
             record: options.record,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
+            cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0

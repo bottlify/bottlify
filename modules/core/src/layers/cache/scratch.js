@@ -20,11 +20,14 @@
  * scratch, or its `release`: a caller that holds two views at once holds two
  * scratches. What the view holds is what was last written into it while the
  * scratch did not grow; a grown room holds nothing a caller may read before
- * writing it.
+ * writing it, but where it was asked `clean`.
  *
  * A hold (`hold`) is memory of one length kept for the life of what keeps
  * it - a Direct3D 10 resource's bytes - rather than between calls: held in
  * the cache at that length as the cache places it, and zero, as new memory is.
+ *
+ * Zeros are asked of the cache, which clears only what somebody had before: a room cleared by
+ * hand is written whole, and costs the tab all of it whatever of it is used.
  */
 
 import { grainsOf, zero } from '@bottlify/cellar';
@@ -75,7 +78,7 @@ export class Use {
  * Memory of `length` bytes held under `key`, or null (or the cache's `NoRoom`
  * thrown, where it was `urgent`) where there is none to hold: a `CacheSpace`'s `hold`.
  *
- * @typedef {(key: string, length: number, options?: { urgent?: boolean })
+ * @typedef {(key: string, length: number, options?: { urgent?: boolean, zero?: boolean })
  *     => { bytes: Uint8Array, release: () => void } | null} Hold
  */
 
@@ -85,11 +88,14 @@ export class Use {
  * waited for, pages the guest's frames hold asked of their spaces).
  */
 const URGENT = Object.freeze({ urgent: true });
+const ZERO = Object.freeze({ zero: true });
+const URGENT_ZERO = Object.freeze({ urgent: true, zero: true });
 
 /**
  * @typedef {Object} Scratch
- * @property {(length: number) => Uint8Array} bytes  a view of `length` bytes, valid until the
- *     next `bytes` of this scratch or its `release`; `NoRoom` thrown where the cache has none
+ * @property {(length: number, clean?: boolean) => Uint8Array} bytes  a view of `length` bytes,
+ *     all zero with `clean`, valid until the next `bytes` of this scratch or its `release`;
+ *     `NoRoom` thrown where the cache has none
  * @property {() => void} release  its room let go; a later `bytes` holds one anew
  * @property {() => void} shown  a frame was shown, said by a holder that reads no view past the
  *     call that asked for it: a room far larger than its use of late is let go of (`Use`)
@@ -137,9 +143,21 @@ const SPARE_MS = 2000;
 
 /**
  * A room of the cache, one record as long as it is held: under a hold, then spare since `since`.
+ * `zero`: no byte of it written yet, till a hold has it.
  * @typedef {{ name: string, key: string, size: number, got: NonNullable<ReturnType<Hold>>,
- *     since: number }} Room
+ *     since: number, zero: boolean }} Room
  */
+
+/**
+ * The first `length` bytes of `room` zero: as it came of the cache, or cleared here where a hold
+ * had it before - shared memory, so eight bytes a store (Cellar's `zero`).
+ *
+ * @param {Room} room @param {number} length
+ */
+const cleared = (room, length)=>{
+    room.zero || zero(room.got.bytes, 0, length);
+    room.zero = false;
+};
 
 /**
  * A hold's room: one record with `until` and `again` on the class, where a hold made a
@@ -153,9 +171,7 @@ class HeldRoom {
         this.rooms = rooms;
         this.room = room;
         const { got } = room;
-        // A block of the cache holds what its last holder left in it; shared memory, so
-        // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
-        whole || zero(got.bytes, 0, length);
+        whole || cleared(room, length);
         this.bytes = got.bytes.length === length ? got.bytes : got.bytes.subarray(0, length);
     }
 
@@ -187,10 +203,10 @@ class HeldRoom {
             return null;
         }
         const before = this.room;
-        this.room = this.rooms.roomOf(before.name, next);
+        this.room = this.rooms.roomOf(before.name, next, whole);
         this.rooms.leave(before);
         const { bytes } = this.room.got;
-        whole || zero(bytes, 0, next);
+        whole || cleared(this.room, next);
         this.bytes = bytes;
         return bytes;
     }
@@ -203,7 +219,7 @@ class HeldRoom {
  * @typedef {{ holding: Set<{ release: () => void }>,
  *     owned: FinalizationRegistry<{ release: () => void }>,
  *     letGo: (held: HeldRoom) => void, leave: (room: Room) => void,
- *     roomOf: (name: string, length: number) => Room }} HeldRooms
+ *     roomOf: (name: string, length: number, whole: boolean) => Room }} HeldRooms
  */
 
 /**
@@ -247,14 +263,14 @@ export const heldLine = holders=>{
 
 /** The bytes of a reserve: as much as the largest room a frame asks for in one piece. */
 export const RESERVE_BYTES = 1 << 20;
-/** How long after a wait for room that brought none another may be made with no frame shown. */
-const WAIT_AGAIN_MS = 1000;
+/** How long after a wait for room that brought none another may be made: doubled by each. */
+const WAIT_AGAIN_MS = { first: 1000, most: 16000 };
 
 /**
  * Room held for the moment the cache refuses some, which in the middle of a frame costs a draw,
  * or an upload nobody sends again. The one refused has its place at once, and it is held anew
  * when there is room. One a thread, for every holder: it says too who may wait for others' room,
- * so that a frame makes one wait of up to a second that brings none, not one a room.
+ * so that a cache that stays full stops it for a second ever more seldom, not for each room.
  *
  * @param {Hold} hold  under names of its holder's
  * @param {number} [bytes] @param {() => number} [now]
@@ -263,27 +279,39 @@ export function createReserve(hold, bytes = RESERVE_BYTES, now = ()=>performance
     /** @type {ReturnType<Hold>} */
     let held = null;
     const counts = { given: 0, waits: 0 };
-    /** When a wait last brought no room, in the frame not shown yet. */
-    let waitedAt = -Infinity;
+    /** From when the next wait may be made, and how long after it the one after that. */
+    let waitFrom = -Infinity;
+    let pause = WAIT_AGAIN_MS.first;
+    /** Others have room again: the next wait is as the first. */
+    const eased = ()=>{
+        waitFrom = -Infinity;
+        pause = WAIT_AGAIN_MS.first;
+    };
     return {
         bytes,
         /** Whether a room refused may be waited for. */
-        mayWait: ()=>now() - waitedAt >= WAIT_AGAIN_MS,
-        /** A wait brought no room. */
-        waited(){
+        mayWait: ()=>now() >= waitFrom,
+        /** One was. @param {boolean} brought  room */
+        waited(brought){
+            if (brought)
+            {
+                eased();
+                return;
+            }
             counts.waits++;
-            waitedAt = now();
-        },
-        /** A frame was shown: the next may wait, and has a reserve if there is room for one. */
-        shown(){
-            waitedAt = -Infinity;
-            this.keep();
+            waitFrom = now() + pause;
+            pause = Math.min(pause * 2, WAIT_AGAIN_MS.most);
         },
         /** Holds it where it is not, if there is room without waiting. */
         keep(){
+            if (held !== null)
+            {
+                return;
+            }
             try
             {
-                held ??= hold('reserve', bytes) ?? null;
+                held = hold('reserve', bytes) ?? null;
+                held && eased();
             }
             catch (e){
                 if (/** @type {any} */ (e)?.name !== 'NoRoom')
@@ -379,7 +407,7 @@ export function createScratches(hold, reserve = null){
             counted(room.name, room.size, -1);
             keep(room);
         },
-        roomOf(name, length){
+        roomOf(name, length, whole){
             const size = roomFor(length);
             spare.asked[name] = (spare.asked[name] ?? 0) + 1;
             const kept = spareFor(name, size);
@@ -389,7 +417,8 @@ export function createScratches(hold, reserve = null){
                 return kept;
             }
             const key = freeKeys.get(name)?.pop() ?? `${name}/${++keys}`;
-            return { name, key, size, got: take(name, key, size), since: 0 };
+            return { name, key, size, got: take(name, key, size, !whole), since: 0,
+                zero: !whole };
         },
     };
     /** Names of the cache's made for holds. */
@@ -467,7 +496,8 @@ export function createScratches(hold, reserve = null){
     /** Why the cache refused a room last, in its own words. @type {string | undefined} */
     let why;
     /**
-     * @param {string} key @param {number} size @param {{ urgent: boolean }} [asked]
+     * @param {string} key @param {number} size
+     * @param {{ urgent?: boolean, zero?: boolean }} [asked]
      * @returns {ReturnType<Hold>}  null where it is refused
      */
     const ask = (key, size, asked)=>{
@@ -485,11 +515,12 @@ export function createScratches(hold, reserve = null){
             return null;
         }
     };
-    /** @param {string} name @param {string} key @param {number} size */
-    const take = (name, key, size)=>{
+    /** @param {string} name @param {string} key @param {number} size @param {boolean} clean */
+    const take = (name, key, size, clean)=>{
         spare.taken[name] = (spare.taken[name] ?? 0) + 1;
         why = undefined;
-        let got = ask(key, size);
+        const plain = clean ? ZERO : undefined;
+        let got = ask(key, size, plain);
         if (got !== null)
         {
             reserve?.keep();
@@ -500,12 +531,12 @@ export function createScratches(hold, reserve = null){
             // a second, and what it itself holds never comes of waiting.
             const kept = spares.length > 0;
             trimSpares(Infinity);
-            got = kept ? ask(key, size) : null;
-            got ??= reserve?.give(size) ? ask(key, size) : null;
+            got = kept ? ask(key, size, plain) : null;
+            got ??= reserve?.give(size) ? ask(key, size, plain) : null;
             if (got === null && (reserve === null || reserve.mayWait()))
             {
-                got = ask(key, size, URGENT);
-                got === null && reserve?.waited();
+                got = ask(key, size, clean ? URGENT_ZERO : URGENT);
+                reserve?.waited(got !== null);
             }
         }
         if (got === null)
@@ -546,18 +577,22 @@ export function createScratches(hold, reserve = null){
             };
             /** @type {Scratch} */
             const scratch = {
-                bytes(length){
+                bytes(length, clean = false){
                     use.took(roomFor(length));
                     if (length > room.length)
                     {
                         const size = roomFor(length);
                         release();
                         counts.grows++;
-                        const got = take(name, `${name}/${number}/${++grows}`, size);
+                        const got = take(name, `${name}/${number}/${++grows}`, size, clean);
                         room = got.bytes;
                         view = room;
                         letGo = got.release;
                         holding.add(scratch);
+                    }
+                    else if (clean)
+                    {
+                        zero(room, 0, length);
                     }
                     if (view.length !== length)
                     {
@@ -585,7 +620,8 @@ export function createScratches(hold, reserve = null){
          */
         hold(name, length, whole = false){
             counts.holds++;
-            const held = new HeldRoom(rooms, rooms.roomOf(name, length), length, whole);
+            const held = new HeldRoom(rooms, rooms.roomOf(name, length, whole), length,
+                whole);
             holding.add(held);
             return held;
         },

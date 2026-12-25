@@ -1370,14 +1370,15 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             one.why = e;
             return tooLate(one);
         }
-        const detail = `${one.lose} is lost: the bottle has no memory for it`;
-        one.write = ()=>{
-            say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
-                NO_REF);
-            say.publish(KIND.VALUE, shared());
-        };
+        one.write = lossOf(`${one.lose} is lost: the bottle has no memory for it`);
         one.lose = '';
         return wrote(one);
+    };
+    /** The word of a loss, to be written in its answer's place. @param {string} detail */
+    const lossOf = detail=>()=>{
+        say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
+            NO_REF);
+        say.publish(KIND.VALUE, shared());
     };
     /**
      * Whether the root fails, `one` having waited for memory too long.
