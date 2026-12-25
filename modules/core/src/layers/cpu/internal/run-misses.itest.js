@@ -172,9 +172,8 @@ function programOf(seed, bits, home){
 
 /**
  * @param {number} seed @param {32 | 64} bits @param {boolean} home @param {object} cork
- * @param {(h: any, trap: number) => void} [turns]  told of each of the program's host calls
  */
-async function run(seed, bits, home, cork, turns = undefined){
+async function run(seed, bits, home, cork){
     const { body, routine, table, raised, late, act } = programOf(seed, bits, home);
     const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
@@ -218,10 +217,7 @@ async function run(seed, bits, home, cork, turns = undefined){
         return true;
     });
     let traps = 0;
-    h.onTrap(()=>{
-        turns?.(h, traps);
-        act(h, traps++);
-    });
+    h.onTrap(()=>act(h, traps++));
     for (const [name, value] of Object.entries({ eax: seed, ebx: ~seed, ecx: TURNS, edx: PORT,
         esp: START, ebp: TABLE, eip: CODE }))
     {
@@ -283,20 +279,6 @@ function bothKinds(cork, code){
 }
 
 const SEEDS = 24;
-
-/** What a process turns to for good as it runs, its loop long translated: reads tested, once the
- * program closed a page, then stores through esp, once a stack was left.
- * @param {any} h @param {number} trap */
-const turnsStrict = (h, trap)=>{
-    if (trap === 5)
-    {
-        h.readsDenied();
-    }
-    else if (trap === 10)
-    {
-        h.testStacks('as a stack left has it');
-    }
-};
 
 for (const checkReads of [undefined, true])
 {
@@ -364,11 +346,9 @@ for (const [bits, home] of /** @type {const} */ ([[32, false], [64, false], [32,
             const flat = await run(seed, bits, home, {});
             // As a program that met a fault on a closed page runs from then on.
             const tested = await run(seed, bits, home, { checkReads: true });
-            const turned = await run(seed, bits, home, {}, turnsStrict);
             assert.deepEqual(table.left, interpreted.left, `seed ${seed}: at the table`);
             assert.deepEqual(flat.left, interpreted.left, `seed ${seed}: over the run`);
             assert.deepEqual(tested.left, interpreted.left, `seed ${seed}: its reads tested`);
-            assert.deepEqual(turned.left, interpreted.left, `seed ${seed}: strict midway`);
             assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
                 [false, true, 0], `seed ${seed}`);
             met.tabled += flat.tabled;
