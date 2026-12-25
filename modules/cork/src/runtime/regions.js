@@ -132,8 +132,9 @@ export function createRegions(state){
      * each.
      *
      * @param {RegionRecord[]} records
+     * @param {import('./made-log.js').Death} why  for a run under observation
      */
-    const unpublish = records=>{
+    const unpublish = (records, why)=>{
         // The pages the dropped regions lay on.
         /** @type {Set<number>} */
         const touched = new Set();
@@ -145,6 +146,7 @@ export function createRegions(state){
                 recordOf.delete(slot);
             }
             releaseFunction(record);
+            rt.madeLog?.died(record, why);
             leaveHeld(record);
             for (const p of rt.facts.pages(record.facts))
             {

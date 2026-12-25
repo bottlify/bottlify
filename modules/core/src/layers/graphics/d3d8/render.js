@@ -35,7 +35,9 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
-import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
+import {
+    ByteWindow, GuestSpan, putBytes, putRows, sourceFields, viewOf,
+} from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
 import { RESERVE_BYTES, SETTLE_FRAMES, Use } from '../../cache/scratch.js';
@@ -88,6 +90,7 @@ import {
     readsNormal, tailOf, coordinateTransformOf, vertexTailOf,
 } from '../webgpu/internal/fixedfunction.js';
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
+import { ASTC_BLOCKS, hasFourthColour } from '../webgpu/internal/astc.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
@@ -1050,14 +1053,15 @@ function atiBlocks(format, width, height, out){
  * @param {string} format
  * @returns {string[]}
  */
-export const srgbViewFormats = format=>(/^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm)$/.test(format)
-    ? [`${format}-srgb`] : []);
+export const srgbViewFormats = format=>(
+    /^(rgba8unorm|bgra8unorm|bc[1237]-rgba-unorm|astc-4x4-unorm)$/.test(format)
+        ? [`${format}-srgb`] : []);
 
 /**
  * @param {number} format  D3DFMT
  * @param {number} width @param {number} height  the surface's base level
- * @param {boolean} compressedTextures  whether the device keeps BC blocks at all;
- *           off, every level decodes to `COLOR_FORMAT` regardless of alignment
+ * @param {boolean | 'astc'} compressedTextures  whether the device keeps BC blocks, or ASTC's made
+ *           of them; off, every level decodes to `COLOR_FORMAT` regardless of alignment
  * @param {boolean} [float32]  whether the device keeps 32-bit floats whole
  * @returns {string} the WebGPU format a surface of it is created as
  */
@@ -1080,7 +1084,7 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
     {
         const compressed = COMPRESSED_FORMAT[format];
         return compressed && compressedTextures && blockAligned(width, height)
-            ? compressed
+            ? compressedTextures === 'astc' ? ASTC_BLOCKS : compressed
             : COLOR_FORMAT;
     }
     const depth = DEPTH_FORMAT[format];
@@ -1090,6 +1094,9 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
     }
     return depth;
 }
+
+/** Whether a surface of a format is of blocks. @param {string} format */
+const keepsBlocksOf = format=>/^(bc|astc)/.test(format);
 
 /** @param {string} format a WebGPU depth format */
 const hasStencil = format=>format.endsWith('stencil8');
@@ -3505,6 +3512,8 @@ const CLEAR_STRIDE = 20;
  *     so this is what lets the same draw be removed from two runs and the
  *     frames compared -- which is the only way to see what one draw paints.
  * @property {boolean} [compressedTextures]
+ * @property {boolean} [astcTextures]  the device samples ASTC and not BC: DXT is kept as blocks of
+ *     it, but a texture with a texel of DXT1's fourth colour (`webgpu/internal/astc.js`)
  *     Whether a DXT surface uploads as BC blocks (true, when its base is also
  *     block-aligned) or decodes to `bgra8unorm` (false, the default). Never
  *     whether a DXT surface may be created -- that is the device's to say.
@@ -3685,6 +3694,9 @@ export function createRenderer(options){
             return before;
         }
         const tracked = { page, offset, gpu, watch,
+            // For the calls that take it whole: set after none, the field keeps the number as
+            // the object it is, and hands on that one.
+            address: /** @type {number | null} */ (null),
             dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             stale: pageMarksOf(base, buffer.length, moved && !watch.brought),
@@ -3692,6 +3704,7 @@ export function createRenderer(options){
             parts: undefined,
             /** What was made of each storage of the buffer, the newest last. @type {any[]} */
             storages: moved ? known.storages : [] };
+        tracked.address = base;
         tracked.storages.push(tracked);
         if (tracked.storages.length > STORAGES_WATCHED)
         {
@@ -3779,7 +3792,8 @@ export function createRenderer(options){
     /** How many texture stages a fixed-function draw keeps (`app.debug.stageLimit`), -1 all. */
     const stageLimit = ()=>(typeof liveDump?.stageLimit === 'number' ? liveDump.stageLimit : -1);
     const probeTexture = options.probeTexture ?? null;
-    const compressedTextures = options.compressedTextures === true;
+    const compressedTextures = options.compressedTextures === true
+        || (options.astcTextures === true ? 'astc' : false);
     // A device made with `clip-distances` clips by the distances a vertex
     // stage gives it; every other draws a clipped primitive's fragments and
     // discards the ones a plane cuts away.
@@ -5550,12 +5564,12 @@ export function createRenderer(options){
      * @returns {number}  how many numbers it wrote into `UNSENT_SPANS`, two a span
      */
     const unsentSpans = (tracked, source, from, to, low = from, high = to)=>{
-        let count = tracked.watch.brought?.(source.base, source.length, UNSENT_SPANS) ?? 0;
+        let count = tracked.watch.brought?.(tracked.address, source.length, UNSENT_SPANS) ?? 0;
         let found = 0;
         for (let index = 0; index < count; index += 2)
         {
-            const start = Math.max(UNSENT_SPANS[index], low);
-            const end = Math.min(UNSENT_SPANS[index + 1], high);
+            const start = Math.max(UNSENT_SPANS[index], low) | 0;
+            const end = Math.min(UNSENT_SPANS[index + 1], high) | 0;
             if (end > start)
             {
                 UNSENT_SPANS[found++] = start;
@@ -5563,11 +5577,11 @@ export function createRenderer(options){
                 if (tracked.dirty.size > 0)
                 {
                     // Sent with this: not again as a page written.
-                    writtenSpans(tracked, source.base, source.length, start, end);
+                    writtenSpans(tracked, source.length, start, end);
                 }
             }
         }
-        count = writtenSpans(tracked, source.base, source.length, from, to);
+        count = writtenSpans(tracked, source.length, from, to);
         for (let index = 0; index < count; index++)
         {
             UNSENT_SPANS[found++] = WRITTEN_SPANS[index];
@@ -5620,8 +5634,8 @@ export function createRenderer(options){
     const takeWritten = (source, gpu, tracked, from, to)=>{
         if (tracked.stale.size > 0)
         {
-            tracked.stale.take(Math.floor((source.base + from) / 4096),
-                Math.floor((source.base + to - 1) / 4096), tracked.dirty);
+            tracked.stale.take(tracked.page + Math.floor((tracked.offset + from) / 4096),
+                tracked.page + Math.floor((tracked.offset + to - 1) / 4096), tracked.dirty);
         }
         const count = unsentSpans(tracked, source, from, to, 0, source.length);
         if (count > 0)
@@ -5644,7 +5658,7 @@ export function createRenderer(options){
         // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
         {
-            tookIn?.(source.base, source.length);
+            tookIn?.(tracked.address, source.length);
         }
     };
 
@@ -6020,8 +6034,9 @@ export function createRenderer(options){
                 surfaces.set(surface, made);
                 return made;
             }
-            const format = gpuFormatOf(desc.Format, desc.Width, desc.Height, compressedTextures,
-                float32);
+            // ASTC's blocks are a texture's alone: whether DXT1's fourth colour comes is not known.
+            const format = gpuFormatOf(desc.Format, desc.Width, desc.Height,
+                compressedTextures === true, float32);
             made = backend.createSurface({
                 width: desc.Width,
                 height: desc.Height,
@@ -6046,14 +6061,12 @@ export function createRenderer(options){
         if (dirtyTargets.delete(surface))
         {
             const desc = describe(surface);
-            const keepsBlocks = COMPRESSED_FORMAT[desc.Format] !== undefined && compressedTextures
-                && blockAligned(desc.Width, desc.Height);
             uploadTexels(made, {
                 format: made.format,
                 mipLevel: 0,
                 width: desc.Width,
                 height: desc.Height,
-            }, true, surface.base, desc.Format, surface.pitch, keepsBlocks);
+            }, true, surface.base, desc.Format, surface.pitch, keepsBlocksOf(made.format));
         }
         return made;
     };
@@ -6241,6 +6254,7 @@ export function createRenderer(options){
         keepsBlocks = false, inspect = null)=>
     {
         const { width, height, mipLevel } = upload;
+        const blocks = upload.format === ASTC_BLOCKS ? S3TC_OF[format] : undefined;
         const rows = height * (upload.depth ?? 1);
         const info = FORMAT_INFO[format];
         const wide = info.wide;
@@ -6287,7 +6301,7 @@ export function createRenderer(options){
             }
             (frame.texels ??= []).push(key);
             frame.bytes += length;
-            frame.commands.push({ kind: 'upload', surface, ...upload, key });
+            frame.commands.push({ kind: 'upload', surface, ...upload, blocks, key });
             return;
         }
         /** @param {Uint8Array} data @param {number} top @param {number} tall */
@@ -6298,6 +6312,7 @@ export function createRenderer(options){
             width: upload.width,
             height: tall,
             data,
+            blocks,
             ...(upload.layer || upload.x || top ? { origin: { x: upload.x ?? 0,
                 y: top, z: upload.layer ?? 0 } } : {}),
             ...(upload.depth ? { depthOrArrayLayers: upload.depth } : {}),
@@ -6393,20 +6408,16 @@ export function createRenderer(options){
      * @param {Uint8Array} out @param {number} row @param {number} stride @param {number} rows
      */
     const packRows = (address, direct, out, row, stride, rows)=>{
+        if (direct)
+        {
+            putRows(out, 0, row, direct, 0, stride, row, rows);
+            return;
+        }
         const chunk = stride === row ? row * rows : row;
         const runs = stride === row ? 1 : rows;
         for (let run = 0; run < runs; run++)
         {
-            const offset = run * stride;
-            if (direct)
-            {
-                writeRange(out, run * row, runs === 1 ? direct
-                    : direct.subarray(offset, offset + row));
-            }
-            else
-            {
-                guest.snapshot(address + offset, chunk, out.subarray(run * row, run * row + chunk));
-            }
+            guest.snapshot(address + run * stride, chunk, out, run * row);
         }
     };
 
@@ -6893,6 +6904,43 @@ export function createRenderer(options){
     };
 
     /**
+     * Whether a level to go up has a texel of DXT1's fourth colour, which ASTC's blocks have no
+     * place for.
+     *
+     * @param {any} texture @param {any} record
+     */
+    const givenFourthColour = (texture, record)=>{
+        for (const subresource of record.dirtyLevels)
+        {
+            const level = subresource % record.levels;
+            const base = texture.levelBase(Math.floor(subresource / record.levels), level);
+            if (hasFourthColour(texelsFrom(base, record.format, levelExtent(record.width, level),
+                levelExtent(record.height, level), undefined, false, 4, true)))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** A texture kept as texels for good: one of blocks goes, and all it held goes up again.
+     * @param {any} record */
+    const decodedFromNow = record=>{
+        record.decoded = true;
+        if (record.gpu)
+        {
+            retiring.push(record.gpu);
+            record.gpu = null;
+            record.levelSurfaces = undefined;
+            record.dirty = true;
+            contentVersion++;
+            for (let subresource = 0; subresource < record.levels * record.faces; subresource++)
+            {
+                record.dirtyLevels.add(subresource);
+            }
+        }
+    };
+
+    /**
      * The GPU texture behind a d3d8 texture, with level zero uploaded if the
      * program has written it since the last draw that read it.
      *
@@ -6912,10 +6960,16 @@ export function createRenderer(options){
                 usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
             return record;
         }
+        if (compressedTextures === 'astc' && record.dirtyLevels.size > 0
+            && record.decoded !== true && S3TC_OF[record.format] === 'dxt1'
+            && givenFourthColour(texture, record))
+        {
+            decodedFromNow(record);
+        }
         if (!record.gpu)
         {
             const format = gpuFormatOf(record.format, record.width, record.height,
-                compressedTextures, float32);
+                record.decoded !== true && compressedTextures, float32);
             record.gpu = backend.createSurface({
                 width: record.width,
                 height: record.height,
@@ -6947,14 +7001,12 @@ export function createRenderer(options){
                 || (record.usedIn !== undefined && record.usedIn >= submittedFrames);
             frameStats.uploads++;
             record.uploads = (record.uploads || 0) + 1;
-            const gpuFormat = gpuFormatOf(record.format, record.width, record.height,
-                compressedTextures, float32);
+            const gpuFormat = record.gpu.format;
             // The base level's size, not each mip's, decides the whole
             // texture's path: WebGPU already refused (and gpuFormatOf already
             // fell back) on the base alone, so every level -- mips round down
             // further still -- follows the same choice.
-            const keepsBlocks = COMPRESSED_FORMAT[record.format] !== undefined
-                && compressedTextures && blockAligned(record.width, record.height);
+            const keepsBlocks = keepsBlocksOf(gpuFormat);
             for (const subresource of [...record.dirtyLevels].sort((left, right)=>left - right))
             {
                 const level = subresource % record.levels;
@@ -9743,12 +9795,9 @@ export function createRenderer(options){
      * @param {any[][]} lists @param {number} count
      */
     const bindingListOf = (lists, count)=>{
-        while (lists.length <= count)
-        {
-            lists.push(Array.from({ length: lists.length }, ()=>({ stage: 0, binding: 0,
-                texture: null, record: null, view: null, sampler: null, placeholder: false })));
-        }
-        return lists[count];
+        // Of that length alone: every command has lists of its own.
+        return lists[count] ??= Array.from({ length: count }, ()=>({ stage: 0, binding: 0,
+            texture: null, record: null, view: null, sampler: null, placeholder: false }));
     };
     /** @param {any[][]} lists  a command's @param {readonly any[]} from */
     const keptBindings = (lists, from)=>{
@@ -11552,7 +11601,7 @@ export function createRenderer(options){
             const entry = textures.get(resource);
             const { format } = entry ?? { format: describe(resource).Format };
             const { width, height, levels } = share.size;
-            const stored = gpuFormatOf(format, width, height, compressedTextures, float32);
+            const stored = gpuFormatOf(format, width, height, compressedTextures === true, float32);
             const descriptor = { width, height, format: stored,
                 viewFormats: srgbViewFormats(stored),
                 ...narrowed(format), mipLevelCount: levels, label: 'shared',
@@ -11651,6 +11700,16 @@ export function createRenderer(options){
             if (!onGpu(source) || !onGpu(destination))
             {
                 return false;
+            }
+            // DXT1 has two forms on a device of ASTC, and what a copy brings is in no guest memory
+            // to be sent again in the other: a texture is of texels from its first copy on.
+            for (const surface of compressedTextures === 'astc' ? [source, destination] : [])
+            {
+                const given = textures.get(surface);
+                if (given && given.decoded !== true && S3TC_OF[given.format] === 'dxt1')
+                {
+                    decodedFromNow(given);
+                }
             }
             const from = surfaceFor(source);
             const into = surfaceFor(destination);
@@ -13284,6 +13343,7 @@ export function createRenderer(options){
             width: command.width,
             height: command.height,
             data,
+            blocks: command.blocks,
             staging: true,
             ...(command.layer || command.x || command.y ? { origin: { x: command.x ?? 0,
                 y: command.y ?? 0, z: command.layer ?? 0 } } : {}),
@@ -13684,7 +13744,7 @@ export function createRenderer(options){
                 // The target as this draw left it. The copy closes the pass,
                 // so one that keeps what is there is opened for the rest.
                 command.check.snapshot = frame.snapshot(opened.target);
-                if (command.check.sampled && !String(command.check.sampled.format).startsWith('bc'))
+                if (command.check.sampled && !keepsBlocksOf(String(command.check.sampled.format)))
                 {
                     command.check.sampledShot = frame.snapshot(command.check.sampled);
                 }

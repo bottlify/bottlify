@@ -12,8 +12,8 @@
  *
  *  - texture-compression-bc: DXT textures stay compressed on the GPU;
  *  - texture-compression-bc-sliced-3d: and so do DXT volume textures;
- *  - texture-compression-astc: where there is no BC, a phone's GPU, DXT1
- *    textures stay compressed as ASTC (`internal/astc.js`);
+ *  - texture-compression-astc: where there is no BC, a phone's GPU, DXT
+ *    textures are of ASTC's blocks made of theirs (`internal/astc.js`);
  *  - depth-clip-control: a draw can leave depth unclipped (D3D10's
  *    DepthClipEnable = FALSE);
  *  - clip-distances: the user clip planes are the rasteriser's; without it a
@@ -48,7 +48,7 @@ export const OPTIONAL_GPU_FEATURES = Object.freeze(['texture-compression-bc',
  * @property {boolean | 'no device'} deviceHasBc  the drawing device has texture-compression-bc
  * @property {boolean | 'no device'} deviceHasAstc  and texture-compression-astc
  * @property {boolean} on  DXT blocks stay blocks, as BC
- * @property {boolean} astc  no BC, and OpenGL's DXT1 blocks go as ASTC (`internal/astc.js`)
+ * @property {boolean} astc  no BC, and DXT's blocks go as ASTC's (`internal/astc.js`)
  */
 
 /**

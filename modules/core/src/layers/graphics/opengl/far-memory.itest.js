@@ -26,6 +26,7 @@ import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { plain } from '../remote/plain.fixture.js';
+import { createGpuRenderer } from './gpu.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 
 const RAM = 0x80000;
@@ -82,6 +83,7 @@ async function run(seed, base, remote){
         } },
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: JSON.stringify(descriptor), descriptor }),
         frameQueued: (/** @type {any} */ settled)=>{

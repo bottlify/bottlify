@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { keptNumber } from '../../../system/kept-numbers.js';
 import { atRunsEnd } from '../../../system/run-scratch.js';
 
 /** @typedef {import('./guest-span.js').GuestSpan} GuestSpan */
@@ -77,9 +78,9 @@ export class SpanWords {
         const near = index - this.from;
         if (near >= 0 && near < this.count)
         {
-            return this.words[near];
+            return keptNumber(this.words, near);
         }
-        return this.load(index) > 0 ? this.words[0] : 0;
+        return this.load(index) > 0 ? keptNumber(this.words, 0) : 0;
     }
 
     /**

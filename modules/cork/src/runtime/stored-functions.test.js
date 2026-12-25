@@ -26,6 +26,7 @@ import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixt
 import { createCacheTranslationStore } from '../../../core/src/layers/cpu/internal/translation-store.js';
 import { machine, piece, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import * as recordFrames from './record-frame.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 const OPTIONS = { hash: true };
 
@@ -51,7 +52,7 @@ function stored({ bits, name, place }, size, most){
         const whole = packRegion({ module: batch.module, labels: [], cut: [], entryTop: 0,
             instructions: 0 });
         bodies.set(key, (at / size) % 2 === 0 ? frame(whole) : plain(whole));
-        batch.results.forEach((result, i)=>{
+        resultsOf(batch).forEach((result, i)=>{
             assert.ok(result.ok);
             const { region, copies } = metas[i];
             const record = `region/${region.entry}`;
@@ -102,7 +103,7 @@ const shuffled = (list, next)=>list.map(one=>({ one, at: next() }))
     .sort((a, b)=>a.at - b.at).map(({ one })=>one);
 
 /** What a relink's answer says of a region that its functions do not.
- * @param {import('./emit-built.js').BuiltBatch['results'][number]} one */
+ * @param {ReturnType<typeof resultsOf>[number]} one */
 const said = one=>one.ok && [Array.from(one.region.labels), one.region.cut, one.region.closed,
     one.region.privateLabels && Array.from(one.region.privateLabels), one.region.entryTop,
     one.region.instructions];
@@ -121,7 +122,7 @@ test('a relink from the stored modules makes the module one that emits every reg
             const taken = relink(jobs);
             assert.deepEqual(taken.how, jobs.map(()=>'taken'), of.where);
             assert.deepEqual(Buffer.compare(taken.module, emitted.module), 0, of.where);
-            assert.deepEqual(taken.results.map(said), emitted.results.map(said), of.where);
+            assert.deepEqual(resultsOf(taken).map(said), resultsOf(emitted).map(said), of.where);
             assert.equal(moduleReads(), batches, 'each module inflated once, its regions together');
             const order = shuffled(jobs, next).slice(0, 1 + Math.floor(next() * jobs.length));
             assert.equal(Buffer.compare(relink(order).module, relink(order, false).module), 0,

@@ -650,6 +650,8 @@ export function createGraphicsModule(){
              * @type {Set<string>}
              */
             const here = new Set();
+            /** Whether OpenGL's contexts draw on this thread's device. */
+            const drawsGl = Boolean(device) && !remote;
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -676,7 +678,8 @@ export function createGraphicsModule(){
              */
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
-                    here.has(code) ? null : apiCode.load(code)
+                    here.has(code) ? null : Promise.all([apiCode.load(code),
+                        code === 'opengl' && drawsGl ? apiCode.load('openglDrawn') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -899,6 +902,7 @@ export function createGraphicsModule(){
                     // draws: kept blocks are four to eight times less to upload
                     // and to hold, and spare the program decoding every texture.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     // Asked for only when this build has a GPU, as Direct3D 9's
                     // is: a device made in a headless assembly still keeps and
@@ -959,6 +963,7 @@ export function createGraphicsModule(){
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     videoMemory: card.memory,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
@@ -1018,6 +1023,8 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
+                    createRenderer: drawsGl
+                        ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
                     compressedTextures: blocksFor(options).on,

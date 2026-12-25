@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DecodeWorkspace, MODE_64, decode, decodeScratch } from './decoder.js';
+import { flagsRead, flagsUndefined, flagsWritten } from './flag-word.js';
 import { random } from '../testing/sequences.js';
 import { AF, ARITH_FLAGS, CF, OF, PF, SF, ZF } from './table.js';
 
@@ -37,9 +38,9 @@ test('register-to-register arithmetic, with and without the operand-size prefix'
     assert.deepEqual(add.operands, [
         { kind: 'reg', size: 4, reg: 0 }, { kind: 'reg', size: 4, reg: 3 },
     ]);
-    assert.equal(add.flagsWritten, ARITH_FLAGS);
-    assert.equal(add.flagsRead, 0);
-    assert.equal(add.flagsUndefined, 0);
+    assert.equal(flagsWritten(add), ARITH_FLAGS);
+    assert.equal(flagsRead(add), 0);
+    assert.equal(flagsUndefined(add), 0);
     assert.equal(add.opcode, '03');
 
     const add16 = at([0x66, 0x03, 0xc3]);
@@ -177,7 +178,7 @@ test('immediates: sign-extended bytes, words, dwords, and the shift-by-one form'
     const shl1 = at([0xd1, 0xe0]); // shl eax, 1
     assert.equal(shl1.op, 'shl');
     assert.deepEqual(shl1.operands[1], { kind: 'imm', size: 1, value: 1 });
-    assert.equal(shl1.flagsUndefined, AF | OF);
+    assert.equal(flagsUndefined(shl1), AF | OF);
     const shlCl = at([0xd3, 0xe0]);
     assert.deepEqual(shlCl.operands[1], { kind: 'reg', size: 1, reg: 1, high: false });
     const ret = at([0xc2, 0x08, 0x00]);
@@ -193,10 +194,10 @@ test('relative branches carry their absolute target and the flags they read', ()
     assert.equal(jne.op, 'jne');
     assert.equal(jne.cc, 5);
     assert.deepEqual(jne.operands, [{ kind: 'rel', size: 4, target: 0x1002 - 9 }]);
-    assert.equal(jne.flagsRead, ZF);
+    assert.equal(flagsRead(jne), ZF);
     const jl = at([0x0f, 0x8c, 0x00, 0x01, 0x00, 0x00], 0x1000); // jl +0x100
     assert.equal(jl.operands[0].target, 0x1006 + 0x100);
-    assert.equal(jl.flagsRead, SF | OF);
+    assert.equal(flagsRead(jl), SF | OF);
     assert.equal(jl.length, 6);
     const call = at([0xe8, 0xfb, 0xff, 0xff, 0xff], 0x2000); // call -5 (itself)
     assert.equal(call.op, 'call');
@@ -204,10 +205,10 @@ test('relative branches carry their absolute target and the flags they read', ()
     const jmpShort = at([0xeb, 0xfd], 0x8001); // the corpus footer's jmp loop
     assert.equal(jmpShort.operands[0].target, 0x8000);
     const setb = at([0x0f, 0x92, 0xc0]); // setb al
-    assert.equal(setb.flagsRead, CF);
+    assert.equal(flagsRead(setb), CF);
     assert.deepEqual(setb.operands, [{ kind: 'reg', size: 1, reg: 0, high: false }]);
     const cmovle = at([0x0f, 0x4e, 0xc1]);
-    assert.equal(cmovle.flagsRead, ZF | SF | OF);
+    assert.equal(flagsRead(cmovle), ZF | SF | OF);
     assert.equal(cmovle.cc, 14);
 });
 
@@ -215,12 +216,12 @@ test('groups select by /r, with each member\'s own flags', ()=>{
     assert.equal(at([0x80, 0x38, 0x01]).op, 'cmp'); // cmp byte [eax], 1
     const and = at([0x81, 0xe1, 0xff, 0x00, 0x00, 0x00]); // and ecx, 0xff
     assert.equal(and.op, 'and');
-    assert.equal(and.flagsUndefined, AF);
+    assert.equal(flagsUndefined(and), AF);
     assert.equal(at([0xf7, 0xd8]).op, 'neg');
     const div = at([0xf7, 0xf1]); // div ecx
     assert.equal(div.op, 'div');
     assert.equal(div.faults, 'divide');
-    assert.equal(div.flagsUndefined, ARITH_FLAGS);
+    assert.equal(flagsUndefined(div), ARITH_FLAGS);
     const testByte = at([0xf6, 0x00, 0x80]); // test byte [eax], 0x80
     assert.equal(testByte.op, 'test');
     assert.equal(testByte.operands[1].value, 0x80);
@@ -246,14 +247,14 @@ test('the two-byte map: cpuid, rdtsc, movzx, bswap, bit scans, ud2', ()=>{
     assert.equal(movsxw.operands[1].size, 2);
     assert.deepEqual(at([0x0f, 0xc9]).operands, [{ kind: 'reg', size: 4, reg: 1 }]);
     const bsf = at([0x0f, 0xbc, 0xc1]);
-    assert.equal(bsf.flagsWritten & ZF, ZF);
-    assert.equal(bsf.flagsUndefined & ZF, 0);
+    assert.equal(flagsWritten(bsf) & ZF, ZF);
+    assert.equal(flagsUndefined(bsf) & ZF, 0);
     const ud2 = at([0x0f, 0x0b]);
     assert.equal(ud2.op, 'ud2');
     assert.equal(ud2.faults, 'invalid');
     const imul3 = at([0x6b, 0xc0, 0x0a]); // imul eax, eax, 10
     assert.equal(imul3.operands.length, 3);
-    assert.equal(imul3.flagsUndefined, PF | AF | ZF | SF);
+    assert.equal(flagsUndefined(imul3), PF | AF | ZF | SF);
     assert.equal(at([0x0f, 0x1f, 0x44, 0x00, 0x00]).op, 'nop');
 });
 
@@ -290,7 +291,7 @@ test('SSE forms are selected by the mandatory prefix, which then is not a repeat
     assert.equal(cvtsi2ss.op, 'cvtsi2ss');
     assert.equal(cvtsi2ss.operands[1].kind, 'reg');
     const comiss = at([0x0f, 0x2f, 0xc1]);
-    assert.equal(comiss.flagsWritten, ARITH_FLAGS);
+    assert.equal(flagsWritten(comiss), ARITH_FLAGS);
     const rep = at([0xf3, 0xa5]); // rep movsd
     assert.equal(rep.op, 'movs');
     assert.equal(rep.prefixes.rep, true);
@@ -329,9 +330,9 @@ test('x87: register forms by the modrm byte, memory forms by /r', ()=>{
     assert.equal(fnstsw.op, 'fnstsw');
     assert.deepEqual(fnstsw.operands, [{ kind: 'reg', size: 2, reg: 0 }]);
     const fcomi = at([0xdb, 0xf1]);
-    assert.equal(fcomi.flagsWritten, ARITH_FLAGS);
+    assert.equal(flagsWritten(fcomi), ARITH_FLAGS);
     const fcmovne = at([0xdb, 0xc9]);
-    assert.equal(fcmovne.flagsRead, ZF);
+    assert.equal(flagsRead(fcmovne), ZF);
     assert.equal(at([0xd9, 0xc8]).operands[1].reg, 0, 'fxch st0');
 });
 
@@ -387,7 +388,7 @@ test('segment registers, the string forms, prefixes that stack, and hlt', ()=>{
     assert.deepEqual(out.operands,
         [{ kind: 'reg', size: 2, reg: 2 }, { kind: 'reg', size: 4, reg: 0 }]);
     const pushf = at([0x9c]);
-    assert.equal(pushf.flagsRead, ARITH_FLAGS | 1 << 10);
+    assert.equal(flagsRead(pushf), ARITH_FLAGS | 1 << 10);
     const xlat = at([0xd7]);
     assert.deepEqual([xlat.operands[0].base, xlat.operands[0].index], [3, 0]);
 });

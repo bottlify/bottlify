@@ -19,7 +19,7 @@ function owedAt(code){
     try
     {
         const { blocks } = formRegion(at=>code[at - 0x1000] ?? 0xf4, 0x1000, {});
-        const owed = owedInto(blocks, new BlockEdges(blocks, new Map(), false));
+        const owed = owedInto(blocks, new BlockEdges().over(blocks, new Map(), false));
         return owed && Object.fromEntries(blocks.map(({ start }, i)=>[start - 0x1000, owed[i]]));
     }
     finally

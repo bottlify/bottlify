@@ -1416,3 +1416,34 @@ test('a string is found the same in pieces lent as views and in pieces told by t
     }
     assert.ok(found > 500 && found < 2900, `${found} wide strings ended`);
 });
+
+test('regions come in the order of their addresses, whatever order they were mapped in', ()=>{
+    const regions = createRegionMap();
+    /** @type {Map<string, number>} */
+    const model = new Map();
+    let seed = 0x5eed;
+    const next = (/** @type {number} */ below)=>{
+        seed = Math.imul(seed, 1103515245) + 12345 >>> 0;
+        return (seed >>> 8) % below;
+    };
+    for (let step = 0; step < 2000; step++)
+    {
+        const base = next(64) * 0x10000;
+        const name = `at ${base}`;
+        if (model.delete(name))
+        {
+            regions.unregister(name);
+        }
+        else
+        {
+            regions.register({ name, base, size: 0x10000, kind: RegionKind.ARENA,
+                access: Access.READ_WRITE });
+            model.set(name, base);
+        }
+        const wanted = [...model.values()].sort((a, b)=>a - b);
+        assert.deepEqual(regions.list().map(region=>region.base), wanted);
+        assert.deepEqual(regions.inOrder().map(region=>region.base), wanted);
+        const asked = next(64) * 0x10000;
+        assert.equal(regions.nextRegionAfter(asked)?.base, wanted.find(at=>at > asked));
+    }
+});

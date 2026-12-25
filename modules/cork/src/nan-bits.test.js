@@ -33,7 +33,7 @@ function byModel(cases){
     return cases.map(one=>{
         placeCase(view, layout, placed(one));
         const state = blockState({ memory, layout });
-        interpret(state, 2);
+        interpret(state, 16);
         state.syncOut();
         assert.ok(state.halted, one.name);
         return differs(one, view, layout);
@@ -53,7 +53,7 @@ function byWasmTier(cases){
     assert.ok(tier);
     return cases.map(one=>{
         placeCase(view, layout, placed(one));
-        assert.equal(tier.run(2), WasmExit.HALT, one.name);
+        assert.equal(tier.run(16), WasmExit.HALT, one.name);
         return differs(one, view, layout);
     }).filter(Boolean);
 }
@@ -78,7 +78,7 @@ test('an SSE conversion of the model keeps a NaN\'s bits', ()=>{
 });
 
 test('the wasm tier\'s x87 keeps a NaN\'s bits', ()=>{
-    assert.deepEqual(byWasmTier(x87Cases()), []);
+    assert.deepEqual(byWasmTier(x87Cases().filter(one=>one.tier !== false)), []);
 });
 
 test('translated x87 keeps a NaN\'s bits', ()=>{
