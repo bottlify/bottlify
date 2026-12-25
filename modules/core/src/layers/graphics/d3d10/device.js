@@ -161,7 +161,7 @@ const PREDICATE_QUERIES = new Set([
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number, whole?: boolean)
+ * @typedef {(name: string, length: number, whole?: boolean, least?: number)
  *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
@@ -807,6 +807,7 @@ function createDevice(options = {}){
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
         pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
+        stillRead: (resource, subresource)=>renderer.stillRead(resource, subresource),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),

@@ -913,7 +913,8 @@ export function serveGraphics(scope, deps){
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
             holds: (/** @type {string} */ name, /** @type {number} */ length,
-                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
+                /** @type {boolean | undefined} */ whole,
+                /** @type {number | undefined} */ least)=>rooms.hold(name, length, whole, least),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;

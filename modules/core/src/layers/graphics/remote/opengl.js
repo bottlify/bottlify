@@ -18,6 +18,7 @@
 import { createRecording, playedInPlace } from './replay.js';
 import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
 import { GL_COUNTS } from './counted.js';
+import { spentOnceSent } from '../internal/recorded.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -135,29 +136,5 @@ export function playedOpengl(factory, services){
     }), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower, counting: GL_COUNTS, lostAnswer: 0,
         lose: services.divergence && (detail=>services.divergence?.(detail, 'loss')) });
-    /** Apart from `spent`, which made what this closes over at every batch.
-     * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
-    const spentAfter = (sent, buffer, give)=>{
-        // Whatever became of it: a batch never given back stops the ring for good.
-        const spent = ()=>played.spent(buffer, give);
-        sent.then(spent, spent);
-    };
-    return {
-        ...played,
-        /**
-         * A batch that filled a recording is spent once that is on the queue: the calls after
-         * it wait in the ring, where a shader still compiling let them all be recorded.
-         *
-         * @param {ArrayBufferLike} buffer @param {() => void} give
-         */
-        spent(buffer, give){
-            const sent = played.root.filled?.();
-            if (sent)
-            {
-                spentAfter(sent, buffer, give);
-                return;
-            }
-            played.spent(buffer, give);
-        },
-    };
+    return { ...played, spent: spentOnceSent(played, ()=>played.root.filled?.()) };
 }

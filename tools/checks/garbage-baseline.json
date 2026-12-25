@@ -684,7 +684,7 @@
      "storesAsked modules/core/src/layers/graphics/opengl/context-arrays.js": 11.5,
      "unwrapInto modules/core/src/layers/graphics/remote/replay.js": 13.3
     },
-    "numbers": 13700,
+    "numbers": 1640,
     "waits": 0.711,
     "numbersWaits": 0.864
    },

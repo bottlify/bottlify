@@ -43,6 +43,7 @@
  *   holds, except after a copy from the framebuffer, which lives only here.
  */
 
+import { COMMAND_BYTES, RECORDING_BYTES } from '../internal/recorded.js';
 import { GL, VIEWPORT_COUNT } from './constants.js';
 import { GuestSpan, putBytes, putRows, sourceFields } from '../internal/guest-span.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
@@ -430,15 +431,6 @@ const CHECKED_BYTES = 1 << 18;
  * choice, not tuned: more holds more frames' releases, fewer adds a submit more often.
  */
 const OPEN_CUTS = 8;
-/**
- * The bytes a recording may hold, with what was let go of beside it, before it is sent in the
- * middle of its frame. A choice between a frame split, which costs a submit, and what is held:
- * a frame of 690 draws holds 1 MB, and uniform pages must fit a small run's cache. In bytes,
- * not commands: a program that writes a 1 MB buffer again for each draw holds 1 MB a command.
- */
-const RECORDING_BYTES = 32 << 20;
-/** What a command of a recording weighs with its records. */
-const COMMAND_BYTES = 640;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
 

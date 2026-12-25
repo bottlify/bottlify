@@ -260,6 +260,71 @@ test('a writer that finds no room serves its thread until the reader makes some,
     }
 });
 
+test('a drain made from inside a record\'s handling is given nothing, and the records after it come'
+    + ' once and in order', ()=>{
+    /** @type {number[]} */
+    const inside = [];
+    const { out, into, taken } = pair(16 << 10, ()=>{
+        assert.ok(taken.length < 50, 'the same record handed over again');
+        inside.push(into.drain());
+    });
+    for (const time of [1, 2, 3])
+    {
+        out.writer.value(bytesOf(100, time), NONE);
+        out.publish(KIND.BATCH, time);
+    }
+    assert.equal(into.drain(), 3);
+    assert.deepEqual(taken.map(record=>record.time), [1, 2, 3]);
+    assert.deepEqual(inside, [0, 0, 0]);
+    into.close();
+});
+
+test('a record let go of by its handling is followed by those after it, read from inside'
+    + ' it; one that is not, by none', ()=>{
+    for (const lets of [false, true])
+    {
+        const memory = ringOf(4096);
+        /** @type {string[]} */
+        const order = [];
+        const into = openRingIn(memory, (kind, buffer, start)=>{
+            const number = new Uint8Array(buffer, start, 1)[0];
+            order.push(`${number} in`);
+            if (lets)
+            {
+                into.letGo();
+            }
+            into.drain();
+            order.push(`${number} out`);
+        });
+        const out = openRingOut(memory);
+        [1, 2, 3].forEach(number=>out.put(KIND.VALUE, Uint8Array.of(number), 0));
+        into.drain();
+        assert.deepEqual(order, lets ? ['1 in', '2 in', '3 in', '3 out', '2 out', '1 out']
+            : ['1 in', '1 out', '2 in', '2 out', '3 in', '3 out']);
+        assert.equal(into.unread(), false);
+        out.put(KIND.VALUE, Uint8Array.of(4), 0);
+        into.drain();
+        assert.equal(order.at(-1), '4 out', 'the ring goes on');
+    }
+});
+
+test('a handler that throws leaves its record to be read, and the ring still read', ()=>{
+    let failing = true;
+    const { out, into, taken } = pair(16 << 10, ()=>{
+        if (failing)
+        {
+            throw new Error('not now');
+        }
+    });
+    out.writer.value(bytesOf(100, 1), NONE);
+    out.publish(KIND.BATCH, 1);
+    assert.throws(()=>into.drain(), /not now/);
+    failing = false;
+    assert.equal(into.drain(), 1);
+    assert.deepEqual(taken.map(record=>record.time), [1, 1]);
+    into.close();
+});
+
 test('a record held past its taking keeps its bytes, and nothing after it is read until it is given'
     + ' back', ()=>{
     let hold = true;

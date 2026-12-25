@@ -1714,7 +1714,8 @@ function describe(result, context, calls, symbols){
     const holds = (result.layers ?? []).find(layer=>layer.name === 'memory')?.metrics?.pageHolds;
     say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
-        + ` ${holds.refused} holds refused, ${holds.untested === undefined ? 'not measured'
+        + ` ${holds.refused} holds refused (${holds.refusedFor === undefined ? 'why: not measured'
+            : holds.refusedFor || 'none'}), ${holds.untested === undefined ? 'not measured'
             : holds.untested} over pages whose stores test none,`
         + ` ${(holds.held / 1048576).toFixed(1)} MB held so far,`
         + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
@@ -1761,14 +1762,18 @@ function describe(result, context, calls, symbols){
         }
         if (graphics.sentToWorker)
         {
-            const { batches, bytes, ms, fences, fenceMs, openFlushes } = graphics.sentToWorker;
+            const { batches, bytes, ms, fences, fenceMs, unlent, openFlushes }
+                = graphics.sentToWorker;
             say(`    to the graphics worker: ${batches} batches, ${bytes} bytes, posting them`
                 + ` ${ms} ms; ${fences ?? 'not measured'} fences waited`
-                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms,`
+                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms`
+                + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
-                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms`);
+                + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
+                + ` ${ring.waitedMost?.toFixed(1) ?? 'not measured'};`
+                + ` ${ring.waitedLong ?? 'not measured'} past a second`);
             // Each a task on the other thread: the batches there, these here.
             const back = graphics.receivedFromWorker;
             say(`      messages back: ${back ? Object.entries(back)

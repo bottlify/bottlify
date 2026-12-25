@@ -1260,6 +1260,7 @@ export function createCpuModule(){
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
+                        whileOutside: config?.whileOutside,
                         cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
                             cache.space(name, options), warmBody,
                         cacheIndex: ()=>cache.join()?.shared,
@@ -1711,6 +1712,8 @@ export function createCpuModule(){
                  */
                 outsideFrames: work=>(state.host?.outsideFrames
                     ? state.host.outsideFrames(work) : work()),
+                /** The host's `keepFrames`. @param {number} low @param {number} high */
+                keepFrames: (low, high)=>state.host?.keepFrames?.(low, high) ?? null,
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
                 /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */
@@ -1724,6 +1727,10 @@ export function createCpuModule(){
                 ramInRun: ()=>started().ramInRun?.() === true,
                 /** @param {number} low @param {number} high */
                 pin: (low, high)=>started().pinRange?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                pinRun: (low, high)=>started().pinRun?.(low, high) ?? true,
+                /** @param {number} low @param {number} high */
+                unpinRun: (low, high)=>state.host?.unpinRun?.(low, high),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.
@@ -2506,13 +2513,13 @@ export function createCpuModule(){
                 /**
                  * Holds whole pages from the program's accesses while another
                  * thread reads them where they lie, or lets them go (the host's
-                 * `holdPages`): false where they cannot be held, and none is.
+                 * `holdPages`): true, or why they cannot be held, and none is.
                  *
                  * @param {number} address @param {number} length @param {boolean} hold
-                 * @returns {boolean}
+                 * @returns {true | string}
                  */
                 holdPages: (address, length, hold)=>
-                    state.host?.holdPages?.(address, length, hold) ?? false,
+                    state.host?.holdPages?.(address, length, hold) ?? 'no pages to hold',
                 /**
                  * Whether every store into the range tests its pages (the host's
                  * `storesTested`): not a thread's stack while stores through esp go

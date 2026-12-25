@@ -54,6 +54,7 @@ import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
+import { createFilled } from '../internal/recorded.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { TargetPictures } from '../internal/target-pictures.js';
 import {
@@ -715,7 +716,10 @@ export function createDirect3D9(options = {}){
     const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
+    const filled = createFilled();
     const root = {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
@@ -969,6 +973,7 @@ export function createDirect3D9(options = {}){
                     DeviceType: creation.DeviceType ?? D3DDEVTYPE.HAL,
                     hFocusWindow: creation.hFocusWindow ?? 0,
                     BehaviorFlags: behaviourFlags,
+                    filled: filled.leave,
                 }, extended);
             // A device holds a reference on the object that made it, which it
             // gives back when it goes: a program may release that object at
@@ -1012,7 +1017,7 @@ export const EX_SURFACE_USAGE = D3DUSAGE.RESTRICTED_CONTENT | D3DUSAGE.RESTRICT_
  * @param {import("./validity.js").PresentParameters} parameters
  * @param {DeviceCaps} caps
  * @param {HeldServices} services
- * @param {CreationParameters & { direct3D: any }} identity
+ * @param {CreationParameters & { direct3D: any, filled?: (sent: Promise<void>) => void }} identity
  * @param {boolean} [extended]
  */
 function createDeviceObject(parameters, caps, services, identity, extended = false){
@@ -1254,6 +1259,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            filled: identity.filled,
             storeCount: services.storeCount,
             verifyDynamic: services.verifyDynamic === true,
             compressedTextures: caps.compressedTextures,
@@ -4820,7 +4826,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             pictures.drew(destination);
             deliverMoves([rectMove(source, rect, destination, at)], out);
-            renderer?.markDirty?.(destination);
+            renderer?.takeUp?.(destination, { left: at.x, top: at.y,
+                right: at.x + rect.right - rect.left, bottom: at.y + rect.bottom - rect.top });
             return D3D_OK;
         },
 
@@ -4866,7 +4873,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 deliverMoves(update.moves, out);
                 for (const volume of update.written)
                 {
-                    renderer?.markDirty?.(volume);
+                    renderer?.takeUp?.(volume);
                 }
                 return D3D_OK;
             }
@@ -4930,7 +4937,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             const faces = source.cube ? 6 : 1;
             let overlapped = false;
-            /** @type {{ one: any, other: any, level: number, face: number }[]} */
+            /** @type {{ one: any, other: any, level: number, face: number, rect?: any }[]} */
             const pairs = [];
             for (let face = 0; face < faces; face++)
             {
@@ -4962,19 +4969,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             /** @type {SurfaceMove[]} */
             const moves = [];
             const carried = sameBytes ? pairs.filter(pair=>regions[pair.face] !== null) : [];
-            for (const { one, other, level, face } of carried)
+            for (const pair of carried)
             {
+                const { one, other, level, face } = pair;
                 const desc = describe(one);
                 const into = describe(other);
-                const rect = regionAtLevel(regions[face], level, Math.min(desc.Width, into.Width),
-                    Math.min(desc.Height, into.Height));
+                const rect = pair.rect = regionAtLevel(regions[face], level,
+                    Math.min(desc.Width, into.Width), Math.min(desc.Height, into.Height));
                 moves.push(rectMove(one, rect, other, { x: rect.left, y: rect.top }));
             }
             deliverMoves(moves, out);
-            for (const { other } of carried)
+            for (const { other, rect } of carried)
             {
                 pictures.drew(other);
-                renderer?.markDirty?.(other);
+                renderer?.takeUp?.(other, rect);
             }
             return D3D_OK;
         },
@@ -5243,7 +5251,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     { x: target.left, y: target.top }))
                 {
                     out.moves = [];
-                    renderer?.markDirty?.(destination);
+                    renderer?.takeUp?.(destination, target);
                     return D3D_OK;
                 }
                 return refuse('convert', 'a conversion between these formats is not made here');
@@ -5255,7 +5263,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             deliverMoves([rectMove(source, rect, destination, { x: target.left, y: target.top })],
                 out);
-            renderer?.markDirty?.(destination);
+            renderer?.takeUp?.(destination, target);
             return D3D_OK;
         },
 
@@ -5300,7 +5308,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
                 fillBlocks(surface, area, block);
-                renderer?.markDirty?.(surface);
+                renderer?.takeUp?.(surface, area);
                 return D3D_OK;
             }
             if ((desc.Usage & D3DUSAGE.RENDERTARGET) !== 0 && !renderer
@@ -5329,7 +5337,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             else
             {
                 fillBytes(surface, area, colour >>> 0);
-                renderer?.markDirty?.(surface);
+                renderer?.takeUp?.(surface, area);
             }
             return D3D_OK;
         },

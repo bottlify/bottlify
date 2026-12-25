@@ -193,6 +193,7 @@ export async function layerConfig(deps){
             // An executor whose worker went is a loss of the run's (`executorsLost`).
             divergence: reportDivergence,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
+            ...options.cpu?.whileOutside ? { whileOutside: options.cpu.whileOutside } : {},
             executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,

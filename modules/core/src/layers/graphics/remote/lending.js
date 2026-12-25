@@ -62,18 +62,17 @@ const WHOLE = Object.freeze({});
 
 /**
  * A lend made ahead of the call that reads it may never be read, so its claim must not
- * wait for a read: the room for its copy is taken at the lend (Cellar's `room`).
+ * wait for a read: the room for its copy is taken at the lend (Cellar's `room`). Temporary, till
+ * `in-place.js` reads by Cellar's `readBegun`: in one room and never in pieces, so one no single
+ * room holds is refused and fenced (`roadmap/decisions.md` A349).
  */
-const AHEAD = Object.freeze({ pieces: true, room: true });
+const AHEAD = Object.freeze({ room: true });
 
 /**
  * A call's lend over pages whose stores no hold would stop (`untested`): whole, as a call's,
  * its copy's room taken at the lend, and stashed at once.
  */
 const STASHED = Object.freeze({ room: true });
-
-/** A lend made ahead with no room to hold: its claim's copy in pieces where it must be. */
-const AHEAD_ROOMLESS = Object.freeze({ pieces: true });
 
 /** A claim that may not wait: inside an open record a lend not sent is never read. */
 const NO_WAIT = Object.freeze({ wait: false });
@@ -197,8 +196,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     a lend of the range, or -1 where it is not whole in the memory or Cellar refused it
  *     (no slot free, a frame that would not pin): then the call is fenced. One made `ahead`
  *     of the call that reads it may never be read: it takes its copy's room at the lend, so
- *     its claim never waits for that read; where the stash has none it is lent without
- *     (`aheadRoomless`), and its claim waits for the read as any lend's. One `stashed`
+ *     its claim never waits for that read; where the stash has no one room
+ *     it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
@@ -263,13 +262,15 @@ export function placeLending(run, stash = reservedOf(run)){
  *     and before this thread waits for pages of the run, which the lends pin
  * @param {() => boolean} [options.recordOpen]  whether a record is open, so nothing can be
  *     sent: a claim then waits for no lend not sent, which would never be read
+ * @param {import('./read-back.js').Outside} [options.outside]  how a wait for the played side is
+ *     made: what is lent stays, its pages held (`holdPages` pins their frames)
  * @param {() => number} [options.clock]  the clock both threads read: with it and a place to
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
     entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
-    clock })
+    clock, outside = wait=>wait() })
 {
     const watch = clock && lending.watch !== undefined
         ? watchWaits(lending.memory, lending.watch, clock) : null;
@@ -416,31 +417,36 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
         return false;
     };
+    /** The range `claimWaiting` claims, which makes no closure of a claim. */
+    let waitedAt = 0;
+    let waitedFor = 0;
+    const claimWaiting = ()=>lender.claim(waitedAt, waitedFor);
+    const closeWaiting = ()=>lender.close();
     /** @param {number} place @param {number} length */
     const claimRun = (place, length)=>{
         try
         {
-            if (unsent.length > 0 && recordOpen())
+            // Most claims meet nothing still being read, and wait for nothing.
+            if (lender.claim(place, length, NO_WAIT) === 0)
             {
-                if (lender.claim(place, length, NO_WAIT) === 0)
+                return true;
+            }
+            if (unsent.length > 0 && recordOpen() && unsentOver(place, length))
+            {
+                if (mayOwe)
                 {
+                    owes = true;
                     return true;
                 }
-                if (unsentOver(place, length))
-                {
-                    if (mayOwe)
-                    {
-                        owes = true;
-                        return true;
-                    }
-                    lost(`a claim of ${length} bytes inside an open record: a lend not sent`
-                        + ' found no room in the stash for its copy, and is written under');
-                    safe = false;
-                    return true;
-                }
+                lost(`a claim of ${length} bytes inside an open record: a lend not sent`
+                    + ' found no room in the stash for its copy, and is written under');
+                safe = false;
+                return true;
             }
             // What reads it in place was sent: its read ends, or a read under way does.
-            lender.claim(place, length);
+            waitedAt = place;
+            waitedFor = length;
+            outside(claimWaiting);
         }
         catch (e){
             safe = timedOut(e) && safe;
@@ -594,26 +600,23 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.tooLong++;
                 return -1;
             }
-            const at = table === null ? (address - base + length <= ramBytes ? address - base : -1)
-                : placeIn(table, base, address, length);
+            // By the table a page may lie before the RAM's own first: away from its home, where the
+            // run had one.
+            const at = table === null ? (address - base + length <= ramBytes ? address : -1)
+                : placeIn(table, 0, address, length);
             if (at < 0)
             {
                 refusals.unplaced++;
                 return -1;
             }
-            let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : stashed ? STASHED : WHOLE);
+            // One the whole stash would not hold is never copied: it is read where it lies.
+            const copied = length <= lending.stash;
+            const lend = lender.lend(ramAt - base + at, length, ahead && copied ? AHEAD
+                : stashed ? STASHED : WHOLE);
             if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {
-                // An untested store can overwrite the range as soon as the program runs on.
-                // Even a lend made ahead must have room before its slot can be sent.
-                if (stashed)
-                {
-                    refusals.stashRoomless++;
-                    return -1;
-                }
-                // Held pages can still wait for their reader without a reserved copy.
-                refusals.aheadRoomless++;
-                lend = lender.lend(ramAt + at, length, AHEAD_ROOMLESS);
+                refusals[stashed ? 'stashRoomless' : 'aheadRoomless']++;
+                return -1;
             }
             if (lend < 0)
             {
@@ -717,7 +720,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             if (!closed)
             {
                 closed = true;
-                lender.close();
+                outside(closeWaiting);
                 giveRead();
                 // The rings close after this one: until then the place is the lending's.
                 atEnd = figures();
