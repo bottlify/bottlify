@@ -316,9 +316,13 @@ const EMITTED = {
     268: 'bf105dc32355ee89',
     // A function declares a v128 local only where its code names one.
     269: 'a5c8b2fe1475b8a6',
+    // A register one block takes off esp is looked at where a later one is entered: none here.
+    273: '7c0b93d7eff5d06f',
+    // The two together: 269's code, with 273's look.
+    274: 'a5c8b2fe1475b8a6',
     // At 64 bits a block tests a pointer's alignment once; flat, accesses off one sum of registers
     // take their displacement in the instruction; a module imports the functions it calls.
-    272: '77859eddab2783c2',
+    276: '77859eddab2783c2',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

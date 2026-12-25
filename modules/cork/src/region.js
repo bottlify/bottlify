@@ -1995,6 +1995,8 @@ export function releaseBlocks(region){
     {
         return;
     }
+    // What was last asked of a region may hold it (`trackedAt`): not the program's memory by it.
+    region.read = undefined;
     const { blocks } = region;
     for (let i = 0; i < blocks.length && idleBlocks.length < BLOCK_LIMIT; i++)
     {

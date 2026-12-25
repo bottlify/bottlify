@@ -32,7 +32,7 @@ import { formRegion, formShared, instructionCount, REGION_BLOCKS, releaseBlocks 
 import { emitBatch, relinkBatch, relinkJob, relinkPages } from './runtime/emit-built.js';
 import { formBatch } from './runtime/first-batch.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
-import { summaryOf } from './runtime/summary.js';
+import { summaryOf, trackedAt } from './runtime/summary.js';
 
 const BASE = 0x400000;
 const IMAGE_BYTES = 0x40000;
@@ -338,4 +338,26 @@ test('an emitter kept for the next region holds nothing of the last', async()=>{
         collect();
     }
     assert.equal(left(), 0);
+});
+
+test('a region done with holds none of the memory it was formed over', async()=>{
+    setFlagsFromString('--expose-gc');
+    const collect = /** @type {() => void} */ (runInNewContext('gc'));
+    // fld1; fstp st(0); ret: x87, so that its stack is tracked and the last tracked is kept.
+    const formed = ()=>{
+        const memory = Uint8Array.from([0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        const region = formRegion(address=>memory[address] ?? 0, 0,
+            { records: false, once: true });
+        assert.ok(region.spans !== undefined && summaryOf(region, 0).length > 0);
+        trackedAt(region, 0);
+        releaseBlocks(region);
+        return new WeakRef(memory);
+    };
+    const held = formed();
+    for (let round = 0; round < 10 && held.deref() !== undefined; round++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+        collect();
+    }
+    assert.equal(held.deref(), undefined);
 });
