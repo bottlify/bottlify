@@ -3391,6 +3391,7 @@ export function createCorkHost(config){
             charge: translationCharge,
             sharedCharge,
             codeByBytes: runsV8(),
+            ...(runsJavaScriptCore() ? { engine: 'JavaScriptCore' } : {}),
             ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
         // The code the translator forms, where its frames put it (`placed`): past the
