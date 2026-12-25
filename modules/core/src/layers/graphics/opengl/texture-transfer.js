@@ -562,12 +562,12 @@ function readPacked(view, at, packed, little, integer, slots, out, texel){
  * `decodeClient`: luminance is red, a component the format has no place for
  * is dropped.
  *
- * @param {Float64Array} values @param {number} width @param {number} height
- * @param {number} depth @param {number} format @param {number} type
- * @param {TransferState} state
+ * @param {Float64Array} values @param {number} width @param {number} height @param {number} depth
+ * @param {number} format @param {number} type @param {TransferState} state
+ * @param {() => void} [refill]  puts the next texels in `values`, which holds a batch of them
  * @returns {Uint8Array | null}
  */
-export function encodeClient(values, width, height, depth, format, type, state){
+export function encodeClient(values, width, height, depth, format, type, state, refill){
     const layout = clientLayout(width, height, format, type, state);
     const slots = SLOTS.get(colourOf(format));
     if (!layout || !slots)
@@ -589,6 +589,11 @@ export function encodeClient(values, width, height, depth, format, type, state){
             let at = layout.first + z * layout.imageStride + y * layout.rowStride;
             for (let x = 0; x < width; x++, texel += 4, at += layout.pixelBytes)
             {
+                if (refill && texel === values.length)
+                {
+                    refill();
+                    texel = 0;
+                }
                 if (packed)
                 {
                     writePacked(view, at, packed, little, integer, slots, values, texel);
@@ -790,12 +795,13 @@ export function storedStencil(view, at, sized){
  *
  * @param {Uint8Array} bytes
  * @param {import('./formats.js').SizedFormat} sized
+ * @param {Float64Array} [into]  new, or what this answered for the same format before
  * @returns {Float64Array}
  */
-export function decodeStorage(bytes, sized){
+export function decodeStorage(bytes, sized, into){
     const texel = modelTexelBytes(sized);
     const count = Math.floor(bytes.byteLength / texel);
-    const out = new Float64Array(count * 4);
+    const out = into ?? new Float64Array(count * 4);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const width = sized.bits[0];
     const components = componentsOf(sized);
@@ -852,6 +858,44 @@ export function decodeStorage(bytes, sized){
                 }
         }
     }
+    return out;
+}
+
+/** The texels decoded at a time: four doubles each, thirty-two times a byte's level whole. */
+const BATCH = 1024;
+
+/**
+ * A level's texels decoded a batch at a time, in their order, into one room.
+ *
+ * @param {Uint8Array} bytes @param {import('./formats.js').SizedFormat} sized
+ * @param {(values: Float64Array, texels: number, first: number) => void} work  the first
+ *     `texels` of `values`, from the level's texel `first`
+ */
+export function eachDecoded(bytes, sized, work){
+    const texel = modelTexelBytes(sized);
+    const count = Math.floor(bytes.byteLength / texel);
+    const values = new Float64Array(Math.min(BATCH, count) * 4);
+    for (let first = 0; first < count; first += BATCH)
+    {
+        const texels = Math.min(BATCH, count - first);
+        decodeStorage(bytes.subarray(first * texel, (first + texels) * texel), sized, values);
+        work(values, texels, first);
+    }
+}
+
+/**
+ * One format's bytes as another's.
+ *
+ * @param {Uint8Array} bytes @param {import('./formats.js').SizedFormat} from
+ * @param {import('./formats.js').SizedFormat} to
+ * @returns {Uint8Array}
+ */
+export function convertStorage(bytes, from, to){
+    const texel = modelTexelBytes(to);
+    const out = new Uint8Array(Math.floor(bytes.byteLength / modelTexelBytes(from)) * texel);
+    eachDecoded(bytes, from, (values, texels, first)=>encodeStorage(
+        texels * 4 === values.length ? values : values.subarray(0, texels * 4), to,
+        out.subarray(first * texel, (first + texels) * texel)));
     return out;
 }
 
@@ -1082,5 +1126,13 @@ function unpackByRows(bytes, width, height, depth, format, type, state, sized){
  * @returns {Uint8Array | null}
  */
 export function packFromStorage(stored, width, height, depth, format, type, state, sized){
-    return encodeClient(decodeStorage(stored, sized), width, height, depth, format, type, state);
+    const texel = modelTexelBytes(sized);
+    const values = new Float64Array(Math.min(BATCH, width * height * depth) * 4);
+    let first = 0;
+    const next = ()=>{
+        decodeStorage(stored.subarray(first * texel, (first + BATCH) * texel), sized, values);
+        first += BATCH;
+    };
+    next();
+    return encodeClient(values, width, height, depth, format, type, state, next);
 }

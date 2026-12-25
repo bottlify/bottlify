@@ -41,7 +41,7 @@ import {
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
-    clientBytes, decodeClient, decodeStorage, encodeStorage, packFromStorage, transferError,
+    clientBytes, convertStorage, decodeClient, encodeStorage, packFromStorage, transferError,
     unpackToStorage,
 } from './texture-transfer.js';
 import {
@@ -2137,12 +2137,7 @@ export function installTextureCalls(context, kernel){
     function copyIntoSized(texture, key, level, box, x, y){
         const sized = /** @type {import('./formats.js').SizedFormat} */ (level.sized);
         const texels = framebufferTexels(x, y, box.width, box.height);
-        const values = decodeClient(texels, box.width, box.height, 1, GL.RGBA, GL.UNSIGNED_BYTE,
-            { alignment: 1, rowLength: 0, skipRows: 0, skipPixels: 0, swapBytes: false });
-        if (values)
-        {
-            writeSizedBox(texture, key, level, box, encodeStorage(values, sized));
-        }
+        writeSizedBox(texture, key, level, box, convertStorage(texels, RGBA8, sized));
     }
 
     /**
@@ -3440,7 +3435,7 @@ export function installTextureCalls(context, kernel){
         const rgba = new Uint8Array(box.width * box.height * 4);
         copyBox(texels, RGBA8, level.width, level.height, box, rgba, 'read');
         const as = legacyRaw(level.internalFormat);
-        return as ? rawFromKept(encodeStorage(decodeStorage(rgba, RGBA8), as), as) : rgba;
+        return as ? rawFromKept(convertStorage(rgba, RGBA8, as), as) : rgba;
     }
 
     /**
@@ -3503,7 +3498,7 @@ export function installTextureCalls(context, kernel){
         if (as)
         {
             const kept = rawIntoKept(raw, blankStorage(as, box.width, box.height, 1), as);
-            rgba = encodeStorage(decodeStorage(kept, as), RGBA8);
+            rgba = convertStorage(kept, as, RGBA8);
         }
         conformTexels(rgba, level.baseFormat);
         if (!writeSubImage('glCopyImageSubData', level, box.x, box.y, box.width, box.height, rgba))
