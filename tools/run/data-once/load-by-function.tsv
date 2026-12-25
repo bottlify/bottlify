@@ -1,0 +1,409 @@
+# Doom 3's load, objects only (boxed numbers left out), by thread and function, rows of 0.25 MB and more: dd2bdd847, Cellar a35864f, Chrome, --as-shipped --heap-only --no-turbolev, sampled at 6,024 bytes, one run, a fake GPU. Cure written: a commit outside that tree that removes lines of the function and whose subject says so; picked by reading the subjects, none run here.
+thread	MB	owner	cure written	function	built-ins	asked by
+engine	8.32	the browser itself	nobody's	(no JS caller)	(BYTECODE_COMPILER),(V8 API)	< 
+engine	5.21	files	nobody's	handPart layers/filesystem/internal/bundle/source.js:183	subarray	< readHot
+engine	3.7	Windows	0e63e3126	place layers/win32/kernel32/heap.js:1070	set	< handler
+engine	2.84	translator: runtime	nobody's	(anonymous) cork/src/runtime/summary.js:646	slice,subarray	< regionOfSummary
+engine	2.26	Windows	nobody's	(anonymous) layers/win32/kernel32/files.js:3459	join,next	< handler
+engine	1.99	Windows	nobody's	layOut layers/win32/user32/edit-lines.js:99		< editLines
+engine	1.71	Cellar second	nobody's	readText cellar/src/text.js:102	fromCharCode	< take
+engine	1.69	Windows	nobody's	drain layers/win32/kernel32/guest-heap.js:453	Set,values	< freeSmall
+engine	1.69	Windows	nobody's	formsOf layers/win32/kernel32/codepages.js:370	set,fromCharCode	< bestFit
+engine	1.54	Windows	nobody's	openPathOnce layers/win32/kernel32/files.js:3281		< (anonymous)
+engine	1.54	files	nobody's	open layers/filesystem/internal/handles.js:369	add,join	< open
+engine	1.38	kernel objects	nobody's	answering layers/bridge/module.js:142	values,next	< answerCrossing
+engine	1.37	graphics chief	nobody's	commandCode layers/graphics/seam/routines/command.js:544	next,push	< code
+engine	1.36	signatures	52b85be48	paramsOf system/signature.js:91	exec,trim	< parametersOf
+engine	1.33	sound	bf9d2514d	place layers/bridge/internal/dispatch.js:2062		< registered
+engine	1.31	OpenGL	nobody's	texImage layers/graphics/opengl/context-textures.js:1507		< glTexImage2D
+engine	1.31	OpenGL	6d3208a59	createOpengl layers/graphics/opengl/exports.js:652	next,entries	< opengl
+engine	1.19	memory	nobody's	sweep system/names-held.js:60	delete,next	< finish
+engine	1.18	translator: runtime	nobody's	instantiate cork/src/runtime/modules.js:705		< instanceFor
+engine	1.16	graphics chief	nobody's	proofCode layers/graphics/seam/routines/proof.js:166	next,push	< commandCode
+engine	1.15	Cellar first	nobody's	recordOf cellar/src/keeper.js:1302	next	< reserve
+engine	1.12	executors	nobody's	wantExecutor layers/cpu/module.js:900		< askFor
+engine	1.12	translator: runtime	nobody's	recordBefore cork/src/runtime/store.js:1388	has	< formOn
+engine	1.11	files	nobody's	mustFind layers/filesystem/internal/tree.js:564	next	< readInto
+engine	1.04	test page	nobody's	presentFrame sandbox/test/page/game/harness.js:1097	next,values	< presentTo
+engine	1.04	Windows	nobody's	KERNEL32.dll layers/win32/module.js:4053		< (anonymous)
+engine	1	memory	nobody's	reserve layers/cache/writes.js:75	get,set	< roomFor
+engine	0.98	files	nobody's	knownSpace process/run-cache.js:356	next,values	< reserve
+engine	0.96	signatures	nobody's	createMsvcrtFunctions layers/win32/msvcrt/functions.js:300		< msvcrt.dll
+engine	0.95	Cellar first	nobody's	with cellar/src/reader.js:1536	get,set	< lookup
+engine	0.94	executors	nobody's	contiguousPhysical layers/cpu/internal/cork-host.js:5523	subarray	< guarded
+engine	0.93	Windows	nobody's	entryOf layers/win32/kernel32/named-objects.js:98	values,next	< release
+engine	0.92	Windows	0e63e3126	insert layers/win32/kernel32/heap.js:841	set,push	< place
+engine	0.89	Cellar first	ef82441 A	settleWhen cellar/src/link.js:2676	then	< dispatch
+engine	0.85	translator: runtime	nobody's	inflateRaw cork/src/runtime/record-frame.js:312	subarray	< unframe
+engine	0.84	executors	nobody's	fileNameOf layers/cpu/internal/translation-store.js:1025	fromCharCode,imul	< (anonymous)
+engine	0.83	files	nobody's	(anonymous) process/system-modules.js:151	next,values	< exportsMade
+engine	0.82	Cellar first	nobody's	hashName cellar/src/shared.js:475	Int32Array	< recordOf
+engine	0.81	graphics chief	nobody's	windowTree layers/graphics/module.js:83	Map,filter	< clientUncovered
+engine	0.81	signatures	52b85be48	kindOf system/signature.js:569	split,replace	< parametersOf
+engine	0.8	signatures	bd465c223	laid system/layout.js:97	set,Map	< at
+engine	0.79	translator: runtime	nobody's	sourcesChanged cork/src/runtime/code-writes.js:218	subarray,next	< regionWritten
+engine	0.75	Cellar first	e285912 A	serving.hook cellar/src/bell.js:461	next,values	< sleepFor
+engine	0.74	graphics chief	nobody's	routine layers/graphics/seam/routines/assemble.js:487	next	< commandCode
+engine	0.69	Cellar second	nobody's	bytesKept cellar/src/bytes.js:194	Uint8Array	< keep
+engine	0.69	Windows	nobody's	frameOf layers/win32/user32/frame.js:134		< frame
+engine	0.69	Windows	nobody's	createNtdllFunctions layers/win32/ntdll/functions.js:377	next,entries	< (anonymous)
+engine	0.67	executors	nobody's	roomFor layers/cpu/internal/translation-store.js:711		< room
+engine	0.67	Cellar first	nobody's	writeOneKind cellar/src/keeper.js:7444	subarray	< writeGathered
+engine	0.67	translator: runtime	nobody's	(anonymous) cork/src/runtime/cache.js:74	toString	< keyFor
+engine	0.66	files	nobody's	fetchGroup process/bundle-mount.js:1203	allSettled,next	< (no
+engine	0.66	sound	2bf304b9a	takeRanges layers/audio/dsound/buffer-rows.js:170	values,next	< pumped
+engine	0.66	Cellar first	e285912 A	onlyOf cellar/src/link.js:3644	values	< pump
+engine	0.65	Cellar first	nobody's	raiseRecord cellar/src/keeper.js:5735	subarray	< raise
+engine	0.65	Windows	nobody's	msvcrt.dll layers/win32/module.js:4793		< (anonymous)
+engine	0.64	files	nobody's	textWidth process/layer-config.js:811		< widthOf
+engine	0.62	files	nobody's	exportsMade process/system-modules.js:135	entries,filter	< made
+engine	0.62	signatures	bd465c223	paired layers/win32/common/text.js:242	next,entries	< createWindowFunctions
+engine	0.62	signatures	bd465c223 52b85be48	partsOf system/signature.js:734	exec,trim	< declarationOf
+engine	0.61	translator: runtime	nobody's	extendRun cork/src/interp.js:113	Uint8Array,push	< interpret
+engine	0.6	translator: runtime	nobody's	keyOfWords cork/src/runtime/cache.js:415	next,fromCharCode	< get
+engine	0.6	signatures	bd465c223	handler layers/win32/msvcrt/guest-code.js:645	Map,push	< createStringFunctions
+engine	0.6	translator: runtime	nobody's	applyBuilt cork/src/runtime/publish.js:175	slice,add	< place
+engine	0.59	files	nobody's	hear process/unpacker.js:159	next,delete	< (no
+engine	0.58	OpenGL	048e4be38	createTextureObject layers/graphics/opengl/objects.js:833	Map	< glBindTexture
+engine	0.58	files	nobody's	open layers/filesystem/module.js:1451		< open
+engine	0.58	graphics chief	nobody's	windowView layers/graphics/gdi/screen.js:277		< surfaceFor
+engine	0.56	signatures	52b85be48	declarationOf system/signature.js:906	next,get	< shapeOf
+engine	0.54	translator: runtime	nobody's	unpackRegion cork/src/runtime/cache.js:519	slice,subarray	< candidate
+engine	0.54	executors	nobody's	(anonymous) layers/cpu/internal/translation-store.js:137	imul	< lookup
+engine	0.54	translator: runtime	nobody's	(anonymous) cork/src/runtime/store.js:257	then,resolve	< linkedRecords
+engine	0.54	Cellar first	e285912 A	lookAsync cellar/src/bell.js:1027		< waitForAsync
+engine	0.54	translator: runtime	nobody's	exchangeLocked cork/src/interp.js:661	compareExchange	< (anonymous)
+engine	0.53	Windows	nobody's	createWindowFunctions layers/win32/user32/windows.js:1148	assign	< USER32.dll
+engine	0.53	signatures	nobody's	pointerWords system/signature.js:415	next,trim	< declarationOf
+engine	0.52	executors	nobody's	warm layers/cpu/internal/translation-store.js:667		< warm
+engine	0.52	files	nobody's	(anonymous) process/system-modules.js:143	next,values	< exportsMade
+engine	0.52	executors	nobody's	room layers/cpu/internal/store-relay.js:77	set	< dispatch
+engine	0.51	Cellar first	nobody's	(anonymous) cellar/src/link.js:3651		< onlyOf
+engine	0.51	signatures	nobody's	exportSince layers/win32/common/exports-since.js:196	toLowerCase,replace	< offers
+engine	0.51	Windows	nobody's	handler layers/win32/kernel32/heap.js:3711		< handler
+engine	0.5	Cellar first	nobody's	remember cellar/src/reader.js:368	set	< lookUp
+engine	0.5	Windows	nobody's	bandsOf layers/win32/gdi32/regions.js:118	Set,filter	< pushClip
+engine	0.5	Cellar first	7a9b37f T	holdBoundOf cellar/src/keeper.js:5652		< reserve
+engine	0.48	OpenGL	nobody's	set layers/graphics/opengl/objects.js:436	set	< texImage
+engine	0.48	executors	nobody's	copyPiece layers/cpu/internal/cork-host.js:3021	subarray	< framePieces
+engine	0.48	Cellar first	nobody's	slotOf cellar/src/reader.js:1030	set	< keep
+engine	0.47	translator: runtime	nobody's	formOn cork/src/runtime/forming.js:540	Map,push	< translateStep
+engine	0.47	Windows	nobody's	#wrapped layers/win32/user32/edit-lines.js:159	set	< layOut
+engine	0.46	Cellar first	nobody's	nextTurn cellar/src/bell.js:1387		< turn
+engine	0.45	files	nobody's	stat layers/filesystem/internal/tree.js:911		< stat
+engine	0.44	signatures	nobody's	parametersOf system/signature.js:622	next,push	< dwordsOf
+engine	0.44	Windows	0e63e3126	allocate layers/win32/kernel32/guest-heap.js:704		< allocate
+engine	0.43	Cellar first	e285912 A	take cellar/src/codec.js:824		< decodeValue
+engine	0.43	files	nobody's	(anonymous) process/libraries.js:252	values	< moduleKeyOf
+engine	0.43	files	nobody's	land process/bundle-mount.js:1387		< landed
+engine	0.43	sound	df4a28815	cross layers/bridge/internal/dispatch.js:1487	Map,then	< (anonymous)
+engine	0.43	Windows	nobody's	clientOrigin layers/win32/user32/frame.js:338		< clientOrigin
+engine	0.42	executors	nobody's	register layers/cpu/internal/thunks.js:277		< registerTrap
+engine	0.42	executors	nobody's	warm layers/cpu/internal/store-relay.js:160		< dispatch
+engine	0.42	files	nobody's	fetchInto.left.left process/bundle-mount.js:1303	next,values	< (no
+engine	0.42	OpenGL	nobody's	markDirty layers/graphics/opengl/context-textures.js:590	set	< texImage
+engine	0.41	translator: runtime	539ee3e5c	sendBlocks cork/src/runtime/store.js:742	next,push	< (anonymous)
+engine	0.41	files	nobody's	demand process/bundle-mount.js:1574	filter,Map	< (anonymous)
+engine	0.41	OpenGL	nobody's	declarationOf layers/graphics/opengl/exports.js:292	join,map	< openglTable
+engine	0.4	translator: runtime	nobody's	set cork/src/runtime/row-list.js:32		< set
+engine	0.4	Windows	nobody's	(anonymous) layers/win32/user32/windows.js:5199	values,flatMap	< tell
+engine	0.39	kernel objects	nobody's	run process/controller.js:221	Promise,push	< (no
+engine	0.39	Windows	0e63e3126	(anonymous) layers/win32/kernel32/heap.js:698	set	< compacted
+engine	0.39	Cellar first	nobody's	packNames cellar/src/keeper.js:1529	next,push	< nameRoom
+engine	0.38	translator: runtime	nobody's	coverKeys cork/src/runtime/translators.js:142		< onWorkerResults
+engine	0.38	signatures	nobody's	splitParams system/signature.js:60	push,slice	< paramsOf
+engine	0.38	translator: runtime	4b3bfb1bc	heldWhole cork/src/runtime/publish.js:564	Map,next	< applyBuilt
+engine	0.38	Cellar first	nobody's	sleptAsync cellar/src/bell.js:928	then	< waitForAsync
+engine	0.38	Windows	nobody's	createContext layers/win32/gdi32/functions.js:884	set	< windowContext
+engine	0.38	Windows	nobody's	stateOf layers/win32/user32/windows.js:5235		< tell
+engine	0.37	Windows	nobody's	(anonymous) layers/win32/user32/windows.js:7877	toString	< list
+engine	0.37	signatures	nobody's	returnsPointer system/signature.js:363		< pointerWords
+engine	0.37	translator: runtime	nobody's	enterAbove cork/src/runtime/runtime.js:231	sin,cos	< run
+engine	0.37	executors	nobody's	inflate layers/cpu/internal/store-relay.js:146		< dispatch
+engine	0.37	executors	nobody's	askFor layers/kernel/internal/threads.js:2110		< hereNow
+engine	0.36	Cellar first	nobody's	lookUp cellar/src/reader.js:404	set,load	< with
+engine	0.36	Windows	nobody's	spacedAdvances layers/win32/gdi32/functions.js:2196		< extentOf
+engine	0.35	Windows	nobody's	USER32.dll layers/win32/module.js:6140		< (anonymous)
+engine	0.35	graphics chief	nobody's	(anonymous) layers/graphics/module.js:84		< windowTree
+engine	0.35	engine-heap	425d5896a	tableOf layers/loader/internal/synth.js:562	set,Map	< layoutOf
+engine	0.35	signatures	nobody's	lastWord system/signature.js:165		< returnsPointer
+engine	0.35	translator: emitter	nobody's	compileFast cork/src/fast.js:172	next,values	< extendRun
+engine	0.34	files	nobody's	jumped process/forward-readers.js:103	splice	< handOver
+engine	0.34	files	nobody's	send process/bundle-mount.js:1433	next,values	< demand
+engine	0.34	translator: runtime	nobody's	deliver system/translator-loans.js:131		< (no
+engine	0.33	kernel objects	bf9d2514d	argumentPlan layers/bridge/internal/arguments.js:87	from,next	< entry
+engine	0.33	Windows	nobody's	touchGuard layers/win32/kernel32/heap.js:2943		< handler
+engine	0.33	Windows	nobody's	create layers/win32/module.js:489	create	< assembleModules
+engine	0.33	Cellar first	nobody's	addToSum cellar/src/body-sum.js:62	imul,next	< bodySum
+engine	0.32	Cellar first	nobody's	sweepRecords cellar/src/keeper.js:7094	next,push	< sweepNext
+engine	0.31	graphics chief	nobody's	openglTable layers/graphics/seam/opengl-libraries.js:45	next,assign	< (anonymous)
+engine	0.31	Windows	nobody's	newSlab layers/win32/kernel32/guest-heap.js:323	set,add	< refill
+engine	0.31	translator: runtime	nobody's	unpublish cork/src/runtime/regions.js:137	next,values	< letGo
+engine	0.31	signatures	nobody's	createAutomationFunctions layers/win32/oleaut32/functions.js:305	entries,next	< OLEAUT32.dll
+engine	0.31	signatures	nobody's	parameterLayout system/signature.js:193	next,values	< declarationOf
+engine	0.31	Windows	nobody's	stat layers/win32/kernel32/vfs.js:1095		< stat
+engine	0.3	graphics chief	nobody's	laidParts layers/graphics/seam/routines/assemble.js:238	push	< routine
+engine	0.3	translator: runtime	nobody's	add cork/src/runtime/holders.js:29	set,push	< applyBuilt
+engine	0.3	OpenGL	nobody's	compiled layers/graphics/glu/code.js:68	next	< unProject4Code
+engine	0.29	Cellar first	nobody's	memoryAt cellar/src/keeper.js:1846	subarray	< writeOut
+engine	0.29	Windows	nobody's	open layers/win32/kernel32/vfs.js:1284		< open
+engine	0.29	translator: runtime	nobody's	recordNow cork/src/runtime/store.js:1191	set	< recordBefore
+engine	0.29	translator: runtime	nobody's	storedOf cork/src/runtime/store.js:210		< (anonymous)
+engine	0.29	Windows	nobody's	dispatch layers/win32/module.js:6192	values,next	< runTheirs
+engine	0.29	graphics chief	nobody's	viewOf layers/graphics/gdi/surface.js:721	subarray	< windowView
+engine	0.28	signatures	nobody's	firstWord system/signature.js:159	slice	< pointerWords
+engine	0.28	executors	nobody's	putSlot layers/cpu/internal/thunks.js:211		< fillSlots
+engine	0.28	kernel objects	ff4d042aa	registered layers/bridge/module.js:589		< trapExport
+engine	0.28	executors	0e63e3126	openBacked layers/cpu/internal/cork-host.js:2052		< backRange
+engine	0.27	signatures	nobody's	createShlwapiFunctions layers/win32/shlwapi/functions.js:324		< SHLWAPI.dll
+engine	0.27	files	nobody's	within process/profile-links.js:20	toLowerCase,startsWith	< (anonymous)
+engine	0.27	Windows	nobody's	tell layers/win32/user32/windows.js:5310	next,filter	< (anonymous)
+engine	0.27	Windows	nobody's	childrenOf layers/win32/user32/windows.js:2420	filter,values	< descendantsOf
+engine	0.26	graphics chief	nobody's	onStack layers/graphics/seam/routines/assemble.js:31		< argOp
+engine	0.26	translator: runtime	nobody's	shapeOfWords cork/src/runtime/cache.js:449	subarray,from	< get
+engine	0.26	translator: emitter	fa8595f2c	decodeAt cork/src/decode/decoder.js:415		< decodeInto
+engine	0.25	translator: runtime	nobody's	lookUpOn cork/src/runtime/store.js:1473	Map,push	< formOn
+engine	0.25	Cellar first	nobody's	viewOf cellar/src/reader.js:449		< readHot
+engine	0.25	signatures	nobody's	shapeOf system/signature.js:1013	Set,fromEntries	< declare
+engine	0.25	engine-heap	nobody's	assembleModules core.js:28		< (no
+engine	0.25	OpenGL	nobody's	reserve layers/graphics/opengl/objects.js:1106	add,push	< glGenBuffersARB
+executor	20.45	translator: runtime	nobody's	(anonymous) cork/src/runtime/relink.js:639		< nextPortion
+executor	7.08	translator: runtime	nobody's	relinkEnded cork/src/runtime/relink.js:209	flatMap,values	< published
+executor	6.99	executors	nobody's	serve layers/cpu/internal/executor.worker.js:219		< (no
+executor	5.64	translator: runtime	nobody's	(anonymous) cork/src/runtime/summary.js:646	slice,subarray	< regionOfSummary
+executor	4.69	translator: runtime	nobody's	lately cork/src/runtime/entered.js:95		< (anonymous)
+executor	4.24	translator: runtime	nobody's	keysFrom cork/src/runtime/store.js:1239	has,push	< askBefore
+executor	4.13	translator: runtime	nobody's	nextPortion cork/src/runtime/relink.js:655	filter	< relinkStep
+executor	3.42	translator: runtime	nobody's	bytesAt cork/src/runtime/state.js:250	slice,subarray	< (anonymous)
+executor	3.28	translator: runtime	nobody's	published cork/src/runtime/runtime.js:215	flatMap,all	< translatePending
+executor	2.51	the browser itself	nobody's	(no JS caller)	(BYTECODE_COMPILER),(IDLE)	< 
+executor	2.36	translator: runtime	nobody's	relinkStep cork/src/runtime/relink.js:587		< translateStep
+executor	2.15	translator: runtime	nobody's	sourcesChanged cork/src/runtime/code-writes.js:218	subarray	< regionWritten
+executor	2.13	translator: runtime	nobody's	instantiate cork/src/runtime/modules.js:705	register,set	< publishBatch
+executor	1.65	executors	nobody's	record layers/cpu/internal/store-relay.js:378	then	< put
+executor	1.6	Cellar first	nobody's	with cellar/src/reader.js:1536	get,delete	< fetchCandidate
+executor	1.55	translator: runtime	nobody's	deliver system/translator-loans.js:131		< (no
+executor	1.49	translator: runtime	nobody's	applyBuilt cork/src/runtime/publish.js:175	slice,add	< place
+executor	1.37	translator: runtime	nobody's	coverKeys cork/src/runtime/translators.js:142		< onWorkerResults
+executor	1.37	translator: runtime	nobody's	unpublish cork/src/runtime/regions.js:137	next,values	< letGo
+executor	1.22	executors	nobody's	fileNameOf layers/cpu/internal/translation-store.js:1025	fromCharCode,imul	< (anonymous)
+executor	1.17	translator: runtime	nobody's	enterAbove cork/src/runtime/runtime.js:231	acos,cos	< run
+executor	1.04	translator: runtime	nobody's	(anonymous) cork/src/runtime/cache.js:74	toString	< keyFor
+executor	1	translator: runtime	nobody's	formOn cork/src/runtime/forming.js:540	next,push	< translateStep
+executor	0.97	translator: runtime	nobody's	onWorkerResults cork/src/runtime/translators.js:358	filter	< (anonymous)
+executor	0.96	translator: runtime	nobody's	marksOf cork/src/runtime/entered.js:75	Uint8Array	< lately
+executor	0.93	translator: runtime	nobody's	answeredNow cork/src/runtime/store.js:1302	set,push	< askBefore
+executor	0.92	Cellar first	ef82441 A	call cellar/src/link.js:4844	Promise	< record
+executor	0.9	translator: runtime	4b3bfb1bc	heldWhole cork/src/runtime/publish.js:564	Map,next	< applyBuilt
+executor	0.89	translator: runtime	nobody's	candidateKey cork/src/runtime/store.js:1230	toString	< keysFrom
+executor	0.86	translator: runtime	nobody's	liveOf cork/src/runtime/relink.js:639	filter	< nextPortion
+executor	0.81	translator: runtime	nobody's	firstOf cork/src/runtime/first-asked.js:114		< formOn
+executor	0.8	translator: runtime	nobody's	regionOfSummary cork/src/runtime/summary.js:592	from	< standing
+executor	0.76	translator: runtime	nobody's	exchangeLocked cork/src/interp.js:661	compareExchange	< (anonymous)
+executor	0.73	Cellar first	nobody's	recall cellar/src/reader.js:379	get	< with
+executor	0.69	translator: runtime	a2589ea1f	finishBatch cork/src/runtime/publish.js:1159	next,push	< (anonymous)
+executor	0.68	translator: runtime	nobody's	extendRun cork/src/interp.js:113	Uint8Array,push	< interpret
+executor	0.64	translator: runtime	nobody's	keyOfWords cork/src/runtime/cache.js:415	next,imul	< get
+executor	0.62	translator: runtime	nobody's	bringBack cork/src/runtime/relink.js:372	add,then	< nextPortion
+executor	0.61	Cellar first	nobody's	nextTurn cellar/src/bell.js:1387		< serve
+executor	0.59	translator: runtime	nobody's	publishLater cork/src/runtime/publish.js:958	Map,push	< publishCompiled
+executor	0.57	translator: runtime	539ee3e5c	sendBlocks cork/src/runtime/store.js:742	next,push	< (anonymous)
+executor	0.56	translator: emitter	nobody's	stringInstruction cork/src/ir.js:1471		< evaluate
+executor	0.56	translator: runtime	539ee3e5c	foldHeat cork/src/runtime/relink.js:743	next	< sweepHeat
+executor	0.53	translator: runtime	nobody's	storedOf cork/src/runtime/store.js:210		< (anonymous)
+executor	0.51	translator: runtime	nobody's	(anonymous) cork/src/runtime/batch-rooms.js:176	all,next	< (no
+executor	0.46	translator: runtime	nobody's	keepBuilt cork/src/runtime/publish.js:749	then,catch	< publishOn
+executor	0.46	executors	nobody's	inflated layers/cpu/internal/store-relay.js:390		< current
+executor	0.46	translator: runtime	nobody's	finish cork/src/runtime/cache.js:235	slice	< packWords
+executor	0.46	translator: runtime	nobody's	unpackRegion cork/src/runtime/cache.js:519	slice,subarray	< candidate
+executor	0.45	executors	nobody's	writeRoom layers/cpu/internal/store-relay.js:266	Uint8Array	< record
+executor	0.44	executors	nobody's	(anonymous) layers/cpu/internal/translation-store.js:137	imul,charCodeAt	< fetchCandidate
+executor	0.44	translator: emitter	nobody's	readOf cork/src/region.js:2203	values,next	< regionOfSummary
+executor	0.44	translator: runtime	nobody's	set cork/src/runtime/entry-table.js:27		< applyBuilt
+executor	0.43	translator: runtime	nobody's	joinHeld cork/src/runtime/modules.js:345	add,Set	< applyBuilt
+executor	0.43	translator: emitter	nobody's	formationOf cork/src/region.js:1800		< applyBuilt
+executor	0.41	translator: runtime	nobody's	set cork/src/runtime/row-list.js:32		< set
+executor	0.41	translator: runtime	ff16a6426	next cork/src/runtime/first-rows.js:274	slice	< take
+executor	0.4	translator: runtime	nobody's	add cork/src/runtime/holders.js:29	set	< applyBuilt
+executor	0.4	translator: runtime	nobody's	pagesFor cork/src/runtime/relink.js:335	next,add	< relinkChunk
+executor	0.39	translator: runtime	nobody's	flagsOf cork/src/runtime/variants.js:159		< compileAsNow
+executor	0.39	translator: runtime	nobody's	pagesBy cork/src/runtime/region-words.js:93	push	< pagesOf
+executor	0.38	Cellar first	ef82441 A	put cellar/src/codec.js:540		< put
+executor	0.37	translator: runtime	nobody's	compileAsNow cork/src/runtime/first-asked.js:101		< askOf
+executor	0.36	translator: runtime	nobody's	shapeOfWords cork/src/runtime/cache.js:449	subarray,from	< get
+executor	0.36	translator: runtime	nobody's	lookUpLater cork/src/runtime/store.js:1620	all,Map	< formOn
+executor	0.35	translator: runtime	nobody's	readUntil cork/src/runtime/batch-rooms.js:226	next,values	< storeModule
+executor	0.35	translator: emitter	nobody's	compileFast cork/src/fast.js:172	values,next	< extendRun
+executor	0.32	Cellar second	nobody's	bytesKept cellar/src/bytes.js:194	Uint8Array	< viewOf
+executor	0.32	translator: emitter	nobody's	addFlags cork/src/ir.js:224		< op.result.result
+executor	0.3	translator: runtime	nobody's	formed cork/src/runtime/image-scans.js:208		< postBatch
+executor	0.29	executors	nobody's	warmed layers/cpu/internal/store-relay.js:459	then	< fetchCandidate
+executor	0.29	executors	nobody's	formPending layers/cpu/internal/cork-host.js:3734		< runSliceInside
+executor	0.28	translator: runtime	nobody's	hottest cork/src/runtime/candidates.js:343	push	< translateStep
+executor	0.27	translator: emitter	fa8595f2c	decodeAt cork/src/decode/decoder.js:415		< decodeInto
+executor	0.27	translator: runtime	nobody's	(anonymous) cork/src/runtime/store.js:1651	all,next	< (no
+executor	0.27	translator: runtime	nobody's	postBatch cork/src/runtime/translators.js:307	next,values	< finishBatch
+executor	0.27	Cellar first	ef82441 A e285912 A	sendCall cellar/src/link.js:4348	set	< sendNow
+executor	0.26	translator: runtime	nobody's	granules cork/src/runtime/region-facts.js:162		< countExtents
+executor	0.26	Cellar first	ef82441 A e285912 A	handle cellar/src/link.js:2983	delete	< runTaken
+executor	0.26	translator: runtime	nobody's	sendNext cork/src/runtime/forming.js:147	then	< (no
+executor	0.26	translator: runtime	nobody's	relinkOne cork/src/runtime/publish.js:887	then,push	< place
+executor	0.25	translator: runtime	nobody's	text cork/src/runtime/module-bytes.js:40	next,subarray	< (anonymous)
+executor	0.25	Cellar first	e285912 A	sendNow cellar/src/link.js:4437		< call
+translator	29.26	translator: emitter	nobody's	clear cork/src/emit/region.js:2110		< giveBack
+translator	7.23	translator: runtime	nobody's	compileFunctions cork/src/runtime/compiled-ahead.js:101	js-to-wasm:iiiiii:i,Set	< aheadHere
+translator	4.6	translator: emitter	nobody's	freezeKill cork/src/emit/region.js:6797		< emitInstructions
+translator	4.31	translator: emitter	2c4a88d83 b93e7246d	emitBlockCode cork/src/emit/region.js:6896	subarray	< emitBlock
+translator	4.2	translator: emitter	nobody's	stackRunLength cork/src/emit/integer.js:2787	values,next	< stackRun
+translator	3.63	translator: emitter	2c4a88d83	trackTables cork/src/emit/x87.js:403	set,Map	< trackRegion
+translator	3.47	translator: emitter	nobody's	emitBlock cork/src/emit/region.js:6739		< emitRange
+translator	3.06	translator: emitter	c1867bad4 bafff7d09	wordsAt cork/src/emit/workspace.js:379	Int32Array	< RegionEmitter
+translator	2.99	translator: emitter	fa8595f2c	decodeAt cork/src/decode/decoder.js:415	get	< decodeAt
+translator	2.89	translator: emitter	nobody's	take cork/src/region.js:2862		< run
+translator	2.82	translator: emitter	6a97728e7 2c4a88d83	emit cork/src/emit/region.js:3209	add,Set	< emitRegion
+translator	2.8	translator: emitter	nobody's	take cork/src/emit/region.js:1851		< callAndReturn
+translator	2.29	translator: runtime	nobody's	receive cork/src/runtime/translator.worker.js:323		< (no
+translator	2.19	translator: emitter	fa8595f2c	exitRecord cork/src/region.js:4126		< run
+translator	2.02	translator: emitter	nobody's	read cork/src/region.js:2475	set	< decodeAt
+translator	1.55	translator: emitter	nobody's	thunkCall cork/src/region.js:350		< run
+translator	1.55	translator: emitter	nobody's	formed cork/src/helpers.js:548	push	< helperInstructions
+translator	1.55	translator: emitter	c1867bad4 bafff7d09	bytesAt cork/src/emit/workspace.js:526	Uint8Array	< u8Table
+translator	1.47	translator: emitter	fa8595f2c	returnsOf cork/src/region.js:700	set,Map	< inlineReturns
+translator	1.37	translator: emitter	fa8595f2c ff16a6426 3db3ae935	run cork/src/region.js:3161	push	< formRegion
+translator	1.33	translator: runtime	nobody's	viewsAt cork/src/runtime/held-reader.js:61	Uint32Array	< createHeldReader
+translator	1.28	the browser itself	nobody's	(no JS caller)	(BYTECODE_COMPILER),(V8 API)	< 
+translator	1.2	translator: emitter	nobody's	exitOf cork/src/region.js:4080		< isLeaf
+translator	1.16	translator: emitter	c1867bad4	wordTable cork/src/emit/workspace.js:412		< planPaths
+translator	1.13	translator: runtime	6a97728e7	#list cork/src/runtime/batch-rows.js:117	values,next	< emitted
+translator	1.09	translator: runtime	ff16a6426 6a97728e7	emit cork/src/runtime/emit-built.js:223	padStart,push	< emitJobs
+translator	1.07	translator: emitter	nobody's	clear cork/src/emit/region.js:1865		< clear
+translator	1.06	translator: emitter	ff16a6426 a614f3ec4	hashBlocks cork/src/region.js:3886	toString,padStart	< run
+translator	1.06	translator: emitter	nobody's	layout cork/src/wasm/encoder.js:1929	subarray	< fillDeferred
+translator	1.03	translator: emitter	nobody's	loadFlags cork/src/emit/memory.js:255		< emitGroupChecks
+translator	0.99	translator: runtime	nobody's	formAgain cork/src/runtime/first-form.js:104	add,map	< form
+translator	0.86	translator: emitter	b93e7246d	rejoinAt cork/src/emit/region.js:5289	next,values	< transfer
+translator	0.84	translator: emitter	nobody's	prepareModule cork/src/emit/region.js:782	get	< emitJobs
+translator	0.83	translator: emitter	ff16a6426 6a97728e7 2c4a88d83 3765b291e	RegionEmitter cork/src/emit/region.js:2263	log2	< emitRegion
+translator	0.81	translator: emitter	955466532 35392e001	emitGroupChecks cork/src/emit/memory.js:3199	imul	< emitEntryTests
+translator	0.79	translator: runtime	nobody's	firstCallsOf cork/src/runtime/compiled-ahead.js:48	Set,filter	< (anonymous)
+translator	0.78	translator: runtime	b2d997c20 ff16a6426	writeFirsts cork/src/runtime/first-rows.js:211	next,slice	< (anonymous)
+translator	0.77	translator: runtime	nobody's	withFormed cork/src/runtime/translator.worker.js:107	add,Set	< (anonymous)
+translator	0.76	translator: emitter	nobody's	memory32 cork/src/decode/decoder.js:1089		< resolveRm
+translator	0.74	translator: emitter	nobody's	helperInstructions cork/src/helpers.js:536	next,values	< expand
+translator	0.72	translator: emitter	nobody's	bufferOf cork/src/wasm/encoder.js:348	Uint8Array	< Body
+translator	0.72	translator: emitter	nobody's	keepCalled cork/src/wasm/encoder.js:2138	next,push	< encode
+translator	0.71	translator: emitter	nobody's	copy cork/src/region.js:1078	push	< copied
+translator	0.71	translator: emitter	2c4a88d83	planStack cork/src/emit/x87.js:708	get,set	< analyseX87
+translator	0.69	translator: emitter	nobody's	declarations cork/src/wasm/encoder.js:79	push	< function
+translator	0.66	translator: runtime	nobody's	keyOfWords cork/src/runtime/cache.js:415	next,imul	< get
+translator	0.59	translator: runtime	b2d997c20	relinkBatch cork/src/runtime/emit-built.js:383	add,Set	< (anonymous)
+translator	0.59	translator: emitter	nobody's	openSegment cork/src/emit/region.js:6752		< emitBlock
+translator	0.59	translator: emitter	nobody's	grow cork/src/wasm/encoder.js:617	subarray	< i32const
+translator	0.58	translator: emitter	fa8595f2c	inlineReturns cork/src/region.js:515	slice	< RegionEmitter
+translator	0.58	translator: emitter	ff16a6426	inOrder cork/src/emit/region.js:2192		< RegionEmitter
+translator	0.58	translator: emitter	6a97728e7	labelsOf cork/src/emit/region.js:3267	add,Set	< emit
+translator	0.57	translator: runtime	nobody's	stopsOf cork/src/runtime/translated-once.js:335	sort,push	< formFirst
+translator	0.55	translator: emitter	nobody's	localWords cork/src/wasm/encoder.js:302	Int32Array	< localTee
+translator	0.53	translator: emitter	2c4a88d83	successorTable cork/src/emit/x87.js:328		< trackRegion
+translator	0.51	translator: runtime	nobody's	open cork/src/runtime/module-functions.js:72	next,subarray	< (anonymous)
+translator	0.49	translator: emitter	nobody's	stringInstruction cork/src/emit/integer.js:5080		< emitInstruction
+translator	0.49	translator: emitter	6a97728e7 2c4a88d83	shapeCut cork/src/emit/region.js:5273	add,Set	< leaveFor
+translator	0.49	translator: emitter	nobody's	addResume cork/src/emit/region.js:1379	next,values	< prepareModule
+translator	0.47	translator: emitter	nobody's	stored cork/src/wasm/encoder.js:1861	subarray	< defined
+translator	0.46	translator: runtime	ff16a6426 6a97728e7	emitJobs cork/src/runtime/emit-built.js:171	push,slice	< relinkBatch
+translator	0.46	translator: runtime	b2d997c20 d40d2384b	begin cork/src/runtime/first-batch.js:228	next,Uint8Array	< formBatch
+translator	0.43	translator: emitter	nobody's	bulkTurn cork/src/emit/integer.js:4535		< bulkString
+translator	0.42	translator: emitter	fa8595f2c	keep cork/src/region.js:3127		< run
+translator	0.41	translator: runtime	6a97728e7	#pairs cork/src/runtime/batch-rows.js:156	entries	< emitted
+translator	0.41	translator: emitter	fa8595f2c	goesOn cork/src/region.js:2590	push	< run
+translator	0.4	translator: emitter	nobody's	bulkString cork/src/emit/integer.js:4779	next,values	< stringInstruction
+translator	0.39	translator: runtime	nobody's	summarise cork/src/runtime/summary.js:231	slice	< form
+translator	0.39	translator: emitter	nobody's	shortString cork/src/emit/integer.js:4630	next,values	< stringInstruction
+translator	0.37	translator: emitter	nobody's	formedWith cork/src/region.js:1828	Map	< formAt
+translator	0.36	translator: emitter	nobody's	helperExtent cork/src/helpers.js:498	map	< helperInstructions
+translator	0.36	translator: emitter	nobody's	uniteInto cork/src/region.js:3721	push	< unionOf
+translator	0.36	translator: emitter	nobody's	place cork/src/wasm/encoder.js:1955	subarray,get length	< stored
+translator	0.36	translator: emitter	nobody's	itemsOf cork/src/emit/region.js:6247		< emitRange
+translator	0.35	translator: emitter	3765b291e	instructionFacts cork/src/emit/x87.js:1352	has,push	< RegionEmitter
+translator	0.35	translator: emitter	fa8595f2c	split cork/src/region.js:3040	splice	< run
+translator	0.35	translator: runtime	nobody's	tooSmallFor cork/src/runtime/translated-once.js:316	add,next	< stopsOf
+translator	0.35	translator: emitter	nobody's	addGuestCall cork/src/emit/calls.js:136		< prepareModule
+translator	0.35	translator: runtime	nobody's	formFirst cork/src/runtime/first-form.js:40	values,next	< firstByMap
+translator	0.35	translator: emitter	nobody's	global cork/src/wasm/encoder.js:1707	push,next	< prepareModule
+translator	0.34	translator: emitter	2c4a88d83 3765b291e	planPrecision cork/src/emit/x87.js:1035	has	< prepareX87
+translator	0.34	translator: emitter	bafff7d09	lastingI32Table cork/src/emit/workspace.js:455		< addStore
+translator	0.33	translator: runtime	nobody's	traps cork/src/runtime/compiled-ahead.js:147	js-to-wasm:iiiiii:i	< compileFunctions
+translator	0.33	translator: emitter	nobody's	defined cork/src/wasm/encoder.js:1794		< function
+translator	0.33	translator: runtime	nobody's	standIn cork/src/runtime/compiled-ahead.js:76		< compileFunctions
+translator	0.32	translator: runtime	nobody's	inflateRaw cork/src/runtime/record-frame.js:312	subarray,get length	< inflateInto
+translator	0.32	translator: runtime	nobody's	(anonymous) cork/src/runtime/translator.worker.js:180	floor,round	< receive
+translator	0.31	translator: emitter	nobody's	expand cork/src/region.js:2885	next,values	< run
+translator	0.3	translator: emitter	c1867bad4 bafff7d09	doublesAt cork/src/emit/workspace.js:550	Float64Array	< build
+translator	0.3	translator: emitter	nobody's	finishModule cork/src/emit/region.js:1007		< emitJobs
+translator	0.3	translator: emitter	955466532	leadOf cork/src/emit/memory.js:4376	next,values	< bulkString
+translator	0.29	translator: emitter	fa8595f2c a614f3ec4	helpersOf cork/src/region.js:3810	Map	< run
+translator	0.29	translator: runtime	nobody's	loops cork/src/runtime/translated-once.js:219		< stopsOf
+translator	0.29	translator: runtime	nobody's	put cork/src/runtime/module-functions.js:176	values	< take
+translator	0.28	translator: runtime	b2d997c20 ff16a6426 d40d2384b	keep cork/src/runtime/first-batch.js:393	push	< form
+translator	0.28	translator: emitter	nobody's	loadAt cork/src/wasm/encoder.js:1332		< checkAccess
+translator	0.28	translator: emitter	nobody's	lists cork/src/emit/edges.js:197		< planTestedOnce
+translator	0.28	translator: runtime	nobody's	(anonymous) cork/src/runtime/first-rows.js:171		< readJobs
+translator	0.28	translator: emitter	6a97728e7 2c4a88d83	headsOf cork/src/emit/region.js:519	next,add	< planAccesses
+translator	0.27	translator: runtime	nobody's	Walk cork/src/runtime/translated-once.js:54		< stopsOf
+translator	0.27	translator: emitter	nobody's	emitPairedRange cork/src/emit/region.js:6176		< emitRange
+translator	0.26	translator: runtime	nobody's	readRequest cork/src/runtime/batch-record.js:192		< (anonymous)
+translator	0.26	translator: emitter	nobody's	mathImports cork/src/emit/region.js:176		< standIn
+translator	0.26	translator: runtime	b2d997c20	createLiveBytes cork/src/runtime/live-bytes.js:72	Uint8Array,Map	< begin
+translator	0.26	translator: emitter	fa8595f2c a614f3ec4	switchTable cork/src/region.js:1389	next,values	< tableOf
+translator	0.25	translator: emitter	nobody's	inRange cork/src/emit/bases.js:55		< emitGroupChecks
+translator	0.25	translator: emitter	nobody's	localSet cork/src/wasm/local-set.js:69	push	< RegionEmitter
+translator	8.1	translator: emitter	nobody's	clear cork/src/emit/region.js:2110		< giveBack
+translator	2.04	translator: runtime	nobody's	compileFunctions cork/src/runtime/compiled-ahead.js:101	next,Set	< aheadHere
+translator	1.61	translator: emitter	nobody's	stackRunLength cork/src/emit/integer.js:2787	values,next	< stackRun
+translator	1.41	translator: emitter	c1867bad4 bafff7d09	wordsAt cork/src/emit/workspace.js:379	Int32Array,get byteOffset	< lastingI32Table
+translator	1.31	the browser itself	nobody's	(no JS caller)	(V8 API),(BYTECODE_COMPILER)	< 
+translator	1.19	translator: emitter	nobody's	clear cork/src/emit/region.js:1865		< clear
+translator	1.18	translator: emitter	nobody's	openSegment cork/src/emit/region.js:6752		< emitBlock
+translator	1.14	translator: emitter	2c4a88d83 b93e7246d	emitBlockCode cork/src/emit/region.js:6896	subarray	< emitBlock
+translator	1.05	translator: emitter	nobody's	freezeKill cork/src/emit/region.js:6797		< emitInstructions
+translator	0.86	translator: runtime	nobody's	receive cork/src/runtime/translator.worker.js:323		< (no
+translator	0.81	translator: emitter	fa8595f2c	decodeAt cork/src/decode/decoder.js:415	get	< decodeAt
+translator	0.62	translator: emitter	nobody's	writtenOnEntry cork/src/emit/region.js:5135		< fillDeferred
+translator	0.6	translator: emitter	6a97728e7 2c4a88d83	emit cork/src/emit/region.js:3209	add,Set	< emitRegion
+translator	0.57	translator: emitter	nobody's	take cork/src/region.js:2862	push	< run
+translator	0.56	translator: emitter	nobody's	take cork/src/emit/region.js:1851		< callAndReturn
+translator	0.56	translator: emitter	c1867bad4 bafff7d09	bytesAt cork/src/emit/workspace.js:526	Uint8Array	< u8Table
+translator	0.47	translator: emitter	fa8595f2c ff16a6426 3db3ae935	run cork/src/region.js:3161	push,includes	< formRegion
+translator	0.46	translator: emitter	2c4a88d83	trackTables cork/src/emit/x87.js:403	set,Map	< trackRegion
+translator	0.42	translator: emitter	nobody's	exitOf cork/src/region.js:4080		< run
+translator	0.37	translator: runtime	nobody's	traps cork/src/runtime/compiled-ahead.js:147	js-to-wasm:iiiiii:i,[Symbol.hasInstance]	< compileFunctions
+translator	0.31	translator: runtime	ff16a6426 6a97728e7	emit cork/src/runtime/emit-built.js:223	padStart,push	< emitJobs
+translator	0.31	translator: emitter	nobody's	layout cork/src/wasm/encoder.js:1929	subarray	< fillDeferred
+translator	0.29	translator: runtime	6a97728e7	#list cork/src/runtime/batch-rows.js:117	next,values	< emitted
+translator	0.29	translator: emitter	nobody's	thunkCall cork/src/region.js:350		< run
+translator	0.28	translator: runtime	b2d997c20 ff16a6426	writeFirsts cork/src/runtime/first-rows.js:211	values,next	< (anonymous)
+translator	0.26	translator: emitter	nobody's	inRange cork/src/emit/bases.js:55		< emitGroupChecks
+translator	0.26	translator: emitter	fa8595f2c	returnsOf cork/src/region.js:700	Map,set	< inlineReturns
+translator	0.26	translator: emitter	nobody's	read cork/src/region.js:2475	set	< decodeAt
+translator	0.25	translator: emitter	nobody's	loadFlags cork/src/emit/memory.js:255		< emitGroupChecks
+graphics	2.51	the browser itself	nobody's	(no JS caller)	(BYTECODE_COMPILER),(V8 API)	< 
+graphics	1.27	OpenGL	nobody's	texImage layers/graphics/opengl/context-textures.js:1507	has	< glTexImage2D
+graphics	0.69	OpenGL	048e4be38	createTextureObject layers/graphics/opengl/objects.js:833	Map	< glBindTexture
+graphics	0.63	OpenGL	nobody's	settle layers/graphics/opengl/gpu.js:1950		< textureFor
+graphics	0.6	test page	nobody's	createTexture layers/graphics/webgpu/internal/fake-device.fixture.js:438	test	< device.createTexture
+graphics	0.59	memory	nobody's	hold layers/cache/scratch.js:774		< keptTexels
+graphics	0.51	graphics chief	nobody's	scope.createSurface layers/graphics/webgpu/internal/scope.js:274	register,WeakRef	< scope.createSurface
+graphics	0.46	frame-played	nobody's	window layers/graphics/remote/in-place.js:441	subarray	< rowOf
+graphics	0.45	OpenGL	nobody's	set layers/graphics/opengl/objects.js:436	set	< texImage
+graphics	0.44	OpenGL	nobody's	markDirty layers/graphics/opengl/context-textures.js:590	set	< texImage
+graphics	0.43	frame-played	nobody's	goOn layers/graphics/remote/ring.js:973	then	< (no
+graphics	0.41	OpenGL	nobody's	textureFor layers/graphics/opengl/gpu.js:3242	Map	< uploadGiven
+graphics	0.38	Cellar first	e285912 A	lookAsync cellar/src/bell.js:1027		< waitForAsync
+graphics	0.37	OpenGL	nobody's	newDraw layers/graphics/opengl/gpu.js:3511	push	< record
+graphics	0.37	OpenGL	nobody's	uploadDirty layers/graphics/opengl/gpu.js:2917	delete	< textureFor
+graphics	0.37	graphics chief	nobody's	createSurface layers/graphics/webgpu/backend.js:718		< scope.createSurface
+graphics	0.31	OpenGL	nobody's	lex layers/graphics/opengl/arb-program.js:378	push,slice	< parseProgram
+graphics	0.28	OpenGL	nobody's	createGlContext layers/graphics/opengl/context.js:350		< (anonymous)
+graphics	0.27	memory	nobody's	HeldRoom layers/cache/scratch.js:207	subarray	< hold
+graphics	0.27	Cellar first	nobody's	nextTurn cellar/src/bell.js:1387		< turn
+graphics	0.26	OpenGL	nobody's	reserve layers/graphics/opengl/objects.js:1106	add,push	< glGenTextures
