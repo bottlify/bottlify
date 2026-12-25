@@ -1567,6 +1567,20 @@ runs src/layers/filesystem/internal/page-file.test.js
 
 From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22`. Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured.
 
+### Does a thread wait for another while it keeps a space's frames from going?
+
+[`checks/section-waits.preload.mjs`](checks/section-waits.preload.mjs): `node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/section-waits.preload.mjs --test <files>`
+
+```
+Error: a wait for another thread inside a section of a space's frames: outside it, or its pages pinned first (tools/checks/section-waits.preload.mjs)
+    at Atomics.wait (tools/checks/section-waits.preload.mjs)
+    at heldPageHandler (modules/core/src/layers/cpu/internal/held-for-room.itest.js)
+    at waitedOut (modules/core/src/layers/cpu/internal/cork-host.js)
+    at reopened (modules/core/src/layers/cpu/internal/cork-host.js)
+```
+
+From `held-for-room.itest.js with the cure of 147c385a2 taken out, Node 24.24.0, 2026-12-25; paths shortened`. The stack is the wait. A frame goes only once every thread has left its section, so the thread waited for may be waiting for this one. Pin what it reads, then wait by `outsideFrames`. The runner loads it for every test of core; a wait that is safe there is listed in the tool by the function that makes it, with why.
+
 ## Everything else
 
 ### `run/`
