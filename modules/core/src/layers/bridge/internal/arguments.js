@@ -164,13 +164,14 @@ export function argumentPlan(count, declared){
             return plan;
         }
     }
-    const kinds = found.kinds.slice(0, slots);
-    const plan = { typed: typed > 0 ? new Uint8Array(typed) : null, kinds,
-        word: found.word.slice(0, slots), words: found.words.slice(0, slots), count,
-        next: alike };
+    const plan = { typed: typed > 0 ? new Uint8Array(typed) : null, kinds: new Uint8Array(slots),
+        word: new Uint16Array(slots), words: new Uint8Array(slots), count, next: alike };
     for (let slot = 0, at = 0; slot < slots; slot++)
     {
-        if (plan.typed && !AS_THEY_STAND.has(kinds[slot]))
+        plan.kinds[slot] = found.kinds[slot];
+        plan.word[slot] = found.word[slot];
+        plan.words[slot] = found.words[slot];
+        if (plan.typed && !AS_THEY_STAND.has(plan.kinds[slot]))
         {
             plan.typed[at++] = slot;
         }
