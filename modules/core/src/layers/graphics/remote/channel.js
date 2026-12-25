@@ -276,20 +276,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         waits.set(name, held);
     };
     let pending = false;
-    /** Records begun and not ended yet (`writing`), and the growth said in them. */
+    /** Records begun and not ended yet (`writing`), and the memory's growth not sent yet. */
     let open = 0;
     let grownAt = 0;
     let grownTo = 0;
-    /** A record ended (`called`): the growth said in it goes once none is open. */
+    /** A record ended (`called`). */
     const recordEnded = ()=>{
         open = Math.max(0, open - 1);
-        if (open === 0 && grownTo > 0)
-        {
-            const length = grownTo;
-            grownTo = 0;
-            flush();
-            out.grew(grownAt, length);
-        }
         if (open === 0)
         {
             lender?.recordEnded();
@@ -999,30 +992,29 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         flush,
 
         /**
-         * The guest's memory grew: `length` bytes at `at` of the run's memory, which what is
-         * sent after this is read in (`KIND.GREW`).
+         * The guest's memory grew: `length` bytes at `at` of the run's memory, which every call
+         * begun after this is read in (`KIND.GREW`). Kept until one is: a growth is met in the
+         * middle of an access to that memory, where nothing may wait for room in the ring.
          *
          * @param {number} at @param {number} length
          */
         grew(at, length){
-            // In the middle of a record (the memory grew under a call): after it ends
-            // (`called`), so the batch never ends inside one. What the record itself
-            // reads it read before.
-            if (open > 0)
-            {
-                grownAt = at;
-                grownTo = length;
-                return;
-            }
-            flush();
-            out.grew(at, length);
+            grownAt = at;
+            grownTo = length;
         },
 
-        /** A call's record is begun: a growth said before it ends goes after it. */
+        /** A call's record is begun, after the growth said before it. */
         writing(){
             if (open === 0)
             {
                 order?.next(sender);
+            }
+            if (open === 0 && grownTo > 0)
+            {
+                const length = grownTo;
+                grownTo = 0;
+                flush();
+                out.grew(grownAt, length);
             }
             if (open === 0 && lender && lender.leaving() > 0)
             {

@@ -1076,8 +1076,9 @@ test('a lending root is told of the guest\'s memory grown among its batches; the
     }));
     const services = { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
-    end.root('d3d9', ()=>({}), services, null);
-    end.root('opengl', ()=>({}), services, null);
+    const factory = ()=>({ Draw: ()=>0 });
+    const made = [end.root('d3d9', factory, services, null),
+        end.root('opengl', factory, services, null)];
     const roots = worker.posted.filter(posted=>posted.type === 'root');
     assert.notEqual(roots[0].id, roots[1].id, 'each root its own number');
     ram = ram.subarray(0);
@@ -1085,6 +1086,7 @@ test('a lending root is told of the guest\'s memory grown among its batches; the
     {
         grew();
     }
+    made.forEach(root=>root.Draw());
     const at = [ram.byteOffset, ram.length];
     const heard = roots.map(({ places })=>{
         /** @type {number[][]} */
@@ -1095,7 +1097,7 @@ test('a lending root is told of the guest\'s memory grown among its batches; the
                     ? new Float64Array(buffer.slice(start, start + length)) : []]);
             });
         calls.drain();
-        assert.deepEqual(records.at(-1), [KIND.GREW, ...at], 'after what was sent before');
+        assert.deepEqual(records, [[KIND.GREW, ...at]], 'ahead of the call begun after it');
         return calls;
     });
     await end.dispose();
