@@ -36,7 +36,8 @@ with the optimising compiler off (77a21f6a3, 37bcf252c):
 - an options object, given or defaulted (`{ a } = {}`): an object a call
 - `[a, b] = [b, a]`: an array; `f(...list)`: the list copied
 - an arrow made at a call: a function and a scope
-- nothing for `for...of` over an array, nor for `([a, b]) =>`
+- `for...of` over an array and `([a, b]) =>`: nothing in Bun; on WebKitGTK 2.52.6 48 bytes a time until
+  the code is optimised, so they cost while a game loads
 
 ## engine: 2023.9 MB made in 238 s; 60 to 95 s 605.4 MB, 180 to 235 s 77.8 MB (1.42 MB/s); of these 405.3 and in the load 181.4 are a count alone
 MB/s by 20 s: 26.1 8.8 18.7 20.1 12.9 3.1 2.7 2.5 2.3 2.6 1.2 0.1
