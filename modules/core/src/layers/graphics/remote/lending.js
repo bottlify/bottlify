@@ -72,6 +72,12 @@ const AHEAD = Object.freeze({ room: true, pieces: true });
  */
 const STASHED = Object.freeze({ room: true });
 
+/** Why a lend was refused, in a report's words, by its count's name (`Lender.whyRefused`). */
+const REFUSED = Object.freeze({ unplaced: 'not whole in the memory',
+    tooLong: 'past the longest lend', noSlot: 'no slot free',
+    unpinned: 'a frame that would not pin', aheadRoomless: 'no room in the stash, ahead',
+    stashRoomless: 'no room in the stash' });
+
 /** A claim that may not wait: inside an open record a lend not sent is never read. */
 const NO_WAIT = Object.freeze({ wait: false });
 
@@ -198,6 +204,7 @@ export function placeLending(run, stash = reservedOf(run)){
  *     much free it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
+ * @property {() => string} whyRefused  why `lend` answered -1 last
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
  *     each, the caller's list filled: what `lend` takes whole
@@ -333,6 +340,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
      */
     const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0,
         stashRoomless: 0, stashedAtOnce: 0 };
+    let whyRefused = '';
+    /** @param {keyof typeof REFUSED} why */
+    const refuse = why=>{
+        refusals[why]++;
+        whyRefused = REFUSED[why];
+        return -1;
+    };
     /**
      * What a wait for a page inside a call had copied, on the program's thread: how many times,
      * the lends and their bytes, and the milliseconds in all and at the most.
@@ -595,8 +609,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         lend(address, length, kind = 'other', ahead = false, stashed = false){
             if (length <= 0 || length > LEND_MOST)
             {
-                refusals.tooLong++;
-                return -1;
+                return refuse('tooLong');
             }
             // By the table a page may lie before the RAM's own first: away from its home, where the
             // run had one.
@@ -604,8 +617,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 : placeIn(table, 0, address, length);
             if (at < 0)
             {
-                refusals.unplaced++;
-                return -1;
+                return refuse('unplaced');
             }
             // One the whole stash would not hold is never copied: it is read where it lies.
             const copied = length <= lending.stash;
@@ -613,14 +625,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 : stashed ? STASHED : WHOLE);
             if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
             {
-                refusals[stashed ? 'stashRoomless' : 'aheadRoomless']++;
-                return -1;
+                return refuse(stashed ? 'stashRoomless' : 'aheadRoomless');
             }
             if (lend < 0)
             {
                 // Cellar refuses for a slot or a pin only.
-                refusals[lender.figures().outstanding >= LEND_SLOTS ? 'noSlot' : 'unpinned']++;
-                return -1;
+                return refuse(lender.figures().outstanding >= LEND_SLOTS ? 'noSlot' : 'unpinned');
             }
             kinds[lend % LEND_SLOTS] = kind;
             lastLent[lend % LEND_SLOTS] = lend;
@@ -636,6 +646,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             return lend;
         },
+        whyRefused: ()=>whyRefused,
         pieces(address, length, pieces){
             pieces.clear();
             // One past the space is one piece, which `lend` refuses.
