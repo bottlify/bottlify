@@ -3766,19 +3766,20 @@ const RUN_THREADS = 256;
  * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
  * the disk has room for, or RAM alone when there is no disk.
  *
- * Where an engine pays for growth (`paysForGrowth`) it is made at the bottle's whole length, never
- * grown to it (`wholeBottle`).
+ * Where an engine pays for growth it is made at the bottle's whole length, never grown to it
+ * (`wholeBottle`); one that must grow there after all has no one run, which would make it long.
  *
  * @param {import('./app-options.js').AppOptions} options
+ * @param {boolean} [dearGrowth]  the engine pays for growth
  */
-export async function runMemoryOf(options){
+export async function runMemoryOf(options, dearGrowth = paysForGrowth()){
     const hot = options.memorySize ?? defaultMemorySize();
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
-    const whole = options.cork?.config?.wholeBottle ?? paysForGrowth();
+    const whole = options.cork?.config?.wholeBottle ?? dearGrowth;
+    const window = options.cork?.config?.flatSpace ?? (whole || !dearGrowth) ? flatBytesOf(hot) : 0;
     const run = await createMemory({ memory: { hot, window, whole }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));

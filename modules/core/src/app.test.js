@@ -2675,6 +2675,18 @@ test('the bottle is made at its whole length where asked so, and is not grown af
     assert.ok((await memoryOf(undefined)).memory.buffer.byteLength < 8 * MIB, 'V8 grows it');
 });
 
+test('an engine that pays for growth has the bottle whole and in one run, or neither', async()=>{
+    const memoryOf = async(/** @type {boolean} */ dear, /** @type {any} */ config = {})=>{
+        const { memory, window } = await runMemoryOf({ executable: new Uint8Array(0),
+            memorySize: 512 << 20, cork: { config } }, dear);
+        return [memory.buffer.byteLength === 512 << 20, window !== null];
+    };
+    assert.deepEqual(await memoryOf(true), [true, true]);
+    assert.deepEqual(await memoryOf(true, { wholeBottle: false }), [false, false]);
+    assert.deepEqual(await memoryOf(true, { flatSpace: false }), [true, false]);
+    assert.deepEqual(await memoryOf(false), [false, true]);
+});
+
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
     const memory = await trackedRun();
     let room = 5;
