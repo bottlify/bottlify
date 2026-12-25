@@ -24,7 +24,7 @@ import {
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
 import { describeAccesses } from './memory.js';
-import { closeTables, openTables } from './workspace.js';
+import { closeTables, listOf, openTables } from './workspace.js';
 import { mapOf } from '../runtime/transfer-checks.js';
 
 /**
@@ -777,7 +777,8 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (const precise of [false, true])
                 {
                     const plan = planFlags(blocks, edges, startOf, precise);
-                    assert.deepEqual({ liveIn: [...plan.liveIn], out: [...plan.out],
+                    assert.deepEqual({ liveIn: listOf(plan.liveIn, blocks.length),
+                        out: listOf(plan.out, blocks.length),
                         after: Array.from(plan.after, flags=>flags & 0x7fff),
                         live: Array.from(plan.after, flags=>flags >>> 15) },
                     walked(blocks, precise));
@@ -815,11 +816,12 @@ test('a call, return, trap and switch pass different facts in emitting order', (
         for (const callReturn of [false, true])
         {
             const edges = new BlockEdges(blocks, new Map([[40, [30]]]), callReturn);
-            edges.order.set([0, 1, 3, 2, 4, 5]);
-            edges.placed.set(edges.order);
+            [0, 1, 3, 2, 4, 5].forEach((at, i)=>{
+                edges.order[i] = edges.placed[i] = at;
+            });
             const lists = (/** @type {number} */ mask, reverse = false)=>{
                 const { first, to } = edges.lists(mask, reverse);
-                return blocks.map((_, i)=>Array.from(to.subarray(first[i], first[i + 1])));
+                return blocks.map((_, i)=>listOf(to, first[i + 1]).slice(first[i]));
             };
             assert.deepEqual(lists(JUMP, true), [[], callReturn ? [0, 4] : [4], [1, 5],
                 [2], [3], []]);
@@ -845,11 +847,12 @@ test('a shared callee returns to its callers in the order the x87 tracker sees',
         shaped(30, 'call', [50], 40), shaped(40, 'hlt', [], 50), shaped(50, 'ret', [], 60)];
     const original = inlineReturns(regionOf(blocks));
     const edges = new BlockEdges(blocks, original, false);
-    edges.order.set([2, 4, 3, 0, 1]);
-    edges.order.forEach((at, i)=>{
+    const order = [2, 4, 3, 0, 1];
+    order.forEach((at, i)=>{
+        edges.order[i] = at;
         edges.placed[at] = i;
     });
-    const emitted = regionOf(Array.from(edges.order, at=>blocks[at]));
+    const emitted = regionOf(order.map(at=>blocks[at]));
     assert.deepEqual(inlineReturns(emitted, edges).get(50), [40, 20]);
     assert.deepEqual(original.get(50), [20, 40]);
 });
