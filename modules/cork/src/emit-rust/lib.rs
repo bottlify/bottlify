@@ -33,6 +33,7 @@ mod region;
 mod rest;
 mod shape;
 mod sites;
+mod summary;
 #[rustfmt::skip]
 mod tables;
 mod told;
@@ -132,21 +133,24 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 /// Forms the region at `entry` and emits nothing, under the conditions `words` tell (`Asked` of
 /// `form.rs`, put in by `input`); answers `Why`, the words that tell the region where the answer
 /// has a module, whether it is to be formed again and the
-/// stops it has (`Left`), and what is kept of it.
+/// stops it has (`Left`), its summary entered at the x87 top `top`, and what is kept of it.
 #[no_mangle]
-pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, asked: *mut u32,
-    words: usize) -> u32
+pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
+    asked: *mut u32, words: usize) -> u32
 {
     let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
     let asked = form::Asked::of(T::over(asked, words));
     let (why, detail) = match form::form(arena, T::over(from, length), at, entry, asked, true) {
         Ok((region, left)) => {
+            let summary = summary::summarise(arena, &region, left.stubs.items(), top);
             let words = told::tell(arena, &region);
             out[2] = words.t.address();
             out[3] = words.n as u32;
             out[4] = left.moved as u32;
             out[5] = left.stops.t.address();
             out[6] = left.stops.n as u32;
+            out[7] = summary.address();
+            out[8] = summary.len() as u32;
             region::keep(&region, out);
             (Why::Emitted, 0)
         }

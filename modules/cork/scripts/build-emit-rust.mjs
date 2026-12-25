@@ -119,7 +119,8 @@ function formCode(form){
     {
         throw new Error(`build-emit-rust: no code for the operand form ${form}`);
     }
-    return kind << 4 | width;
+    // An mm register's forms apart from an xmm's: any of them puts the x87 stack in MMX's state.
+    return form[0] === 'P' ? 0xa7 : kind << 4 | width | (/[QN]/.test(form[0]) ? 8 : 0);
 }
 
 /** @param {any} entry */
