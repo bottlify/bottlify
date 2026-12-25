@@ -151,6 +151,7 @@ test('lends made, claimed and played on two threads are each lent when their cal
         const figures = lender.diagnostics();
         // A claim's copy that finds no room (`roomless`) is lending.test.js's: here the
         // copies are read as fast as they are made, and the stash never fills.
-        assert.ok(figures.stashed > 0 && figures.pieced > 0 && figures.waited > 0,
+        assert.ok(figures.stashed > 0 && figures.waited > 0,
             `every way a lend goes was taken: ${JSON.stringify(figures)}`);
+        assert.equal(figures.pieced, 0, 'none is read by number in pieces');
     });

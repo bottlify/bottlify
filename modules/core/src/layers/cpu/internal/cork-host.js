@@ -515,6 +515,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
  *     waited a second for a page of the run (`roomLater`)
+ * @property {(space: { host: any, frames: any, pages: any, memory: WebAssembly.Memory }) => void}
+ *     [whileOutside]  A gate's: told each time this thread left its section of the space's
+ *     frames for a wait, before it waits, when any frame not pinned may go
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -733,6 +736,12 @@ export function createCorkHost(config){
     // How long an interpreted slice may take: a test's own where it names one
     // (`EngineConfig`), so its slices are cut by instructions alone.
     const sliceMs = corkConfig?.sliceMs ?? SLICE_MS;
+    const toldOutside = config.whileOutside ?? null;
+    /** `wait` with `whileOutside` told first. @template T @param {() => T} wait */
+    const toldBefore = wait=>()=>{
+        toldOutside?.({ host, frames, pages: spacePages, memory: framesMemory });
+        return wait();
+    };
     // The clock the host and its translator decide by (`EngineConfig.clock`): the
     // machine's, or the guest's own, the instructions it retired (`virtualNow`).
     const virtualClock = corkConfig?.clock === 'virtual';
@@ -6001,7 +6010,8 @@ export function createCorkHost(config){
          * @param {() => T} wait
          * @returns {T}
          */
-        outsideFrames: outsideOf,
+        outsideFrames: wait=>outsideOf(toldOutside === null || section === null ? wait
+            : toldBefore(wait)),
         /**
          * The bytes the run may still commit to programs: its limit less what they hold and what
          * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
@@ -6094,6 +6104,59 @@ export function createCorkHost(config){
             }
             rangePins.set(start, endFrame);
             return true;
+        },
+        /**
+         * Pins the frames of [low, high) for a while, each brought back where it is out: what
+         * another thread is to read there while this one waits for it outside its section, where
+         * any other frame may go. A frame none can bring back is left out and counted.
+         *
+         * @param {number} low @param {number} high
+         * @returns {{ missing: number, letGo: () => void }}
+         */
+        keepFrames(low, high){
+            /** @type {number[]} */
+            const kept = [];
+            let missing = 0;
+            let room = true;
+            const end = frames === null ? 0 : high;
+            for (let at = Math.floor(low / 0x10000) * 0x10000; at < end; at += 0x10000)
+            {
+                const pin = ()=>/** @type {NonNullable<typeof frames>} */ (frames).pin(at, 0x10000);
+                const first = pin();
+                // Refused room once, the next is not waited for: each such wait is a second.
+                /** @type {ReturnType<typeof pin> | 'filling' | { refused: string }} */
+                const answer = first === 'later' && room ? roomFor(1, pin) : first;
+                if (answer === 'ok')
+                {
+                    kept.push(at);
+                    continue;
+                }
+                room = room && typeof answer === 'string';
+                missing++;
+            }
+            return { missing, letGo: ()=>kept.forEach(at=>frames?.release(at, 0x10000)) };
+        },
+        /**
+         * Pins the frames of [low, high) for a reader that ends before they are unbacked
+         * (`unpinRun`): counted by Cellar, whoever else pins them. One freed meanwhile stays
+         * mapped, and that is said; a space that ends lets go of them all. False where they
+         * could not be pinned, which the reader does without.
+         *
+         * @param {number} low @param {number} high
+         */
+        pinRun: (low, high)=>{
+            if (frames === null)
+            {
+                return true;
+            }
+            const start = Math.floor(low / 65536) * 65536;
+            const bytes = Math.ceil(high / 65536) * 65536 - start;
+            return pinRefused(start, bytes) === null;
+        },
+        /** @param {number} low @param {number} high */
+        unpinRun: (low, high)=>{
+            const start = Math.floor(low / 65536) * 65536;
+            frames?.release(start, Math.ceil(high / 65536) * 65536 - start);
         },
         /**
          * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
