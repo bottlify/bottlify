@@ -51,12 +51,26 @@ const CASES = {
             w.keep('context', 8);
             w.call('CreateActCtxA', [at('context')]);
         } },
+    ...Object.fromEntries(/** @type {[string, any[]][]} */ ([['gethostbyname', [at('unknown')]],
+        ['getaddrinfo', [at('unknown'), 0, 0, at('out')]]]).map(([name, args])=>[
+        `a name nobody knows, asked by ${name}`, {
+            imports: { 'WS2_32.dll': ['WSAStartup', 'WSAGetLastError', name] },
+            run: (/** @type {Writer} */ w)=>{
+                w.call('WSAStartup', [0x202, at('winsock')]);
+                w.call(name, args);
+                w.fold();
+                w.call('WSAGetLastError');
+            } }])),
 };
+
+/** A resolver that takes its time and knows no name. */
+const network = { resolve: ()=>new Promise(resolve=>setTimeout(resolve, 20, [])) };
 
 /** @param {Uint8Array} executable @param {'beside' | undefined} placement */
 const codeOf = async(executable, placement)=>{
     const app = await createApp({ executable, exitNotice: false,
         files: [{ path: 'C:\\here.txt', bytes: new Uint8Array(321) }],
+        win32: { network },
         cpu: { cores: 2, eager: true, ...placement ? { placement } : {} } });
     try
     {
@@ -75,8 +89,9 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const executable = widthProgram(bits, {
             imports: { ...imports, 'KERNEL32.dll': [...new Set(['ExitProcess', 'GetLastError',
                 'SetLastError', ...imports['KERNEL32.dll'] ?? []])] },
-            data: { out: 8, at: 8, context: 64 },
-            text: { absent: 'C:\\absent.txt', present: 'C:\\here.txt' },
+            data: { out: 8, at: 8, context: 64, winsock: 512 },
+            text: { absent: 'C:\\absent.txt', present: 'C:\\here.txt',
+                unknown: 'nobody.example' },
             routines: { order: { args: 3, answers: 0, body: w=>w.call('GetLastError') } },
         }, w=>{
             w.call('SetLastError', [0x1234]);
