@@ -66,7 +66,8 @@ export function processController(deps){
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
-        lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
+        lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
+        nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
         showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
@@ -329,6 +330,7 @@ export function processController(deps){
                     // A suspended call waiting on the guest can resume below. Only
                     // one waiting on the host needs a trip to the event loop.
                     const queued = idlers.value.length;
+                    idlers.asking = queued;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
                     // one: counted, a server compiling under such a call went to
@@ -421,6 +423,7 @@ export function processController(deps){
                     if (idlers.value.length > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
+                        idlers.looked[0] = clock.virtualTime();
                         const waiting = idlers.value;
                         idlers.value = [];
                         for (const release of waiting)
@@ -472,8 +475,7 @@ export function processController(deps){
                         // the difference between finding out and looking to see.
                         // Looking cost several thousand clamped timeouts a run.
                         const due = wait.timer && fetching() === 0
-                            ? win32.queue?.()?.nextTimerDue?.() ?? null
-                            : null;
+                            ? nextTimerDue() : null;
                         if (due !== null && clock.skipTo(due) > 0)
                         {
                             journal.end(wait.phase);
@@ -699,9 +701,11 @@ export function processController(deps){
                         {
                             journal.begin('idle-deadline', journal.PhaseKind.HOST);
                             wakes.length = 0;
-                            until.timer = false;
                             until.sleep = true;
                             until.deadlineMs = nextDeadlineMs();
+                            // A window timer nobody reads the messages for is no deadline:
+                            // only a look, later, sees that somebody does.
+                            until.timer = until.deadlineMs === null;
                             rounds.waited(reasonOf(await pacing.wait(until), until.deadlineMs,
                                 ROUND.WOKEN));
                             journal.end('idle-deadline');

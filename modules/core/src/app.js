@@ -2038,8 +2038,9 @@ async function buildApp(options){
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
-    /** @type {{ value: (() => void)[] }} */
-    const idlers = { value: [] };
+    // `asking`: how many there were as this turn let them look, at `looked` in guest time.
+    /** @type {{ value: (() => void)[], asking: number, looked: Float64Array }} */
+    const idlers = { value: [], asking: 0, looked: new Float64Array([-Infinity]) };
 
     /**
      * What the program is told its display is. Mutable: a program that creates
@@ -3526,6 +3527,10 @@ async function buildApp(options){
         }
     }
 
+    /** When a window timer comes due that a caller parked on its queue waits for, or null. */
+    const nextTimerDue = ()=>(idlers.asking === 0 ? null
+        : win32.queue?.()?.nextTimerDue?.(idlers.looked) ?? null);
+
     /**
      * Wall milliseconds until the guest's own next deadline: the soonest of a
      * thread's timed wait, a queue timer, and -- while a film or a track is
@@ -3535,7 +3540,7 @@ async function buildApp(options){
         // Asked every turn: compared in place, and the open tracks counted
         // rather than read off the output's report.
         const thread = kernel.nextDeadline();
-        const timer = win32.queue?.()?.nextTimerDue?.() ?? null;
+        const timer = nextTimerDue();
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
@@ -3636,7 +3641,8 @@ async function buildApp(options){
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
-        lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
+        lentTranslators, logSinks, mainThread, memory, missingCalls, modules,
+        nextDeadlineMs, nextTimerDue,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
         showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
