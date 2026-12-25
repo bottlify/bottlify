@@ -3848,7 +3848,7 @@ function programImage(executable){
 }
 
 /**
- * The Windows `windows: 'auto'` runs a program on (`windowsFor`): read from its
+ * The Windows a program runs on where the run names none (`windowsFor`): read from its
  * image, its manifest, its imports and its header; an image that is no PE (an
  * MS-DOS or 16-bit program) names none, and runs on the default.
  *
@@ -3928,13 +3928,12 @@ function askAhead(options){
  * @returns {Promise<any>}
  */
 async function startApp(options, onFailure){
-    // `auto`: the Windows the program was made for, chosen once for the whole
-    // run, so a process it starts runs on the same one.
-    const chosenWindows = options.windows === 'auto' ? autoWindows(options.executable) : null;
-    if (chosenWindows)
-    {
-        options = { ...options, windows: chosenWindows.windows };
-    }
+    // The Windows the program was made for where the run names none, chosen once for
+    // the whole run, so a process it starts runs on the same one.
+    const chosenWindows = (options.windows ?? 'auto') === 'auto'
+        ? autoWindows(options.executable)
+        : { windows: options.windows, because: 'the run names it' };
+    options = { ...options, windows: chosenWindows.windows };
     // Refused before anything is built: a machine made to the wrong Windows
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
@@ -4081,11 +4080,8 @@ async function startApp(options, onFailure){
         drawingLink.said = (/** @type {string} */ detail)=>
             events.emit('loss', { api: 'graphics', detail });
     }
-    // The Windows `auto` chose, and why: what the program was made for.
-    if (chosenWindows)
-    {
-        events.emit('windows', chosenWindows);
-    }
+    // The Windows of the run, and why this one.
+    events.emit('windows', chosenWindows);
     /** @type {any[]} */
     const requested = [];
 
@@ -5076,7 +5072,7 @@ async function startApp(options, onFailure){
          * them: this one's, the graphics worker's, each process worker's.
          */
         async report(){
-            const made = await current.report();
+            const made = { ...await current.report(), windows: chosenWindows };
             if (!watchingBuffers())
             {
                 return made;

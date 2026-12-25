@@ -256,6 +256,13 @@ written before 7 existed may not recognise 7 or 10. *2026-09-26, the commit addi
 `SysWOW64` are there. What is above of a 32-bit system holds for a 32-bit machine. The volume
 still answers no short names, so the temporary directory stays. *2026-12-23.*
 
+*Reconsidered:* what a run that names none gets is no longer XP but the Windows its program was made
+for (`windows: 'auto'`): its manifest's or its header's, raised to one with every library and
+function it imports. A program that asks for nothing later gets XP, as before. Since A346 a function
+XP has not is refused on it, so XP for all would stop programs that ran. One bottle's programs may
+run on different ones by this, whose profile folders differ; a bottle that keeps its user's files in
+XP's names `winxp`. *2026-12-25.*
+
 **A32. `CoGetDefaultContext` answers only for an apartment the caller can name.** For
 `APTTYPE_CURRENT`, or the type of the apartment the calling thread is in, it hands out that
 apartment's context; for `APTTYPE_MTA` it hands out the multithreaded apartment's context while
