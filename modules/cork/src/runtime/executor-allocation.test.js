@@ -19,6 +19,7 @@ import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf } from './translated-once.js';
 import { createByFunction } from './by-function.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
+import { builtWords } from '../testing/built-words.fixture.js';
 
 const ENTRY = 0x401000;
 const absent = ()=>NO_FACTS;
@@ -26,7 +27,8 @@ const seen = ()=>true;
 const facts = createRegionFacts();
 /** @param {number} start @param {number} end */
 const factsOf = (start, end)=>facts.put(summaryOfLists({ pages: new Set([start >>> 12]),
-    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }), [], []);
+    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }),
+builtWords({}), 0);
 const holder = factsOf(ENTRY, ENTRY + 512);
 const held = ()=>holder;
 

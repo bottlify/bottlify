@@ -14,6 +14,7 @@ import { bufferNow } from './buffer-now.js';
 import { compiledAs, eachKey } from './first-batch.js';
 import { keyOf } from './entries.js';
 import { heldTables } from './held-reader.js';
+import { moveRow, rowMessage, rowOk } from './batch-rows.js';
 import { relinkPages } from './emit-built.js';
 import { regionOfSummary } from './summary.js';
 import { instructionCount, releaseBlocks } from '../region.js';
@@ -156,7 +157,7 @@ export function createFirstAsked(state){
     const formedApart = (metas, { mapped, ...fresh }, store, batch, { firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);
         const known = kept.length;
-        const results = batch.results.slice(0, known);
+        const { rows } = batch;
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
@@ -164,13 +165,14 @@ export function createFirstAsked(state){
         counts.byFunction.stopped += stops.byMap.stopped;
         firsts.forEach((first, at)=>{
             const { entry, entryTop } = first;
-            const result = 'none' in first ? null : batch.results[made++];
+            const row = 'none' in first ? -1 : made++;
+            const ok = row >= 0 && rowOk(rows, row);
             const meta = metas[known + at];
             const replaces = meta?.replaces;
             if (replaces !== undefined)
             {
                 rt.noteUnformed(replaces, first.missed ?? []);
-                if ('none' in first || result === null || !result.ok
+                if ('none' in first || !ok
                     || !rt.regions.has(replaces))
                 {
                     // It runs on as it was, or is gone since.
@@ -182,9 +184,9 @@ export function createFirstAsked(state){
             }
             inFlight.delete(keyOf(entry, entryTop));
             counts.firstsApart += Number(replaces === undefined);
-            if ('none' in first || result === null)
+            if ('none' in first)
             {
-                if ('none' in first && first.none === 'nothing')
+                if (first.none === 'nothing')
                 {
                     counts.firstsGone++;
                     if (nothingAt(entry))
@@ -206,7 +208,7 @@ export function createFirstAsked(state){
             // A callee the translator brought that the store holds is taken from there, next.
             const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
             // Written since, or another batch's region answers for the address by now.
-            const region = stored || !result.ok && result.message === 'changed'
+            const region = stored || !ok && rowMessage(rows, row) === 'changed'
                 || replaces === undefined && entries.entryOf(entry, entryTop) >= 0 ? null
                 : regionOfSummary(entry, first.hash, first.summary, { read,
                     bytesOf: (start, end)=>guestBytes(start, end)
@@ -233,9 +235,10 @@ export function createFirstAsked(state){
                     address >= image.from && address < image.end) : meta.byMap === true,
                 first: false, region,
                 entryTop, cached: null, stamp: stamp(region.pages), waited: false });
-            results.push(result);
+            moveRow(rows, row, kept.length - 1);
         });
-        return { metas: kept, batch: { ...batch, results } };
+        rows.count = kept.length;
+        return { metas: kept, batch };
     };
     /** @param {any} one @param {boolean} x87 */
     const compiledFlags = (one, x87)=>({ wide: x87 && one.wide === true,

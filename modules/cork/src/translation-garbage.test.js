@@ -35,6 +35,7 @@ import { formBatch } from './runtime/first-batch.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { summaryOf, trackedAt } from './runtime/summary.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
+import { rowOk } from './runtime/batch-rows.js';
 
 const BASE = 0x400000;
 const IMAGE_BYTES = 0x40000;
@@ -300,10 +301,13 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
         let next = 0;
         // As the emitting above, a batch collects garbage within itself.
         const bytes = await heapPerCall(()=>{
-            const { results } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
+            const { rows } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
                 pages, form }, layout, FEATURES,
             { hash: true, trapPort: 0xb077, resume: true, callReturn: true });
-            assert.ok(results.every(({ ok })=>ok));
+            for (let row = 0; row < rows.count; row++)
+            {
+                assert.ok(rowOk(rows, row));
+            }
             next = next + 1 === batches ? 0 : next + 1;
         }, { calls: batches });
         const perRelinked = bytes * batches / countOf(regions.slice(0, batches * BATCH));

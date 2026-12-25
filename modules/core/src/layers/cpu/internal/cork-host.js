@@ -3405,10 +3405,12 @@ export function createCorkHost(config){
             rdtsc: putTsc,
         },
         // One that ran stays one that ran (`seenWith`).
-        onPublished: (/** @type {ArrayLike<number>} */ labels)=>{
-            for (let i = 0; i < labels.length; i += 2)
+        onPublished: (/** @type {Uint32Array} */ words, /** @type {number} */ from,
+            /** @type {number} */ to)=>
+        {
+            for (let i = from; i < to; i += 2)
             {
-                const slot = (labels[i] >>> 2) & HOT_MASK;
+                const slot = (words[i] >>> 2) & HOT_MASK;
                 hotCounts[slot] = Math.min(hotCounts[slot], 1);
             }
         },
