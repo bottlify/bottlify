@@ -18,7 +18,7 @@
 import { FRAME_OUT, FRAME_TRIMMED, deltaOf, reaches } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, asChange, createState, evaluate, operandAddress } from './ir.js';
-import { ZF } from './decode/table.js';
+import { ZF } from './decode/flag-bits.js';
 import { compileFast } from './fast.js';
 import { storeVector } from './ir-simd.js';
 import { eflagsOf } from './emit/flags.js';

@@ -21,7 +21,7 @@
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
-import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
+import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region-limits.js';
 
 /**
  * @typedef {Object} Setting

@@ -31,7 +31,7 @@
  */
 
 import { LONG_WIDE, registerLocal } from './width.js';
-import { CF, ZF } from '../decode/table.js';
+import { CF, ZF } from '../decode/flag-bits.js';
 import { EMPTY } from '../wasm/encoder.js';
 import { baseOf, lockWordAt } from './bases.js';
 import { I32, Kind } from './flags.js';

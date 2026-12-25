@@ -18,7 +18,7 @@ import { ANY_TOP, createEntries } from './entries.js';
 import { createHeldReader, heldTables, sameTables } from './held-reader.js';
 import { PAGE_WORDS } from './paged-words.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
-import { SUMMARY_PARTS } from './summary.js';
+import { SUMMARY_PARTS } from './summary-words.js';
 import { SHARED } from './region-words.js';
 import { builtWords } from '../testing/built-words.fixture.js';
 

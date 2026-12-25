@@ -33,7 +33,7 @@
  * operands' and high halves in the result's and the carry's.
  */
 
-import { AF, CF, OF, PF, SF, ZF } from '../decode/table.js';
+import { AF, CF, OF, PF, SF, ZF } from '../decode/flag-bits.js';
 import { Body, ModuleBuilder, ValType } from '../wasm/encoder.js';
 
 /** The operation kinds, before the width is folded in. */

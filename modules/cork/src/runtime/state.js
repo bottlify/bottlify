@@ -378,7 +378,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
 /** @typedef {{ fresh: any, request: { jobs: Uint32Array, count: number }
- *     & Pick<Parameters<typeof import('./first-batch.js').formBatch>[0], 'ram' | 'around'>
+ *     & Pick<Parameters<typeof import('./first-batch.js').formBatchBy>[1], 'ram' | 'around'>
  *     }} FirstAsk
  *     fresh: how a region the translator adds is compiled; jobs: `first-rows.js` */
 

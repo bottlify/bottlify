@@ -11,7 +11,7 @@
  */
 
 import { Answer, WHY } from './emit-rust.js';
-import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region.js';
+import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region-limits.js';
 import { mmuAt, pageFlagsAt } from './runtime/layout.js';
 
 /** The bits of `Asked`'s first word (`form.rs`). */
@@ -80,8 +80,19 @@ export function createRustFormer({ exports, formed, bytes, again }, counted, not
 
     /** Whether the code is as a process of 32 bits has it.
      * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
-    const reaches = (ram, form)=>ram.codeBase === 0
-        && (ram.entryBytes ?? 4) === 4 && formsAs(form);
+    const reaches = (ram, form)=>{
+        if (ram.codeBase !== 0 || (ram.entryBytes ?? 4) !== 4)
+        {
+            note('forming: not a process of 32 bits');
+            return false;
+        }
+        if (!formsAs(form))
+        {
+            note('forming: options it does not form by');
+            return false;
+        }
+        return true;
+    };
 
     /** @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
     const begin = (ram, form)=>{

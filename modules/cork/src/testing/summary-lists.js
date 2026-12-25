@@ -14,8 +14,9 @@ import { MARK_STACK, MARK_X87, anyMarked, emptyCode, hashPlan, keptRecords, reco
     from '../region.js';
 import { FORMABLE, HELPERS, NAMED, OWN, READ, TABLES, eachPiece, hashOfWords, listOf, one, pagesBy,
     partAt, spansOf, tableAt } from '../runtime/region-words.js';
-import { SUMMARY_PARTS, crtOf, eachCall, emptyAt, outside, summaryOf, throughStack, trackedAt,
-    usesX87 } from '../runtime/summary.js';
+import { summaryOf, trackedAt, usesX87 } from '../runtime/summary.js';
+import { SUMMARY_PARTS, crtOf, eachCall, emptyAt, outside, throughStack }
+    from '../runtime/summary-words.js';
 
 /** @typedef {import('../region.js').Region} Region */
 /** @typedef {import('../runtime/summary.js').RegionSummary} RegionSummary */

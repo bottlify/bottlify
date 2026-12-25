@@ -15,7 +15,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
-import { rustEmitter } from './emit-rust-regions.js';
+import { rustEmitter } from './emit-rust-told.js';
 import { copyLoopOf } from './emit/copy-loop.js';
 import { planInTables } from './emit/memory.js';
 import { emitFirstBy } from './emit/region.js';

@@ -26,9 +26,8 @@ import { emitCrt } from './crt.js';
 import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
 export { translatesLong } from './long-ops.js';
-import {
-    AF, ARITH_FLAGS, CF, DF, OF, PF, SELECTORS, SF, TF, USER_FLAGS, ZF,
-} from '../decode/table.js';
+import { SELECTORS, TF, USER_FLAGS } from '../decode/table.js';
+import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/flag-bits.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { EMPTY, ValType } from '../wasm/encoder.js';

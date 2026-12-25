@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { decode } from './decode/decoder.js';
-import { AF, CF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, OF, PF, SF, ZF } from './decode/flag-bits.js';
 import { Fault, addFlags, condition, createState, evaluate, logicFlags, subFlags } from './ir.js';
 
 /** A little machine: 64 KiB of memory, the stack near the top. */

@@ -10,7 +10,7 @@
  * how many of each, and the parts follow it in this order, so one is copied from the other.
  */
 
-import { laneText, lanesAre, mixBytes, mixLanes, mixWord, startLanes } from '../region.js';
+import { laneText, lanesAre, mixBytes, mixLanes, mixWord, startLanes } from '../region-hash.js';
 
 /** The header's first places. BLOCKS: a start and an end each, in address order; PAGES: a
  * number and what it is to the region (`OWN`...); then what the hash is taken over besides
