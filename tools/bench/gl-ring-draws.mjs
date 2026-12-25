@@ -70,6 +70,7 @@ const { createOpengl } = await import(inGraphics('opengl/exports.js'));
 const { GL } = await import(inGraphics('opengl/constants.js'));
 const { GL_COMMANDS, PASSED, playRing } = await import(inGraphics('opengl/commands.js'));
 const { keptLooks } = await import(inGraphics('opengl/kept-ranges.js'));
+const { createGpuRenderer } = await import(inGraphics('opengl/gpu.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
 const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
@@ -238,6 +239,7 @@ async function run(profiler = null){
         } },
         screen: ()=>({ width: 800, height: 600 }), present: ()=>{},
         presenter: ()=>({ claim: ()=>{} }), backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: (/** @type {PromiseLike<unknown> | null | undefined} */ settled)=>{
             // An immediate replay is on the queue already.

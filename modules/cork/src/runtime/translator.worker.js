@@ -9,6 +9,7 @@
  * one module for the batch, leaving publication to the executor.
  */
 
+import './last-words.js';
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';

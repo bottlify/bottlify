@@ -169,7 +169,7 @@ test('through a backend: what a frame binds is copied out after its draws and re
     const memory = new Uint8Array(0x3000);
     const verify = createDynamicVerify(portOver(memory));
     const source = { base: 0x1000, length: 0x200, usage: DYNAMIC };
-    const vertices = backend.createDynamicBuffer({ size: 0x200, usage: 0, label: 'vertices' });
+    const vertices = backend.createDynamicBuffer({ size: 0x200, usage: 0x2c, label: 'vertices' });
     /** @param {number} fill @param {boolean} overwrite */
     const frameOf = async(fill, overwrite)=>{
         memory.fill(fill, 0x1000, 0x1200);

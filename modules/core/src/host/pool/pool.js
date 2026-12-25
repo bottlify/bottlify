@@ -30,7 +30,7 @@
  * is kept in the pool's journal.
  */
 
-import { createDriverState, decide } from './driver.js';
+import { createDriverState, decide, forgetLow } from './driver.js';
 import { openWords } from '@bottlify/cellar';
 import { placeWords } from '../../system/placed-words.js';
 
@@ -56,7 +56,8 @@ import { placeWords } from '../../system/placed-words.js';
  * a process's last batch when lent to another. Its time and its release must
  * both belong to the borrower that sent the batch.
  *
- * @typedef {{id: number, at: number, words: ReturnType<typeof openWords>}} Loan
+ * @typedef {{ id: number, at: number, words: ReturnType<typeof openWords>,
+ *     entry: PoolEntry }} Loan
  */
 const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3;
 const SERVING = 1, FORGET = 0, RETURNED = -1;
@@ -96,28 +97,39 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             loan.words.wake(STATE);
         }
     };
+    /** @param {Loan} loan @param {Loan} _ @param {Set<Loan>} loans */
+    const reapLoan = (loan, _, loans)=>{
+        if (loan.words.load(STATE) !== RETURNED)
+        {
+            return;
+        }
+        const { entry } = loan;
+        if (entry.active === loan)
+        {
+            // A runtime can drop its own translator without a recall.
+            entry.active = null;
+            leave(entry, loan.id);
+        }
+        loans.delete(loan);
+        run.give(loan.at);
+    };
+    /** `entry` works no more for the process, which wants one where that was its last.
+     * @param {PoolEntry} entry @param {number} id */
+    const leave = (entry, id)=>{
+        const at = processes.get(id);
+        if (at)
+        {
+            const place = at.workers.indexOf(entry);
+            if (place >= 0)
+            {
+                at.workers.splice(place, 1);
+            }
+            at.wanting = at.workers.length === 0;
+        }
+    };
     /** A returned place is never touched by the worker again. @param {PoolEntry} entry */
     const reap = entry=>{
-        for (const loan of entry.loans)
-        {
-            if (loan.words.load(STATE) !== RETURNED)
-            {
-                continue;
-            }
-            if (entry.active === loan)
-            {
-                // A runtime can drop its own translator without a recall.
-                entry.active = null;
-                const at = processes.get(loan.id);
-                if (at)
-                {
-                    at.workers = at.workers.filter(one=>one !== entry);
-                    at.wanting = at.workers.length === 0;
-                }
-            }
-            entry.loans.delete(loan);
-            run.give(loan.at);
-        }
+        entry.loans.forEach(reapLoan);
     };
     /** Node workers can still be writing when terminate returns. @type {Set<Promise<void>>} */
     const closing = new Set();
@@ -160,7 +172,8 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
      *
      * @typedef {{ reach: PoolProcess, workers: PoolEntry[], joining: number,
      *     idleSince: number | null, wanting: boolean, demandSeen: number,
-     *     started: boolean }} Borrower
+     *     started: boolean, sample: import('./driver.js').ProcessSample }} Borrower
+     *     `sample`: what its workers did in the last window, written over at each
      */
     /** @type {Map<number, Borrower>} */
     const processes = new Map();
@@ -258,7 +271,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             channel = new MessageChannel();
             // The fifth word is the job number the borrower watches for progress.
             place = placeWords(run, 5);
-            loan = { id, at: place.at, words: openWords(place) };
+            loan = { id, at: place.at, words: openWords(place), entry };
             loan.words.store(STATE, SERVING);
             entry.loans.add(loan);
             entry.worker.post({ type: 'translator-port', port: channel.port1, place },
@@ -385,122 +398,167 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         });
     };
 
-    /** One window: how busy each process's workers were, and what the driver decides. */
+    /** The window looked at: its end and its length, ms. */
+    let ended = lastAt;
+    let span = 1;
+    /** The processes the driver is asked of, the list kept from window to window.
+     * @type {import('./driver.js').ProcessSample[]} */
+    const samples = [];
+    let sampled = 0;
+    const driving = { perProcess, capacity: most, ...driver };
+    /** What a process's workers did in the window. @param {Borrower} at */
+    const sampleOne = at=>{
+        const { workers, sample } = at;
+        const { shares } = sample;
+        let emitted = 0;
+        for (let i = 0; i < workers.length; i++)
+        {
+            // A batch that ended between the two reads is counted the next
+            // window; the count never goes back.
+            const entry = workers[i];
+            const loan = /** @type {Loan} */ (entry.active);
+            const value = Math.max(entry.seen, workedOf(loan));
+            const worked = value - entry.seen;
+            entry.seen = value;
+            entry.share = Math.min(1, worked / 1000 / span);
+            const regions = loan.words.load(REGIONS);
+            emitted += (regions - entry.emitted) | 0;
+            entry.emitted = regions;
+            shares[i] = entry.share;
+        }
+        if (shares.length !== workers.length)
+        {
+            shares.length = workers.length;
+        }
+        sample.rate = emitted / span * 1000;
+        // A worker still opening for it has not worked yet: the process is
+        // sampled again once it is there. One with none is not the driver's.
+        if (at.joining === 0 && workers.length > 0)
+        {
+            samples[sampled++] = sample;
+        }
+    };
+    /** @param {readonly PoolEntry[]} workers */
+    const anyBusy = workers=>{
+        for (let i = 0; i < workers.length; i++)
+        {
+            if (workers[i].share >= idleShare)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /**
+     * Rests and wants: a process whose workers all sat idle long enough gives back its first
+     * too; one with none that emitted on its own since the last look asks for one.
+     *
+     * @param {Borrower} at @param {number} id
+     */
+    const restOrWant = (at, id)=>{
+        const { demand } = at.reach;
+        if (demand === undefined)
+        {
+            if (at.workers.length === 0 && at.joining === 0)
+            {
+                at.wanting = true;
+            }
+            return;
+        }
+        if (at.workers.length === 0)
+        {
+            const value = demand();
+            if (value > at.demandSeen)
+            {
+                at.wanting = true;
+            }
+            at.demandSeen = value;
+            return;
+        }
+        if (at.joining > 0 || anyBusy(at.workers))
+        {
+            at.idleSince = null;
+            return;
+        }
+        at.idleSince ??= ended;
+        if (ended - at.idleSince >= restAfterMs)
+        {
+            for (const entry of [...at.workers])
+            {
+                giveBack(entry);
+            }
+            at.idleSince = null;
+            at.demandSeen = demand();
+            counts.rests++;
+            note('rest', id);
+        }
+    };
+    /** One more worker for a process. @param {Borrower} at @param {number} id */
+    const join = (at, id)=>{
+        counts.joins++;
+        at.joining++;
+        take(false).then(entry=>{
+            at.joining--;
+            if (entry !== null && lend(entry, id, at))
+            {
+                note('join', id);
+            }
+        }, ()=>{
+            at.joining--;
+        });
+    };
+    /** @param {import('./driver.js').Decision} decision */
+    const carryOut = decision=>{
+        const id = decision.process;
+        const at = processes.get(id);
+        if (at === undefined)
+        {
+            return;
+        }
+        if (decision.kind === 'join')
+        {
+            join(at, id);
+            return;
+        }
+        // The least busy of those that joined; never its first.
+        const leaving = at.workers.slice(1).sort((a, b)=>a.share - b.share)[0];
+        if (leaving !== undefined)
+        {
+            counts.leaves++;
+            giveBack(leaving);
+            note('leave', id);
+        }
+    };
+    /** @param {Borrower} at @param {number} id */
+    const lendWhereWanted = (at, id)=>{
+        if (at.wanting && at.workers.length === 0)
+        {
+            lendFirst(id);
+        }
+    };
+
+    /**
+     * One window: how busy each process's workers were, and what the driver decides. Twice a
+     * second for as long as the program runs: a window where nothing changes makes nothing.
+     */
     const tick = ()=>{
-        for (const entry of entries)
-        {
-            reap(entry);
-        }
-        const ended = now();
-        const span = Math.max(1, ended - lastAt);
+        entries.forEach(reap);
+        ended = now();
+        span = Math.max(1, ended - lastAt);
         lastAt = ended;
-        /** @type {import('./driver.js').ProcessSample[]} */
-        const samples = [];
-        for (const [id, { workers, joining }] of processes)
+        sampled = 0;
+        processes.forEach(sampleOne);
+        if (samples.length !== sampled)
         {
-            let emitted = 0;
-            const shares = workers.map(entry=>{
-                // A batch that ended between the two reads is counted the next
-                // window; the count never goes back.
-                const loan = /** @type {Loan} */ (entry.active);
-                const value = Math.max(entry.seen, workedOf(loan));
-                const worked = value - entry.seen;
-                entry.seen = value;
-                entry.share = Math.min(1, worked / 1000 / span);
-                const regions = loan.words.load(REGIONS);
-                emitted += (regions - entry.emitted) | 0;
-                entry.emitted = regions;
-                return entry.share;
-            });
-            // A worker still opening for it has not worked yet: the process is
-            // sampled again once it is there. One with none is not the driver's.
-            if (joining === 0 && shares.length > 0)
-            {
-                samples.push({ id, shares, rate: emitted / span * 1000 });
-            }
+            samples.length = sampled;
         }
-        // Rests and wants: a process whose workers all sat idle long enough
-        // gives back its first too; one with none that emitted on its own
-        // since the last look asks for one.
-        for (const [id, at] of processes)
+        processes.forEach(restOrWant);
+        const decisions = decide(state, samples, ended, driving);
+        if (decisions.length > 0)
         {
-            const demand = at.reach.demand;
-            if (demand === undefined)
-            {
-                if (at.workers.length === 0 && at.joining === 0)
-                {
-                    at.wanting = true;
-                }
-                continue;
-            }
-            if (at.workers.length === 0)
-            {
-                const value = demand();
-                if (value > at.demandSeen)
-                {
-                    at.wanting = true;
-                }
-                at.demandSeen = value;
-                continue;
-            }
-            if (at.joining > 0 || at.workers.some(entry=>entry.share >= idleShare))
-            {
-                at.idleSince = null;
-                continue;
-            }
-            at.idleSince ??= ended;
-            if (ended - at.idleSince >= restAfterMs)
-            {
-                for (const entry of [...at.workers])
-                {
-                    giveBack(entry);
-                }
-                at.idleSince = null;
-                at.demandSeen = demand();
-                counts.rests++;
-                note('rest', id);
-            }
+            decisions.forEach(carryOut);
         }
-        for (const decision of decide(state, samples, ended,
-            { perProcess, capacity: most, ...driver }))
-        {
-            const id = decision.process;
-            const at = processes.get(id);
-            if (at === undefined)
-            {
-                continue;
-            }
-            if (decision.kind === 'join')
-            {
-                counts.joins++;
-                at.joining++;
-                take(false).then(entry=>{
-                    at.joining--;
-                    if (entry !== null && lend(entry, id, at))
-                    {
-                        note('join', id);
-                    }
-                }, ()=>{
-                    at.joining--;
-                });
-                continue;
-            }
-            // The least busy of those that joined; never its first.
-            const leaving = at.workers.slice(1).sort((a, b)=>a.share - b.share)[0];
-            if (leaving !== undefined)
-            {
-                counts.leaves++;
-                giveBack(leaving);
-                note('leave', id);
-            }
-        }
-        for (const [id, at] of processes)
-        {
-            if (at.wanting && at.workers.length === 0)
-            {
-                lendFirst(id);
-            }
-        }
+        processes.forEach(lendWhereWanted);
         trim();
     };
 
@@ -516,7 +574,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
                 return;
             }
             processes.set(id, { reach, workers: [], joining: 0, idleSince: null, wanting: true,
-                demandSeen: 0, started: false });
+                demandSeen: 0, started: false, sample: { id, shares: [], rate: 0 } });
             timer ??= setInterval(tick, windowMs);
             /** @type {any} */ (timer).unref?.();
             await lendFirst(id);
@@ -557,7 +615,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
                     lendFirst(other);
                 }
             }
-            state.lowSince.delete(id);
+            forgetLow(state, id);
             note('exit', id);
             trim();
             if (processes.size === 0 && timer !== null)

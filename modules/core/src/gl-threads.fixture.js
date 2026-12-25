@@ -31,6 +31,7 @@ import { heldOtherwise } from './layers/graphics/opengl/held-state.fixture.js';
 import { roomy, testScratch } from './layers/cache/testing.fixture.js';
 import { testAccount, testRun } from './layers/cpu/testing.fixture.js';
 import { portThrough } from './layers/memory/pointers.fixture.js';
+import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
 import { glRun } from './layers/graphics/opengl/run.fixture.js';
 
 const ENTRY = 0x7000;
@@ -532,6 +533,7 @@ export const pair = (processor, mode)=>{
             },
             ...(backend ? {
                 backend: ()=>backend,
+                createRenderer: createGpuRenderer,
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
                     id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
             } : {}),
@@ -1535,6 +1537,7 @@ async function play(engine, steps, shared, mode, turn = null, { held = false, st
         // Of those, the ones of runs whose binds and pointers were left out too.
         unbound: /** @type {number} */ (ring.opengl.diagnostics().ringUnbound),
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
+        repeats: /** @type {{ left: number }} */ (ring.opengl.diagnostics().repeats),
         presented: ring.presented.length };
 }
 

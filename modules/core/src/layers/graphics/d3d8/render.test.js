@@ -49,6 +49,7 @@ import {
 import { addressVariantOf, lodBiasOf } from './sampling.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';
+import { BLOCK_BYTES, blocksToAstc } from '../webgpu/internal/astc.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { viewportState } from '../webgpu/internal/viewport.js';
@@ -98,7 +99,7 @@ const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
  *           probeTexture?: string,
  *           holds?: typeof testHold,
  *           divergence?: (api: string, detail: string, severity?: 'loss')=>void,
- *           skipTexture?: string, compressedTextures?: boolean,
+ *           skipTexture?: string, compressedTextures?: boolean, astcTextures?: boolean,
  *           driverRules?: 'legacy' | 'current',
  *           gpu?: Parameters<typeof createFakeDevice>[0] }} [options]
  */
@@ -146,6 +147,7 @@ function harness(options = {}){
         mips: options.mips,
         driverRules: options.driverRules,
         compressedTextures: options.compressedTextures,
+        astcTextures: options.astcTextures,
     });
     /** @type {{ device?: any }} */
     const out = {};
@@ -2922,6 +2924,112 @@ const drawTextured = (device, texture)=>{
         quad([0, 0, 2, 2], argb(255, 255, 255), true), 28), D3D_OK);
 };
 
+/** What a device with ASTC and no BC is asked to make for a texture, once a frame drew with it.
+ * @param {any} h @param {any} texture */
+const astcDrawn = async(h, texture)=>{
+    h.gpu.clear?.();
+    selectTexture(h.device);
+    assert.equal(h.device.BeginScene(), D3D_OK);
+    assert.equal(h.device.SetVertexShader(FVF_TEXTURED_QUAD), D3D_OK);
+    drawTextured(h.device, texture);
+    assert.equal(h.device.EndScene(), D3D_OK);
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    return h.gpu.of('createTexture').filter((/** @type {any} */ call)=>
+        call.descriptor.label === 'texture').at(-1);
+};
+
+test('on a device with ASTC and no BC, DXT1 to DXT5 are of ASTC blocks, made of the program\'s',
+    async()=>{
+        for (const [format, kind] of
+            /** @type {[number, import('../webgpu/internal/astc.js').BlockKind][]} */ ([
+                [D3DFMT.DXT1, 'dxt1'], [D3DFMT.DXT2, 'dxt3'], [D3DFMT.DXT3, 'dxt3'],
+                [D3DFMT.DXT4, 'dxt5'], [D3DFMT.DXT5, 'dxt5']]))
+        {
+            const h = harness({ astcTextures: true });
+            const blocks = Uint8Array.from({ length: 4 * BLOCK_BYTES[kind] }, (_, at)=>
+                0xe1 - at * 3 & 0xff);
+            const made = await astcDrawn(h, textureFrom(h, 8, 8, format, blocks));
+            assert.equal(made.descriptor.format, 'astc-4x4-unorm');
+            assert.deepEqual(made.descriptor.viewFormats, ['astc-4x4-unorm-srgb']);
+            const words = new Uint32Array(16);
+            blocksToAstc(kind, blocks, 0, words, 0, 4);
+            const copy = h.gpu.of('copyBufferToTexture').find((/** @type {any} */ call)=>
+                call.destination.texture === made.texture);
+            const staged = h.gpu.of('unmap').find((/** @type {any} */ call)=>
+                call.buffer === copy.source.buffer).bytes;
+            // Two rows of two blocks, a copy's pitch apart.
+            for (const row of [0, 1])
+            {
+                const at = copy.source.offset + row * copy.source.bytesPerRow;
+                assert.deepEqual([...staged.subarray(at, at + 32)],
+                    [...new Uint8Array(words.buffer, row * 32, 32)], `${kind}, row ${row}`);
+            }
+        }
+    });
+
+test('DXT1\'s fourth colour has no place in ASTC: such a texture is decoded, and one given it after'
+    + ' a draw is made anew of texels, all it held with it', async()=>{
+    // Three stops, the last texel of the fourth.
+    const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
+    const h = harness({ astcTextures: true });
+    const made = await astcDrawn(h, textureFrom(h, 4, 4, D3DFMT.DXT1, fourth));
+    assert.equal(made.descriptor.format, 'bgra8unorm');
+
+    const texture = textureFrom(h, 4, 4, D3DFMT.DXT1, solidDxt1(0xf800));
+    assert.equal((await astcDrawn(h, texture)).descriptor.format, 'astc-4x4-unorm');
+    /** @type {{ pBits?: number }} */
+    const locked = {};
+    assert.equal(texture.LockRect(0, locked, null, 0), D3D_OK);
+    h.write(/** @type {number} */ (locked.pBits), fourth);
+    assert.equal(texture.UnlockRect(0), D3D_OK);
+    const again = await astcDrawn(h, texture);
+    assert.equal(again.descriptor.format, 'bgra8unorm');
+    const upload = h.gpu.of('writeTexture').find((/** @type {any} */ call)=>
+        call.destination.texture === again.texture);
+    assert.deepEqual([...upload.bytes.subarray(60, 64)], [0, 0, 0, 0], 'the fourth, as it is');
+    await h.present();
+    assert.deepEqual(h.gpu.errors, []);
+    // And stays of texels, whatever comes.
+    assert.equal(texture.LockRect(0, locked, null, 0), D3D_OK);
+    h.write(/** @type {number} */ (locked.pBits), solidDxt1(0x07e0));
+    assert.equal(texture.UnlockRect(0), D3D_OK);
+    assert.equal(await astcDrawn(h, texture), again);
+});
+
+test('a DXT1 texture copied on a device with ASTC is of texels from then on, on both sides, so'
+    + ' that the device copies between any two', async()=>{
+    const fourth = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0, 0, 0, 0xc0);
+    const h = harness({ astcTextures: true });
+    const { device } = h;
+    /** @param {Uint8Array} blocks  given by UpdateTexture @returns {any} of the default pool */
+    const made = blocks=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(device.CreateTexture(4, 4, 1, 0, D3DFMT.DXT1, D3DPOOL.DEFAULT, out), D3D_OK);
+        h.write(out.texture.levelBase(0, 0), blocks);
+        return out.texture;
+    };
+    const top = (/** @type {any} */ texture)=>{
+        /** @type {{ surface?: any }} */
+        const out = {};
+        assert.equal(texture.GetSurfaceLevel(0, out), D3D_OK);
+        return out.surface;
+    };
+    // One of each form: apart, the device could not copy between them.
+    const from = made(solidDxt1(0xf800));
+    const into = made(fourth);
+    assert.equal((await astcDrawn(h, from)).descriptor.format, 'astc-4x4-unorm');
+    assert.equal((await astcDrawn(h, into)).descriptor.format, 'bgra8unorm');
+    assert.equal(device.CopyRects(top(from), null, 0, top(into), null), D3D_OK);
+    await astcDrawn(h, into);
+    const [copy] = h.gpu.of('copyTextureToTexture');
+    assert.ok(copy, 'the device\'s copy');
+    assert.equal(copy.source.texture.format, 'bgra8unorm');
+    assert.equal(copy.destination.texture.format, 'bgra8unorm');
+    assert.deepEqual(h.gpu.errors, []);
+});
+
 test('compressed textures decoded one after another in a frame each go up as their own texels',
     async()=>{
         // The renderer decodes every level into the same bytes, kept from one
@@ -5114,12 +5222,13 @@ test('a blend by D3DRS_BLENDFACTOR sets that colour on the pass, out of the pipe
         stages: [],
     };
     const state = pipelineStateOf(model, shape);
-    assert.equal(state.blendConstant, 0x80402010);
-    assert.equal(pipelineKey(state), pipelineKey({ ...state, blendConstant: 0 }));
+    assert.deepEqual(state.blendConstant,
+        { r: 0x40 / 255, g: 0x20 / 255, b: 0x10 / 255, a: 0x80 / 255 });
+    assert.equal(pipelineKey(state), pipelineKey({ ...state, blendConstant: undefined }));
     // Unset, it reads as its default, opaque white; a blend that reads no
     // constant carries none.
     model.renderStates.delete(193);
-    assert.equal(pipelineStateOf(model, shape).blendConstant, 0xffffffff);
+    assert.deepEqual(pipelineStateOf(model, shape).blendConstant, { r: 1, g: 1, b: 1, a: 1 });
     model.renderStates.set(19, 5);
     model.renderStates.set(20, 6);
     assert.equal(pipelineStateOf(model, shape).blendConstant, undefined);

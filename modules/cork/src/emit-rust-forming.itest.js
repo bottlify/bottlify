@@ -14,7 +14,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
-import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
+import { Answer, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
@@ -31,6 +31,8 @@ const TAKEN = 1081;
 const SEEDS = 1000;
 const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
 const MARKS = 1 << 12;
+/** What a translator's thread is given for all of the Rust: forming fits in it. */
+const ROOM = 1 << 20;
 const PLACES = { code: CODE_AT, marks: 1 << 20 };
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
     'trap', 'loop', 'fault', 'refused'];
@@ -82,7 +84,8 @@ function keptOf(region, top){
 }
 
 /** @param {ReturnType<typeof createRustEmitter>} rust */
-function answered({ words, bytes }){
+function answered({ exports, formed: words, bytes }){
+    exports.tell_kept();
     const list = (/** @type {number} */ at, by = 1)=>Array.from(new Uint32Array(bytes.buffer,
         words[at], words[at + 1] * by));
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
@@ -117,15 +120,15 @@ function formHere(rust, asked, places, how = [0, 0]){
         ...[...callTargets ?? []].flatMap(([site, seen])=>[site, seen.length, ...seen])];
     const at = rust.exports.input(words.length, 0);
     new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
-    return rust.exports.form_alone(places.code, asked.code.length, asked.at, asked.entry,
+    return rust.exports.form_region(places.code, asked.code.length, asked.at, asked.entry,
         asked.top ?? 0, at, words.length);
 }
 
 /** @param {Iterable<Case>} regions */
 function compare(regions){
-    const pages = Math.ceil((EMITTER_AT + PLACE_BYTES) / 65536);
+    const pages = Math.ceil((EMITTER_AT + ROOM) / 65536);
     const rust = createRustEmitter(new WebAssembly.Memory({ initial: pages, maximum: pages,
-        shared: true }), EMITTER_AT);
+        shared: true }), EMITTER_AT, undefined, ROOM);
     let taken = 0;
     /** @type {Record<string, number>} */
     const left = {};
@@ -133,7 +136,7 @@ function compare(regions){
     {
         if (formHere(rust, asked, PLACES) !== 0)
         {
-            const why = rust.refusal().replace(/ at .*/, '');
+            const why = rust.refusal(rust.formed).replace(/ at .*/, '');
             left[why] = (left[why] ?? 0) + 1;
             continue;
         }
@@ -383,7 +386,7 @@ test('formed for the first time beside regions that run: the same stops, and the
         const entries = createEntries({ run });
         const facts = createRegionFacts(run);
         const places = { code: run.place(1 << 20), marks: run.place(MARKS) };
-        const rust = createRustEmitter(run.memory, run.place(PLACE_BYTES));
+        const rust = createRustEmitter(run.memory, run.place(ROOM), undefined, ROOM);
         const told = run.place(1 << 16);
         const next = random(77);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
@@ -426,7 +429,7 @@ test('formed for the first time beside regions that run: the same stops, and the
                 stops: seam === undefined ? [] : [seam] } }, places,
             [1 | (switchOnce ? 2 : 0), told]);
             assert.equal(why, 0, one.name);
-            assert.deepEqual([rust.words[9], rust.words[10]], [unrun.length, held.length],
+            assert.deepEqual([rust.formed[9], rust.formed[10]], [unrun.length, held.length],
                 one.name);
             assert.deepEqual(answered(rust), keptOf(wanted.region, top), one.name);
             met.held += held.length > 0 ? 1 : 0;

@@ -386,9 +386,7 @@ test('a process in a worker finds the modules an earlier one compiled kept alive
     try
     {
         assert.equal(await app.run({ timeoutMs: 150_000 }), 0);
-        store = (await app.debug.tables()).find((/** @type {any} */ table)=>
-            table.name === 'system-store')
-            ?.metrics;
+        store = { heldModules: await app.storeModules() };
     }
     finally
     {

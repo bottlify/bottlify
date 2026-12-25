@@ -75,9 +75,15 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
     exports.place(stack + STACK, room - BEFORE);
     const bytes = new Uint8Array(buffer);
     const words = new Uint32Array(buffer, exports.answer_at(), 41);
+    const formed = new Uint32Array(buffer, exports.formed_at(), 41);
+    /** @param {Uint32Array} of */
+    const refusal = (of = words)=>`${WHY[of[0]]}${of[0] === 1 || of[0] === 5
+        ? `: ${OPERATIONS[of[1]]}` : ` at ${of[1].toString(16)}`}`;
     return {
         /** The answer's words (`Answer`). */
         words,
+        /** The same of the region formed last (`form_region`). */
+        formed,
         bytes,
         exports,
         /** Ready again after a call that did not come back. */
@@ -95,8 +101,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         /** The module emitted last, in the memory. */
         wasm: ()=>bytes.subarray(words[Answer.WASM],
             words[Answer.WASM] + words[Answer.WASM_LENGTH]),
-        /** What the last region was refused for. */
-        refusal: ()=>`${WHY[words[0]]}${words[0] === 1 || words[0] === 5
-            ? `: ${OPERATIONS[words[1]]}` : ` at ${words[1].toString(16)}`}`,
+        /** What the last region was refused for, or by `formed` the last not formed. */
+        refusal,
     };
 }

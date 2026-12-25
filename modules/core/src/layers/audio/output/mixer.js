@@ -45,6 +45,12 @@ const SETTLE_MS = 100;
  * between the bursts of a device that plays.
  */
 const STANDS_MS = 500;
+/**
+ * How long a stream's cursor stands for one that has taken none yet: it begins within a burst of
+ * its blocks, 50 ms at the longest, or the browser holds the page's sound. What is queued, or
+ * plays once, waits `STANDS_MS`, to be heard from its start.
+ */
+const BEGINS_MS = 150;
 
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
@@ -428,6 +434,9 @@ function createSharedMixer(options){
         }
         return stands;
     };
+    /** Whether a looping buffer goes by the clock: the device stands, or has not begun. */
+    const holdsStreams = ()=>standing()
+        || (blocksSeen === 0 && deviceNow() - movedAt >= BEGINS_MS);
     /** Said once each: why what a track plays is not heard. @type {Set<string>} */
     const silenced = new Set();
     /** @param {string} why */
@@ -743,6 +752,7 @@ function createSharedMixer(options){
 
         /** Whether the device takes nothing: what plays then plays by the program's clock. */
         standing,
+        holdsStreams,
 
         /** Not meaningful for a table with no single output cursor. */
         consumed: ()=>counts.look()[BLOCKS],

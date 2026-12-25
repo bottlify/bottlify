@@ -236,6 +236,7 @@ test('through OPENGL32 and the side that draws, a context deleted and made anew 
                 screen: ()=>({ width: 16, height: 16 }),
                 present: ()=>{},
                 backend: ()=>backend,
+                createRenderer: createGpuRenderer,
                 createSampler: descriptor=>({ kind: 'sampler', descriptor }),
                 remote: remote?.(shared),
             });

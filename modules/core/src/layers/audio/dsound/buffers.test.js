@@ -847,6 +847,49 @@ test('a device reporting its position in bursts shows a cursor that moves each m
     }
 });
 
+/**
+ * A stream over a device whose blocks the test plays, looked at each millisecond: how far each
+ * cursor went at a look, and what they are.
+ */
+function streamed(){
+    const { time, sound } = buffer({ bytes: 0x10000 });
+    const rate = sound.format.sampleRate * sound.format.blockAlign / 1000;
+    const device = { position: 0, laps: 0, ends: 0, held: 0, playing: true,
+        play(){}, stop(){}, write(){}, wrote(){} };
+    sound.attachDevice(/** @type {any} */ (device), ()=>{});
+    sound.play(DSBPLAY_LOOPING);
+    let last = sound.cursors();
+    /** @param {number} ms @param {boolean} [plays]  the device plays them */
+    const look = (ms, plays = false)=>Array.from({ length: ms }, ()=>{
+        time.advance(1);
+        if (plays)
+        {
+            device.position += Math.round(rate / sound.format.blockAlign) * sound.format.blockAlign;
+        }
+        const now = sound.cursors();
+        const went = { play: now.play - last.play, write: now.write - last.write };
+        last = now;
+        return went;
+    });
+    return { sound, device, look, rate, at: ()=>last };
+}
+/** Whether every look found the cursors on by about a millisecond. */
+const even = (/** @type {{ play: number, write: number }[]} */ looks, /** @type {number} */ rate)=>
+    looks.every(went=>[went.play, went.write].every(step=>step >= 0 && step < rate * 3));
+
+test('a stream taken back from a device that stopped goes on from what the program was shown', ()=>{
+    const { sound, look, rate, at } = streamed();
+    look(50, true);
+    // No more reports: the write cursor is carried on by the clock for a burst, and stands.
+    look(100);
+    const shown = at().write;
+    sound.detachDevice();
+    const after = sound.cursors();
+    assert.ok(after.write >= shown, `${after.write} after ${shown}: it went back`);
+    look(1);
+    assert.ok(even(look(50), rate));
+});
+
 test('a stream locks and gives back both halves without allocating', async()=>{
     const { sound } = buffer({ bytes: 4096 });
     const made = await bytesPerCall(()=>{

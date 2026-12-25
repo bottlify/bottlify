@@ -8,12 +8,14 @@
  * The program's memory as a capture kept it, for a played root made again in node: the side
  * of the lending a played device reads (`createBorrower` in `remote/lending.js`) over what
  * each call read (`capturedBatches`). A lend a call was given lies in a place of its own, as
- * a stashed one does; everything else lies at its address, laid there before the call that
- * read it. A read of anything the capture has no bytes near is said.
+ * a stashed one does; everything else, what was lent ahead of its call too, lies at its
+ * address, laid there before the call that read it. A read of anything the capture has no
+ * bytes near is said.
  *
  * Address space alone, taken as it is written: the pages no read reached cost nothing.
  */
 
+import { IN_PLACE } from '@bottlify/cellar';
 import { NOT_LENT, coveredBy, readsKept }
     from '../../modules/core/src/layers/graphics/remote/capture-memory.js';
 import { wholeAddress } from '../../modules/core/src/system/address.js';
@@ -22,19 +24,19 @@ import { wholeAddress } from '../../modules/core/src/system/address.js';
 const FRAME = 0x10000;
 
 /** The program's addresses are given room by windows, a window's own place where it is free,
- * so ranges that follow one another do here too. */
+ * so ranges that follow one another do here too. With the lends below, 4 GiB in all, the longest
+ * buffer JavaScriptCore makes: a capture is played on Safari's engine as well. */
 const WINDOW = 64 << 20;
-const WINDOWS = 64;
+const WINDOWS = 48;
 
 /** Where the lends of a batch lie, past the windows, and the room they have. */
 const LENDS_AT = WINDOW * WINDOWS;
-const LENDS_ROOM = 2 ** 31;
+const LENDS_ROOM = 2 ** 30;
 
 /** A lend lies as it lay to this, as its copy in the stash does. */
 const ALIGNED = 16;
 
 /** @typedef {import('../../modules/core/src/layers/graphics/remote/capture.js').CapturedRead} CapturedRead */
-/** @typedef {{ lend: number, place: number, length: number, begun: boolean }} Told */
 
 /**
  * @param {any} stamps  the engine's own (`createWriteStamps`), of the checkout played
@@ -52,15 +54,8 @@ export function createCaptureBorrower(stamps, lost, checked = false){
     const known = new Set();
     /** Where each lend given to a call of the batch lies. @type {Map<number, number>} */
     const given = new Map();
-    /** The batch's lends made ahead, not told yet. @type {Map<number, CapturedRead>} */
+    /** The lends made ahead and not done. @type {Map<number, CapturedRead>} */
     const coming = new Map();
-    /** Those told and not done, by number and by the frames of their places.
-     * @type {Map<number, Told>} */
-    const told = new Map();
-    /** @type {Map<number, Told[]>} */
-    const byFrame = new Map();
-    /** @type {Told[]} */
-    const begun = [];
     /** The batch's reads that were not of its calls' own lends, and how far they are laid.
      * @type {CapturedRead[]} */
     let reads = [];
@@ -164,50 +159,11 @@ export function createCaptureBorrower(stamps, lost, checked = false){
                 memory.set(bytes.subarray(done, done + take), place));
         }
     };
-    /** @param {Told} one @param {(list: Told[], frame: number) => void} each */
-    const eachFrameOf = (one, each)=>{
-        const last = Math.floor((one.place + one.length - 1) / FRAME);
-        for (let frame = Math.floor(one.place / FRAME); frame <= last; frame++)
-        {
-            let list = byFrame.get(frame);
-            if (!list)
-            {
-                byFrame.set(frame, list = []);
-            }
-            each(list, frame);
-        }
-    };
-    /** @param {number} lend */
-    const end = lend=>{
-        const one = told.get(lend);
-        if (one)
-        {
-            told.delete(lend);
-            eachFrameOf(one, list=>list.splice(list.indexOf(one), 1));
-        }
-    };
-    /** The lends told over a range. @type {Told[]} */
-    const met = [];
-    /** @param {number} place @param {number} length @param {boolean} reading */
-    const meet = (place, length, reading)=>{
-        met.length = 0;
-        const last = Math.floor((place + length - 1) / FRAME);
-        for (let frame = Math.floor(place / FRAME); frame <= last; frame++)
-        {
-            for (const one of byFrame.get(frame) ?? [])
-            {
-                if (one.place < place + length && one.place + one.length > place
-                    && !met.includes(one))
-                {
-                    met.push(one);
-                    if (reading && !one.begun)
-                    {
-                        one.begun = true;
-                        begun.push(one);
-                    }
-                }
-            }
-        }
+    /** The call is played: what the next reads is laid. */
+    const callPlayed = ()=>{
+        played++;
+        lay();
+        lookUp();
     };
     return {
         /** The next batch's reads, before it is played. @param {CapturedRead[]} batch */
@@ -215,7 +171,6 @@ export function createCaptureBorrower(stamps, lost, checked = false){
             all = batch;
             looked = 0;
             given.clear();
-            coming.clear();
             reads = [];
             laid = played = 0;
             let at = LENDS_AT;
@@ -251,7 +206,11 @@ export function createCaptureBorrower(stamps, lost, checked = false){
         /** @param {any} inPlace */
         reading(inPlace){
             checks = checked;
-            return checked ? readsKept(inPlace, ()=>check) : inPlace;
+            const read = checked ? readsKept(inPlace, ()=>check) : inPlace;
+            return { ...read, unlend(){
+                read.unlend();
+                callPlayed();
+            } };
         },
         stamps, placed, lost,
         memory: ()=>memory,
@@ -259,62 +218,22 @@ export function createCaptureBorrower(stamps, lost, checked = false){
         past: ()=>memory,
         lends: {
             /** @param {number} lend */
-            expect(lend){
+            begin(lend){
                 const made = coming.get(lend);
                 if (!made)
                 {
-                    return false;
+                    return given.get(lend) ?? -1;
                 }
-                const { address, length } = made;
-                know(address, length);
-                const place = placed(address, length);
-                if (place >= 0)
-                {
-                    end(lend);
-                    const one = { lend, place, length, begun: false };
-                    told.set(lend, one);
-                    eachFrameOf(one, list=>list.push(one));
-                }
-                return true;
+                know(made.address, made.length);
+                return IN_PLACE;
             },
-            /** @param {number} lend */
-            begin: lend=>given.get(lend) ?? -1,
-            /** @param {number} place @param {number} length @param {number[]} into */
-            over(place, length, into){
-                meet(place, length, false);
-                met.forEach((one, k)=>{
-                    into[3 * k] = one.lend;
-                    into[3 * k + 1] = one.place;
-                    into[3 * k + 2] = one.length;
-                });
-                return met.length;
-            },
-            /** The call is played: the lends it read are done, what the next reads is laid. */
-            finish(){
-                begun.forEach(one=>end(one.lend));
-                begun.length = 0;
-                played++;
-                lay();
-                lookUp();
-            },
-            release: end,
-            done: end,
-            figures: ()=>({ given: given.size, told: told.size }),
-            /**
-             * Whichever lend each byte is of, the capture has it as the device read it.
-             *
-             * @param {number} at @param {number} length
-             */
-            viewOf(at, length){
-                meet(at, length, true);
-                return memory.subarray(at, at + length);
-            },
+            release: (/** @type {number} */ lend)=>coming.delete(lend),
+            done: (/** @type {number} */ lend)=>coming.delete(lend),
+            figures: ()=>({ given: given.size, told: coming.size }),
             /** @param {number} at @param {number} length @param {Uint8Array} out
              * @param {number} offset */
-            readInto(at, length, out, offset){
-                meet(at, length, true);
-                out.set(memory.subarray(at, at + length), offset);
-            },
+            readInto: (at, length, out, offset)=>out.set(memory.subarray(at, at + length),
+                offset),
         },
         close: ()=>stamps.close(),
     };

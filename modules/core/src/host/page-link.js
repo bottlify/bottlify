@@ -23,10 +23,12 @@ const PAGE_LINK_BYTES = 256 << 10;
 /**
  * The link's memory, placed in the run's memory for the run's life.
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  */
 export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
-    memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES })) });
+    memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES }),
+        { name: 'page' }) });
 
 /** The event must travel whole by structured clone to keep a native handle live. */
 const native = Symbol('native handle');
@@ -249,7 +251,7 @@ export const linkable = value=>prepare(value, undefined, 0);
 
 /**
  * The engine's end: `event` tells the page, never waiting for it; `handlers` answer the
- * page's `engine.request`, `input`, `visibility` and `leaving`. An event the link refuses is lost,
+ * page's `engine.request`, `input` and `visibility`. An event the link refuses is lost,
  * counted (`figures`) and said once (`said`); one refused because the link closed is not:
  * its run is over. A long value goes in a place of `run`, this thread's part of the run's
  * memory (`linkSide`).

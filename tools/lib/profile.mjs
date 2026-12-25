@@ -171,11 +171,17 @@ export const HEAP_INTERVAL = 32768;
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp
  * @param {string} pageSessionId
- * @param {{ intervalMicros?: number, heap?: 'all' | 'old' | null }} [options]
+ * With `cpu` false only the allocations are: V8 throws its compiled code away as the CPU profiler
+ * starts, and a function called two thousand times a second is not back in the last compiler, which
+ * makes no object of a fraction, within a window of twenty seconds. What a warm run makes is seen
+ * with no CPU profile beside it.
+ *
+ * @param {{ intervalMicros?: number, heap?: 'all' | 'old' | null, cpu?: boolean }} [options]
  */
 export async function profileWorkers(cdp, pageSessionId, options = {}){
     const interval = options.intervalMicros ?? 500;
     const heap = options.heap ?? null;
+    const cpu = options.cpu ?? true;
     const sampleHeap = (/** @type {string} */ worker)=>cdp.send('HeapProfiler.startSampling', {
         samplingInterval: HEAP_INTERVAL,
         includeObjectsCollectedByMajorGC: true,
@@ -203,9 +209,12 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
             {
                 return;
             }
-            await cdp.send('Profiler.enable', {}, worker);
-            await cdp.send('Profiler.setSamplingInterval', { interval }, worker);
-            await cdp.send('Profiler.start', {}, worker);
+            if (cpu)
+            {
+                await cdp.send('Profiler.enable', {}, worker);
+                await cdp.send('Profiler.setSamplingInterval', { interval }, worker);
+                await cdp.send('Profiler.start', {}, worker);
+            }
             if (heap)
             {
                 await cdp.send('HeapProfiler.enable', {}, worker);
@@ -251,8 +260,11 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
             }
             for (const worker of sessions.keys())
             {
-                await cdp.send('Profiler.stop', {}, worker).catch(()=>{});
-                await cdp.send('Profiler.start', {}, worker).catch(()=>{});
+                if (cpu)
+                {
+                    await cdp.send('Profiler.stop', {}, worker).catch(()=>{});
+                    await cdp.send('Profiler.start', {}, worker).catch(()=>{});
+                }
                 if (heap)
                 {
                     await cdp.send('HeapProfiler.stopSampling', {}, worker).catch(()=>{});
@@ -273,7 +285,9 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
                     // `live.mjs profile --drops` lays the frames over the profile by it.
                     const anchor = await cdp.send('Runtime.evaluate', { returnByValue: true,
                         expression: ANCHOR }, worker).catch(()=>null);
-                    const { profile } = await cdp.send('Profiler.stop', {}, worker);
+                    const { profile } = cpu ? await cdp.send('Profiler.stop', {}, worker)
+                        : { profile: { nodes: [], samples: [], timeDeltas: [], startTime: 0,
+                            endTime: 0 } };
                     if (typeof anchor?.result?.value === 'number')
                     {
                         profile.bottlifyAnchor = anchor.result.value;

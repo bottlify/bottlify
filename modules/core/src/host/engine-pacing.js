@@ -12,6 +12,7 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
+import { hostNow } from '../system/host-clock.js';
 import { ringPacing } from './ring-pacing.js';
 
 /**
@@ -39,7 +40,7 @@ export const WORKER_YIELD_MS = 4;
  * @returns {Pick<AppOptions, 'pacing' | 'cork'>}  what the run is given
  */
 export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidden,
-    now = ()=>performance.now(), cork })
+    now = hostNow, cork })
 {
     const yieldMs = threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS;
     if (concurrency <= 1)
@@ -48,7 +49,7 @@ export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidde
             signalled: ()=>!link.closed() && link.pump() > 0, yieldMs, inbound: link }) };
     }
     // Placed before the buffer is asked for, which the place may grow.
-    const postedAt = run.place(4);
+    const postedAt = run.place(4, { name: 'pace' });
     const posted = { buffer: /** @type {SharedArrayBuffer} */ (
         /** @type {unknown} */ (bufferReaching(run.memory, postedAt + 4))), index: postedAt / 4 };
     return {
