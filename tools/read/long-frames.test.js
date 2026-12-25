@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { activityOf, during, slicesOf, summed, timeline } from './long-frames.mjs';
+import { activityOf, along, during, moreDone, slicesOf, summed, threadOf, timeline }
+    from './long-frames.mjs';
 
 const CORE = 'http://x/src/layers/';
 const CORK = 'http://x/modules/cork/src/';
@@ -23,6 +24,10 @@ test('a sample is counted under one activity, by its innermost frame that says o
         [[f('(program)')], 'browser: no function of ours'],
         [GUEST, 'guest: translated'],
         [[f('run_integer', 'wasm://wasm/2'), ...TURN], 'guest: interpreted'],
+        [[f('wasm-function[3]', 'wasm://wasm/interp-wasm.wasm-0006'), ...TURN],
+            'guest: interpreted'],
+        // A helper in a translated module has no name.
+        [[f('wasm-function[6]', 'wasm://wasm/0027f22a'), ...GUEST], 'guest: translated'],
         [[f('hashOf', `${CORK}hash.js`), f('formRegion', `${CORK}region.js`), ...TURN],
             'translator: forming'],
         [[f('leb', `${CORK}wasm/encode.js`), ...TURN], 'translator: emitting'],
@@ -104,4 +109,50 @@ test('the slices are read from the journal, each back from its end', ()=>{
     assert.deepEqual(slicesOf('90.0 DEBUG kernel main resumed from a wait with 0\n'
         + '120.5 DEBUG kernel.slice thread 7 held 20500 us, 1234 instructions from 401a2c\n'),
     [{ startedAt: 100, ms: 20.5, thread: 'thread 7', instructions: 1234, from: '401a2c' }]);
+});
+
+test('where the program waits for an answer, a frame is named by the thread that owes it', ()=>{
+    /** A line of samples a millisecond long from 100 ms. @param {string[]} activity */
+    const line = activity=>({ at: Float64Array.from(activity, (_, k)=>100 + k),
+        ms: new Float64Array(activity.length).fill(1), activity });
+    const asks = 'wait: waitForAnswer executor.worker.js';
+    const sleeps = 'wait: runSharedTurn threads.js';
+    const program = line(['guest: translated', asks, asks, asks, 'wait: idle run-link.js', asks]);
+    const engine = line([sleeps, 'host call: glDrawElements gl.js', sleeps, sleeps, sleeps,
+        'collection']);
+    const graphics = line(['engine: goOn ring.js', 'engine: goOn ring.js', 'event loop: idle',
+        'engine: goOn ring.js', 'event loop: idle', 'event loop: idle']);
+    const joined = along(program, engine, graphics);
+    assert.deepEqual(during(joined, 100, 106).map(([name, ms])=>[name, ms]).sort(), [
+        ['guest: translated', 1],
+        ['the engine\'s thread, asked: collection', 1],
+        ['the engine\'s thread, asked: host call: glDrawElements gl.js', 1],
+        ['the program waits: all threads asleep', 1],
+        ['the program waits: an answer on its way', 1],
+        ['the program waits: graphics at work', 1],
+    ]);
+    // Samples of two threads do not fall together: each piece goes to who was at work in it.
+    const between = { ...engine, at: engine.at.map(at=>at + 0.25) };
+    assert.equal(during(along(program, between, graphics), 101, 102)
+        .find(([name])=>/glDraw/.test(name))?.[1], 0.75);
+    assert.equal(along(program, null, null), program, 'one thread is its own line');
+});
+
+test('a thread is known by what it ran', ()=>{
+    /** @param {...[string, string]} frames */
+    const of = (...frames)=>({ nodes: frames.map(([functionName, url])=>
+        ({ callFrame: { functionName, url } })) });
+    assert.equal(threadOf(of(['runOnce', `${CORE}kernel/internal/threads.js`],
+        ['goOn', `${CORE}graphics/remote/ring.js`])), 'engine');
+    assert.equal(threadOf(of(['serve', 'http://x/src/host/executor.worker.js'])), 'program');
+    assert.equal(threadOf(of(['goOn', `${CORE}graphics/remote/ring.js`])), 'graphics');
+    assert.equal(threadOf(of(['receive', 'http://x/translator.worker.js'])), 'other');
+});
+
+test('a long frame whose instructions grew with its time is the program\'s own work', ()=>{
+    const frames = [10, 10, 10, 10, 40, 40].map((ms, k)=>({ startedAt: k * 10, ms,
+        notes: { instructions: k === 4 ? 4_000_000 : 1_000_000 } }));
+    assert.deepEqual(moreDone(frames, 33), { long: 2, more: 1 });
+    assert.equal(moreDone(frames.map(({ startedAt, ms })=>({ startedAt, ms })), 33), null,
+        'not measured');
 });
