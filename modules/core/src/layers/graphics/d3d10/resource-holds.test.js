@@ -327,8 +327,8 @@ async function play(seed, api, holds){
 }
 
 /**
- * A cache whose blocks come back full of what the holder before left: every
- * room it holds filled with a pattern before it is handed over.
+ * A cache whose blocks come back full of what the holder before left: every room it holds had
+ * a holder before, which filled it with a pattern. One asked zero is the cache's to clear.
  *
  * @param {{ budget: number, segmentBytes: number }} made
  */
@@ -336,9 +336,12 @@ async function usedCache(made){
     const cache = await testCache(made);
     const space = cache.space('scratch');
     /** @type {import('../../cache/scratch.js').Hold} */
-    const hold = (key, length)=>{
-        const got = space.hold(key, length);
-        got?.bytes.fill(0xcd);
+    const hold = (key, length, options)=>{
+        const before = space.hold(key, length);
+        before?.bytes.fill(0xcd);
+        before?.release();
+        const got = space.hold(key, length, options);
+        options?.zero || got?.bytes.fill(0xcd);
         return got;
     };
     return { cache, hold };

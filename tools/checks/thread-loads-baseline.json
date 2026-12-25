@@ -277,6 +277,7 @@
   "core/src/layers/graphics/d3d9/constants.js",
   "core/src/layers/graphics/internal/guest-records.js",
   "core/src/layers/graphics/internal/guest-span.js",
+  "core/src/layers/graphics/internal/lost-rooms.js",
   "core/src/layers/graphics/internal/number-list.js",
   "core/src/layers/graphics/internal/sized-list.js",
   "core/src/layers/graphics/remote/apis.js",
