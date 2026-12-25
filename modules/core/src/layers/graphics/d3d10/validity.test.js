@@ -281,11 +281,11 @@ test('a texture mapped as it is drawn is not shared, nor a staging one by an NT 
     {
         for (const nt of [false, true])
         {
-            const made = (/** @type {object} */ change)=>textureCreateResult({ Width: 64,
+            const made = (/** @type {any} */ change)=>textureCreateResult({ Width: 64,
                 Height: 64, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM,
                 SampleDesc: { Count: 1, Quality: 0 }, Usage: D3D10_USAGE.DEFAULT,
                 BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags,
-                MiscFlags11: nt ? D3D11_RESOURCE_MISC.SHARED_NTHANDLE : 0, ...change },
+                ...{ MiscFlags11: nt ? D3D11_RESOURCE_MISC.SHARED_NTHANDLE : 0 }, ...change },
             2, { multisampleQualityLevels: ()=>1 }, false);
             const write = D3D10_CPU_ACCESS.WRITE;
             assert.equal(made({}), S_OK);
