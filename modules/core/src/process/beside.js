@@ -10,7 +10,6 @@ import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
-import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
 import { countersAt, figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
@@ -104,13 +103,13 @@ export function processesBeside(deps){
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
-        presenter, replayLogLevels, retire, rootAcross, rootLibraries,
+        presenter, replayLogLevels, retire,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
         serving, standing, standingAcross, standingBeside, starting, system,
         translationPool, translationStore, runCache,
     } = deps;
     const {
-        audioMemory, current, imagePath, logSequence, own, runOptionsNow,
+        audioMemory, current, logSequence, own, runOptionsNow,
     } = deps;
 
     /**
@@ -127,7 +126,7 @@ export function processesBeside(deps){
             // The first process by its id is the page's own line's, not the
             // facade's: that speaks for the child started last, and a run whose
             // program waits on its children read the child's tables twice.
-            const firstProcess = ()=>(rootAcross ? speaking : mainLine.current);
+            const firstProcess = ()=>mainLine.current;
             facade.debug = { ...speaking.debug,
                 windows: ()=>runWindows() ?? speaking.debug.windows(),
                 desktop: ()=>runDesktop(()=>speaking.debug.desktop()),
@@ -230,20 +229,6 @@ export function processesBeside(deps){
         exited: processEvents.createEvent({ runOwned: true, manualReset: true, signalled: false,
             name: `process ${request.id}` }) });
 
-    // A run made with a signed-in Steam account has its client running, as a
-    // game finds one. With every program in a worker of its own the registry
-    // and the directory of processes are the system half's, made here before
-    // any program: the client is listed and announced here, once, over what a
-    // saved session left (a pid of a client long gone). On the run's thread
-    // the first program's win32 does it, the hive being its own.
-    if (rootAcross && options.win32?.steam)
-    {
-        const { processId } = newProcessIds();
-        system.processDirectory?.set(processId,
-            listedAcross({ id: processId, imagePath: `${STEAM_PATH}\\steam.exe` }));
-        announceSteamClient(system.registry, { pid: processId, account: options.win32.steam });
-    }
-
     /**
      * Runs a child in a worker of its own: its machine there, the run's
      * system half answered from here across a link (`system-link.js`), its
@@ -251,7 +236,7 @@ export function processesBeside(deps){
      *
      * @param {{ readImage: (path: string) => Promise<Uint8Array
      *     | CapturedProgram | import('../system/laid-image.js').BodiesPlace | null>,
-     *     sound: () => any, server?: boolean, borrowed?: boolean }} from
+     *     sound: () => any, server?: boolean }} from
      *     Where its image is read and the sound output it shares. A COM server's
      *     exit code does not become the run's. Borrowed image buffers stay here.
      * @param {any} request @param {WorkerImage} image
@@ -757,10 +742,8 @@ export function processesBeside(deps){
      *
      * @param {Parameters<typeof runAcross>[0]} from @param {any} request
      * @param {((code: number, ended: { systemLibraries?: string[] }) => void) | null}
-     *     exited  its parent's; null for the run's own program, which resumes
-     *     nothing
-     * @param {(ended: { code: number, diagnostics?: any, systemLibraries?: string[],
-     *     failure?: any }) => void} [over]
+     *     exited  its parent's; null for a server, whose end resumes nothing
+     * @param {(ended: { code: number, diagnostics?: any }) => void} [over]
      *     told as it ends, whoever it was
      */
     const startAcross = (from, request, exited, over)=>{
@@ -791,7 +774,7 @@ export function processesBeside(deps){
             {
                 // Only a private file read for this launch belongs to us.
                 // The caller can still own the root or an explicit image.
-                const owned = !from.borrowed && request.image == null;
+                const owned = request.image == null;
                 let image = request.image
                     ?? await from.readImage(request.imagePath).catch(e=>{
                         if (memoryRefused(e))
@@ -858,7 +841,7 @@ export function processesBeside(deps){
     };
 
     /**
-     * A class's server a process in a worker of its own asked COM for,
+     * A class's server a process of the run asked COM for,
      * started in a worker of its own while the run has room for one, with
      * `-Embedding` as COM starts one; null when there is no room, and the
      * process starts it beside itself.
@@ -1357,56 +1340,8 @@ export function processesBeside(deps){
         return code;
     };
 
-    /**
-     * Runs the run's program in a worker of its own, and every process it
-     * starts, until the last of them is gone; the code is the last one's, as
-     * a launcher that started its game and went leaves the game's. Rejects with what ended
-     * the program itself, as one run on this thread does; a child ended so ends alone.
-     */
-    const runRoot = async()=>{
-        rootLibraries.value = [];
-        /** @type {any} */
-        let failure = null;
-        startAcross({
-            // Handed over once, to the worker that builds the process from
-            // it: the engine's thread keeps no file of the program, whose
-            // image lies in that worker's memory (decision A13). A second ask
-            // finds none and the process is told not to have started.
-            borrowed: true,
-            readImage: async()=>{
-                const file = options.executable;
-                options.executable = undefined;
-                return file ?? null;
-            },
-            sound: ()=>sharedSound(current()),
-        }, {
-            imagePath: imagePath(),
-            commandLine: options.commandLine,
-            // The id it has in its worker, where none was handed in, as a
-            // process built here has: its windows and its frames are told
-            // apart by it.
-            id: options.processId ?? FIRST_PROCESS_ID,
-        }, null, ended=>{
-            rootLibraries.value = ended.systemLibraries ?? [];
-            failure = ended.failure ?? null;
-            current().ended(ended.diagnostics);
-            endServices();
-        });
-        while (besides.size > 0)
-        {
-            await Promise.allSettled([...besides]);
-        }
-        if (failure !== null)
-        {
-            throw failure;
-        }
-        const code = lastBesideCode ?? 0;
-        noticeExit(code);
-        return code;
-    };
-
     return {
-        askBeside, noteMachines, reachable, runProcesses, runRoot, stand, startBeside,
+        askBeside, noteMachines, reachable, runProcesses, serverAcross, stand, startBeside,
         terminateBeside,
 
     };

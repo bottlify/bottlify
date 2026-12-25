@@ -83,10 +83,9 @@ test('a child past the run\'s concurrency runs beside its parent, in its parent\
         app.on('process-started', (/** @type {any} */ event)=>
             started.push([event.image, event.worker === true]));
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
-        assert.deepEqual(started, [['C:\\App\\parent.exe', true], ['C:\\App\\a.exe', true],
+        assert.deepEqual(started, [['C:\\App\\a.exe', true],
             ['C:\\App\\b.exe', false]],
-        'two at once: the program and its first child each in a worker, the second child beside'
-        + ' the program, in its worker');
+        'two at once: the program here, its first child in a worker, the second beside the program');
     });
 
 for (const [concurrency, across] of /** @type {[2 | 4, boolean][]} */ ([[4, true], [2, false]]))
@@ -112,8 +111,8 @@ for (const [concurrency, across] of /** @type {[2 | 4, boolean][]} */ ([[4, true
         app.on('process-started', (/** @type {any} */ event)=>
             started.push([event.image, event.worker === true]));
         assert.equal(await app.run({ timeoutMs: 60_000 }), 7);
-        assert.deepEqual(started, [['C:\\App\\root.exe', true],
-            ['C:\\App\\middle.exe', true], ['C:\\App\\leaf.exe', across]], across
+        assert.deepEqual(started, [['C:\\App\\middle.exe', true],
+             ['C:\\App\\leaf.exe', across]], across
             ? 'each in a worker of its own'
             : 'the second past the run\'s room, beside its parent');
     });

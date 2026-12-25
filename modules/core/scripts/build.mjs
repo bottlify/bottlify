@@ -256,10 +256,8 @@ const writeFamilies = async(dir, from, options, families)=>{
 await writeFamilies(DIST, SRC, ENGINE_BUILD, {
     core: {
         page: ['index.js'],
-        // The thread a run's processes have in common.
-        engine: ['host/engine.worker.js'],
-        // A program's own thread and a child process's: a machine's layers and libraries.
-        program: ['host/program.engine.worker.js', 'host/process.worker.js'],
+        // A process's thread, the run's first or a child's: a machine's layers and libraries.
+        engine: ['host/engine.worker.js', 'host/process.worker.js'],
     },
     'core-graphics': { worker: ['host/graphics.worker.js'] },
     'core-executor': { worker: ['layers/cpu/internal/executor.worker.js'] },
@@ -324,7 +322,7 @@ for (const name of LEGAL)
     await copyFile(join(REPO, name), join(ROOT, name));
 }
 await writeChecksums();
-console.log('dist: core.js + engine.worker.js + program.engine.worker.js'
+console.log('dist: core.js + engine.worker.js'
     + ' + log.worker.js + graphics.worker.js'
     + ' + process.worker.js + executor.worker.js + unpacker.worker.js + cork/ + '
     + `${vendored} vendor artifacts + checksums.json`);
