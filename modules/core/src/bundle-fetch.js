@@ -45,10 +45,12 @@ import { openSync } from './system/opfs-file.js';
  */
 
 /**
- * What a byte stream is read by. Smaller is more reads; larger, a slow line goes longer with
- * nothing said to have arrived, and one that brings none for `retry.stallMs` is stopped.
+ * What the first read waits for, and how soon a read is to be over for the next to wait for
+ * twice as much. A stream says nothing of bytes a read still waits with, and a range none
+ * arrived of for `retry.stallMs` is stopped: a slow line is heard piece by piece.
  */
-const READ_BYTES = 32 << 10;
+const FIRST_BYTES = 4 << 10;
+const SOON_MS = 250;
 
 /** How many bytes `places` cover. @param {Places} places */
 export const placesLength = places=>places.reduce(
@@ -59,8 +61,6 @@ export const placesLength = places=>places.reduce(
  * a count passed over; more or fewer bytes is a failure, the stream cancelled.
  * A byte stream is read into one buffer of its own, not an array a read and
  * not the places: a read takes its view's buffer, which shared memory cannot give.
- * Each read waits for a full buffer (`min`): Safari counts the whole of it as made anew by
- * every read, and a network's piece is mostly 8 KB.
  *
  * @param {ReadableStream<Uint8Array>} stream @param {Places} places
  * @param {FetchWatch} [watch]
@@ -76,18 +76,22 @@ export async function pour(stream, places, { signal, arrived, filled: whole } = 
         // Not a byte stream: its chunks are its own.
     }
     const reader = byob ?? stream.getReader();
-    // What a byte stream is read into at a time: one buffer for a whole pour.
-    let buffer = byob && new ArrayBuffer(READ_BYTES);
+    // What a byte stream is read into at a time: one buffer for a whole pour. A read waits for
+    // it full where the line keeps up: Safari counts the whole of it as made anew by each read.
+    let buffer = byob && new ArrayBuffer(32 << 10);
     let left = placesLength(places);
+    let wanted = FIRST_BYTES;
     const next = async()=>{
         if (!byob || !buffer)
         {
             return /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (reader).read();
         }
-        const min = Math.max(1, Math.min(left, buffer.byteLength));
+        const min = Math.max(1, Math.min(left, wanted, buffer.byteLength));
+        const asked = performance.now();
         const read = await /** @type {any} */ (byob).read(new Uint8Array(buffer), { min });
         buffer = /** @type {ArrayBuffer} */ (read.value?.buffer ?? buffer);
         left -= read.value?.length ?? 0;
+        wanted = performance.now() - asked < SOON_MS ? wanted * 2 : 1;
         return read;
     };
     let at = 0;

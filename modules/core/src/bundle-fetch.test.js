@@ -98,8 +98,31 @@ test('a byte stream in small pieces is read by whole buffers', async t=>{
     let arrived = 0;
     await pour(byteStreamOf(bytes, 8 << 10).stream, [into], { arrived: ()=>void arrived++ });
     assert.deepEqual(into, bytes);
-    assert.equal(arrived, 33, 'a full buffer each, and the rest');
-    assert.equal(read.mock.callCount(), 34, 'and one that finds the end');
+    assert.ok(arrived <= 37, `${arrived} reads: 33 full, and four at the most to begin with`);
+    assert.equal(read.mock.callCount(), arrived + 1, 'and one that finds the end');
+});
+
+test('a slow line is heard as its bytes come, not once a buffer is full', async t=>{
+    // 1 KB a second, by a clock of the test's own: 32 KB take longer than a stall is waited for.
+    let now = 0;
+    t.mock.method(performance, 'now', ()=>now);
+    const bytes = new Uint8Array(200 << 10).map((_, at)=>at * 7);
+    let at = 0;
+    const stream = new ReadableStream({ type: 'bytes', pull(controller){
+        now += 1000;
+        controller.enqueue(bytes.slice(at, at + 1024));
+        at += 1024;
+        at === bytes.length && controller.close();
+    } });
+    let last = 0;
+    let longest = 0;
+    const into = new Uint8Array(bytes.length);
+    await pour(stream, [into], { arrived(){
+        longest = Math.max(longest, now - last);
+        last = now;
+    } });
+    assert.deepEqual(into, bytes);
+    assert.ok(longest <= 4000, `${longest} ms with nothing said`);
 });
 
 test('a range by HTTP is poured as its body arrives, and only a 206 is taken', async t=>{

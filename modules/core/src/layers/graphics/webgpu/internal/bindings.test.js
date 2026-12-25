@@ -566,3 +566,58 @@ test('a uniform pool that has laid past 2^30 bytes lays a block making nothing',
     assert.ok(bytes < 2048, `${bytes} bytes for 2000 blocks`);
     assert.equal(far, 1);
 });
+
+test('the ring\'s pages share a buffer: each block is on the GPU where its draw reads it, and what'
+    + ' it is bound by stays the same', ()=>{
+    const gpu = createFakeDevice();
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+        staging: staging(), nextPage: staging });
+    let seed = 7;
+    const random = (/** @type {number} */ below)=>{
+        seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+        return Math.floor(seed / 2 ** 32 * below);
+    };
+    /** Recordings not replayed yet, and what each draw of them is to read. @type {any[]} */
+    const waiting = [];
+    /** @type {Set<any>} */
+    const bound = new Set();
+    let most = 0;
+    for (let frame = 0; frame < 120; frame++)
+    {
+        const recording = pool.recording();
+        /** @type {[any, Float32Array][]} */
+        const draws = [];
+        for (let left = random(700_000); left > 0;)
+        {
+            const count = 64 + random(12_000);
+            const given = Float32Array.from({ length: count }, ()=>random(1 << 20));
+            const slot = recording.reserve(count);
+            slot.floats().set(given);
+            draws.push([slot, given]);
+            left -= count;
+        }
+        waiting.push({ recording, draws });
+        while (waiting.length > random(4))
+        {
+            const { recording: done, draws: read } = waiting.shift();
+            pool.flush();
+            for (const [slot, given] of read)
+            {
+                bound.add(slot.buffer);
+                assert.ok(slot.dynamicOffset % 256 === 0);
+                assert.deepEqual(new Float32Array(slot.buffer.bytes.slice(slot.dynamicOffset,
+                    slot.dynamicOffset + slot.size).buffer), given, `frame ${frame}`);
+            }
+            done.release();
+            pool.endFrame();
+            pool.shown();
+        }
+        most = Math.max(most, waiting.length);
+    }
+    assert.ok(most >= 3, 'frames waited together');
+    assert.ok(bound.size <= 4, `${bound.size} buffers for ${most} frames under way`);
+    assert.deepEqual(gpu.errors, []);
+    waiting.forEach(({ recording })=>recording.release());
+    pool.release();
+    assert.ok([...bound].every(buffer=>buffer.destroyed), 'every buffer goes with the pool');
+});
