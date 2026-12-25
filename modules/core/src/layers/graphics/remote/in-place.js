@@ -560,6 +560,16 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             add(lend, at, length, false);
         },
         /**
+         * The bytes of the lend taken last, for who writes a capture: looked at by its number, no
+         * other lend over its range read by it.
+         */
+        lastTaken(){
+            const one = taken[takenCount - 1];
+            const where = whereOf(one);
+            const at = where >= 0 ? where : placed(one.address, one.length);
+            return borrower.memory(at + one.length).subarray(at, at + one.length);
+        },
+        /**
          * A block of memory given to a new object of the played device. What an earlier one
          * there was lent and nobody read is no one's: found by a read of the new one, whose
          * bytes the memory has, it would be read for them.

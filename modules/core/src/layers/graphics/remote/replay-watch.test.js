@@ -785,7 +785,7 @@ test('a buffer locked again under a draw not sent is drawn as it was, the stash 
         // what the draw reads found no room, and the lock's record was still open.
         const base = 0x40000000;
         const bytes = 1 << 20;
-        const shared = await sharedGuest({ ramBytes: 24 << 20, base });
+        const shared = await sharedGuest({ ramBytes: 24 << 20, base, step: STASH_BYTES });
         let next = base + (20 << 20);
         const memory = { guest: shared.guest, allocate: (/** @type {number} */ length)=>{
             const at = next;
