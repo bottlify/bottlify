@@ -550,11 +550,17 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             entered.table = words[at | TABLE] | 0;
             return entered;
         },
-        /** How often the host entered it since the last reading. @param {number} index */
-        takeHeat(index){
-            const row = rowOf(index);
-            const heat = get(row, HEAT);
-            set(row, HEAT, 0);
+        /** How often these entries were entered since last asked, all told. By their places: a load
+         * relinks while this is new to the engine, and an iterator then made an object an entry,
+         * of every region at each look. @param {number[]} indices */
+        takeHeat(indices){
+            let heat = 0;
+            for (let i = 0; i < indices.length; i++)
+            {
+                const row = rowOf(indices[i]);
+                heat += get(row, HEAT);
+                set(row, HEAT, 0);
+            }
             return heat;
         },
         /** @param {number} index @returns {Entry} */
