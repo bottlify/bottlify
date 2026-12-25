@@ -618,11 +618,11 @@ export function createCorkRuntime(env){
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
         /** Whether accesses through esp go untested, as they do until a stack is told of that
-         * they must not (`stackOffRun`). */
+         * they must not (`stackOff`). */
         stacksLoose: ()=>rt.loose,
-        /** A stack lies where the space's run does not reach: accesses through esp are tested
-         * from now on, and a region that works on that stack misses as any other does. */
-        stackOffRun: ()=>stackCodeSeen('stackFar', 'a stack its run does not reach'),
+        /** esp points into memory that is not its thread's stack: accesses through it are tested
+         * from now on, and a region that works there misses as any other does. */
+        stackOff: ()=>stackCodeSeen('stackLeft', 'a stack pointer off its thread\'s stack'),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run
