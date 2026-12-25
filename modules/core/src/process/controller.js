@@ -272,7 +272,7 @@ export function processController(deps){
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
             let wake;
-            const answered = answerSoon(bridge);
+            const answered = answerSoon(bridge, wasDisposed);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -643,6 +643,10 @@ export function processController(deps){
                     {
                         const { ran } = step;
                         const ticks = await answered(ran);
+                        if (wasDisposed())
+                        {
+                            continue;
+                        }
                         kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 

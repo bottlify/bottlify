@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMessageQueue } from '../layers/win32/user32/messages.js';
-import { runDeadlines } from './run-waits.js';
+import { answerSoon, runDeadlines } from './run-waits.js';
 
 /** The machine's deadlines over the window half's own queue, at a time the test sets. */
 function machine(){
@@ -54,4 +54,35 @@ test('the soonest of a thread\'s wait, a timer and a device\'s look bounds a wai
     assert.equal(nextDeadlineMs(), 10, 'a device is looked at every 10 ms');
     idlers.asking = 0;
     assert.equal(nextDeadlineMs(), 10);
+});
+
+/** A thread's record that is given back with its run, a call of its out. */
+function released(){
+    let gone = false;
+    const thread = { get awaitingHost(){
+        if (gone)
+        {
+            throw new Error('Record already released');
+        }
+        return true;
+    } };
+    const bridge = { hostCallOf: ()=>'Present', answeredOutside: ()=>false, noteAnswer(){} };
+    return { thread, bridge, end(){
+        gone = true;
+    }, over: ()=>gone };
+}
+
+test('a run that ends while an answer is looked for: the look ends, no thread read', async()=>{
+    const { thread, bridge, end, over } = released();
+    const ticks = answerSoon(bridge, over)(thread);
+    await Promise.resolve();
+    end();
+    assert.ok(await ticks < 8, 'at the next microtask');
+});
+
+test('what a look throws is the run\'s to fail with, not nobody\'s', async()=>{
+    const { thread, bridge, end } = released();
+    const ticks = answerSoon(bridge, ()=>false)(thread);
+    end();
+    await assert.rejects(ticks, /already released/);
 });
