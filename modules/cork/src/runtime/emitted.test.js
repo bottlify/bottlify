@@ -355,6 +355,8 @@ const EMITTED = {
     302: '33c0b4116ae1d266',
     // A region's copies look at the x87 top before they go back into it.
     311: '4f9a2de6d64d4681',
+    // A region's copies look at the x87 top before they go back into it.
+    310: '80fb331187bcee88',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -65,7 +65,8 @@ The order matters in three places.
   `FreeLibrary` tell each image's TLS callbacks `DLL_PROCESS_DETACH` before its `DllMain`
   (`kernel32/dllentry.js`). A static import of a library found nowhere and carried by no Windows
   puts the loader's refusal in that stub's place: ExitProcess with STATUS_DLL_NOT_FOUND, nothing
-  attached and nothing of the program run (`roadmap/decisions.md` A256).
+  attached and nothing of the program run (`roadmap/decisions.md` A256). A function that came
+  with a later Windows than the run's does the same with STATUS_ENTRYPOINT_NOT_FOUND (A346).
 - **What the loader leaves in a process appears with its first instruction.** The engine maps and
   binds every image before the process exists for anyone to see, but the program's import slots,
   the module list, the process heap and the service pack in the process block are put in place

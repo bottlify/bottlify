@@ -908,6 +908,20 @@ export function createKernelModule(){
                 writeThreadId: (address, id)=>memory.writeU32(address, id),
 
                 /**
+                 * Who runs the answers to the other executors' threads, each as its thread's:
+                 * one is answered inside a call of another's, and whether a trap or a fault,
+                 * its caller is its own.
+                 *
+                 * @param {(thread: any, reply: () => void) => void} run
+                 */
+                answerCrossingsBy: run=>{
+                    if (live())
+                    {
+                        state.scheduler.answerCrossingsBy(run);
+                    }
+                },
+
+                /**
                  * Runs one turn. Returns what happened rather than a count, so a
                  * caller can tell progress from an idle system from a finished one.
                  * Once this instance is disposed there is nothing to run.

@@ -624,6 +624,25 @@ test('the queue says when its next timer comes due', ()=>{
     assert.equal(queue.nextTimerDue(), null);
 });
 
+test('a timer overdue at the last look is not the next, and does not hide the next', ()=>{
+    const { clock, queue } = timed();
+    const looked = new Float64Array([-Infinity]);
+    queue.setTimer(0x40, 1, 10, 0);
+    assert.equal(queue.nextTimerDue(looked), 10, 'due before anyone looked');
+    clock.at = 30;
+    looked[0] = 30;
+    assert.equal(queue.nextTimerDue(looked), null, 'nobody took it at 30');
+    assert.equal(queue.nextTimerDue(), 10, 'due it is all the same');
+    queue.setTimer(0x40, 2, 40, 0);
+    queue.setTimer(0x40, 3, 25, 0);
+    assert.equal(queue.nextTimerDue(looked), 55, 'the soonest past the look');
+    queue.postLater('hover', 5, ()=>null);
+    assert.equal(queue.nextTimerDue(looked), 35, 'a message asked for later too');
+    looked[0] = 34;
+    clock.at = 36;
+    assert.equal(queue.nextTimerDue(looked), 35, 'come due since the look: still to be taken');
+});
+
 test('a message asked for later is made and posted once its time has come', ()=>{
     const { clock, queue } = timed();
     let made = 0;

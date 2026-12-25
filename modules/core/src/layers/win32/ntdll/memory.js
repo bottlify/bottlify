@@ -7,6 +7,7 @@
 import { STATUS } from './status.js';
 import { RELEASE_PART, memoryBasicInformation } from '../kernel32/heap.js';
 import { VIRTUAL_MEMORY } from '../kernel32/process-memory.js';
+import { afterWait } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -72,6 +73,8 @@ const ERROR_INVALID_ADDRESS = 487;
  * @property {Record<string, Entry>} kernel32
  * @property {(bytes: number) => number} allocate  scratch for a region's query
  * @property {() => any} [currentThread]
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread: any) => number} [lastErrorOf]  A thread's last error, for
  *           a call into another process answered after its thread stopped
  *           running.
@@ -89,6 +92,7 @@ export const MEMORY_ENTRIES = Object.freeze(['VirtualAllocEx', 'VirtualAlloc2',
  */
 export function createMemoryFunctions(host){
     const { kernel32 } = host;
+    const andThen = afterWait(host);
     const pointer = host.pointerSize === 8 ? 8 : 4;
     const BASIC = memoryBasicInformation(pointer);
 
@@ -170,15 +174,6 @@ export function createMemoryFunctions(host){
     };
 
     /**
-     * A value now or later, handed on when it is here.
-     *
-     * @template T, U
-     * @param {T | Promise<T>} value @param {(value: T) => U} then
-     * @returns {U | Promise<U>}
-     */
-    const after = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
-
-    /**
      * The allocation a page is in, as VirtualQuery tells it: its base and
      * the span of its regions; null where nothing is.
      *
@@ -199,7 +194,7 @@ export function createMemoryFunctions(host){
             wrote=>(wrote ? { allocation: guest.u32(at + BASIC.AllocationBase),
                 size: guest.u32(at + BASIC.RegionSize), state: guest.u32(at + BASIC.State) }
                 : null));
-        return after(query(page), first=>{
+        return andThen(query(page), first=>{
             if (!first || first.state === MEM_FREE)
             {
                 return null;
@@ -216,7 +211,7 @@ export function createMemoryFunctions(host){
                     const region = query(next);
                     if (region instanceof Promise)
                     {
-                        return region.then(answer=>(goesOn(answer, next)
+                        return andThen(region, answer=>(goesOn(answer, next)
                             ? walk(next + answer.size) : { base, span: next - base }));
                     }
                     if (!goesOn(region, next))
@@ -348,7 +343,7 @@ export function createMemoryFunctions(host){
                 const page = base - base % PAGE;
                 const release = (type & MEM_RELEASE) !== 0;
                 const to = Math.ceil((base + size) / PAGE) * PAGE;
-                return after(allocationOf(process, page), whole=>{
+                return andThen(allocationOf(process, page), whole=>{
                     if (!whole)
                     {
                         return STATUS_MEMORY_NOT_ALLOCATED;
