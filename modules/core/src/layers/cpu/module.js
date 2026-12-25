@@ -12,6 +12,7 @@ import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
+import { namedAnswers } from './internal/long-answers.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
@@ -340,13 +341,20 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
+ * Where an executor's time went, the host calls it waited long for by name.
+ * @param {{ trapNames?: string[] }} instance @param {any} figures
+ */
+const spentOf = ({ trapNames = [] }, { spent })=>(spent === undefined ? spent
+    : { ...spent, longAnswers: namedAnswers(spent.longAnswers, trapNames) });
+
+/**
  * Another executor's row of the process's account, as its translator answered last, how long
  * ago, and the next report asked of it, unless one is out; it answers between its slices. One
  * refused is said in the row; one asked before and still out is `waiting`, with since when.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>, remoteAnswered: Map<number, number>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
- *     remoteWhole?: Map<number, number | null> }} instance
+ *     remoteWhole?: Map<number, number | null>, trapNames?: string[] }} instance
  * @param {any} remote @param {boolean} [whole]  with what its worker walks for, else its counts
  */
 export function executorRow(instance, remote, whole = false){
@@ -413,7 +421,7 @@ export function executorRow(instance, remote, whole = false){
         untranslatedBy: figures.untranslatedBy ?? null,
         refused: figures.refused ?? null,
         refusedWhy: figures.refusedWhy ?? null,
-        spent: figures.spent,
+        spent: spentOf(instance, figures),
         // How the store's records it asked for came to it: read in
         // the run's cache (`cacheHits`, `cachePut`) or copied across.
         storeRecords: figures.storeRecords ?? null,
@@ -439,7 +447,8 @@ export function executorRow(instance, remote, whole = false){
  * The row an executor leaves when it is closed for having had no thread, or lost: what it
  * retired and why nothing newer is known of it, with the last figures it answered, if any.
  *
- * @param {{ remoteFigures: Map<number, any> }} instance @param {any} remote
+ * @param {{ remoteFigures: Map<number, any>, trapNames?: string[] }} instance
+ * @param {any} remote
  * @param {string} [why]
  */
 export function closedRow(instance, remote, why = 'closed, no thread on it any more'){
@@ -448,8 +457,8 @@ export function closedRow(instance, remote, why = 'closed, no thread on it any m
         ? 'never answered a report' : 'its last report is from before'}`;
     return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
         said: remote.waits?.() ?? null, answer,
-        ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
-            cork: figures, unanswered: answer } };
+        ...figures === undefined ? {} : { retired: figures.retired,
+            spent: spentOf(instance, figures), cork: figures, unanswered: answer } };
 }
 
 /** The cpu layer's module for one graph; see `bringLayers`. */
@@ -552,7 +561,7 @@ export function createCpuModule(){
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, remoteWhole: Map<number, number | null>,
-             *          closedRows: Map<number, any>,
+             *          closedRows: Map<number, any>, trapNames: string[],
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          loss: (detail: string) => void,
@@ -623,6 +632,8 @@ export function createCpuModule(){
                 remoteWhole: new Map(),
                 // The rows of those closed or lost and not opened again (`closedRow`).
                 closedRows: new Map(),
+                // Which host call each trap's number is of, for the executors' long waits.
+                trapNames: [],
                 // Why fewer executors run than were asked, if they do.
                 executorsRefused: null,
                 // The executors whose worker went while the process ran, and why,
@@ -1908,6 +1919,7 @@ export function createCpuModule(){
                 registerTrap(name, popBytes, options){
                     started();
                     const taken = state.thunks.register(name, popBytes, options);
+                    state.trapNames[taken.id] = name;
                     // Written straight into the guest when the table is already
                     // there. Registration never stops -- a COM interface published
                     // when a program first asks for it takes a slot per method --

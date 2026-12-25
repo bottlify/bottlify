@@ -13,6 +13,7 @@
  * process's own, and retire as many instructions.
  */
 
+import { LONG_ANSWER_MS } from './long-answers.js';
 import { test } from 'node:test';
 import { Worker, setEnvironmentData } from 'node:worker_threads';
 import assert from 'node:assert/strict';
@@ -428,6 +429,74 @@ test('a memory-only pump answers a fault but leaves the trap and slice for step'
             await remote.close();
         }
     });
+
+test('an executor says what it waited long for: the host call by its trap\'s number, the fault as'
+    + ' one, and each as often as its waits are counted past the last bound',
+{ timeout: 20_000 }, async()=>{
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    /** The call answered late, and one answered as it comes. */
+    const [LATE, SOON] = [77, 78];
+    const stand = (/** @type {number} */ ms)=>{
+        for (const until = performance.now() + ms; performance.now() < until;)
+        {
+            // Busy, as a host call at work is.
+        }
+    };
+    /** @type {number[]} */
+    const taken = [];
+    process.onTrap((/** @type {number} */ value)=>{
+        taken.push(value);
+        stand(value === LATE ? 3 * LONG_ANSWER_MS : 0);
+    });
+    process.onFault((/** @type {any} */ fault)=>{
+        process.writeReg32('eip', fault.eip + 6);
+        stand(3 * LONG_ANSWER_MS);
+        return true;
+    });
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: { ...CONFIG, executors: 2 } });
+    try
+    {
+        const call = (/** @type {number} */ value)=>[0xb8, ...u32(value), 0xba, ...u32(TRAP_PORT),
+            0xef]; // mov eax, value; mov edx, port; out dx, eax
+        // mov [0], esi faults.
+        begin(process, [...call(LATE), ...call(SOON), ...call(LATE), 0x89, 0x35, ...u32(0), 0xf4],
+            random(0xd1a6));
+        remote.block().set(process.block());
+        for (let halted = false; !halted;)
+        {
+            remote.start(500);
+            let slice = null;
+            while (slice === null)
+            {
+                // Looked at without a rest: a call answered soon is to be answered soon.
+                await Promise.resolve();
+                slice = remote.step();
+            }
+            halted = slice.halted;
+        }
+        assert.deepEqual(taken, [LATE, SOON, LATE]);
+        const { spent } = /** @type {any} */ (await remote.diagnostics());
+        const { rows, recent } = spent.longAnswers;
+        const late = rows.find((/** @type {any} */ row)=>row.what === LATE);
+        assert.equal(late.count, 2);
+        assert.ok(late.most >= 3 * LONG_ANSWER_MS && late.ms >= late.most, JSON.stringify(late));
+        assert.equal(rows.find((/** @type {any} */ row)=>row.what === 'a fault').count, 1);
+        // Its other asks are no answers of a slice's, and are not counted there.
+        assert.equal(rows.reduce((/** @type {number} */ sum, /** @type {any} */ { what, count })=>
+            sum + (typeof what === 'number' || what === 'a fault' ? count : 0), 0),
+        spent.answerWaits.at(-1));
+        assert.deepEqual(recent.map((/** @type {any} */ one)=>one.what).filter(
+            (/** @type {any} */ what)=>what !== SOON), [LATE, LATE, 'a fault']);
+        assert.ok(recent.every((/** @type {any} */ one, /** @type {number} */ k)=>
+            k === 0 || one.at > recent[k - 1].at));
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
 
 test('an executor gets a native port and returns it on a Cellar recall',
     { timeout: 10000 }, async()=>{
