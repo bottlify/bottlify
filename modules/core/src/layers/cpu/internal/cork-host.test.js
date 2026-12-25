@@ -74,7 +74,7 @@ const spaceRun = ()=>createMemory({ memory: { hot: SPACE_RAM } });
 
 test('the translator is given what its zone leaves under the iOS hack, elsewhere no ceiling', ()=>{
     const zone = 64 << 20;
-    const hack = { crossTailCalls: false, dispatch: true };
+    const hack = { crossTailCalls: false };
     const zoned = host({ translationZone: zone, cork: hack });
     const engineBytes = zoned.engineBytes();
     assert.equal(engineBytes, zoned.wasmMemory().buffer.byteLength - MEMORY,

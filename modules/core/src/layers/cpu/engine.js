@@ -319,9 +319,9 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
  * @property {boolean} [crossTailCalls]  False keeps every tail call inside its instance, a
- *     transfer to another module's region entered by the runtime's loop; `withoutFaultingTailCalls`
- *     sets it, with `dispatch`, where asked, for an iPhone whose WebKit faults on one into another
- *     instance (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
+ *     transfer to another region entered by the runtime's loop, a guest call still a wasm call;
+ *     `withoutFaultingTailCalls` sets it, where asked, for an iPhone whose WebKit faults on one
+ *     into another instance (HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671).
  * @property {number} [callDepth]  With `callReturn`, how many calls made as wasm calls may wait
  *     at once, each a region's frames on the worker's stack; a deeper call leaves for the
  *     runtime's loop and its callers return through the entry hash. Unset, measured from the

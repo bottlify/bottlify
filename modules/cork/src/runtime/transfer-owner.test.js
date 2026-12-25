@@ -389,11 +389,11 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     crossTailCalls: false, callTargets: false, emptyCalls: false }, seed);
                 for (const dispatch of [false, true])
                 {
-                    for (const checkTransfers of [false, true])
+                    for (const mode of [{}, { checkTransfers: true }, { crossTailCalls: false }])
                     {
-                        const options = { dispatch, checkTransfers };
+                        const options = { dispatch, ...mode };
                         assert.deepEqual(await rewritten(bits, count, evict, options, seed),
-                            reference);
+                            reference, JSON.stringify(options));
                     }
                 }
             });
