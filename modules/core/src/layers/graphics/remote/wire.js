@@ -137,6 +137,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     /** @type {Map<string, number>} */
     const strings = new Map();
     let shapes = 0;
+    /** What the record being written teaches its reader, unlearnt where it is given up: the
+     * strings and shapes numbered before it, and the places it gave a shape. @type {Site[]} */
+    const taught = [];
+    let stringsBefore = 0;
+    let shapesBefore = 0;
 
     /** Where the batch's end is, counted from its start. */
     const length = ()=>done + at - from;
@@ -525,6 +530,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             site.leaves = leaves;
             site.keys = keys;
             site.id = shapes++;
+            taught.push(site);
         }
         return false;
     };
@@ -657,7 +663,8 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         size: length,
         /**
          * The batch written told whole to the record, which is left begun for its sender to
-         * end (`ring.js`): its length. The next write begins another.
+         * end (`ring.js`): its length. The next write begins another, once this one is `sent`
+         * or given up (`drop`).
          *
          * @returns {number}
          */
@@ -667,6 +674,12 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             begun = false;
             done = 0;
             return written;
+        },
+        /** The record is out, its reader will know what it taught. */
+        sent(){
+            taught.length = 0;
+            stringsBefore = strings.size;
+            shapesBefore = shapes;
         },
         /**
          * The batch given up: where its sender abandoned the record, or found the ring closed.
@@ -679,6 +692,17 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             }
             begun = false;
             from = at = end = done = 0;
+            // The reader never saw it, so it knows no string or shape numbered in it.
+            if (strings.size > stringsBefore)
+            {
+                [...strings.keys()].slice(stringsBefore).forEach(text=>strings.delete(text));
+            }
+            for (let k = 0; k < taught.length; k++)
+            {
+                taught[k].keys = null;
+            }
+            taught.length = 0;
+            shapes = shapesBefore;
         },
     };
     return writer;
@@ -1106,8 +1130,10 @@ export function createReader({ ref, service, owned = false, run }){
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
      * within a played call (a nested `read`) has its own, so the outer call's stay as read.
+     * `answers`: the lists of what a call's services answered, likewise.
      * `runs`: the lists of what a ring run's records name (`sizedList`).
-     * @type {{ call: ReadCall, lists: any[][], runs: any[][], pieces: BytePieces }[]}
+     * @type {{ call: ReadCall, lists: any[][], answers: any[][], runs: any[][],
+     *     pieces: BytePieces }[]}
      */
     const depths = [];
     let depth = 0;
@@ -1215,8 +1241,10 @@ export function createReader({ ref, service, owned = false, run }){
         }
         if (sections & SECTION.REPLIES)
         {
-            const replies = call.replies = new Array(emit32());
-            for (let index = 0; index < replies.length; index++)
+            const answers = emit32();
+            const kept = depths[depth - 1].answers;
+            const replies = call.replies = kept[answers] ??= new Array(answers);
+            for (let index = 0; index < answers; index++)
             {
                 replies[index] = value();
             }
@@ -1258,7 +1286,7 @@ export function createReader({ ref, service, owned = false, run }){
             const outerAt = at;
             const outerBase = base;
             const outerEnd = end;
-            const reading = depths[depth] ??= { call: freshCall(), lists: [], runs: [],
+            const reading = depths[depth] ??= { call: freshCall(), lists: [], answers: [], runs: [],
                 pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0) };
             const call = reading.call;
             depth++;

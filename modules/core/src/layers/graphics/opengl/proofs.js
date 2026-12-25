@@ -36,7 +36,8 @@ export const PROOFS = {
     glDisable: by([0], 32),
     glEnableClientState: by([0]),
     glDisableClientState: by([0]),
-    glBindTexture: by([0, 1], 1024),
+    // A level's textures, some hundreds a frame: at 1,024 places five hundred put each other out.
+    glBindTexture: by([0, 1], 4096),
     glActiveTextureARB: by([0]),
     glClientActiveTextureARB: by([0]),
     // Another target the block does not keep: always a doubt, so its bind is always played.

@@ -628,3 +628,56 @@ test('ten rooms refused in one frame are waited for once, and in a cache that st
     }
     assert.equal(waits, 22);
 });
+
+test('holds let go of in any order, twice and all at once hold just what is left, each its own'
+    + ' room', ()=>{
+    let seed = 11;
+    const below = (/** @type {number} */ n)=>{
+        seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+        return Math.floor(seed / 2 ** 32 * n);
+    };
+    let out = 0;
+    const rooms = createScratches((_key, length)=>{
+        out++;
+        return { bytes: new Uint8Array(length), release: ()=>{
+            out--;
+        } };
+    });
+    /** @type {{ hold: any, mark: number }[]} */
+    let model = [];
+    /** @type {any[]} */
+    const gone = [];
+    for (let step = 1; step <= 4000; step++)
+    {
+        const at = below(model.length);
+        if (model.length === 0 || below(20) < 11 && model.length < 40)
+        {
+            const length = [100, 3000, 4096, 5000][below(4)];
+            const hold = rooms.hold(`n${below(3)}`, length);
+            assert.equal(hold.bytes.length, length);
+            assert.ok(hold.bytes.every((/** @type {number} */ byte)=>byte === 0), 'zero');
+            hold.bytes.fill(1 + step % 255);
+            model.push({ hold, mark: 1 + step % 255 });
+        }
+        else if (step % 1000 === 0)
+        {
+            rooms.releaseAll();
+            assert.equal(out, 0, 'no room held, nor spare');
+            gone.push(...model.map(({ hold })=>hold));
+            model = [];
+        }
+        else
+        {
+            const [{ hold }] = model.splice(at, 1);
+            hold.release();
+            gone.push(hold);
+            // One let go of long ago reaches no room another has now.
+            const before = gone[below(gone.length)];
+            before.release();
+            assert.deepEqual([before.again(8), before.refit(8)], [null, null]);
+        }
+        assert.equal(rooms.figures().held, model.length, `step ${step}`);
+        assert.ok(model.every(({ hold, mark })=>hold.bytes.every((/** @type {number} */ byte)=>
+            byte === mark)), `step ${step}: each holds its own`);
+    }
+});

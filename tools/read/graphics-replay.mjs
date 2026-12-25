@@ -16,6 +16,7 @@
  *
  *     node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N] [--profile OUT]
  *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT] [--indices]
+ *         [--submits]
  *
  * `--reps` plays the capture that many times, each on a worker of its own,
  * and reports every one: the first frames of the measured window are warm
@@ -43,6 +44,8 @@
  *
  * `--indices` counts, over the whole capture, the draws by index that reach past their vertices
  * and the good ones after them from the same buffer (`lib/indices-past.mjs`): what Safari drops.
+ * `--submits` counts the bytes each submit carried, over the whole capture
+ * (`lib/submit-bytes.mjs`): what a load holds at once.
  *
  * `--root DIR` names a checkout whose graphics worker takes each root's calls
  * through its rings (`remote/ring.js`), as this one's does.
@@ -61,6 +64,7 @@ import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 import { createCaptureBorrower } from '../lib/capture-borrower.mjs';
 import { indicesLine, watchIndices } from '../lib/indices-past.mjs';
+import { submitsLine, watchSubmits } from '../lib/submit-bytes.mjs';
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -72,7 +76,7 @@ if (!file)
 {
     console.error('usage: node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N]'
         + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--json]'
-        + ' [--digest OUT] [--indices]');
+        + ' [--digest OUT] [--indices] [--submits]');
     process.exit(2);
 }
 const root = pathToFileURL(`${resolve(flag('--root', '.'))}/`).href;
@@ -228,6 +232,7 @@ const createDigest = ()=>{
 const play = async(profiled, checked = false)=>{
     const gpu = createFakeDevice({ quiet: digestOut === '' });
     const pastVertices = checked && args.includes('--indices') ? watchIndices(gpu) : null;
+    const handed = checked && args.includes('--submits') ? watchSubmits(gpu) : null;
     const digest = digestOut === '' ? null : createDigest();
     if (digest)
     {
@@ -236,15 +241,19 @@ const play = async(profiled, checked = false)=>{
     /** One line a batch that presented: its place, its presents, the digest. @type {string[]} */
     const digests = [];
     let batches = 0;
-    Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
+    /** What the device can do: what the captured run's could, its textures' formats among it. */
+    const features = new Set();
+    Object.assign(gpu.device, { queue: gpu.queue, features,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     /** @type {any} */
     const scope = { postMessage: ()=>{}, onmessage: null };
     // Driven: each batch is played here, when it is put in, and timed so.
     // A run's cache of this thread's, where the roots and the backend hold
     // their memory as a run's graphics worker holds it in the run's.
-    const run = await openRunCache();
+    // One memory for both, as a run's: with the rings in another, every copy out of them past
+    // 64 bytes made a view, which no run does.
     const machine = await createMemory({ memory: { hot: 1 << 30 } });
+    const run = await openRunCache({ memory: machine.arena, pages: machine.pages });
     /** What the capture says of itself. */
     let about = /** @type {any} */ ({});
     /** The memory of the root made last, borrowed as it opens. */
@@ -280,7 +289,7 @@ const play = async(profiled, checked = false)=>{
             }
         } },
         hold: cacheSpace(run.reader, 'rooms').hold,
-        gpu: { requestAdapter: async()=>({ features: new Set(), info: { vendor: 'fake' },
+        gpu: { requestAdapter: async()=>({ features, info: { vendor: 'fake' },
             requestDevice: async()=>gpu.device }) },
         canvas: (/** @type {number} */ width, /** @type {number} */ height)=>
             Object.assign(gpu.canvas, { width, height,
@@ -317,6 +326,7 @@ const play = async(profiled, checked = false)=>{
         if (record.kind === CAPTURE.OPEN)
         {
             about = record.json;
+            (about.features ?? []).forEach((/** @type {string} */ one)=>features.add(one));
         }
         else if (record.cut)
         {
@@ -485,7 +495,8 @@ const play = async(profiled, checked = false)=>{
     const missing = looked ? { reads: missed(), measured: missed() - missedBefore,
         first: borrowers.map(one=>one.missing()?.first).find(Boolean) ?? '' } : null;
     return { about, missing, frames, told, digests,
-        indices: pastVertices && indicesLine(pastVertices) };
+        indices: pastVertices && indicesLine(pastVertices),
+        submits: handed && submitsLine(handed.submits) };
 };
 
 /**
@@ -533,7 +544,7 @@ let about = /** @type {any} */ ({});
  * A play of its own first, not timed: how many reads the capture had nothing for, as a
  * checkout that reads more than the one captured makes. Null, not measured.
  */
-const { missing, indices } = await play(false, true);
+const { missing, indices, submits } = await play(false, true);
 if (missing && missing.reads > 0)
 {
     process.exitCode = 1;
@@ -576,7 +587,7 @@ for (let rep = 0; rep < reps; rep++)
 }
 if (json)
 {
-    console.log(JSON.stringify({ file, root, about, missing, indices, results }));
+    console.log(JSON.stringify({ file, root, about, missing, indices, submits, results }));
 }
 else
 {
@@ -613,6 +624,10 @@ else
     if (profileOut)
     {
         console.log(`profile of the measured frames: ${profileOut}`);
+    }
+    if (submits)
+    {
+        console.log(submits);
     }
     if (indices)
     {

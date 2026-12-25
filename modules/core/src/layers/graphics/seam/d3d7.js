@@ -32,7 +32,7 @@ import {
     IID_IDirect3D7, IID_IDirect3DDevice7, IID_IDirect3DVertexBuffer7, IID_IDirectDrawSurface7,
 } from './iids.js';
 import {
-    D3DCLIPSTATUS, D3DDEVICEDESC7, D3DLIGHT7, D3DPRIMCAPS, D3DRECT, D3DVERTEXBUFFERDESC,
+    D3DCLIPSTATUS, D3DDEVICEDESC7, D3DLIGHT7, D3DPRIMCAPS, D3DVERTEXBUFFERDESC,
     D3DVIEWPORT7, RECT, createFields, floatsAt, transformInto,
 } from './structs.js';
 import { readGuid } from '../../../system/guid.js';
@@ -155,6 +155,7 @@ export function withoutStates(device, refused){
         },
     });
 }
+import { clearRects } from './d3d-common.js';
 import { loadTexture } from '../d3d7/load.js';
 import { D3DVOP, processVertices } from '../d3d7/process.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -250,11 +251,15 @@ export function createDirect3D7Seam(
      * over what a draw that waits reads.
      *
      * @template T
-     * @param {() => T} call
+     * @param {(target?: any, args?: any) => T} call @param {any} [target] @param {any} [args]
+     *     what it is called with
      * @returns {T}
      */
-    const aroundDevices = call=>{
-        let run = call;
+    const aroundDevices = (call, target, args)=>(madeShadows.size === 0 ? call(target, args)
+        : throughDevices(call, target, args));
+    /** Apart: the closures would cost each call with no device a scope. @type {typeof aroundDevices} */
+    const throughDevices = (call, target, args)=>{
+        let run = ()=>call(target, args);
         for (const shadow of madeShadows)
         {
             const inner = run;
@@ -1149,10 +1154,7 @@ export function createDirect3D7Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            rects === 0
-                ? null
-                : Array.from({ length: count >>> 0 }, (_, index)=>
-                    fields.readStruct(rects + index * D3DRECT.SIZE, D3DRECT)),
+            rects === 0 ? null : clearRects(fields, rects, count >>> 0),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */

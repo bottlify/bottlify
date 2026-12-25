@@ -32,6 +32,8 @@ import { VIEW_UNION, readViewDesc, writeViewDesc } from '../d3d10/structs.js';
 import { readGuid } from '../../../system/guid.js';
 import { slotsOf } from '../../../system/signature.js';
 
+/** @import { MapAnswer } from './structs.js' */
+
 // --- the interfaces, after IUnknown's three, in their headers' order ---
 
 export const ID3D11DEVICECHILD_SLOTS = slotsOf([
@@ -521,15 +523,10 @@ const STAGE_SHADERS = Object.freeze({
  * @property {(desc: any, out: number) => void} writeSamplerDesc
  * @property {(address: number) => any} readQueryDesc
  * @property {(desc: any, out: number) => void} writeQueryDesc
- * @property {(resource: any, subresource: number, mapType: number, flags: number,
- *     use: (mapped: { hr: number, address: number, rowPitch: number, depthPitch: number })
- *     => number) => number | Promise<number>} mapInto
+ * @property {(resource: any, subresource: number, mapType: number, flags: number, out: number,
+ *     answer: MapAnswer) => number | Promise<number>} mapInto
  * @property {(resource: any, subresource: number) => void} unmapFrom
- * @property {(resource: any, flags: number, run: () => number | Promise<number>) =>
- *     number | Promise<number>}
- *     whenMappable
  * @property {(object: any) => any} ringOf
- * @property {(buffer: any) => void} countUnattached
  * @property {(device: any) => void} attachRing
  * @property {(device: any, buffer: any) => void} attachBuffer
  * @property {(device: any) => void} created
@@ -778,47 +775,30 @@ export function createDirect3D11Seam(describe, kit, guests){
     };
 
     /**
-     * Constants a buffer is bound from part of: Direct3D 11.1's offsets,
-     * which this device says it does not take (D3D11_FEATURE_D3D11_OPTIONS),
-     * so a program that names them anyway has the whole buffer bound.
-     *
-     * @param {number} first @param {number} constants @param {number} count
-     */
-    const offsetsIgnored = (first, constants, count)=>{
-        if (isNull(first) && isNull(constants))
-        {
-            return;
-        }
-        const firsts = isNull(first) ? [] : k().readDwords(first, count >>> 0);
-        if (firsts.some(value=>value !== 0))
-        {
-            k().diverge('constant buffer offsets are ignored: the whole buffer is bound');
-        }
-    };
-
-    /**
-     * XSSetConstantBuffers1(start, count, buffers, firstConstants, numConstants).
+     * XSSetConstantBuffers1(start, count, buffers, firstConstants, numConstants): each buffer
+     * from its first constant, for so many.
      *
      * @param {string} stage
      */
     const setConstantBuffers1 = stage=>
         /** @param {any} target @param {number[]} args */
         (target, [start, count, buffers, first, constants])=>{
-            offsetsIgnored(first, constants, count);
+            const [firsts, counts] = [first, constants].map(at=>(isNull(at) ? null
+                : [...k().readDwords(at, count >>> 0)].map(value=>value >>> 0)));
             target[`${stage}SetConstantBuffers`](start >>> 0,
-                k().readObjects(buffers, count >>> 0));
+                k().readObjects(buffers, count >>> 0), firsts, counts);
         };
 
     /**
-     * XSGetConstantBuffers1: the buffers, each bound whole -- from its first
-     * constant, for the most a binding sees.
+     * XSGetConstantBuffers1: the buffers and the window of each, a buffer bound whole
+     * from its first constant for the most a shader sees.
      *
      * @param {string} stage
      */
     const getConstantBuffers1 = stage=>
         /** @param {any} target @param {number[]} args */
         (target, [start, count, out, first, constants])=>{
-            /** @type {{ buffers?: any[] }} */
+            /** @type {{ buffers?: any[], first?: number[], count?: number[] }} */
             const held = {};
             target[`${stage}GetConstantBuffers`](start >>> 0, count >>> 0, held);
             k().writeObjects(out, held.buffers ?? [], k().lists.buffer, IID.ID3D11Buffer);
@@ -826,11 +806,11 @@ export function createDirect3D11Seam(describe, kit, guests){
             {
                 if (!isNull(first))
                 {
-                    k().fields.writeU32(first + index * 4, 0);
+                    k().fields.writeU32(first + index * 4, held.first?.[index] ?? 0);
                 }
                 if (!isNull(constants))
                 {
-                    k().fields.writeU32(constants + index * 4, 4096);
+                    k().fields.writeU32(constants + index * 4, held.count?.[index] ?? 0);
                 }
             }
         };
@@ -1144,20 +1124,29 @@ export function createDirect3D11Seam(describe, kit, guests){
      */
     const stageMethods = stage=>{
         const list = stage.toLowerCase();
+        // Each name once, not at every call.
+        const getConstantBuffers = `${stage}GetConstantBuffers`;
+        const getSamplers = `${stage}GetSamplers`;
+        const getShader = `${stage}GetShader`;
+        const getShaderResources = `${stage}GetShaderResources`;
+        const setConstantBuffers = `${stage}SetConstantBuffers`;
+        const setSamplers = `${stage}SetSamplers`;
+        const setShader = `${stage}SetShader`;
+        const setShaderResources = `${stage}SetShaderResources`;
         return {
             /** @param {any} target @param {number[]} args */
-            [`${stage}SetShader`]: (target, [shader, , count])=>{
+            [setShader]: (target, [shader, , count])=>{
                 if ((count >>> 0) !== 0)
                 {
                     k().diverge('a shader\'s class instances are ignored: no class is linked');
                 }
-                target[`${stage}SetShader`](k().publisher.objectAt(shader));
+                target[setShader](k().publisher.objectAt(shader));
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}GetShader`]: (target, [out, , countAt])=>{
+            [getShader]: (target, [out, , countAt])=>{
                 /** @type {{ shader?: any }} */
                 const held = {};
-                target[`${stage}GetShader`](held);
+                target[getShader](held);
                 k().writeObjects(out, [held.shader ?? null], k().lists[list],
                     STAGE_SHADERS[stage]);
                 if (!isNull(countAt))
@@ -1166,39 +1155,39 @@ export function createDirect3D11Seam(describe, kit, guests){
                 }
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}SetConstantBuffers`]: (target, [start, count, buffers])=>{
-                target[`${stage}SetConstantBuffers`](start >>> 0,
+            [setConstantBuffers]: (target, [start, count, buffers])=>{
+                target[setConstantBuffers](start >>> 0,
                     k().readObjects(buffers, count >>> 0));
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}GetConstantBuffers`]: (target, [start, count, out])=>{
+            [getConstantBuffers]: (target, [start, count, out])=>{
                 /** @type {{ buffers?: any[] }} */
                 const held = {};
-                target[`${stage}GetConstantBuffers`](start >>> 0, count >>> 0, held);
+                target[getConstantBuffers](start >>> 0, count >>> 0, held);
                 k().writeObjects(out, held.buffers ?? [], k().lists.buffer, IID.ID3D11Buffer);
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}SetShaderResources`]: (target, [start, count, views])=>{
-                target[`${stage}SetShaderResources`](start >>> 0,
+            [setShaderResources]: (target, [start, count, views])=>{
+                target[setShaderResources](start >>> 0,
                     k().readObjects(views, count >>> 0));
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}GetShaderResources`]: (target, [start, count, out])=>{
+            [getShaderResources]: (target, [start, count, out])=>{
                 /** @type {{ views?: any[] }} */
                 const held = {};
-                target[`${stage}GetShaderResources`](start >>> 0, count >>> 0, held);
+                target[getShaderResources](start >>> 0, count >>> 0, held);
                 k().writeObjects(out, held.views ?? [], k().lists.srv,
                     IID.ID3D11ShaderResourceView);
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}SetSamplers`]: (target, [start, count, samplers])=>{
-                target[`${stage}SetSamplers`](start >>> 0, k().readObjects(samplers, count >>> 0));
+            [setSamplers]: (target, [start, count, samplers])=>{
+                target[setSamplers](start >>> 0, k().readObjects(samplers, count >>> 0));
             },
             /** @param {any} target @param {number[]} args */
-            [`${stage}GetSamplers`]: (target, [start, count, out])=>{
+            [getSamplers]: (target, [start, count, out])=>{
                 /** @type {{ samplers?: any[] }} */
                 const held = {};
-                target[`${stage}GetSamplers`](start >>> 0, count >>> 0, held);
+                target[getSamplers](start >>> 0, count >>> 0, held);
                 k().writeObjects(out, held.samplers ?? [], k().lists.sampler,
                     IID.ID3D11SamplerState);
             },
@@ -1272,6 +1261,28 @@ export function createDirect3D11Seam(describe, kit, guests){
     };
 
     /**
+     * D3D11_MAPPED_SUBRESOURCE: the address, and the pitches past it; a buffer's are its width.
+     *
+     * @type {MapAnswer}
+     */
+    const mapAnswered = (made, out, resource)=>{
+        // A refused map clears the pointer and leaves the pitches
+        // as they were (test_resource_map).
+        if (made.hr !== S_OK)
+        {
+            k().writePointer(out, 0);
+            return made.hr;
+        }
+        const whole = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER
+            ? resource.desc.ByteWidth : 0;
+        const pitches = out + k().pointerSize;
+        k().writePointer(out, made.address);
+        k().fields.writeU32(pitches, whole || made.rowPitch);
+        k().fields.writeU32(pitches + 4, whole || made.depthPitch);
+        return S_OK;
+    };
+
+    /**
      * A map on the immediate context: the resource's own, made as Direct3D
      * 10's is, the address and the pitches written into the structure. On a
      * deferred context, `mapDeferred`.
@@ -1288,31 +1299,8 @@ export function createDirect3D11Seam(describe, kit, guests){
         {
             return mapDeferred(target, resource, type >>> 0, out);
         }
-        return k().whenMappable(resource, flags & MAP_DO_NOT_WAIT, ()=>{
-            if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
-            {
-                k().countUnattached(resource);
-                k().ringOf(resource)?.hostMap(resource, type >>> 0);
-            }
-            return k().mapInto(resource, subresource >>> 0, type >>> 0, flags & MAP_DO_NOT_WAIT,
-                mapped=>{
-                    // A refused map clears the pointer and leaves the pitches
-                    // as they were (test_resource_map).
-                    if (mapped.hr !== S_OK)
-                    {
-                        k().writePointer(out, 0);
-                        return mapped.hr;
-                    }
-                    const whole = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER
-                        ? resource.desc.ByteWidth : 0;
-                    // D3D11_MAPPED_SUBRESOURCE: pData a pointer, the pitches past it.
-                    const pitches = out + k().pointerSize;
-                    k().writePointer(out, mapped.address);
-                    k().fields.writeU32(pitches, whole || mapped.rowPitch);
-                    k().fields.writeU32(pitches + 4, whole || mapped.depthPitch);
-                    return S_OK;
-                });
-        });
+        return k().mapInto(resource, subresource >>> 0, type >>> 0, flags & MAP_DO_NOT_WAIT, out,
+            mapAnswered);
     };
 
     /** @param {any} target @param {number[]} args */
