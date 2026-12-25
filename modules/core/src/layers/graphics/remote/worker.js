@@ -283,6 +283,8 @@ export function serveGraphics(scope, deps){
     let cachedBy = null;
     /** The modules it made and how many waited their turn. @type {(() => any) | null} */
     let shadersBy = null;
+    /** @type {(() => string) | null} */
+    let longPassesBy = null;
     /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
     let uploadsBy = null;
     /** What its texture uploads had under way. @type {(() => any) | null} */
@@ -854,6 +856,7 @@ export function serveGraphics(scope, deps){
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
         shadersBy = ()=>backend.shaderStats();
+        longPassesBy = ()=>backend.longPasses();
         uploadsBy = ()=>bufferTotals(backend.diagnostics());
         underWayBy = ()=>backend.uploadFigures();
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
@@ -1122,6 +1125,7 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
+                longPass: longPassesBy?.() ?? null,
                 uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]

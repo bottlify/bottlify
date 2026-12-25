@@ -32,11 +32,11 @@ const WORDS = FIRST + PLACED_WINDOWS * WINDOW_WORDS;
 
 /**
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @returns {PlacedWindows}
  */
 export const placeWindows = run=>createSeqlockMemory({ words: WORDS, memory: run.memory,
-    at: run.place(seqlockBytes({ words: WORDS })) });
+    at: run.place(seqlockBytes({ words: WORDS }), { name: 'window' }) });
 
 /**
  * The table's one writer. What it answers writes the windows as they are now, and answers how many

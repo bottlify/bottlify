@@ -23,6 +23,7 @@ import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.j
 import { emitBatch } from './emit-built.js';
 import { ownLayout } from './layout.js';
 import * as recordFrames from './record-frame.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 
 /** The events' turn, and the settled promises before it. */
@@ -133,12 +134,12 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                     assert.equal(record.buffer, batch.module.buffer, 'packed in place');
                     const store = stores[name] ??= createCacheTranslationStore(cache, name,
                         recordFrames, said);
-                    rooms.readUntil(batch.module, store.put('module', record));
+                    rooms.readUntil(batch.module, Promise.resolve(store.put('module', record)));
                     rooms.readUntil(batch.module, turn().then(turn).then(()=>{
                         late.push(hashOf(record));
                     }));
                     return { batch, store, seen: { digest, record: hashOf(record),
-                        results: batch.results } };
+                        results: resultsOf(batch) } };
                 };
                 const plain = arm('own', undefined);
                 assert.ok(plain.batch.module.buffer instanceof ArrayBuffer);

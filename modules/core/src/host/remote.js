@@ -141,8 +141,7 @@ export async function createRemoteApp(wiring){
     /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
     const pending = new Map();
     // A controller lives as long as its canvas. Do not retain the input file
-    // through the callbacks that only need the run's concurrency and export mode.
-    const multiple = (options.concurrency ?? 1) > 1;
+    // through the callbacks that only need the run's export mode.
     const collect = Boolean(options.collectOnExit);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
     const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0,
@@ -403,7 +402,7 @@ export async function createRemoteApp(wiring){
                 {
                     traffic['log-memory']++;
                 }
-                const ready = toKeeper.call('keeper', 'attach', [places, base, multiple]);
+                const ready = toKeeper.call('keeper', 'attach', [places, base]);
                 latestLog = journalPlaces(places, message.end.memory);
                 await ready;
             };

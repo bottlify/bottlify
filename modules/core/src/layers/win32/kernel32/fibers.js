@@ -79,6 +79,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
  * @property {(asked: { commit?: number, reserve?: number }) =>
  *     { base: number, top: number } | null} allocateStack
  *     A stack from the threads' pool, made known to the translator.
+ * @property {(low: number, high: number) => void} nameStack  The running thread is on this
+ *     stack from here: the translator tests what esp reaches off it.
  * @property {(stack: { base: number, top: number }) => void} releaseStack
  * @property {() => number} threadReturn  Where a start routine returns to: it ends the thread.
  * @property {(code: number) => any} exitThread
@@ -364,6 +366,7 @@ export function createFiberFunctions(host){
                 {
                     thread.stackBase = kept.stackBase;
                     thread.stackLimit = kept.stackLimit;
+                    host.nameStack(kept.stackLimit, kept.stackBase);
                 }
                 takeRegisters(to);
                 return 0;

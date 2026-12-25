@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { turning } from '@bottlify/cellar/advanced';
 import { utf8 } from '../../../system/text.js';
 import { createReading, isMiss, patience } from './film-reading.js';
 
@@ -164,7 +165,7 @@ function hostImports(memory, read){
  * @returns {Promise<any>}
  */
 export async function createDecoder(wasmBytes){
-    return decoderOver(await WebAssembly.compile(wasmBytes));
+    return decoderOver(await turning(WebAssembly.compile(wasmBytes)));
 }
 
 /**
@@ -183,7 +184,7 @@ export async function fetchDecoder(url, signal){
     if (typeof WebAssembly.compileStreaming === 'function'
         && response.headers.get('content-type')?.toLowerCase() === 'application/wasm')
     {
-        return decoderOver(await WebAssembly.compileStreaming(response));
+        return decoderOver(await turning(WebAssembly.compileStreaming(response)));
     }
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
@@ -225,9 +226,9 @@ function decoderOver(module){
      * where a browser refuses to make one of a large module at once.
      */
     const make = async()=>{
-        const instance = await WebAssembly.instantiate(module, hostImports(()=>wasm.memory,
+        const instance = await turning(WebAssembly.instantiate(module, hostImports(()=>wasm.memory,
             (source, offset, into, count)=>/** @type {Reading} */ (readings.get(source))
-                .read(offset, view(into, count))));
+                .read(offset, view(into, count)))));
         wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
         infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
         if (!infoBuffer)

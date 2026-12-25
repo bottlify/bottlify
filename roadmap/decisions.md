@@ -854,8 +854,8 @@ PAGE_GUARD) has every read tested from that call on. The gap left is memory neve
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
 A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
-itself is held to the run where it is moved there, so led into the null range or past the run's
-end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+itself is held to its thread's stack where it is moved, so led into the null range or past the
+run's end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
 the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
 alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
 table, flat and interpreted. *2026-12-23, 2026-12-24.*
@@ -1490,7 +1490,7 @@ keeps its own cursor (its write cursor 30 ms ahead).
 
 ### A0 (ONE2). The bottle is the RAM, and the commit limit is the RAM and the page file
 
-A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
+A program is given what `GlobalMemoryStatusEx` tells it: the bottle's RAM (`memorySize`) and the run's page file, and a gift past both is refused as Windows refuses one (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll). The RAM is the hard limit of what is held in memory, the size of the tab; what is asked past it lies on the disk. The run account limits at that commit limit, or at `machineMemory` where it is named. Until 2026-12-25 both limits were the RAM alone while the program was told of a page file twice as large, so it was refused what it had been promised: a program of 260 MiB in a bottle of 256 got nothing, and Doom 3 there had 241 MB as it ended by an access violation. The price: in node 24, 330 MiB read scattered in 256 took 3.9 s for 2.0 in 1 GiB (one run each, other tests beside). With a page file the run's cache keeps a floor of the RAM, a 64th and 4 MiB at most (2026-12-25), counted from the commit limit: Doom 3 at 256 MB has 1.3 to 1.5 MB of translations live, and a program that filled its bottle left no room to keep one. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 A0 clarification, *2026-12-17*: the engine's code span (4 MiB) and process startup span (1 MiB) are reserved address ranges whose blocks are backed as the engine hands them out (`asTaken`), not charged to the RAM whole; charging them whole kept a program that only calls `ExitProcess` from starting in a 32 MiB bottle.
 
@@ -1886,8 +1886,14 @@ run is pinned (never compacted or paged out). The thread's state holds the run's
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Where no
 run is free for the whole reserve, the bounds are those of the row the stack's top lies in
-(2026-12-25: until then the whole was named as if it lay in one). Revisit if a title's threads
-make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+(2026-12-25: until then the whole was named as if it lay in one). Revisit if a
+title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.* Over a
+space's one run a store through esp goes untested while pages of the run are away too, as none of
+those is a stack's: a page pinned stays where it lies, and each stack is looked at as it is named
+(`holdStack`). One that lies elsewhere than at its place in the run, as where another space had the
+place first, or could not be pinned, has every store through esp tested for the process whenever a
+page is away (`stackAstray`); the plain store would go to whoever has the place. What is left is an
+access off esp past its own stack's ends, a fault of the program's (A285). *2026-12-25.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -2876,8 +2882,13 @@ whose esp is by chance such a number is stopped too. A stack the program made it
 memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
 thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
 an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
-so one written over fails with an error rather than holding the thread.
-*2026-11-21; a number in esp 2026-12-24.*
+so one written over fails with an error rather than holding the thread. Code flat over a run
+compares esp with the thread's named stack wherever it is moved anywhere, and so do the wasm
+interpreter and the host before translated code goes on: off it, in memory of the program's, every
+store through esp is tested from then on, for the process, as one there may write over code or into a
+closed page. A fiber's stack is named at the switch; a stack a program's own code switches to is not,
+and such a program runs with its stores tested.
+*2026-11-21; a number in esp 2026-12-24; esp in other memory 2026-12-25.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid
@@ -3188,14 +3199,18 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
-**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
-known routine counts as one where it runs as one.** A processor's counter of retired instructions
-says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
-code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
-`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
-measured the rate, and a figure of instructions a second taken before is not comparable where a
-program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
-the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+**A315. A `rep` counts as one instruction, at both widths and on every tier, and is charged to the
+turn by what it moves; a known routine counts as one where it runs as one.** A processor's counter
+of retired instructions says the same of a `rep`; long mode and both interpreters did it already,
+and 32-bit translated code counted N + 1. The virtual clock follows the count, and a figure of
+instructions a second taken before is not comparable where a program copies much. The turn's
+budget does not (*2026-12-25*): a `rep` that goes on past a page takes a unit off it for every 16
+bytes copied or filled, or for each element compared, and ends the turn inside itself once it is
+spent, as a processor's interrupt does. Charged 1 whatever its size, a loop of 16 MB copies held
+its thread for one turn of 206 s and a loop of 64 KB ones for 0.4 s, a thread of priority 15 ready
+beside (node 24.24, x64, one run each); no turn is over 40 ms now. A fault or a turn's end in the
+middle leaves ecx, esi and edi as far as the elements went, the instruction uncounted; every entry
+moves a page or an element at least, so one begun again always ends. Before that, one of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
@@ -3561,6 +3576,15 @@ It stands in for the names those runtimes still lack (361 of ucrtbase's 2547 on 
 removed, and the process stopped as for the other libraries, once they are written and the reports
 of the games on the stand show no such loss. *2026-12-25.*
 
+**A360. Translated code of a page made not executable runs on, and code freed under another
+executor runs to the end of its turn.** A page the program frees or closes to every access loses its
+translation at once, and the call that did it goes on from the machine's state: a return into it
+faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
+taken keeps its translation: just-in-time compilers take it and give it back around each write, and
+translating their code anew each time would cost what no program that jumps into such a page by
+mistake is owed. And an executor that is running the page as another frees or closes it drops the
+code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
+
 **A346. A name is found from the Windows that brought it on, and an unsure one on all.** The
 releases are learn.microsoft.com's, a function at a time (`common/exports-since.js`). That page
 often names Vista for what XP had (GetScrollInfo), so a Vista date is taken only where nothing says
@@ -3587,6 +3611,18 @@ two; and a run on XP still finds them. A folder inside another linked one has no
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
 
+**A361. Temporary: a pass of more than 480 draws by index is ended and begun again where the browser
+forgets its stencil reference.** Safari 26.6.2 (M1) begins such a pass anew by itself, near its 511th
+draw by indices just written, and gives the reference to neither that draw nor those after it, even
+one set right before it (`tools/run/webkit-probe/stencil-reference.html`: 300 frames of 300). One lamp
+of Doom 3 stood dark by it. The backend's pass does it first and carries all its state over
+(`Pass.beginAgain`); a reference of 0 is what a new pass has, so a pass without a stencil is left
+whole. Draws by indices that stand are counted too: Safari turned at them in one frame of 300, and
+which it has seen before is not ours to know. No browser is named: the first such pass asks the device
+(`internal/long-pass.js`), passes are short until it has answered, and the report says what it said. A
+pass that throws its depth away is left whole the first time, and stored after. To be removed, with
+the question, once no Safari we support answers `forgotten`. *2026-12-25.*
+
 **A362. DXT1, DXT3 and DXT5 are kept as ASTC 4x4 on a card with no BC, though alpha loses by it.**
 Such a card, an iPhone's, had DXT3 and DXT5 as RGBA8, and Direct3D DXT1 as well: 293 MB of textures
 in Doom 3's level against 98 on a Mac, reckoned from the texels by format, and a tab there is ended
@@ -3599,3 +3635,12 @@ against BC: 41 to 46 dB, the worst 32x32 part 30 to 36, side by side alike by ey
 they were 48 to 53. What a texture holds is not guessed at: all go one way. DXT1's
 fourth colour has no place in ASTC, and a texture with it is RGBA8. Direct3D 10 and 11 decode still.
 Not seen on a phone. *2026-12-25.*
+
+**A349. The run's first program runs on the engine's thread at any concurrency.** With room for more
+than one process (`concurrency` 2 or 4) every process had a worker, the first too, and the engine's
+thread ran no program and was the system alone. A game that starts nothing then paid for a second
+engine: loaded, compiled and kept beside the first for a child that never came. Now a worker comes
+with the second process, and a run of one is the same threads and modules at 1, 2 and 4. Doom 3's
+peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
+gives up: beside a child the first program shares its thread with what the child asks of the run's
+system, as with 1. A process is not moved once it runs. *2026-12-25.*

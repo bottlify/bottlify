@@ -14,8 +14,11 @@
 const READ = 0x0001;
 /** The least a buffer holds, in queries. */
 const LEAST = 32;
+/** @type {readonly number[]} */
+const NONE = Object.freeze([]);
 
-/** @typedef {{ buffer: any, holds: number, count: number, values: number[] }} Room */
+/** @typedef {{ buffer: any, holds: number, count: number, values: number[],
+ *     joined: number[] }} Room */
 
 /**
  * @param {Object} given
@@ -51,8 +54,9 @@ export function createOcclusionRooms({ device, usage, answers, most }){
         }
         // Those too small for this frame are for the next too.
         spare.pop()?.buffer.destroy();
-        return { holds, count: 0, values: [], buffer: device.createBuffer({ label: 'occlusion',
-            size: holds * 8, usage: usage.MAP_READ | usage.COPY_DST }) };
+        return { holds, count: 0, values: [], joined: [],
+            buffer: device.createBuffer({ label: 'occlusion', size: holds * 8,
+                usage: usage.MAP_READ | usage.COPY_DST }) };
     };
 
     return {
@@ -63,11 +67,18 @@ export function createOcclusionRooms({ device, usage, answers, most }){
         /**
          * The first `count` slots, put where they can be read once the frame is submitted.
          *
-         * @param {any} encoder @param {number} count @returns {Room}
+         * @param {any} encoder @param {number} count
+         * @param {readonly number[]} [joined]  pairs of slots, the second's count the first's too
+         * @returns {Room}
          */
-        resolve(encoder, count){
+        resolve(encoder, count, joined = NONE){
             const room = roomFor(count);
             room.count = count;
+            room.joined.length &&= 0;
+            for (let at = 0; at < joined.length; at++)
+            {
+                room.joined[at] = joined[at];
+            }
             if (!resolved || resolved.holds < room.holds)
             {
                 resolved?.buffer.destroy();
@@ -105,6 +116,10 @@ export function createOcclusionRooms({ device, usage, answers, most }){
             if (values.length !== count)
             {
                 values.length = count;
+            }
+            for (let at = 0; at < room.joined.length; at += 2)
+            {
+                values[room.joined[at]] += values[room.joined[at + 1]];
             }
             buffer.unmap();
             if (closed)

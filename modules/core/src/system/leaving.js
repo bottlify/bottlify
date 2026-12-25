@@ -26,11 +26,12 @@ const opened = (memory, at)=>{
 };
 
 /**
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @returns {number} where in the run's memory it lies, for the run's life
  */
 export function placeLeaving(run){
-    const at = run.place(LEAVING_BYTES);
+    const at = run.place(LEAVING_BYTES, { name: 'leave' });
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
         bufferReaching(run.memory, at + LEAVING_BYTES)));
     createDoorbell({ memory: buffer, at });

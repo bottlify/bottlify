@@ -9,7 +9,8 @@
  * root a recording wraps when a context draws in the graphics worker
  * (`remote/opengl.js`), and what the exports use either way.
  *
- * Every context of a root draws through one renderer: `gpu.js` on a device,
+ * Every context of a root draws through one renderer: `gpu.js` on a device, handed in by
+ * who draws (`createRenderer`), so that a thread that does not never loads it,
  * the model (`gpu-model.js`) on the side whose twin draws, or none, and then
  * the processor draws.
  */
@@ -17,7 +18,6 @@
 import { askDigests } from './texel-digests.js';
 import { AliveTextures } from './alive-textures.js';
 import { createGlContext } from './context.js';
-import { createGpuRenderer } from './gpu.js';
 import { createModelRenderer } from './gpu-model.js';
 import { createProcessorLevels } from './processor-levels.js';
 import { forgetRgba } from './objects.js';
@@ -39,6 +39,7 @@ const swapped = ()=>1;
  * @property {import('./kernel.js').ContextMemory['fillMap']} [fillMap]
  * @property {() => any} [backend]  with `createSampler`, a device every context draws on
  * @property {(descriptor: any) => any} [createSampler]
+ * @property {typeof import('./gpu.js').createGpuRenderer} [createRenderer]  with `backend`
  * @property {boolean} [model]  the renderer only keeps state: a twin elsewhere draws
  * @property {() => void} [occlusionCounted]  told whenever a query's count is known, where
  *     a twin elsewhere is to be told it (`remote/counted.js`)
@@ -115,7 +116,7 @@ export function createOpenglRoot(services){
     const run = given && {
         memory: given.memory,
         place(bytes){
-            const at = given.place(bytes);
+            const at = given.place(bytes, { name: 'gl' });
             places.add(at);
             return at;
         },
@@ -136,7 +137,11 @@ export function createOpenglRoot(services){
             }
             else if (services.backend && services.createSampler)
             {
-                gpu = createGpuRenderer({
+                if (!services.createRenderer)
+                {
+                    throw new Error('opengl: a device to draw on and no renderer for it');
+                }
+                gpu = services.createRenderer({
                     backend: services.backend(),
                     createSampler: services.createSampler,
                     divergence: services.divergence,

@@ -34,6 +34,35 @@ export const isDriveRoot = path=>
 export const isAbsolute = path=>(hasDrive(path) && path.charCodeAt(2) === BACKSLASH)
     || path.startsWith('\\\\');
 
+/** A list for the characters of a path being written, by its length. @type {number[][]} */
+const lists = [];
+/** MAX_PATH: one longer is rare, and turned as any text. */
+const LISTED = 260;
+
+/**
+ * The path by backslashes alone. Written from its characters: pieces put together are a string
+ * for each slash, and one more as they are first read.
+ *
+ * @param {string} path
+ */
+export function byBackslashes(path){
+    if (!path.includes('/'))
+    {
+        return path;
+    }
+    if (path.length > LISTED)
+    {
+        return path.replaceAll('/', '\\');
+    }
+    const written = lists[path.length] ??= new Array(path.length).fill(0);
+    for (let i = 0; i < path.length; i++)
+    {
+        const unit = path.charCodeAt(i);
+        written[i] = unit === SLASH ? BACKSLASH : unit;
+    }
+    return String.fromCharCode.apply(null, written);
+}
+
 /** Whether its last character is a separator. @param {string} path */
 export const endsInSeparator = path=>isSeparator(path.charCodeAt(path.length - 1));
 

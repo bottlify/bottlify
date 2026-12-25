@@ -63,8 +63,8 @@ export async function runPair(t, { client, server, concurrency, files = [] }){
     const lines = output.join('');
     assert.doesNotMatch(lines, /FAIL/);
     assert.equal(servers.length, 1, 'one server started');
-    // With room for it, the server is a process in a worker of its own,
-    // its client in another, and the call between them crosses the run.
-    assert.equal(started.filter(event=>event.worker).length, concurrency > 1 ? 2 : 0);
+    // With room for it, the server is a process in a worker of its own, and the call
+    // between them crosses the run.
+    assert.equal(started.filter(event=>event.worker).length, concurrency > 1 ? 1 : 0);
     return { lines, server: servers[0] };
 }

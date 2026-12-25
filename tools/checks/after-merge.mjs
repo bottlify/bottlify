@@ -69,6 +69,7 @@ export const JUDGED = {
     'tools/checks/garbage-baseline.json': 'check-garbage.mjs --write, timed on a quiet machine',
     'tools/checks/garbage-chrome-baseline.json':
         'check-garbage.mjs --chrome --write, on a quiet machine: ten minutes to look at',
+    'tools/checks/region-makes.json': 'check-region-makes.mjs --write, once the counts are meant',
     'tools/checks/wide-addresses-high.json': 'written by hand, a reason for each',
     'tools/checks/wide-addresses-known.json': 'written by hand, a reason for each',
 };

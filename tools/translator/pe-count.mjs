@@ -28,7 +28,7 @@
  *
  *     node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64]
  *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--json]
- *         [--helpers] [--caches KB]
+ *         [--helpers] [--caches KB] [--causes [--image NAME=FROM-TO]...]
  *         workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
@@ -55,6 +55,10 @@
  * thousand of the guest's instructions, how large the functions are any of which ran, how much of
  * them did, and in how little of it 90 % of the fetches fall. Misses, not time; and some eight
  * times as long a run.
+ * `--causes` takes the machine code that ran apart and tells what its instructions are for
+ * (`machine-causes.mjs`): the state block's registers in and out, addresses, looks before an
+ * access, the machine's stack, and the work itself. `--image exe=400000-18a0000` tells the
+ * regions with their entries there apart from the rest. For a stretch, on an x86-64 host.
  * `--arm64` and what follows it count an arm64 host, as run-count's.
  */
 
@@ -62,6 +66,7 @@ import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CAUSES, causesOf } from '../lib/machine-causes.mjs';
 import { KINDS, MISSES, between, guestCode, keepModules, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
 
 /** The options that take a text. */
@@ -83,15 +88,17 @@ const optionsOf = argv=>{
         windows: '1200-1300', exe: '', args: '', file: '', stretch: '',
         cork: '{}', app: '{}', jobs: Math.max(1, availableParallelism() - 1),
         qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false, json: false, helpers: false,
-        caches: 0,
+        caches: 0, causes: false,
+        images: /** @type {{ name: string, from: number, to: number }[]} */ ([]),
         names: /** @type {string[]} */ ([]),
         target: /** @type {import('../lib/qemu-count.mjs').Target} */ ({}) };
     for (let i = 0; i < argv.length; i++)
     {
         const name = argv[i];
-        if (name === '--inner' || name === '--json' || name === '--helpers')
+        if (name === '--inner' || name === '--json' || name === '--helpers'
+            || name === '--causes')
         {
-            options[/** @type {'inner' | 'json' | 'helpers'} */ (name.slice(2))] = true;
+            options[/** @type {'inner' | 'json' | 'helpers' | 'causes'} */ (name.slice(2))] = true;
         }
         else if (name === '--root')
         {
@@ -101,6 +108,15 @@ const optionsOf = argv=>{
         {
             options[/** @type {'qemu' | 'variant' | 'cork' | 'app' | 'windows' | 'exe' | 'args'
                 | 'file'} */ (name.slice(2))] = argv[++i];
+        }
+        else if (name === '--image')
+        {
+            const [, image, from, to] = /^(.+)=([0-9a-f]+)-([0-9a-f]+)$/.exec(argv[++i]) ?? [];
+            if (to === undefined)
+            {
+                throw new Error(`pe-count: --image takes NAME=FROM-TO in hex, not ${argv[i]}`);
+            }
+            options.images.push({ name: image, from: parseInt(from, 16), to: parseInt(to, 16) });
         }
         else if (name === '--jobs')
         {
@@ -135,6 +151,10 @@ const optionsOf = argv=>{
     {
         options.exe = resolve(options.exe);
         options.names = [basename(options.exe, '.exe')];
+    }
+    if (options.causes && options.stretch === '')
+    {
+        throw new Error('pe-count: --causes tells of a --stretch');
     }
     if (options.stretch !== '' && !options.inner)
     {
@@ -179,8 +199,27 @@ const toldBy = ({ exits, regions, moduleBytes, prediction })=>{
     reforms: prediction?.reforms ?? null, callees: prediction?.callees ?? null };
 };
 
+/** The word past the state block that says how far a run reaches (cork's `WRAP_WORD`). */
+const WRAP_WORD = 4092;
+
 /** Cork's settings for a count: the guest's clock, all of it on one thread. */
 const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
+
+/**
+ * Where a process's state block has what `causesOf` asks, by offsets from its start.
+ *
+ * @param {Record<string, any>} layout  @param {number} pageFlags
+ */
+const stateOf = (layout, pageFlags)=>{
+    const { regs, xmm, flagRecord, bits = 32 } = layout;
+    const fields = Object.values(layout).flatMap(at=>(typeof at === 'number' && at >= regs
+        && at < regs + WRAP_WORD ? [at - regs] : []));
+    const slots = (/** @type {number} */ from, /** @type {number} */ count, /** @type {number} */
+        step)=>Array.from({ length: count }, (_, k)=>from - regs + k * step);
+    return { flags: pageFlags - regs, end: WRAP_WORD, state: [...fields,
+        ...slots(regs, bits / 4, bits / 8), ...slots(xmm, bits / 4, 16),
+        ...slots(flagRecord, 8, 4)] };
+};
 
 /**
  * A recorded stretch played over the tree's bare host, inside QEMU.
@@ -211,8 +250,10 @@ const innerStretch = async(root, { stretch, cork })=>{
     mark();
     listCode();
     const { left: gone, ...rest } = toldBy(host.corkDiagnostics());
+    const { pageFlagsAt } = await import(`${root}/modules/cork/src/runtime/layout.js`);
+    const layout = host.stateLayout();
     console.log(JSON.stringify({ at: [...at, instructions], left: [...left, gone], ...rest,
-        exit: 0 }));
+        exit: 0, state: stateOf(layout, pageFlagsAt(layout)) }));
     process.exit(0);
 };
 
@@ -349,6 +390,50 @@ const tellMisses = (missed, window)=>{
     }
 };
 
+/**
+ * The machine instructions of the translated code that ran, by what they are for, of each image.
+ *
+ * @param {ReturnType<typeof import('../lib/qemu-count.mjs').codeAsRan>} ran  one window's
+ * @param {number} guest  the guest's instructions in it
+ * @param {ReturnType<typeof optionsOf>['images']} images
+ * @param {Parameters<typeof causesOf>[1]} where
+ */
+const causesIn = (ran, guest, images, where)=>{
+    /** @type {Record<string, { baseline: number, optimised: number, by: Record<string, number> }>} */
+    const told = Object.fromEntries([...images.map(({ name })=>name), 'the rest'].map(name=>
+        [name, { baseline: 0, optimised: 0, by: Object.fromEntries(CAUSES.map(one=>[one, 0])) }]));
+    for (const { entry, optimised, runs, code } of ran)
+    {
+        const image = told[images.find(({ from, to })=>entry >= from && entry < to)?.name
+            ?? 'the rest'];
+        image[optimised ? 'optimised' : 'baseline'] += runs * code.length / guest;
+        optimised && causesOf(code, where).forEach(cause=>{
+            image.by[cause] += runs / guest;
+        });
+    }
+    return told;
+};
+
+/**
+ * One window's causes as a table, an image a column.
+ *
+ * @param {ReturnType<typeof causesIn>} causes @param {number} window
+ */
+const tellCauses = (causes, window)=>{
+    const images = Object.entries(causes).filter(([, { baseline, optimised }])=>
+        baseline + optimised > 0);
+    const row = (/** @type {string} */ name, /** @type {string[]} */ cells)=>
+        console.log(`      ${name.padEnd(36)}${cells.map(cell=>cell.padStart(12)).join('')}`);
+    row(`what for, window ${window + 1}`, images.map(([name])=>name));
+    row('a guest instruction: baseline', images.map(([, { baseline }])=>baseline.toFixed(4)));
+    row('                     optimised', images.map(([, { optimised }])=>optimised.toFixed(4)));
+    for (const cause of CAUSES)
+    {
+        row(`  ${cause}, %`, images.map(([, { optimised, by }])=>
+            (optimised > 0 ? (by[cause] / optimised * 100).toFixed(1) : '-')));
+    }
+};
+
 const options = optionsOf(process.argv.slice(2));
 if (options.inner)
 {
@@ -365,7 +450,8 @@ else
     const windows = boundsOf(options.windows).length / 2;
     const jobs = options.names.flatMap(name=>options.roots.map(root=>({ root, name })));
     /** @type {Map<string, { each: { code: number, all: number, compile: number,
-     *     left: number, missed?: ReturnType<typeof missesIn> }[], told: any,
+     *     left: number, missed?: ReturnType<typeof missesIn>,
+     *     causes?: ReturnType<typeof causesIn> }[], told: any,
      *     helpers: { helper: string, each: number[] }[] }>} */
     const rows = new Map();
     let next = 0;
@@ -373,11 +459,12 @@ else
         while (next < jobs.length)
         {
             const { root, name } = jobs[next++];
-            const { marks, out, helpers, missed } = await runCounted(options.qemu,
+            const { marks, out, helpers, missed, ran } = await runCounted(options.qemu,
                 [fileURLToPath(import.meta.url),
                     '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
                     /** @type {any} */ (options)[text.slice(2)]]),
-                    root, name], {}, options.target, { named: true, second: options.caches });
+                    root, name], {}, options.target, { named: true, second: options.caches,
+                    text: options.causes });
             const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
             if (marks.length !== told.at.length || options.windows !== WHOLE
                 && marks.length !== 2 * windows)
@@ -385,6 +472,8 @@ else
                 throw new Error(`pe-count: ${name} on ${root} gave ${marks.length} marks of ${
                     told.at.length}`);
             }
+            const where = options.causes ? { ...told.state, state: new Set(told.state.state) }
+                : null;
             const each = Array.from({ length: marks.length / 2 }, (_, w)=>{
                 const guest = told.at[2 * w + 1] - told.at[2 * w];
                 const counted = between(marks, 2 * w, 2 * w + 1);
@@ -392,6 +481,8 @@ else
                     ...Object.fromEntries(KINDS.map(kind=>[kind, counted[kind] / guest])),
                     compile: counted.compile / guest,
                     left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6,
+                    ...where === null ? {} : { causes: causesIn(ran.filter(block=>
+                        block.mark === 2 * w + 1), guest, options.images, where) },
                     ...options.caches > 0
                         ? { missed: missesIn(missed[2 * w + 1], guest) } : {} };
             });
@@ -427,6 +518,7 @@ else
             console.log(`  ${label.padEnd(16)} arm ${i + 1}  ${cells.join('  ')}  [${told.regions} `
                 + `regions, ${told.reforms} formed again, ${told.callees} callees]`);
             each.forEach(({ missed }, w)=>missed && tellMisses(missed, w));
+            each.forEach(({ causes }, w)=>causes && tellCauses(causes, w));
             for (const { helper, each: by } of options.helpers ? helpers : [])
             {
                 console.log(`      ${helper.padEnd(28)} ${by.map(count=>count.toFixed(4))

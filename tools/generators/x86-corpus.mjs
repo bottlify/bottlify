@@ -55,6 +55,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { decode, isX87Opcode } from '../../modules/cork/src/decode/decoder.js';
+import { flagsDefined, flagsRead, flagsUndefined }
+    from '../../modules/cork/src/decode/flag-word.js';
 import { CF, DF, OF, ZF } from '../../modules/cork/src/decode/table.js';
 import { CORPUS_LAYOUT, X87_STATUS, fillData, statusAfter } from
     '../../modules/cork/src/testing/x86-corpus.js';
@@ -2268,7 +2270,7 @@ function analyse(code, traced, faulted){
         ranX87 ||= isX87Opcode(instruction.opcode);
         ranTranscendental ||= TRANSCENDENTAL.has(op);
         simd ||= instruction.operands.some(operand=>operand.kind === 'xmm');
-        if ((instruction.flagsRead & flags) !== 0)
+        if ((flagsRead(instruction) & flags) !== 0)
         {
             return null;
         }
@@ -2289,8 +2291,8 @@ function analyse(code, traced, faulted){
         }
         if (writes)
         {
-            const defined = instruction.flagsWritten & ~instruction.flagsUndefined;
-            flags = flags & ~defined | instruction.flagsUndefined;
+            const defined = flagsDefined(instruction);
+            flags = flags & ~defined | flagsUndefined(instruction);
         }
         status = statusAfter(op, status);
         const spans = UNKEPT[op];
