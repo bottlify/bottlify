@@ -602,8 +602,22 @@ export function createCodeWrites(state){
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
     };
-    /** A page of the block another executor wrote. @param {number} page */
-    const pageWritten = page=>storedInto(page * 4096, 4096);
+    /** A page of the block another executor wrote, or closed: nothing made of a closed one runs
+     * again, though its bytes are as they were. @param {number} page */
+    const pageWritten = page=>{
+        if ((codePages.get(page) & PageFlag.INACCESSIBLE) !== 0)
+        {
+            invalidatePage(page);
+            return;
+        }
+        storedInto(page * 4096, 4096);
+    };
+    /** The program closed a page of the block, its flag saying so already: here and on the
+     * process's other executors nothing made of it runs again. @param {number} page */
+    const pageClosed = page=>{
+        invalidatePage(page);
+        codeShared?.mark(page, page);
+    };
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -690,6 +704,8 @@ export function createCodeWrites(state){
         takeWrites,
         markWritten,
         takeCodeWrites,
+        pageClosed,
+        codeWaits: ()=>codeShared?.waits() === true,
         noteStack,
     };
 }

@@ -155,7 +155,8 @@ export function createCorkRuntime(env){
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
-        takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
+        takeWrites, markWritten, takeCodeWrites, pageClosed, codeWaits,
+        noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
@@ -743,13 +744,14 @@ export function createCorkRuntime(env){
         /** The program closed the page an address of code lies on: nothing made of it runs again.
          * @param {number} at */
         codeClosed(at){
-            invalidatePage(at >>> 12);
+            pageClosed(at >>> 12);
         },
         stored,
         codeWritten,
         takeWrites,
         markWritten,
         takeCodeWrites,
+        codeWaits,
         interpretWith(entry, entered){
             if (!resumable)
             {

@@ -3240,8 +3240,8 @@ export function createCorkHost(config){
     let codeGone = false;
     /**
      * The program freed or closed [at, at + length): what was translated of it goes, and the code
-     * that asked, which may lie there itself, goes on from here. Memory freed reads as other bytes,
-     * by which every executor drops it; a page closed is its own executor's to drop.
+     * that asked, which may lie there itself, goes on from here. The process's other executors are
+     * told, and drop theirs at their next slice, or as a call of theirs comes back (`raiseTrap`).
      *
      * @param {number} at @param {number} length @param {boolean} [closed]
      */
@@ -3280,6 +3280,11 @@ export function createCorkHost(config){
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
         // past the run, one whose thread is to be stepped from here (TF), and one that freed code.
+        if (sharedAt >= 0 && runtime.codeWaits?.() === true)
+        {
+            runtime.takeCodeWrites();
+            codeGone = true;
+        }
         const off = stackLeft() !== 0 || codeGone;
         codeGone = false;
         return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
@@ -5708,8 +5713,8 @@ export function createCorkHost(config){
                         }
                         else if (!open)
                         {
-                            letCodeGo(page * 4096, 4096, true);
                             runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                            letCodeGo(page * 4096, 4096, true);
                         }
                     }
                 }
@@ -6573,6 +6578,7 @@ function twoBlockRuntime(image, low){
             low.codeWritten(address, length);
         },
         takeCodeWrites: ()=>image.takeCodeWrites() + low.takeCodeWrites(),
+        codeWaits: ()=>image.codeWaits() || low.codeWaits(),
         readsFaulted: ()=>{
             image.readsFaulted?.();
             low.readsFaulted?.();

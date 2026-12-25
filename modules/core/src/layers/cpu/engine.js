@@ -998,7 +998,8 @@ export function engineContractProblem(engineModule, url){
  *     machine's own thread, ever, and the times work waited for a worker instead: a pool
  *     reads a rise as a process that wants one
  * @property {(page: number) => void} invalidatePage  A host or guest write into code.
- * @property {(at: number) => void} [codeClosed]  The program closed the page of code at an address.
+ * @property {(at: number) => void} [codeClosed]  The program closed the page of code at an address,
+ *     as its flag says already: here and on the process's other executors nothing made of it runs.
  * @property {(address: number, size: number, own?: boolean) => void} stored  A write over
  *     `[address, address + size)`: the regions made of a byte it changed go; `own` when it is
  *     the program's own store, met by the host's interpreter.
@@ -1007,6 +1008,7 @@ export function engineContractProblem(engineModule, url){
  *     told (`sharedCode`).
  * @property {() => number} takeCodeWrites  The writes into code the process's other executors
  *     met since this one last looked: its translations of those pages go.
+ * @property {() => boolean} [codeWaits]  Whether there are such writes to look at.
  * @property {(entry: (budget: number) => number, entered: () => number) => boolean}
  *     [interpretWith]  Cork alone: the interpreter tier in wasm's `entry`, which translated
  *     code then runs at an untranslated exit whose target has no region, going on at the

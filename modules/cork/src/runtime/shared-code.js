@@ -444,6 +444,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
                 }
             }
         },
+        /** Whether pages were written since this executor last looked (`take`). */
+        waits: ()=>Atomics.load(own, TOP) !== 0,
         /**
          * The pages written since this executor last looked, each handed to `apply`, which drops
          * what was made of its bytes. Every level is taken before the one below it, and a page's

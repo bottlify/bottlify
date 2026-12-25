@@ -3546,5 +3546,5 @@ translation at once, and the call that did it goes on from the machine's state: 
 faults, as on a processor. Two departures are left on purpose. A page whose right to execute alone is
 taken keeps its translation: just-in-time compilers take it and give it back around each write, and
 translating their code anew each time would cost what no program that jumps into such a page by
-mistake is owed. And an executor that is running the page as another frees it drops the code at its
-next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
+mistake is owed. And an executor that is running the page as another frees or closes it drops the
+code as a call of its own to the host comes back, or at its next slice, not at the next instruction. `freed-page.itest.js` holds the rest. *2026-12-25.*
