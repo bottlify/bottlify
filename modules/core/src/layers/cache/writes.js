@@ -186,7 +186,8 @@ export function cacheWrites(reader, flags){
         /** @param {string} body @param {number} length @param {{ urgent?: boolean, zero?: boolean }} [options] */
         hold(body, length, options){
             const bytes = reserve(body, length, true, options);
-            return bytes ? { bytes, release: completion(body, true) } : null;
+            return bytes ? { bytes, release: completion(body, true),
+                memory: reader.shared?.memory } : null;
         },
     };
 }

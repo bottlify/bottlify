@@ -30,7 +30,32 @@
  * hand is written whole, and costs the tab all of it whatever of it is used.
  */
 
-import { grainsOf, zero } from '@bottlify/cellar';
+import { bufferReaching, grainsOf, zero } from '@bottlify/cellar';
+
+/*
+ * A view keeps the buffer it was made on. A shared memory has another each time it grows, which an
+ * engine counts at its whole length while a view lives on it: JavaScriptCore put its collections
+ * off by gigabytes no one held. So once the memory has grown and then stood for a second, every
+ * room held here has its view made anew on the buffer the memory has now (`onNow`), whether or not
+ * its owner reads it again. An owner that keeps views made of a room's bytes makes them anew when
+ * told (`renewed`); any other reads the room's `bytes` each time.
+ */
+/** How often a holder looks whether the memory grew, and so how long it stood at least. */
+export const RENEW_MS = 1000;
+
+/**
+ * `view` on `buffer`, another of the same memory's: itself where it is that one's.
+ *
+ * @template {ArrayBufferView} V @param {V} view @param {ArrayBufferLike} buffer @returns {V}
+ */
+export const onNow = (view, buffer)=>{
+    if (view.buffer === buffer)
+    {
+        return view;
+    }
+    const { length = view.byteLength, constructor } = /** @type {any} */ (view);
+    return new constructor(buffer, view.byteOffset, length);
+};
 
 /**
  * The bytes a room for `length` takes: all the cache places for it, so a room
@@ -79,7 +104,8 @@ export class Use {
  * thrown, where it was `urgent`) where there is none to hold: a `CacheSpace`'s `hold`.
  *
  * @typedef {(key: string, length: number, options?: { urgent?: boolean, zero?: boolean })
- *     => { bytes: Uint8Array, release: () => void } | null} Hold
+ *     => { bytes: Uint8Array, release: () => void, memory?: { buffer: ArrayBufferLike } } | null}
+ *     Hold  `memory`: that it lies in, which may grow; none where it does not
  */
 
 /**
@@ -97,8 +123,16 @@ const URGENT_ZERO = Object.freeze({ urgent: true, zero: true });
  *     all zero with `clean`, valid until the next `bytes` of this scratch or its `release`;
  *     `NoRoom` thrown where the cache has none
  * @property {() => void} release  its room let go; a later `bytes` holds one anew
+ * @property {Renewed} [renewed]
  * @property {() => void} shown  a frame was shown, said by a holder that reads no view past the
  *     call that asked for it: a room far larger than its use of late is let go of (`Use`)
+ */
+
+/**
+ * Set by an owner that keeps views made of a room's `bytes`: told the buffer they lie on from now
+ * on, for it to make its own anew (`onNow`). Between turns, never inside a call.
+ *
+ * @typedef {((buffer: ArrayBufferLike) => void) | null} Renewed
  */
 
 /**
@@ -107,8 +141,8 @@ const URGENT_ZERO = Object.freeze({ urgent: true, zero: true });
  * `length` bytes unless the caller writes them all (`whole`); null if released, too small or over
  * twice what this store and the `previous` need. `refit` swaps the room under the hold for one of
  * `length`, so its owner needs no other; `NoRoom` thrown, the room is as it was.
- * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
- *     again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null,
+ * @typedef {{ bytes: Uint8Array, renewed?: Renewed, release: () => void, until: (owner: object)
+ *     => void, again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null,
  *     refit?: (length: number, whole?: boolean) => Uint8Array | null }} Held
  */
 
@@ -177,6 +211,8 @@ class HeldRoom {
         whole || cleared(room, length);
         this.bytes = got.bytes.length === length ? got.bytes
             : room.cut?.length === length ? room.cut : (room.cut = got.bytes.subarray(0, length));
+        /** @type {Renewed} */
+        this.renewed = null;
         /** Whether it holds the room still. */
         this.held = true;
         /** The hold made before it and the one after, of those held. @type {HeldRoom | null} */
@@ -192,6 +228,18 @@ class HeldRoom {
 
     release(){
         this.rooms.letGo(this);
+    }
+
+    /** @param {ArrayBufferLike} buffer */
+    renew(buffer){
+        if (this.bytes.buffer !== buffer)
+        {
+            const { got } = this.room;
+            got.bytes = onNow(got.bytes, buffer);
+            this.room.cut &&= onNow(this.room.cut, buffer);
+            this.bytes = onNow(this.bytes, buffer);
+            this.renewed?.(buffer);
+        }
     }
 
     /** @param {object} owner */
@@ -291,7 +339,7 @@ const WAIT_AGAIN_MS = { first: 1000, most: 16000 };
  * @param {number} [bytes] @param {() => number} [now]
  */
 export function createReserve(hold, bytes = RESERVE_BYTES, now = ()=>performance.now()){
-    /** @type {ReturnType<Hold>} */
+    /** @type {{ release: () => void } | null} */
     let held = null;
     const counts = { given: 0, waits: 0 };
     /** From when the next wait may be made, and how long after it the one after that. */
@@ -325,7 +373,9 @@ export function createReserve(hold, bytes = RESERVE_BYTES, now = ()=>performance
             }
             try
             {
-                held = hold('reserve', bytes) ?? null;
+                // Not its view, which nothing reads.
+                const got = hold('reserve', bytes) ?? null;
+                held = got && { release: got.release };
                 held && eased();
             }
             catch (e){
@@ -392,9 +442,58 @@ export function createScratches(hold, reserve = null){
     };
     /**
      * The scratches holding a room now, for `releaseAll`.
-     * @type {Set<{ release: () => void }>}
+     * @type {Set<{ release: () => void, renew: (buffer: ArrayBufferLike) => void }>}
      */
     const holding = new Set();
+    /** The memory the rooms lie in, once one was held. @type {{ buffer: ArrayBufferLike } | null} */
+    let memory = null;
+    /** Its length at the last look, and the length whose buffer the views were last made on. */
+    let seen = 0;
+    let renewed = 0;
+    /** @type {ReturnType<typeof setInterval> | null} */
+    let looking = null;
+    /** The rooms' views on the memory's buffer, once it grew and stood since the last look. */
+    const look = ()=>{
+        if (holding.size === 0 && rooms.last === null && spares.length === 0)
+        {
+            clearInterval(/** @type {any} */ (looking));
+            looking = null;
+            return;
+        }
+        const { byteLength } = /** @type {NonNullable<typeof memory>} */ (memory).buffer;
+        const stood = byteLength === seen;
+        seen = byteLength;
+        if (stood && byteLength !== renewed)
+        {
+            renewed = byteLength;
+            // Asked of Cellar, which then knows a view on it for its memory's.
+            const buffer = bufferReaching(/** @type {any} */ (memory), byteLength);
+            holding.forEach(one=>one.renew(buffer));
+            for (let one = rooms.last; one !== null; one = one.before)
+            {
+                one.renew(buffer);
+            }
+            spares.forEach(one=>{
+                one.got.bytes = onNow(one.got.bytes, buffer);
+                one.cut &&= onNow(one.cut, buffer);
+            });
+        }
+    };
+    /**
+     * By a timer, not at a frame shown: a thread that shows none holds rooms as well, and one
+     * growth after another makes no view.
+     *
+     * @param {{ memory?: { buffer: ArrayBufferLike } }} got
+     */
+    const lookFrom = got=>{
+        if (looking === null && got.memory !== undefined)
+        {
+            memory = got.memory;
+            looking = setInterval(look, RENEW_MS);
+            // A node process ends without it.
+            /** @type {any} */ (looking).unref?.();
+        }
+    };
     /**
      * Holds let go of as their owners are collected (`Held.until`). This holder's own,
      * so it goes with the run: one a module kept would hold every run's cache.
@@ -588,6 +687,7 @@ export function createScratches(hold, reserve = null){
             throw new NoRoom(key, size, why);
         }
         counted(name, size, 1);
+        lookFrom(got);
         return got;
     };
     return {
@@ -618,8 +718,17 @@ export function createScratches(hold, reserve = null){
                 view = room;
                 holding.delete(scratch);
             };
-            /** @type {Scratch} */
+            /** @type {Scratch & { renew: (buffer: ArrayBufferLike) => void }} */
             const scratch = {
+                renewed: null,
+                renew(buffer){
+                    if (room.buffer !== buffer)
+                    {
+                        room = onNow(room, buffer);
+                        view = onNow(view, buffer);
+                        scratch.renewed?.(buffer);
+                    }
+                },
                 bytes(length, clean = false){
                     use.took(roomFor(length));
                     if (length > room.length)
@@ -685,6 +794,8 @@ export function createScratches(hold, reserve = null){
             }
             trimSpares(Infinity);
             going = false;
+            looking !== null && clearInterval(looking);
+            looking = null;
         },
     };
 }
