@@ -44,7 +44,7 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, length: number) => Uint8Array} snapshotPhysical
  *     Owned bytes, even when the range fits in one frame.
  * @property {import('../../../system/port.js').FoldBytes} [foldPhysical]
- * @property {import('../../../system/port.js').FoldRuns} [foldPhysicalRuns]
+ * @property {import('../../../system/port.js').FoldRuns} [foldRuns]
  * @property {import('../../../system/port.js').PortMemory['readInto']} [readInto]
  * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
  * @property {(bytes: Uint8Array, address: number) => boolean} [viewStands]  whether a view
@@ -267,13 +267,13 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
 
     /** @type {import('../../../system/port.js').FoldRuns} */
     const foldRuns = (address, length, take, seed)=>{
-        if (!raw.foldPhysicalRuns)
+        if (!raw.foldRuns)
         {
             return foldBytes(address, length, take, seed);
         }
         address = wholeAddress(address);
         readableSpan(address, length);
-        return length ? raw.foldPhysicalRuns(address, length, take, seed) : seed;
+        return length ? raw.foldRuns(address, length, take, seed) : seed;
     };
 
     /**

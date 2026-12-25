@@ -33,7 +33,7 @@ function fakeAllocator(memory){
             {
                 return 0;
             }
-            const capacity = Math.max(bytes, 8);
+            const capacity = Math.max(Math.ceil(bytes / 8) * 8, 8);
             const reused = recycled.findIndex(block=>block.capacity >= capacity);
             const at = reused === -1
                 ? memory.allocate(capacity)
@@ -174,6 +174,15 @@ test('calloc zeroes what it hands back', ()=>{
 
     const clean = table.calloc.handler([4, 4]);
     assert.deepEqual([...memory.readMemory(clean, 16)], new Array(16).fill(0));
+});
+
+test('calloc\'s zeroes go to the end of the block\'s last pointer, as its heap\'s do', ()=>{
+    const { memory, table } = build();
+    const dirty = table.malloc.handler([1032]);
+    memory.writeMemory(dirty, new Uint8Array(1032).fill(0xcd));
+    table.free.handler([dirty]);
+    assert.equal(table.calloc.handler([1, 1025]), dirty);
+    assert.deepEqual([...memory.readMemory(dirty + 1024, 4)], [0, 0, 0, 0]);
 });
 
 test('freeing null is a no-op rather than a failure', ()=>{

@@ -432,6 +432,16 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 0, ()=>assert.fail('empty read'), 7), 7);
     assert.throws(()=>fold(at, 4, ()=>{ throw new Error('interrupted'); }, 0), /interrupted/);
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
+    /** @type {import('../../../system/port.js').FoldRuns} */
+    const runs = h.foldRuns;
+    const met = runs(at, 4, (/** @type {Uint8Array[]} */ list, offset, bytes, from = -1, length = 0)=>{
+        const source = offset === 0 ? first : second;
+        assert.equal(bytes.buffer, source.buffer);
+        assert.deepEqual([bytes.byteOffset + from, length], [source.byteOffset, 2]);
+        return [...list, bytes];
+    }, []);
+    assert.equal(met[0], met[1], 'one view of the whole memory, none made a piece');
+    assert.equal(runs(at, 0, ()=>assert.fail('empty read'), 7), 7);
 });
 
 test('a range from the run writes across disjoint frames', async()=>{
@@ -468,13 +478,12 @@ test('bytes read into a buffer at an offset are the fold\'s, across disjoint fra
             return out;
         }, new Uint8Array(length));
         /** @type {import('../../../system/port.js').FoldRuns} */
-        const runs = h.foldPhysicalRuns;
-        const inPlace = runs(at, length, (out, offset, bytes, from = NaN, size = NaN)=>{
-            assert.ok(size < bytes.length, 'a place in the memory, not a view of the piece');
-            out.set(bytes.subarray(from, from + size), offset);
-            return out;
-        }, new Uint8Array(length));
-        assert.deepEqual([...inPlace], [...folded]);
+        const runs = h.foldRuns;
+        const placed = runs(at, length, (out, offset, bytes, from = -1, size = 0)=>{
+            assert.equal(offset, out.length);
+            return out.concat([...bytes.subarray(from, from + size)]);
+        }, /** @type {number[]} */ ([]));
+        assert.deepEqual(placed, [...folded]);
         const into = new Uint8Array(length + 10).fill(0xee);
         assert.equal(h.readInto(at, length, into, 5), length);
         assert.deepEqual([...into.subarray(5, 5 + length)], [...folded]);

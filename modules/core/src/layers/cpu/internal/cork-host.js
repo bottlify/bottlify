@@ -2515,23 +2515,14 @@ export function createCorkHost(config){
     }
     /**
      * The surrounding section keeps every borrowed frame resident while
-     * `take` runs. No generator, tuple or backing store per piece.
-     * @type {import('../../../system/port.js').FoldBytes}
+     * `take` runs. No generator, tuple or backing store per piece; `inPlace`, no view either.
+     *
+     * @template T @param {number} address @param {number} length
+     * @param {(state: T, offset: number, bytes: Uint8Array, from?: number,
+     *     length?: number) => T} take
+     * @param {T} seed @param {boolean} inPlace  each piece as a place in the RAM (`FoldRuns`)
      */
-    const foldPhysical = (address, length, take, seed)=>
-        foldPieces(address, length, take, seed, false);
-    /** The same with each piece where it lies, no view of it made.
-     * @type {import('../../../system/port.js').FoldRuns} */
-    const foldPhysicalRuns = (address, length, take, seed)=>
-        foldPieces(address, length, take, seed, true);
-    /**
-     * @template T
-     * @param {number} address @param {number} length
-     * @param {(state: T, offset: number, bytes: Uint8Array, from?: number, length?: number)
-     *     => T} take
-     * @param {T} seed @param {boolean} inPlace
-     */
-    function foldPieces(address, length, take, seed, inPlace){
+    const foldPieces = (address, length, take, seed, inPlace)=>{
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -2539,13 +2530,14 @@ export function createCorkHost(config){
             const size = mmuWord < 0 ? length
                 : Math.min(length - offset, 0x10000 - at % 0x10000);
             const from = placed(at);
-            seed = !holds(from, size) ? take(seed, offset, padded(from, size))
-                : inPlace ? take(seed, offset, ram, from, size)
-                    : take(seed, offset, ram.subarray(from, from + size));
+            const whole = holds(from, size);
+            seed = !inPlace ? take(seed, offset, whole ? ram.subarray(from, from + size)
+                : padded(from, size)) : whole ? take(seed, offset, ram, from, size)
+                : take(seed, offset, padded(from, size), 0, size);
             offset += size;
         }
         return seed;
-    }
+    };
     /**
      * The last destination `readInto` was given, and its first dword in the memory.
      * @type {Uint8Array}
@@ -5132,8 +5124,11 @@ export function createCorkHost(config){
             }
             return padded(address, length);
         },
-        foldPhysical,
-        foldPhysicalRuns,
+        /** @type {import('../../../system/port.js').FoldBytes} */
+        foldPhysical: (address, length, take, seed)=>
+            foldPieces(address, length, take, seed, false),
+        /** @type {import('../../../system/port.js').FoldRuns} */
+        foldRuns: (address, length, take, seed)=>foldPieces(address, length, take, seed, true),
         readInto,
         /** @param {number} at */
         readU32: at=>{
@@ -6189,10 +6184,9 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'viewStands', 'foldPhysical', 'foldPhysicalRuns', 'readInto', 'readU32',
-            'readU32sInto', 'readF32',
-            'writePhysical', 'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data',
-            'fillData']))
+            'viewStands', 'foldPhysical', 'foldRuns', 'readInto', 'readU32', 'readU32sInto',
+            'readF32', 'writePhysical', 'writeData', 'moveData', 'writePhysicalInto',
+            'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.

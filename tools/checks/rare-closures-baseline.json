@@ -80,9 +80,7 @@
  "modules/core/src/layers/cpu/internal/translation-store.js": [
   "(anonymous)",
   "layRecord",
-  "put",
-  "roomFor",
-  "withRecord"
+  "roomFor"
  ],
  "modules/core/src/layers/cpu/module.js": [
   "(anonymous)",
