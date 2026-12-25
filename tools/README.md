@@ -204,7 +204,7 @@ From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 
 
 ### What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?
 
-[`run/jsc-objects.mjs`](run/jsc-objects.mjs): `node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]`
+[`run/jsc-objects.mjs`](run/jsc-objects.mjs): `node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack,FILE.exe] [--args '...'] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]`
 
 ```
 Bun 1.4.5, the engine of <checkout>
