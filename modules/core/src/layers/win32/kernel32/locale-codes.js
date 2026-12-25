@@ -21,6 +21,8 @@
  * gives no three-letter code (029, the Caribbean) answers its own.
  */
 
+import { once } from '../../../system/once.js';
+
 /** @param {string} text "key value key value ..." */
 const pairs = text=>{
     const words = text.trim().split(/\s+/);
@@ -34,7 +36,7 @@ const pairs = text=>{
 };
 
 /** LOCALE_SABBREVLANGNAME by locale name. */
-export const LANGUAGE_ABBREVIATIONS = pairs(`
+export const languageAbbreviations = once(()=>pairs(`
     es ESP mn MON ar-SA ARA bg-BG BGR ca-ES CAT zh-TW CHT cs-CZ CSY da-DK DAN de-DE DEU
     el-GR ELL en-US ENU fi-FI FIN fr-FR FRA he-IL HEB hu-HU HUN is-IS ISL it-IT ITA ja-JP JPN
     ko-KR KOR nl-NL NLD nb-NO NOR pl-PL PLK pt-BR PTB rm-CH RMC ro-RO ROM ru-RU RUS hr-HR HRV
@@ -61,10 +63,10 @@ export const LANGUAGE_ABBREVIATIONS = pairs(`
     es-PE ESR sr-Cyrl-RS SRO ar-JO ARJ en-TT ENT es-AR ESS sr-Latn-ME SRP ar-LB ARB en-ZW ENW
     es-EC ESF sr-Cyrl-ME SRQ ar-KW ARK en-PH ENP es-CL ESL ar-AE ARU es-UY ESY ar-BH ARH
     es-PY ESZ ar-QA ARQ en-IN ENN es-BO ESB en-MY ENM es-SV ESE en-SG ENE es-HN ESH es-NI ESI
-    es-PR ESU es-US EST sr SRB`);
+    es-PR ESU es-US EST sr SRB`));
 
 /** ISO 3166 alpha-3 by alpha-2 (or UN M.49) region. */
-export const REGION_ALPHA3 = pairs(`
+export const regionAlpha3 = once(()=>pairs(`
     AE ARE AF AFG AL ALB AM ARM AR ARG AT AUT AU AUS AZ AZE BA BIH BD BGD BE BEL BG BGR BH BHR
     BN BRN BO BOL BR BRA BY BLR BZ BLZ CA CAN CH CHE CL CHL CN CHN CO COL CR CRI CS SCG CZ CZE
     DE DEU DK DNK DO DOM DZ DZA EC ECU EE EST EG EGY ER ERI ES ESP ET ETH FI FIN FO FRO FR FRA
@@ -74,10 +76,10 @@ export const REGION_ALPHA3 = pairs(`
     MN MNG MO MAC MT MLT MV MDV MX MEX MY MYS NG NGA NI NIC NL NLD NO NOR NP NPL NZ NZL OM OMN
     PA PAN PE PER PH PHL PK PAK PL POL PR PRI PT PRT PY PRY QA QAT RO ROU RS SRB RU RUS RW RWA
     SA SAU SE SWE SG SGP SI SVN SK SVK SN SEN SV SLV SY SYR TH THA TJ TJK TM TKM TN TUN TR TUR
-    TT TTO TW TWN UA UKR US USA UY URY UZ UZB VE VEN VN VNM YE YEM ZA ZAF ZW ZWE`);
+    TT TTO TW TWN UA UKR US USA UY URY UZ UZB VE VEN VN VNM YE YEM ZA ZAF ZW ZWE`));
 
 /** ISO 639-2 by ISO 639-1 language. */
-export const LANGUAGE_ALPHA3 = pairs(`
+export const languageAlpha3 = once(()=>pairs(`
     af afr am amh ar ara as asm az aze ba bak be bel bg bul bn ben bo bod br bre bs bos ca cat
     co cos cs ces cy cym da dan de deu dv div el ell en eng es spa et est eu eus fa fas ff ful
     fi fin fo fao fr fra fy fry ga gle gd gla gl glg gu guj ha hau he heb hi hin hr hrv hu hun
@@ -86,4 +88,4 @@ export const LANGUAGE_ALPHA3 = pairs(`
     mt mlt my mya nb nob ne nep nl nld nn nno no nor oc oci or ori pa pan pl pol ps pus pt por
     rm roh ro ron ru rus rw kin sa san sd snd se sme si sin sk slk sl slv sq sqi sr srp sv swe
     sw swa ta tam te tel tg tgk th tha ti tir tk tuk tn tsn tr tur tt tat ug uig uk ukr ur urd
-    uz uzb vi vie wo wol xh xho yo yor zh zho zu zul`);
+    uz uzb vi vie wo wol xh xho yo yor zh zho zu zul`));

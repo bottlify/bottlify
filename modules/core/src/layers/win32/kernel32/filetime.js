@@ -26,7 +26,7 @@
 
 import { FILETIME_EPOCH_MS } from './due-time.js';
 import { guestFields, verifyGuestRange } from '../../../system/port.js';
-import { ZONE_KEYS, zoneForYear } from './timezones.js';
+import { zoneForYear, zoneKeys } from './timezones.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -1004,7 +1004,7 @@ export function createFileTimeFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const key = ZONE_KEYS[index >>> 0];
+                const key = zoneKeys()[index >>> 0];
                 const zone = key === undefined ? null
                     : zoneByKey(key, new Date().getUTCFullYear());
                 if (key === undefined || zone === null)
