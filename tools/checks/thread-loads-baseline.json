@@ -936,6 +936,7 @@
   "cork/src/runtime/live-bytes.js",
   "cork/src/runtime/module-bytes.js",
   "cork/src/runtime/module-functions.js",
+  "cork/src/runtime/page-runs.js",
   "cork/src/runtime/paged-words.js",
   "cork/src/runtime/pages.js",
   "cork/src/runtime/record-frame.js",
