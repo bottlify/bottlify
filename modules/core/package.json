@@ -200,7 +200,19 @@
     "src/system/undname.js",
     "src/system/waited.js",
     "src/system/x86.js",
-    "src/zstd.js"
+    "src/zstd.js",
+    "src/windows.js",
+    "src/process/image-resources.js",
+    "src/process/libraries.js",
+    "src/layers/cache/module.js",
+    "src/layers/cache/scratch.js",
+    "src/layers/loader/internal/image.js",
+    "src/system/laid-image.js",
+    "src/layers/loader/internal/mangling.js",
+    "src/layers/log/internal/journal.js",
+    "src/layers/log/internal/shared-journal.js",
+    "src/system/buffer-now.js",
+    "src/process/module-table.js"
   ],
   "dependencies": {
     "@bottlify/cellar": "~2.0.0",

@@ -4099,8 +4099,13 @@ async function startApp(options, onFailure){
     /** What of a user's folders is not where this Windows has it (`profile-links.js`).
      * @type {string[]} */
     const folders = [];
-    events.on('divergence', (/** @type {any} */ { api, detail })=>
-        void (api === 'profile' && folders.push(detail)));
+    // Watched, not subscribed to: what is said before the page listens is kept for it.
+    events.onAny((/** @type {string} */ name, /** @type {any} */ payload)=>{
+        if (name === 'divergence' && payload?.api === 'profile')
+        {
+            folders.push(payload.detail);
+        }
+    });
     /** @type {any[]} */
     const requested = [];
 
