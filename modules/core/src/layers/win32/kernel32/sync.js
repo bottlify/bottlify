@@ -1351,6 +1351,11 @@ export function createSyncFunctions(host){
                         wholeAddress(context));
                     return 1;
                 }
+                if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
+                {
+                    host.setLastError?.(ERROR_GEN_FAILURE);
+                    return 0;
+                }
                 // The debug registers are the thread's to keep, its own
                 // included (`debug-registers.js`); a record that names nothing
                 // else is done once they are kept.
@@ -1360,11 +1365,6 @@ export function createSyncFunctions(host){
                     setDebugRegisters(thread, /** @type {any} */ (debugGroupOf(guest, at)),
                         host.divergence, 'SetThreadContext');
                     return 1;
-                }
-                if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
-                {
-                    host.setLastError?.(ERROR_GEN_FAILURE);
-                    return 0;
                 }
                 if (thread === host.currentThread())
                 {

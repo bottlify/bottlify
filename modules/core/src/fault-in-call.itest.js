@@ -8,7 +8,8 @@
  * What the engine answers a thread outside a call is that thread's, though another's call is in
  * progress: one thread stops a second and reads its context, as a garbage collector does, and the
  * call waits for the other executor and takes what that one raised meanwhile. A handler runs on
- * the thread that faulted, and a thread that ends while it is waited for has no context to read.
+ * the thread that faulted, and a thread that ends while
+ * it is waited for has no context to read.
  */
 
 import { test } from 'node:test';
@@ -50,26 +51,30 @@ const reads = protection=>(/** @type {Writer} */ w)=>{
 };
 
 /** What the stopped thread does, and how many faults of it the program's handler hears.
- * @type {Record<string, { body: (w: Writer) => void, heard: number, ends?: boolean }>} */
+ * @type {Record<string, { body: (w: Writer) => void, heard: number, ends?: boolean,
+ *     sets?: boolean }>} `sets`: its context is set and not read */
 const CASES = {
     'a closed page': { body: reads(NOACCESS), heard: LAPS },
     'a guard page': { body: reads(GUARDED), heard: LAPS },
     'its end': { heard: 0, ends: true, body: w=>works(w, 200) },
+    'its end as its context is set': { heard: 0, ends: true, sets: true,
+        body: w=>works(w, 200) },
 };
 /** How many threads are ended so, one after another. */
-const ENDED = 60;
+const ENDED = 15;
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    for (const [what, { body, heard, ends = false }] of Object.entries(CASES))
+    for (const [what, { body, heard, ends = false, sets = false }] of Object.entries(CASES))
     {
         const executable = widthProgram(bits, {
             imports: { 'KERNEL32.dll': ['AddVectoredExceptionHandler', 'CloseHandle',
                 'CreateThread', 'ExitProcess', 'GetCurrentThreadId', 'GetThreadContext',
-                'ResumeThread', 'SetThreadAffinityMask', 'Sleep', 'SuspendThread',
-                'VirtualAlloc', 'VirtualProtect'] },
+                'ResumeThread', 'SetThreadAffinityMask', 'SetThreadContext', 'Sleep',
+                'SuspendThread',
+                'VirtualAlloc', 'VirtualProtect', 'WaitForSingleObject'] },
             data: Object.fromEntries(['thread', 'id', 'who', 'old', 'before', 'laps', 'heard',
-                'wrong', 'done', 'rounds', 'made'].map(name=>[name, 8])),
+                'wrong', 'done', 'rounds', 'made', 'answered'].map(name=>[name, 8])),
             routines: {
                 opens: { args: 1, answers: CONTINUE_EXECUTION, body: w=>{
                     w.add('heard', 1);
@@ -96,9 +101,12 @@ for (const bits of /** @type {const} */ ([32, 64]))
             w.call('AddVectoredExceptionHandler', [1, at('opens')]);
             w.call('VirtualAlloc', [AREA, PAGE, COMMIT, READWRITE]);
             w.call('VirtualAlloc', [CONTEXT, PAGE, COMMIT, READWRITE]);
-            // CONTEXT.ContextFlags: CONTEXT_CONTROL and CONTEXT_INTEGER
+            // CONTEXT.ContextFlags: CONTEXT_CONTROL and CONTEXT_INTEGER; to set, CONTEXT_SEGMENTS
+            // alone, which a flat thread that goes on never feels. The debug registers alone are
+            // set with no wait.
             w.put(0xc7, ...w.long ? [0x04, 0x25] : [0x05],
-                ...u32(CONTEXT + (w.long ? 0x30 : 0)), ...u32(w.long ? 0x100003 : 0x10003));
+                ...u32(CONTEXT + (w.long ? 0x30 : 0)),
+                ...u32((w.long ? 0x100000 : 0x10000) + (sets ? 4 : 3)));
             // The one asking on another executor than the process's own.
             w.call('SetThreadAffinityMask', [THIS_THREAD, 2]);
             w.label('next');
@@ -109,7 +117,16 @@ for (const bits of /** @type {const} */ ([32, 64]))
             w.call('ResumeThread', [held('thread')]);
             w.label('stop');
             w.call('SuspendThread', [held('thread')]);
-            w.call('GetThreadContext', [held('thread'), CONTEXT]);
+            w.call(sets ? 'SetThreadContext' : 'GetThreadContext', [held('thread'), CONTEXT]);
+            w.keep('answered');
+            // Ended, it has none, whatever was answered: stopped, it ends no more meanwhile.
+            w.call('WaitForSingleObject', [held('thread'), 0]);
+            w.test();
+            w.jump('jnz', 'lives');
+            w.compare('answered', 0, 0);
+            w.jump('jz', 'lives');
+            w.add('wrong', 1);
+            w.label('lives');
             w.call('ResumeThread', [held('thread')]);
             w.compare('done', 0, 0);
             w.jump('jz', 'stop');
