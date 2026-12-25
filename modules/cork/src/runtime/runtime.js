@@ -7,7 +7,7 @@
 /**
  * The runtime: what the core's cpu layer composes into its host.
  *
- * Candidates arrive from the layer's sampler (`noteHot`); `translatePending`
+ * Candidates arrive from the interpreters' counts (`noteHot`); `translatePending`
  * forms a region at each, emits them into one wasm module of up to
  * `batchRegions` functions sharing the memory import and the helpers,
  * instantiates it asynchronously and publishes every block start as an

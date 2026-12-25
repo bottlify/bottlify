@@ -419,8 +419,7 @@ export const SETTINGS = {
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },
-    // The slice sampler sees only where budgets run out, and a stub reached
-    // through such exits alone never appears there.
+    // A stub reached through such exits alone is met by no interpreter's count.
     missThreshold: { kind: 'test', value: 64,
         doc: 'Untranslated exits to one address before it is a candidate.' },
     maxQueued: { kind: 'test', value: 8192,

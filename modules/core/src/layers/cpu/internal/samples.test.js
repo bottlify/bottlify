@@ -8,30 +8,24 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createTableMemory, openTable } from '@bottlify/cellar';
-import { BUCKET_CAP, SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples }
+import { BUCKET_CAP, SAMPLE_TABLE, createSampleTable, creditSample, topSamples }
     from './samples.js';
 
 const sampleTable = ()=>createSampleTable(openTable(createTableMemory(SAMPLE_TABLE)));
 
-test('the translator and the diagnostics use the count in the published row', ()=>{
+test('the diagnostics use the count in the published row', ()=>{
     const table = sampleTable();
-    creditSample(table, 0x401000, 30, 2000);
+    creditSample(table, 0x401000, 30);
     table.published.add(0, 1, 2 ** 32);
-    creditSample(table, 0x401004, 70, 2000);
-    assert.equal(takeDue(table), 0x401004);
+    creditSample(table, 0x401004, 70);
     assert.equal(topSamples(table)[0].instructions, 2 ** 32 + 100);
 });
 
-test('the translator takes hot addresses from the buckets without copying them', async()=>{
+test('a slice credited to a bucket there is makes nothing', async()=>{
     const table = sampleTable();
-    let offset = 0;
-    const made = await bytesPerCall(()=>{
-        offset ^= 1;
-        creditSample(table, 0x1000 + offset, 32, 1);
-        takeDue(table);
-    });
-    assert.equal(table.buckets.get(0x1000 >>> 6)?.noted, 0x1000 + offset);
-    assert.ok(made < 24, `${made} bytes a hot address`);
+    creditSample(table, 0x1000, 32);
+    const made = await bytesPerCall(()=>creditSample(table, 0x1004, 32));
+    assert.ok(made < 24, `${made} bytes a slice`);
 });
 
 test('a slice at a known EIP credits that EIP\'s bucket', ()=>{
@@ -110,56 +104,4 @@ test('a table with nothing credited answers no buckets', ()=>{
     assert.deepEqual(topSamples(table), []);
     assert.equal(table.slices, 0);
     assert.equal(table.overflow, 0);
-});
-
-test('a bucket keeps the exact EIP it was last credited at, for a translator to start from', ()=>{
-    const table = sampleTable();
-    creditSample(table, 0x10a220, 100);
-    creditSample(table, 0x10a225, 200);
-    const [bucket] = table.buckets.values();
-    assert.equal(bucket.eip, 0x10a225);
-    assert.equal(bucket.noted, -1, 'nothing noted yet');
-});
-
-test('a bucket past the hot threshold is due once, at the address its last slice ended on',
-    ()=>{
-        const table = sampleTable();
-        creditSample(table, 0x4000, 1500, 2000);
-        assert.equal(takeDue(table), -1, 'under the threshold');
-        creditSample(table, 0x4004, 600, 2000);
-        creditSample(table, 0x4008, 600, 2000);
-        assert.equal(takeDue(table), 0x4008, 'once, at the last address');
-        creditSample(table, 0x4008, 600, 2000);
-        assert.equal(takeDue(table), -1, 'the same address again is nothing new');
-        creditSample(table, 0x400c, 600, 2000);
-        assert.equal(takeDue(table), 0x400c, 'a new address is due again');
-    });
-
-test('a feed looks only at the buckets due, not at every bucket in the table', ()=>{
-    const table = sampleTable();
-    for (let i = 0; i < 10_000; i++)
-    {
-        creditSample(table, i * 64, 10, 2000);
-    }
-    creditSample(table, 0x1000, 5000, 2000);
-    assert.equal(table.first, table.last);
-    assert.equal(takeDue(table), 0x1000);
-    assert.equal(table.first, null);
-    assert.equal(table.last, null);
-});
-
-test('a feed skips a return to a known EIP and keeps the order of the other buckets', ()=>{
-    const table = sampleTable();
-    creditSample(table, 0, 1, 1);
-    assert.equal(takeDue(table), 0);
-    creditSample(table, 1, 1, 1);
-    creditSample(table, 0xffffffff, 1, 1);
-    creditSample(table, 0, 1, 1);
-    creditSample(table, 0x4000, 1, 1);
-    creditSample(table, 0x4001, 1, 1);
-    assert.equal(takeDue(table), 0xffffffff);
-    creditSample(table, 0xfffffffe, 1, 1);
-    assert.equal(takeDue(table), 0x4001);
-    assert.equal(takeDue(table), 0xfffffffe);
-    assert.equal(takeDue(table), -1);
 });

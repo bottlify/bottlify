@@ -292,7 +292,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [trapPort]         The I/O port that is the host's call channel: a
  *     write of eax to it by translated code calls the host's `trap` import, which runs
  *     the handler. Without it, the instruction is left to the interpreter.
- * @property {'frame' | 'slice'} [feed]  When the sampler's hot buckets become candidates:
+ * @property {'frame' | 'slice'} [feed]  When the candidates the interpreters counted are formed:
  *     once a frame (the default, paced by presentation) or after every slice, for a run
  *     that has no frames -- a test in a process without a presenter.
  * @property {boolean} [worker]  Emit and encode off the engine thread, in a translation
@@ -939,8 +939,8 @@ export function engineContractProblem(engineModule, url){
  *     entry is in, for a reader: what the runtime keeps of it while it runs.
  * @property {(entry: number, budget: number) => ExitRecord} run
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
- *     A candidate from the layer's
- *     sampler, with the x87 top a region there is compiled for.
+ *     An address the interpreters met often enough, with the x87 top a region there is
+ *     compiled for.
  * @property {(eip: number, x87Top: number) => number} translateAt  The entry there, its code
  *     translated in the call where it has none (`translateFirst`); -1 where there is to be none.
  * @property {(eip: number, count: number, why?: string) => void} refusedFirst  Instructions

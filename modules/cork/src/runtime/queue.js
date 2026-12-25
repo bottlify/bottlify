@@ -54,7 +54,7 @@ export function createQueue(state){
     const WATCH_REGIONS = 1;
     const WATCH_KEYS = 2;
     /**
-     * The candidates by heat (the interpreter's visit count under cork, 0 from the sampler), each
+     * The candidates by heat (the interpreter's visit count), each
      * bucket in arrival order. A batch takes the hottest first, so a loader's run-twice code
      * waits behind the loop it ran a thousand times, and the queue is capped: past `maxQueued`
      * the coldest, oldest candidate is evicted - the interpreter keeps counting it and notes it
