@@ -191,7 +191,8 @@ export function createTransferChecks(state){
             target = undefined;
             for (const record of rt.heldModules.get(instance)?.records ?? [])
             {
-                if (record.entry !== caller || back && record.entryTop !== Number(word >> 32n))
+                if (record.entry !== caller || back && asked >= 0
+                    && record.entryTop !== Number(word >> 32n))
                 {
                     continue;
                 }
