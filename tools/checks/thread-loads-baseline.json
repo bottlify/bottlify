@@ -845,6 +845,7 @@
   "core/src/layers/graphics/webgpu/internal/buffers.js",
   "core/src/layers/graphics/webgpu/internal/compose.js",
   "core/src/layers/graphics/webgpu/internal/depth.js",
+  "core/src/layers/graphics/webgpu/internal/device-answers.js",
   "core/src/layers/graphics/webgpu/internal/fixedfunction.js",
   "core/src/layers/graphics/webgpu/internal/gputime.js",
   "core/src/layers/graphics/webgpu/internal/kept-block.js",
