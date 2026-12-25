@@ -141,8 +141,7 @@ export function createDsetupFunctions(host){
         /** @param {number[]} args */
         handler: async([buffer, room, language])=>{
             const to = buffer;
-            const capacity = room >>> 0;
-            if (to !== 0 && capacity !== 0)
+            if (to !== 0 && room !== 0)
             {
                 host.guest.setText(to, '', wide);
             }
@@ -162,11 +161,11 @@ export function createDsetupFunctions(host){
             }
             const text = wide ? decodeAnsi(bytes) : '';
             const needed = (wide ? text.length : bytes.length) + 1;
-            if (capacity === 0)
+            if (room === 0)
             {
                 return needed;
             }
-            if (capacity < needed || to === 0)
+            if (room < needed || to === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }

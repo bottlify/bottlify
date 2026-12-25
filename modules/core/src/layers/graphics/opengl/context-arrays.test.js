@@ -300,73 +300,79 @@ test('a texture copied from the framebuffer reads as one blank image, not one a 
     assert.equal(images[1], images[0], 'the same image for both draws');
 });
 
-// A pipeline's key keeps what a scene names, so a value is never written again; passes that
-// take turns between a few states (a shadow's, a decal's) name the same few, made once.
-test('passes that take turns between states name the same blend, offset, cull, alpha test and'
-    + ' stencil each time', ()=>{
+// What a scene names is the context's own, filled again as its state changes: a renderer that
+// keeps any of it keeps its values.
+test('passes that take turns between states are each named their own, in records made once',
+    ()=>{
     /** @type {any[]} */
-    const scenes = [];
-    /** @type {any} */
-    const gpu = {
-        attach: ()=>{}, attached: ()=>true,
-        drawArrays: ()=>false,
-        draw: (/** @type {any} */ c, /** @type {() => any} */ scene)=>{
-            const s = scene();
-            scenes.push(['blend', 'polygonOffset', 'cull', 'alphaTest', 'stencil', 'stencilBack']
-                .map(name=>s[name]));
-        },
-        clear: ()=>{}, copyToTexture: ()=>{}, present: ()=>null,
-        settled: ()=>Promise.resolve(), diagnostics: ()=>({}),
-    };
-    /** @type {any} */
-    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
-        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu });
-    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24, stencilBits: 8 });
-    for (const cap of [GL.BLEND, GL.POLYGON_OFFSET_FILL, GL.CULL_FACE, GL.ALPHA_TEST,
-        GL.STENCIL_TEST])
-    {
-        context.glEnable(cap);
-    }
-    let pass = 0;
-    const states = [
-        ()=>{
-            context.glBlendFunc(GL.ONE, GL.ONE);
-            context.glPolygonOffset(1, 2);
-            context.glCullFace(GL.BACK);
-            context.glAlphaFunc(GL.GREATER, 0.5);
-            // A mask is the stencil's bits alone: past them it names the same face.
-            context.glStencilFunc(GL.ALWAYS, 1, pass < 2 ? 0xff : 0xffffffff);
-        },
-        ()=>{
-            context.glBlendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
-            context.glPolygonOffset(-1, -2);
-            context.glCullFace(GL.FRONT);
-            context.glAlphaFunc(GL.LESS, 0.25);
-            context.glStencilFunc(GL.EQUAL, 0, 0xff);
-        },
-    ];
-    for (; pass < 6; pass++)
-    {
-        states[pass % 2]();
-        context.glBegin(GL.TRIANGLES);
-        for (let v = 0; v < 3; v++)
+        const scenes = [];
+        /** @type {any[]} */
+        const records = [];
+        /** @type {any} */
+        const gpu = {
+            attach: ()=>{}, attached: ()=>true,
+            drawArrays: ()=>false,
+            draw: (/** @type {any} */ c, /** @type {() => any} */ scene)=>{
+                const s = scene();
+                const named = ['blend', 'polygonOffset', 'cull', 'alphaTest', 'stencil',
+                    'stencilBack'].map(name=>s[name]);
+                records.push(named);
+                scenes.push(named.map(one=>({ ...one })));
+            },
+            clear: ()=>{}, copyToTexture: ()=>{}, present: ()=>null,
+            settled: ()=>Promise.resolve(), diagnostics: ()=>({}),
+        };
+        /** @type {any} */
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold,
+            memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu });
+        context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24,
+            stencilBits: 8 });
+        for (const cap of [GL.BLEND, GL.POLYGON_OFFSET_FILL, GL.CULL_FACE, GL.ALPHA_TEST,
+            GL.STENCIL_TEST])
         {
-            context.glVertex3f(v, v & 1, 0);
+            context.glEnable(cap);
         }
-        context.glEnd();
-    }
-    assert.equal(scenes.length, 6);
-    for (let k = 0; k < 6; k++)
-    {
-        scenes[k].forEach((/** @type {any} */ value, /** @type {number} */ at)=>{
-            assert.ok(value, `pass ${k} names its ${at}th`);
-            assert.equal(value, scenes[k % 2][at], `pass ${k}, the ${at}th made once`);
-        });
-    }
-    assert.equal(scenes[0][0].src, GL.ONE);
-    assert.equal(scenes[1][0].src, GL.SRC_ALPHA);
-    assert.deepEqual([scenes[0][1].factor, scenes[1][1].factor], [1, -1]);
-    assert.deepEqual([scenes[0][2].mode, scenes[1][2].mode], [GL.BACK, GL.FRONT]);
-    assert.deepEqual([scenes[0][3].func, scenes[1][3].reference], [GL.GREATER, 0.25]);
-    assert.deepEqual([scenes[0][4].func, scenes[1][4].func], [GL.ALWAYS, GL.EQUAL]);
-});
+        let pass = 0;
+        const states = [
+            ()=>{
+                context.glBlendFunc(GL.ONE, GL.ONE);
+                context.glPolygonOffset(1, 2);
+                context.glCullFace(GL.BACK);
+                context.glAlphaFunc(GL.GREATER, 0.5);
+                // A mask is the stencil's bits alone: past them it names the same face.
+                context.glStencilFunc(GL.ALWAYS, 1, pass < 2 ? 0xff : 0xffffffff);
+            },
+            ()=>{
+                context.glBlendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
+                context.glPolygonOffset(-1, -2);
+                context.glCullFace(GL.FRONT);
+                context.glAlphaFunc(GL.LESS, 0.25);
+                context.glStencilFunc(GL.EQUAL, 0, 0xff);
+            },
+        ];
+        for (; pass < 6; pass++)
+        {
+            states[pass % 2]();
+            context.glBegin(GL.TRIANGLES);
+            for (let v = 0; v < 3; v++)
+            {
+                context.glVertex3f(v, v & 1, 0);
+            }
+            context.glEnd();
+        }
+        assert.equal(scenes.length, 6);
+        for (let k = 0; k < 6; k++)
+        {
+            scenes[k].forEach((/** @type {any} */ value, /** @type {number} */ at)=>{
+                assert.ok(value, `pass ${k} names its ${at}th`);
+                assert.deepEqual(value, scenes[k % 2][at], `pass ${k}, the ${at}th as its state`);
+                assert.equal(records[k][at], records[0][at], `pass ${k}, the ${at}th made once`);
+            });
+        }
+        assert.equal(scenes[0][0].src, GL.ONE);
+        assert.equal(scenes[1][0].src, GL.SRC_ALPHA);
+        assert.deepEqual([scenes[0][1].factor, scenes[1][1].factor], [1, -1]);
+        assert.deepEqual([scenes[0][2].mode, scenes[1][2].mode], [GL.BACK, GL.FRONT]);
+        assert.deepEqual([scenes[0][3].func, scenes[1][3].reference], [GL.GREATER, 0.25]);
+        assert.deepEqual([scenes[0][4].func, scenes[1][4].func], [GL.ALWAYS, GL.EQUAL]);
+    });

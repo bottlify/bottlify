@@ -552,7 +552,7 @@ export function createDwriteFunctions(host){
                 o.state.entries.length },
         { sig: 'HRESULT FindLocaleName(WCHAR const*, UINT32 *index, BOOL *exists)',
             name: 'FindLocaleName', invoke: (o, [name, indexAt, existsAt])=>{
-                const wanted = (name >>> 0) === 0 ? '' : guest.wstr(name, 170).toLowerCase();
+                const wanted = name === 0 ? '' : guest.wstr(name, 85 * 2).toLowerCase();
                 const index = o.state.entries.findIndex((/** @type {[string, string]} */ [locale])=>
                     locale === wanted);
                 guest.set32s(indexAt, [index < 0 ? 0xffffffff : index]);
@@ -632,7 +632,7 @@ export function createDwriteFunctions(host){
 
     /** @param {number} at @param {number} size @param {number} out */
     const createStream = async(at, size, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
@@ -658,13 +658,13 @@ export function createDwriteFunctions(host){
     const loaderMethods = [
         { sig: 'HRESULT CreateStreamFromKey(void const *key, UINT32 size, IDWriteFontFileStream**)',
             name: 'CreateStreamFromKey', invoke: (_o, [key, size, out])=>
-                ((key >>> 0) === 0 ? E_INVALIDARG : createStream(key, size, out)) },
+                (key === 0 ? E_INVALIDARG : createStream(key, size, out)) },
     ];
     descriptors.fileLoader = { id: IID.FONT_FILE_LOADER, methods: loaderMethods };
     descriptors.localLoader = { id: IID.LOCAL_FONT_FILE_LOADER, methods: [...loaderMethods,
         { sig: 'HRESULT GetFilePathLengthFromKey(void const *key, UINT32 size, UINT32 *length)',
             name: 'GetFilePathLengthFromKey', invoke: (_o, [key, size, out])=>{
-                if ((key >>> 0) === 0 || (out >>> 0) === 0)
+                if (key === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -675,12 +675,12 @@ export function createDwriteFunctions(host){
               + 'UINT32 length)',
         name: 'GetFilePathFromKey', invoke: (_o, args)=>{
             const [key, size, buffer, length] = args;
-            if ((key >>> 0) === 0 || (buffer >>> 0) === 0)
+            if (key === 0 || buffer === 0)
             {
                 return E_INVALIDARG;
             }
             const { path } = fromLocalKey(key, size);
-            if ((length >>> 0) <= path.length)
+            if (length <= path.length)
             {
                 return E_NOT_SUFFICIENT_BUFFER;
             }
@@ -689,7 +689,7 @@ export function createDwriteFunctions(host){
         } },
         { sig: 'HRESULT GetLastWriteTimeFromKey(void const *key, UINT32 size, FILETIME*)',
             name: 'GetLastWriteTimeFromKey', invoke: (_o, [key, size, out])=>{
-                if ((key >>> 0) === 0 || (out >>> 0) === 0)
+                if (key === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -764,7 +764,7 @@ export function createDwriteFunctions(host){
             } },
         { sig: 'HRESULT GetLoader(IDWriteFontFileLoader**)',
             name: 'GetLoader', invoke: async(o, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -788,11 +788,11 @@ export function createDwriteFunctions(host){
                 const read = await kindOf(file);
                 const kind = read ?? { fileType: 0, faceType: 6, faces: [] };
                 guest.set32s(supportedAt, [kind.faces.length ? 1 : 0]);
-                if ((fileTypeAt >>> 0) !== 0)
+                if (fileTypeAt !== 0)
                 {
                     guest.set32s(fileTypeAt, [kind.fileType]);
                 }
-                if ((faceTypeAt >>> 0) !== 0)
+                if (faceTypeAt !== 0)
                 {
                     guest.set32s(faceTypeAt, [kind.faceType]);
                 }
@@ -868,7 +868,7 @@ export function createDwriteFunctions(host){
     };
     /** @param {number} pointer @returns {import('./fonts.js').Face | null} */
     const faceAt = pointer=>{
-        const object = (pointer >>> 0) === 0 ? null : host.objectAt(wholeAddress(pointer));
+        const object = pointer === 0 ? null : host.objectAt(wholeAddress(pointer));
         return object?.state?.face ?? null;
     };
     /** DWRITE_FONT_METRICS, 20 bytes. @param {number} at @param {import('./fonts.js').Face} face */
@@ -896,7 +896,7 @@ export function createDwriteFunctions(host){
      * @param {number} out @param {(units: number) => number} [round]
      */
     const putGlyphMetrics = (face, indicesAt, count, out, round = units=>units)=>{
-        if ((indicesAt >>> 0) === 0 || (out >>> 0) === 0)
+        if (indicesAt === 0 || out === 0)
         {
             return E_INVALIDARG;
         }
@@ -949,11 +949,11 @@ export function createDwriteFunctions(host){
                 o.state.face.type },
         { sig: 'HRESULT GetFiles(UINT32 *numberOfFiles, IDWriteFontFile **files)',
             name: 'GetFiles', invoke: (o, [countAt, filesAt])=>{
-                if ((countAt >>> 0) === 0)
+                if (countAt === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((filesAt >>> 0) === 0)
+                if (filesAt === 0)
                 {
                     guest.set32s(countAt, [1]);
                     return S_OK;
@@ -988,22 +988,21 @@ export function createDwriteFunctions(host){
             putGlyphMetrics(o.state.face, indices, count, out) },
         { sig: 'HRESULT GetGlyphIndices(UINT32 const *codepoints, UINT32 count, UINT16 *indices)',
             name: 'GetGlyphIndices', invoke: (o, [codes, count, out])=>{
-                const n = count >>> 0;
-                if ((out >>> 0) === 0 || (codes >>> 0) === 0)
+                if (out === 0 || codes === 0)
                 {
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
-                        guest.fill(out, 0, n * 2);
+                        guest.fill(out, 0, count * 2);
                     }
                     return E_INVALIDARG;
                 }
-                if (n === 0)
+                if (count === 0)
                 {
                     return S_OK;
                 }
-                const view = guestFields(guest, codes, n * 4);
+                const view = guestFields(guest, codes, count * 4);
                 const cmap = o.state.face.cmap;
-                transformGuestRecords(guest, codes, out, n, 4, 2, (glyphs, first)=>{
+                transformGuestRecords(guest, codes, out, count, 4, 2, (glyphs, first)=>{
                     for (let i = 0; i < glyphs.length; i += 2)
                     {
                         const glyph = cmap.lookup(view.getUint32(first * 4 + i * 2, true));
@@ -1017,13 +1016,13 @@ export function createDwriteFunctions(host){
               + 'void **context, BOOL *exists)',
         name: 'TryGetFontTable', invoke: (o, args)=>{
             const [tag, dataAt, sizeAt, contextAt, existsAt] = args;
-            if ((dataAt >>> 0) === 0 || (sizeAt >>> 0) === 0 || (contextAt >>> 0) === 0
-                || (existsAt >>> 0) === 0)
+            if (dataAt === 0 || sizeAt === 0 || contextAt === 0
+                || existsAt === 0)
             {
                 return E_INVALIDARG;
             }
             const face = o.state.face;
-            const name = tagText(tag >>> 0);
+            const name = tagText(tag);
             let table = face.tables.get(name);
             let result = S_OK;
             if (table && face.system)
@@ -1068,13 +1067,13 @@ export function createDwriteFunctions(host){
               + 'DWRITE_MEASURING_MODE, IDWriteRenderingParams*, DWRITE_RENDERING_MODE*)',
         name: 'GetRecommendedRenderingMode', invoke: (_o, args)=>{
             const [em, ppd, measuring, params, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.set32s(out, [0]);
-            const values = (wholeAddress(params)) === 0 ? null
-                : host.objectAt(wholeAddress(params))?.state?.values;
+            const values = params === 0 ? null
+                : host.objectAt(params)?.state?.values;
             if (!values || (measuring >>> 0) > 2)
             {
                 return E_INVALIDARG;
@@ -1095,7 +1094,7 @@ export function createDwriteFunctions(host){
               + 'DWRITE_MATRIX const*, DWRITE_FONT_METRICS*)',
         name: 'GetGdiCompatibleMetrics', invoke: (o, args)=>{
             const [em, ppd, transform, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1233,19 +1232,19 @@ export function createDwriteFunctions(host){
     /** @type {ComMethod[]} */
     const listMethods = [
         { sig: 'HRESULT GetFontCollection(IDWriteFontCollection**)',
-            name: 'GetFontCollection', invoke: (o, [out])=>((out >>> 0) === 0
+            name: 'GetFontCollection', invoke: (o, [out])=>(out === 0
                 ? E_INVALIDARG : give(out, o.state.collection, IID.FONT_COLLECTION, false)) },
         { sig: 'UINT32 GetFontCount()',
             name: 'GetFontCount', invoke: o=>
                 o.state.fonts.length },
         { sig: 'HRESULT GetFont(UINT32 index, IDWriteFont**)',
             name: 'GetFont', invoke: (o, [index, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                const font = o.state.fonts[index >>> 0];
+                const font = o.state.fonts[index];
                 if (!font)
                 {
                     return E_INVALIDARG;
@@ -1256,14 +1255,14 @@ export function createDwriteFunctions(host){
     descriptors.list = { id: IID.FONT_LIST, methods: listMethods };
     descriptors.family = { id: IID.FONT_FAMILY, methods: [...listMethods,
         { sig: 'HRESULT GetFamilyNames(IDWriteLocalizedStrings**)',
-            name: 'GetFamilyNames', invoke: (o, [out])=>((out >>> 0) === 0
+            name: 'GetFamilyNames', invoke: (o, [out])=>(out === 0
                 ? E_INVALIDARG : give(out, newStrings(o.state.family.names),
                     IID.LOCALIZED_STRINGS)) },
         { sig: 'HRESULT GetFirstMatchingFont(DWRITE_FONT_WEIGHT, DWRITE_FONT_STRETCH, '
               + 'DWRITE_FONT_STYLE, IDWriteFont**)',
         name: 'GetFirstMatchingFont', invoke: (o, args)=>{
             const [weight, stretch, style, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1273,7 +1272,7 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT GetMatchingFonts(DWRITE_FONT_WEIGHT, DWRITE_FONT_STRETCH, '
               + 'DWRITE_FONT_STYLE, IDWriteFontList**)',
         name: 'GetMatchingFonts', invoke: (o, [weight, stretch, style, out])=>
-            ((out >>> 0) === 0 ? E_INVALIDARG : give(out, newList(o, matching(o.state.family,
+            (out === 0 ? E_INVALIDARG : give(out, newList(o, matching(o.state.family,
                 weight >>> 0, stretch >>> 0, style >>> 0)), IID.FONT_LIST)) },
     ] };
 
@@ -1282,7 +1281,7 @@ export function createDwriteFunctions(host){
 
     descriptors.font = { id: IID.FONT, methods: [
         { sig: 'HRESULT GetFontFamily(IDWriteFontFamily**)',
-            name: 'GetFontFamily', invoke: (o, [out])=>((out >>> 0) === 0
+            name: 'GetFontFamily', invoke: (o, [out])=>(out === 0
                 ? E_INVALIDARG : give(out, o.state.family, IID.FONT_FAMILY, false)) },
         { sig: 'DWRITE_FONT_WEIGHT GetWeight()', name: 'GetWeight', invoke: o=>
             o.state.font.weight },
@@ -1294,7 +1293,7 @@ export function createDwriteFunctions(host){
             (faceOfFont(o.state.font).cmap.symbol ? 1 : 0) },
         { sig: 'HRESULT GetFaceNames(IDWriteLocalizedStrings**)',
             name: 'GetFaceNames', invoke: (o, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1312,7 +1311,7 @@ export function createDwriteFunctions(host){
               + 'IDWriteLocalizedStrings**, BOOL *exists)',
         name: 'GetInformationalStrings', invoke: (o, args)=>{
             const [id, out, existsAt] = args;
-            if ((out >>> 0) === 0 || (existsAt >>> 0) === 0)
+            if (out === 0 || existsAt === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1340,15 +1339,15 @@ export function createDwriteFunctions(host){
             } },
         { sig: 'HRESULT HasCharacter(UINT32 code, BOOL *exists)',
             name: 'HasCharacter', invoke: (o, [code, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32s(out, [faceOfFont(o.state.font).cmap.lookup(code >>> 0) ? 1 : 0]);
+                guest.set32s(out, [faceOfFont(o.state.font).cmap.lookup(code) ? 1 : 0]);
                 return S_OK;
             } },
         { sig: 'HRESULT CreateFontFace(IDWriteFontFace**)',
-            name: 'CreateFontFace', invoke: (o, [out])=>((out >>> 0) === 0
+            name: 'CreateFontFace', invoke: (o, [out])=>(out === 0
                 ? E_INVALIDARG : give(out, newFace(o.state.family.state.collection.state.factory,
                     faceOfFont(o.state.font)), IID.FONT_FACE, true)) },
     ] };
@@ -1369,28 +1368,28 @@ export function createDwriteFunctions(host){
             o.state.families.length },
         { sig: 'HRESULT GetFontFamily(UINT32 index, IDWriteFontFamily**)',
             name: 'GetFontFamily', invoke: (o, [index, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                const family = o.state.families[index >>> 0];
+                const family = o.state.families[index];
                 return family ? give(out, newFamily(o, family), IID.FONT_FAMILY) : E_FAIL;
             } },
         { sig: 'HRESULT FindFamilyName(WCHAR const *name, UINT32 *index, BOOL *exists)',
             name: 'FindFamilyName', invoke: (o, [name, indexAt, existsAt])=>{
-                if ((name >>> 0) === 0 || (indexAt >>> 0) === 0 || (existsAt >>> 0) === 0)
+                if (name === 0 || indexAt === 0 || existsAt === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const index = familyIndex(o.state.families, guest.wstr(name, 512));
+                const index = familyIndex(o.state.families, guest.wstr(name, 256 * 2));
                 guest.set32s(indexAt, [index < 0 ? 0xffffffff : index]);
                 guest.set32s(existsAt, [index < 0 ? 0 : 1]);
                 return S_OK;
             } },
         { sig: 'HRESULT GetFontFromFontFace(IDWriteFontFace*, IDWriteFont**)',
             name: 'GetFontFromFontFace', invoke: (o, [facePointer, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1483,7 +1482,7 @@ export function createDwriteFunctions(host){
             }
             const asked = readLogFont(cell);
             const length = call('GetTextFaceW', [hdc, 32, cell + 92]);
-            const name = length > 0 ? guest.wstr(cell + 92, 64) : asked.name;
+            const name = length > 0 ? guest.wstr(cell + 92, 32 * 2) : asked.name;
             return { ...asked, name };
         }
         finally
@@ -1495,12 +1494,12 @@ export function createDwriteFunctions(host){
     descriptors.interop = { id: IID.GDI_INTEROP, methods: [
         { sig: 'HRESULT CreateFontFromLOGFONT(LOGFONTW const*, IDWriteFont**)',
             name: 'CreateFontFromLOGFONT', invoke: (o, [logfont, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if ((logfont >>> 0) === 0)
+                if (logfont === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1523,13 +1522,13 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT ConvertFontToLOGFONT(IDWriteFont*, LOGFONTW*, BOOL *isSystemFont)',
             name: 'ConvertFontToLOGFONT', invoke: (_o, args)=>{
                 const [fontPointer, out, systemAt] = args;
-                if ((out >>> 0) === 0 || (systemAt >>> 0) === 0)
+                if (out === 0 || systemAt === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.fill(out, 0, 92);
                 guest.set32s(systemAt, [0]);
-                const font = fontPointer === 0 ? null : host.objectAt(wholeAddress(fontPointer));
+                const font = fontPointer === 0 ? null : host.objectAt(fontPointer);
                 if (!font?.state?.font)
                 {
                     return E_INVALIDARG;
@@ -1542,7 +1541,7 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT ConvertFontFaceToLOGFONT(IDWriteFontFace*, LOGFONTW*)',
             name: 'ConvertFontFaceToLOGFONT', invoke: (_o, args)=>{
                 const [facePointer, out] = args;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1561,16 +1560,16 @@ export function createDwriteFunctions(host){
             } },
         { sig: 'HRESULT CreateFontFaceFromHdc(HDC, IDWriteFontFace**)',
             name: 'CreateFontFaceFromHdc', invoke: (o, [hdc, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if ((hdc >>> 0) === 0)
+                if (hdc === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const realized = gdi ? fontOfContext(hdc >>> 0) : null;
+                const realized = gdi ? fontOfContext(hdc) : null;
                 if (realized === NO_ROOM)
                 {
                     return E_OUTOFMEMORY;
@@ -1594,7 +1593,7 @@ export function createDwriteFunctions(host){
         { sig: 'HRESULT CreateBitmapRenderTarget(HDC, UINT32 width, UINT32 height, target**)',
             name: 'CreateBitmapRenderTarget', invoke: (_o, args)=>{
                 const [hdc, width, height, out] = args;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1605,7 +1604,7 @@ export function createDwriteFunctions(host){
                     + ' its memory context with');
                     return E_NOTIMPL;
                 }
-                const target = renderTargets.create(hdc >>> 0, width >>> 0, height >>> 0);
+                const target = renderTargets.create(hdc, width, height);
                 return target ? give(out, target, IID.BITMAP_RENDER_TARGET) : E_OUTOFMEMORY;
             } },
     ] };
@@ -1638,7 +1637,7 @@ export function createDwriteFunctions(host){
 
     /** @param {string} api @param {number} out */
     const notMade = (api, out)=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             guest.setPtr(out, 0);
         }
@@ -1653,25 +1652,25 @@ export function createDwriteFunctions(host){
      * @param {Set<number>} set @param {number} loader
      */
     const register = async(set, loader)=>{
-        if ((wholeAddress(loader)) === 0)
+        if (loader === 0)
         {
             return E_INVALIDARG;
         }
-        if (set.has(wholeAddress(loader)) || host.objectAt(wholeAddress(loader)) === localLoader)
+        if (set.has(loader) || host.objectAt(loader) === localLoader)
         {
             return DWRITE_E_ALREADYREGISTERED;
         }
-        set.add(wholeAddress(loader));
-        await touch(wholeAddress(loader), 1);
+        set.add(loader);
+        await touch(loader, 1);
         return S_OK;
     };
     /** @param {Set<number>} set @param {number} loader */
     const unregister = async(set, loader)=>{
-        if ((wholeAddress(loader)) === 0 || !set.delete(wholeAddress(loader)))
+        if (loader === 0 || !set.delete(loader))
         {
             return E_INVALIDARG;
         }
-        await touch(wholeAddress(loader), 2);
+        await touch(loader, 2);
         return S_OK;
     };
 
@@ -1681,18 +1680,18 @@ export function createDwriteFunctions(host){
     descriptors.factory = { id: IID.FACTORY, methods: [
         { sig: 'HRESULT GetSystemFontCollection(IDWriteFontCollection**, BOOL checkForUpdates)',
             name: 'GetSystemFontCollection', invoke: (o, [out])=>
-                ((out >>> 0) === 0 ? E_INVALIDARG
+                (out === 0 ? E_INVALIDARG
                     : give(out, systemCollectionObject(o), IID.FONT_COLLECTION)) },
         { sig: 'HRESULT CreateCustomFontCollection(IDWriteFontCollectionLoader*, '
               + 'void const *key, UINT32 size, IDWriteFontCollection**)',
         name: 'CreateCustomFontCollection', invoke: async(o, args)=>{
             const [loader, key, size, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if (!o.state.collectionLoaders.has(wholeAddress(loader)))
+            if (!o.state.collectionLoaders.has(loader))
             {
                 return E_INVALIDARG;
             }
@@ -1713,8 +1712,8 @@ export function createDwriteFunctions(host){
             try
             {
                 // IDWriteFontCollectionLoader::CreateEnumeratorFromKey(factory, key, size, &e).
-                let hr = await method(thread, wholeAddress(loader), 3, [factoryPointer,
-                    wholeAddress(key), size >>> 0, cell]);
+                let hr = await method(thread, loader, 3, [factoryPointer,
+                    key, size, cell]);
                 if (hr !== 0)
                 {
                     return hr | 0;
@@ -1789,24 +1788,24 @@ export function createDwriteFunctions(host){
               + 'IDWriteFontFile**)',
         name: 'CreateFontFileReference', invoke: async(_o, args)=>{
             const [pathAt, timeAt, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if ((pathAt >>> 0) === 0)
+            if (pathAt === 0)
             {
                 return E_INVALIDARG;
             }
-            const path = guest.wstr(pathAt, 520);
+            const path = guest.wstr(pathAt, 260 * 2);
             // A file named with its last write need not exist yet.
             // A file there has a last write; one not there, none.
-            if ((timeAt >>> 0) === 0 && !systemFace(path)
+            if (timeAt === 0 && !systemFace(path)
                 && (host.modified?.(path) ?? null) === null)
             {
                 return DWRITE_E_FILENOTFOUND;
             }
-            const modified = (timeAt >>> 0) !== 0
+            const modified = timeAt !== 0
                 ? BigInt(guest.u32(timeAt)) | BigInt(guest.u32(timeAt + 4)) << 32n
                 : host.modified?.(path) ?? 0n;
             return give(out, newFile(localFile(path, modified)), IID.FONT_FILE);
@@ -1815,21 +1814,21 @@ export function createDwriteFunctions(host){
               + 'IDWriteFontFileLoader*, IDWriteFontFile**)',
         name: 'CreateCustomFontFileReference', invoke: (o, args)=>{
             const [key, size, loader, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if ((key >>> 0) === 0 || (wholeAddress(loader)) === 0)
+            if (key === 0 || loader === 0)
             {
                 return E_INVALIDARG;
             }
-            const local = host.objectAt(wholeAddress(loader)) === localLoader;
-            if (!local && !o.state.fileLoaders.has(wholeAddress(loader)))
+            const local = host.objectAt(loader) === localLoader;
+            if (!local && !o.state.fileLoaders.has(loader))
             {
                 return E_INVALIDARG;
             }
-            const file = fileAt(local ? 0 : wholeAddress(loader), key, size);
+            const file = fileAt(local ? 0 : loader, key, size);
             return file ? give(out, newFile(file), IID.FONT_FILE) : E_OUTOFMEMORY;
         } },
         { sig: 'HRESULT CreateFontFace(DWRITE_FONT_FACE_TYPE, UINT32 files, '
@@ -1837,14 +1836,14 @@ export function createDwriteFunctions(host){
               + 'IDWriteFontFace**)',
         name: 'CreateFontFace', invoke: async(o, args)=>{
             const [type, count, filesAt, index, simulations, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
             // Type 1, vector and bitmap faces are not DirectWrite's; a bare CFF
             // table is a face type it names and does not make.
-            if ((count >>> 0) !== 1 || (filesAt >>> 0) === 0 || (simulations >>> 0) > 3
+            if (count !== 1 || filesAt === 0 || (simulations >>> 0) > 3
                 || [3, 4, 5].includes(type >>> 0) || (type >>> 0) > FACE_TYPE_RAW_CFF)
             {
                 return E_INVALIDARG;
@@ -1872,11 +1871,11 @@ export function createDwriteFunctions(host){
                 {
                     return DWRITE_E_FILEFORMAT;
                 }
-                if ((index >>> 0) >= kind.faces.length)
+                if (index >= kind.faces.length)
                 {
                     return E_INVALIDARG;
                 }
-                return give(out, newFace(o, faceOf(file, index >>> 0, simulations >>> 0)),
+                return give(out, newFace(o, faceOf(file, index, simulations >>> 0)),
                     IID.FONT_FACE);
             }
             catch (e){
@@ -1893,18 +1892,18 @@ export function createDwriteFunctions(host){
         } },
         { sig: 'HRESULT CreateRenderingParams(IDWriteRenderingParams**)',
             name: 'CreateRenderingParams', invoke: (_o, [out])=>
-                ((out >>> 0) === 0 ? E_INVALIDARG
+                (out === 0 ? E_INVALIDARG
                     : give(out, newParams([1.8, 0.5, 1, 1, 0]), IID.RENDERING_PARAMS)) },
         { sig: 'HRESULT CreateMonitorRenderingParams(HMONITOR, IDWriteRenderingParams**)',
             name: 'CreateMonitorRenderingParams', invoke: (_o, [monitor,
                 out])=>
             {
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                return (monitor >>> 0) === 0 ? E_INVALIDARG
+                return monitor === 0 ? E_INVALIDARG
                     : give(out, newParams([1.8, 0.5, 1, 1, 0]), IID.RENDERING_PARAMS);
             } },
         { sig: 'HRESULT CreateCustomRenderingParams(FLOAT gamma, FLOAT enhancedContrast, '
@@ -1912,7 +1911,7 @@ export function createDwriteFunctions(host){
         name: 'CreateCustomRenderingParams',
         invoke: (_o, args)=>{
             const [gamma, contrast, level, geometry, mode, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1942,7 +1941,7 @@ export function createDwriteFunctions(host){
                 notMade('CreateTypography', out) },
         { sig: 'HRESULT GetGdiInterop(IDWriteGdiInterop**)',
             name: 'GetGdiInterop', invoke: (o, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1973,18 +1972,18 @@ export function createDwriteFunctions(host){
                 'CreateEllipsisTrimmingSign', args[1]) },
         { sig: 'HRESULT CreateTextAnalyzer(IDWriteTextAnalyzer**)',
             name: 'CreateTextAnalyzer', invoke: (_o, [out])=>
-                ((out >>> 0) === 0 ? E_INVALIDARG
+                (out === 0 ? E_INVALIDARG
                     : give(out, analysis.analyzer(), IID.TEXT_ANALYZER, false)) },
         { sig: 'HRESULT CreateNumberSubstitution(DWRITE_NUMBER_SUBSTITUTION_METHOD, '
               + 'WCHAR const *locale, BOOL ignoreUserOverride, IDWriteNumberSubstitution**)',
         name: 'CreateNumberSubstitution', invoke: (_o, args)=>{
             const [kind, locale, ignore, out] = args;
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            const name = (locale >>> 0) === 0 ? null : guest.wstr(locale, 170);
+            const name = locale === 0 ? null : guest.wstr(locale, 85 * 2);
             // DWRITE_NUMBER_SUBSTITUTION_METHOD_NONE is the one that reads no locale.
             if ((kind >>> 0) > 4 || (kind >>> 0) !== 2 && (name === null
                 || !/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(name)))
@@ -1999,7 +1998,7 @@ export function createDwriteFunctions(host){
               + 'DWRITE_MATRIX const*, DWRITE_RENDERING_MODE, DWRITE_MEASURING_MODE, '
               + 'FLOAT baselineOriginX, FLOAT baselineOriginY, IDWriteGlyphRunAnalysis**)',
         name: 'CreateGlyphRunAnalysis', invoke: (_o, args)=>{
-            const out = args[7] >>> 0;
+            const out = args[7];
             if (out === 0)
             {
                 return E_INVALIDARG;
@@ -2019,7 +2018,7 @@ export function createDwriteFunctions(host){
             sig: 'HRESULT DWriteCreateFactory(DWRITE_FACTORY_TYPE, REFIID, IUnknown **factory)',
             /** @param {number[]} args */
             handler: ([type, iid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2028,7 +2027,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const wanted = (iid >>> 0) === 0 ? '' : guidAt(iid);
+                const wanted = iid === 0 ? '' : guidAt(iid);
                 if (wanted !== IID.FACTORY && wanted !== IID.UNKNOWN)
                 {
                     return E_NOINTERFACE;

@@ -177,7 +177,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
     const functions = {
         GdipCreatePen1: fn('Status GdipCreatePen1(ARGB color, REAL width, GpUnit unit, '
             + 'GpPen **pen)', ([color, width, unit, result])=>
-            makePen({ type: BrushTypeSolidColor, color: color >>> 0 }, kit.real(width),
+            makePen({ type: BrushTypeSolidColor, color }, kit.real(width),
                 unit >>> 0,
                 result)),
         GdipCreatePen2: fn('Status GdipCreatePen2(GpBrush *brush, REAL width, GpUnit unit, '

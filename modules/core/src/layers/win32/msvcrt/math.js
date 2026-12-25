@@ -107,12 +107,12 @@ function nextAfter(x, y){
  * @param {{ fpu: import('./float.js').FloatHost, guest: import('../common/guest.js').Guest }} host
  */
 export const modffEntry = host=>guestEntry(inGuestMath.modff, MATH_CODE.modff, host,
-    { noRoom: 0, ...returningSingle(host.fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
+    returningSingle(host.fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
         const x = readSingle([bits], 0);
         const whole = Number.isFinite(x) ? Math.trunc(x) : x;
         host.guest.setF32(wholeAddress(out), whole);
         return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : Math.sign(x) * 0;
-    }) });
+    }));
 
 /**
  * @typedef {Object} MathHost
@@ -487,6 +487,32 @@ export function createMathFunctions(host){
     const ftol = host.setRegisters
         ? guestEntry(inGuest._ftol, COMPILED._ftol, host) : guestExport(COMPILED._ftol);
 
+    /**
+     * lldiv and imaxdiv: sixteen bytes are answered through a pointer the caller passes first,
+     * at either width. Zero and an overflow trap as `idiv` does.
+     */
+    const divideLong = {
+        convention: 'cdecl',
+        /** @param {number[]} args */
+        handler: ([result, low, high, by, byHigh])=>{
+            const [n, d] = [[low, high], [by, byHigh]].map(([half, upper])=>
+                BigInt.asIntN(64, BigInt(upper >>> 0) << 32n | BigInt(half >>> 0)));
+            if (d === 0n)
+            {
+                throw guestException(STATUS_INTEGER_DIVIDE_BY_ZERO);
+            }
+            const quotient = n / d;
+            if (BigInt.asIntN(64, quotient) !== quotient)
+            {
+                throw guestException(STATUS_INTEGER_OVERFLOW);
+            }
+            const at = wholeAddress(result);
+            guest.set64(at, quotient);
+            guest.set64(at + 8, n - quotient * d);
+            return at;
+        },
+    };
+
     const { setRegisters } = host;
     /** div and ldiv: the code, and a handler where the host can set EDX. */
     const divide = {
@@ -496,20 +522,18 @@ export function createMathFunctions(host){
         ...setRegisters ? {
             /** @param {number[]} args */
             handler: ([numerator, denominator])=>{
-                const n = numerator | 0;
-                const d = denominator | 0;
                 // What `idiv` raises: a divide fault for zero, and the same
                 // fault for INT_MIN by -1, which Windows reports as overflow.
-                if (d === 0)
+                if (denominator === 0)
                 {
                     throw guestException(STATUS_INTEGER_DIVIDE_BY_ZERO);
                 }
-                if (n === -0x80000000 && d === -1)
+                if (numerator === -0x80000000 && denominator === -1)
                 {
                     throw guestException(STATUS_INTEGER_OVERFLOW);
                 }
-                const quotient = Math.trunc(n / d);
-                setRegisters({ edx: (n - quotient * d) >>> 0 });
+                const quotient = Math.trunc(numerator / denominator);
+                setRegisters({ edx: (numerator - quotient * denominator) >>> 0 });
                 return wholeAddress(quotient);
             },
         } : {},
@@ -544,6 +568,11 @@ export function createMathFunctions(host){
 
         div: signed('div_t div(int numerator, int denominator)', divide),
         ldiv: signed('ldiv_t ldiv(long numerator, long denominator)', divide),
+        lldiv: signed('lldiv_t *lldiv(lldiv_t *result, __int64 numerator, __int64 denominator)',
+            divideLong),
+        imaxdiv: signed(
+            'imaxdiv_t *imaxdiv(imaxdiv_t *result, intmax_t numerator, intmax_t denominator)',
+            divideLong),
 
         /**
          * In the guest, which reads y's

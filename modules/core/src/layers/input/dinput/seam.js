@@ -1943,12 +1943,11 @@ export function createDirectInput(
         {
             return DIERR_NOTINITIALIZED;
         }
-        const requested = type >>> 0;
         // A class is 0..4; anything above that names one device type, and the
         // class it belongs to is then "all" with the type filtering.
-        const byClass = requested <= DI8DEVCLASS_GAMECTRL;
-        const deviceClass = byClass ? requested : DI8DEVCLASS_ALL;
-        const deviceType = byClass ? 0 : requested;
+        const byClass = type <= DI8DEVCLASS_GAMECTRL;
+        const deviceClass = byClass ? type : DI8DEVCLASS_ALL;
+        const deviceType = byClass ? 0 : type;
 
         /** @type {{ guid: string, name: string, product: string,
          *           devType: number }[]} */
@@ -2344,16 +2343,16 @@ export function createDirectInput(
         sig: 'HRESULT DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)',
         /** @param {number[]} args */
         handler: ([clsid, iid, out])=>{
-            if (wholeAddress(out) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
             answerPtr(out, 0);
-            if (wholeAddress(clsid) === 0 || guidAt(clsid) !== served)
+            if (clsid === 0 || guidAt(clsid) !== served)
             {
                 return CLASS_E_CLASSNOTAVAILABLE;
             }
-            const wanted = wholeAddress(iid) === 0 ? '' : guidAt(iid);
+            const wanted = iid === 0 ? '' : guidAt(iid);
             if (wanted !== IID_IClassFactory && wanted !== IID_IUNKNOWN)
             {
                 return DIERR_NOINTERFACE;
@@ -2468,7 +2467,7 @@ export function createDirectInput(
                         + 'LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, iid, out, outer])=>{
-                        const id = wholeAddress(iid) === 0 ? '' : guidAt(iid);
+                        const id = iid === 0 ? '' : guidAt(iid);
                         return isRootOf(id, false)
                             ? create({ instance, version, id, out, outer, eight: false })
                             : DIERR_NOINTERFACE;
@@ -2482,7 +2481,7 @@ export function createDirectInput(
                     sig: 'HRESULT DirectInput8Create(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, iid, out, outer])=>create({
-                        instance, version, id: wholeAddress(iid) === 0 ? '' : guidAt(iid), out,
+                        instance, version, id: iid === 0 ? '' : guidAt(iid), out,
                         outer, eight: true,
                     }),
                 },

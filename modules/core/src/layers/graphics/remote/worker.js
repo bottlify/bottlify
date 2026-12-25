@@ -26,7 +26,8 @@
  *                                    (`shown.js`), a place of the run's memory: the next
  *                                    goes once the one sent last was, read at each present
  *                                    and waited on while a frame is in flight
- *   leaving()                        the page goes for good: the devices are destroyed
+ *   leaving(at)                      where the page says that it goes for good: the devices
+ *                                    are destroyed then
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
  *   bring(api)                       loads what plays an API's roots (`apis.js`), answered
@@ -56,7 +57,8 @@
  *                                    (`CaptureAsked`) writes down everything sent
  *                                    from then on (`capture.js`), for
  *                                    `tools/read/graphics-replay.mjs`.
- *   root({ api, options, places, memory, lending, source, frameLatency, cache })
+ *   root({ id, api, options, places, memory, lending, source, frameLatency, cache })
+ *                                    `id` the number what it shares is named by,
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
  *                                    `options` the plain part of what the root was
  *                                    made with; `places` the offsets of its calls' and replies'
@@ -85,6 +87,7 @@
  * and it moves between the two GPU devices without its bytes being read back.
  */
 
+import { whenLeaving } from '../../../system/leaving.js';
 import { bufferTotals } from '../buffer-totals.js';
 import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -102,6 +105,7 @@ import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createReserve, createScratches, heldLine } from '../../cache/scratch.js';
+import { largeRooms } from '../../cache/writes.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
@@ -443,6 +447,8 @@ export function serveGraphics(scope, deps){
      * @type {import('./shown.js').Shown | null}
      */
     let shownBy = null;
+    /** Listens for the page's going no more. @type {(() => void) | null} */
+    let deafToLeaving = null;
     /** Whether a wait on its bell is out. */
     let watching = false;
     /** Frames presented that a newer one replaced before they were sent. */
@@ -572,8 +578,8 @@ export function serveGraphics(scope, deps){
         }
         if (screenOn.showing())
         {
-            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
-                at, device);
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing,
+                lent: true }, at, device);
             return;
         }
         const { surface } = frame;
@@ -798,6 +804,8 @@ export function serveGraphics(scope, deps){
             }
         });
         const backend = createBackend({ device, queue: device.queue, run: memory,
+            onScreen: { wrote: screenOn.wrote, overwriting: screenOn.overwriting,
+                submitting: shows=>screenOn.submitting(shows ? playing ?? null : null) },
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
                 reserve.keep();
@@ -895,7 +903,8 @@ export function serveGraphics(scope, deps){
         // how many, as it does for a device drawn on the run's own thread.
         // DirectDraw's flips are held by nothing (none ever were), so a
         // Direct3D 7 root's frames are counted and timed under no bound.
-        const latency = createFrameLatency({ queue: device.queue, lost: device.lost,
+        const latency = createFrameLatency({ queue: device.queue, device,
+            ends: ()=>shared.counted('the end of a frame'),
             limit: api === 'd3d7' ? 0 : frameLatency });
         // A process may end with its devices held: what they made goes with the root.
         const backend = (source === undefined ? shared : drawingFor(shared, source,
@@ -1069,6 +1078,7 @@ export function serveGraphics(scope, deps){
                 borrower,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
+                unkept: ()=>post({ type: 'unkept' }),
                 frameQueued,
             });
         }
@@ -1116,6 +1126,7 @@ export function serveGraphics(scope, deps){
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
+                largeRooms: largeRooms(),
                 screen: screenOn.figures() } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
@@ -1179,6 +1190,7 @@ export function serveGraphics(scope, deps){
             }
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
+            latency.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
@@ -1316,12 +1328,17 @@ export function serveGraphics(scope, deps){
         ...controls(own),
         ...screenOn.answers,
         /**
-         * The page goes for good. Its GPU objects are destroyed, which some browsers keep past
-         * the page otherwise; the rest of the run ends with its threads.
+         * Where the page says that it goes for good. Its GPU objects are destroyed then, which
+         * some browsers keep past the page otherwise; the rest of the run ends with its threads.
+         *
+         * @param {number} at  a place of the run's memory (`system/leaving.js`)
          */
-        leaving(){
-            screenOn.destroy();
-            opened?.then(({ device })=>device.destroy(), ()=>{});
+        leaving(at){
+            deafToLeaving?.();
+            deafToLeaving = whenLeaving(/** @type {WebAssembly.Memory} */ (runMemory), at, ()=>{
+                screenOn.destroy();
+                opened?.then(({ device })=>device.destroy(), ()=>{});
+            });
         },
         /** @param {number} id @param {number} at */
         async client(id, at){
@@ -1512,8 +1529,9 @@ export function serveGraphics(scope, deps){
         }
     }, ()=>{});
 
-    /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
+    /** Lets go of the bells it waits on: a wait on one holds a node thread alive. */
     const close = ()=>{
+        deafToLeaving?.();
         clearInterval(frozen);
         // The device outlives this thread only where a test made it.
         opened?.then(({ backend })=>backend.dispose(), ()=>{});

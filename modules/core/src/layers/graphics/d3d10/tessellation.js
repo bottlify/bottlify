@@ -31,10 +31,10 @@ import {
     TESS_INDIRECT_BINDINGS, TESS_INDIRECT_WGSL, TESS_SCAN_BINDINGS, TESS_SCAN_WGSL,
 } from './tessellator-wgsl.js';
 import {
-    DOMAIN_BINDING, HULL_BINDING, STAGE, VERTEX_PATCH_BINDING, linkHull, linkVertexPatches,
+    DOMAIN_BINDING, HULL_BINDING, STAGE, VERTEX_PATCH_BINDING, linkHull,
 } from './wgsl.js';
 import { LockFlags } from '../webgpu/internal/buffers.js';
-import { SYSTEM_VALUE } from './dxbc.js';
+import { createVertexPasses } from './linked-passes.js';
 import { DXGI_FORMAT } from './constants.js';
 
 /** D3D11_PRIMITIVE_TOPOLOGY_1_CONTROL_POINT_PATCHLIST; 32 more is 32 points. */
@@ -69,12 +69,6 @@ const VERTEX = STAGE.VERTEX;
 /** @param {number} binding @param {number} visibility @param {string} type */
 const entry = (binding, visibility, type)=>({ binding, visibility, buffer: { type } });
 
-/** Group 1 of the vertex program as compute, before its streams. */
-const VERTEX_PATCH_ENTRIES = [
-    entry(VERTEX_PATCH_BINDING.indices, COMPUTE, 'read-only-storage'),
-    entry(VERTEX_PATCH_BINDING.out, COMPUTE, 'storage'),
-    entry(VERTEX_PATCH_BINDING.params, COMPUTE, 'uniform'),
-];
 const HULL_ENTRIES = [
     entry(HULL_BINDING.inputs, COMPUTE, 'read-only-storage'),
     entry(HULL_BINDING.points, COMPUTE, 'storage'),
@@ -131,26 +125,10 @@ export function patchMost(domain, partitioning, output){
     return most;
 }
 
-/**
- * @typedef {Object} TessellationServices
- * @property {any} backend
- * @property {any} BufferUsage
- * @property {(detail: string) => void} lose
- * @property {(object: any) => number} idOf
- * @property {(shader: any, variant?: string) => any} translationOf
- * @property {(stage: any, entries: any[], uavs?: readonly any[]) => object[]} bindingsFor
- * @property {(inputLayout: any, program: any, strides: number[]) =>
- *     ({ buffers: any[], slots: number[] } | string)} vertexLayouts
- * @property {(resource: any) => any} backingOf
- * @property {(key: string, code: string, entryPoint: string, groups: any[][], label: string,
- *     unsupported?: string[]) => Promise<{ gpu: any, layouts: any[] }>} computeFor  a compute
- *     pipeline over several groups, built once for its key
- * @property {() => any} placeholder  A storage buffer of zeros, for a buffer not bound.
- */
-
-/** @param {TessellationServices} services */
+/** @param {import('./linked-passes.js').PassServices} services */
 export function createTessellation(services){
-    const { backend, BufferUsage, lose, computeFor, idOf } = services;
+    const { backend, BufferUsage, lose, computeFor, computed, idOf } = services;
+    const vertexPass = createVertexPasses(services, { key: 'tess-vs', label: 'd3d11:vs-patches' });
     /** @type {WeakMap<object, any>} hull shader -> its linked program */
     const hulls = new WeakMap();
     /** @type {Record<string, any>} the buffers between the passes, by name */
@@ -174,7 +152,7 @@ export function createTessellation(services){
         let linked = hulls.get(shader);
         if (!linked)
         {
-            linked = linkHull(shader.container);
+            linked = { ...linkHull(shader.container), key: `tess-hs:${idOf(shader)}` };
             hulls.set(shader, linked);
         }
         return linked;
@@ -343,31 +321,17 @@ export function createTessellation(services){
         }
 
         // 1. the vertex shader over every control point
-        const vs = services.translationOf(vertexShader);
-        const inputLayout = pipeline.inputLayout;
-        const attributes = vs.inputs.filter((/** @type {any} */ element)=>
-            element.systemValue === SYSTEM_VALUE.UNDEFINED
-            && element.register < vs.inputRegisters)
-            .map((/** @type {any} */ element)=>({ location: element.register,
-                semantic: element.name, index: element.index }));
-        const layout = inputLayout
-            ? services.vertexLayouts(inputLayout, { attributes }, pipeline.vertexStrides)
-            : attributes.length > 0 ? 'no input layout is bound' : { buffers: [], slots: [] };
-        if (typeof layout === 'string')
+        const stage = hull.stage;
+        const vertex = vertexPass(vertexShader, pipeline.inputLayout, pipeline.vertexStrides, {
+            shader: hullShader, inputs: hullShader.container.inputs,
+            registers: stage.inputRegisters, vertices: points });
+        if (typeof vertex === 'string')
         {
-            lose(`a draw through the tessellator is not drawn: ${layout}`);
+            lose(`a draw through the tessellator is not drawn: ${vertex}`);
             return null;
         }
-        const stage = hull.stage;
-        const linkedVertex = linkVertexPatches(vs, hullShader.container.inputs,
-            stage.inputRegisters, layout.buffers);
-        const vertexEntries = [...VERTEX_PATCH_ENTRIES, ...layout.buffers.map((_, k)=>
-            entry(VERTEX_PATCH_BINDING.streams + k, COMPUTE, 'read-only-storage'))];
-        const vertexPipeline = computeFor(
-            `tess-vs:${idOf(vertexShader)}|${idOf(hullShader)}|${idOf(inputLayout)}|`
-                + `${layout.buffers.map(buffer=>`${buffer.stepMode}:${buffer.arrayStride}`)}`,
-            linkedVertex.code, 'vertexPatches', [linkedVertex.entries, vertexEntries],
-            `d3d11:vs-patches#${idOf(vertexShader)}`, linkedVertex.unsupported);
+        const { layout } = vertex;
+        const vertexPipeline = /** @type {Promise<any>} */ (computed(vertex.key));
 
         /** @param {any} resource @returns {object} a buffer bound as words, or zeros */
         const asWords = resource=>{
@@ -440,8 +404,9 @@ export function createTessellation(services){
             commands.push({
                 kind: 'dispatch', what: 'an indirect draw\'s arguments were not read',
                 ids: [], label: 'd3d11:tessellation-indirect',
-                pipeline: computeFor('tess-indirect', TESS_INDIRECT_WGSL, 'indirectPatches',
-                    [INDIRECT_ENTRIES], 'd3d11:tessellation-indirect'),
+                pipeline: computed('tess-indirect') ?? computeFor('tess-indirect',
+                    TESS_INDIRECT_WGSL, 'indirectPatches', [INDIRECT_ENTRIES],
+                    'd3d11:tessellation-indirect'),
                 groups: [[
                     { binding: TESS_INDIRECT_BINDINGS.io, resource: { buffer: block.gpu,
                         offset: block.at, size: INDIRECT_BLOCK } },
@@ -455,7 +420,7 @@ export function createTessellation(services){
             kind: 'dispatch', what: 'a vertex shader run before the tessellator was skipped',
             ids: [], pipeline: vertexPipeline, label: 'd3d11:vs-patches',
             groups: [
-                services.bindingsFor(pipeline.stages.vs, linkedVertex.entries),
+                services.bindingsFor(pipeline.stages.vs, vertex.entries),
                 [
                     { binding: VERTEX_PATCH_BINDING.indices,
                         resource: asWords(indexed ? pipeline.indexBuffer : null) },
@@ -471,7 +436,7 @@ export function createTessellation(services){
         });
 
         // 2. the hull shader, a patch an invocation
-        const hullPipeline = computeFor(`tess-hs:${idOf(hullShader)}`, hull.code, 'hullMain',
+        const hullPipeline = computed(hull.key) ?? computeFor(hull.key, hull.code, 'hullMain',
             [hull.entries, HULL_ENTRIES], `d3d11:hs#${idOf(hullShader)}`, hull.unsupported);
         commands.push({
             kind: 'dispatch', what: 'a hull shader was skipped', ids: [],
@@ -494,8 +459,8 @@ export function createTessellation(services){
         });
 
         // 3-5. the tessellator's counts, their sums, its points and indices
-        const tessellator = computeFor('tess-fixed', TESSELLATOR_WGSL, 'tessellatePatches',
-            [TESSELLATOR_ENTRIES], 'd3d11:tessellator');
+        const tessellator = computed('tess-fixed') ?? computeFor('tess-fixed', TESSELLATOR_WGSL,
+            'tessellatePatches', [TESSELLATOR_ENTRIES], 'd3d11:tessellator');
         /** @param {number} slot */
         const tessellatorGroup = slot=>[[
             { binding: TESSELLATOR_BINDINGS.patches, resource: whole(records,
@@ -513,8 +478,8 @@ export function createTessellation(services){
             groups: tessellatorGroup(SLOT.count),
             grid: gridOf(TESS_INDIRECT_AT.patchGrid, [Math.ceil(patches / 64), 1, 1]) });
         commands.push({ kind: 'dispatch', what: 'the tessellator\'s sums were skipped', ids: [],
-            pipeline: computeFor('tess-scan', TESS_SCAN_WGSL, 'scanPatches', [SCAN_ENTRIES],
-                'd3d11:tessellator-scan'),
+            pipeline: computed('tess-scan') ?? computeFor('tess-scan', TESS_SCAN_WGSL,
+                'scanPatches', [SCAN_ENTRIES], 'd3d11:tessellator-scan'),
             label: 'd3d11:tessellator-scan',
             groups: [[
                 { binding: TESS_SCAN_BINDINGS.counts, resource: whole(counts, patches * 8) },

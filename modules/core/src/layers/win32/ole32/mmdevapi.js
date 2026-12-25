@@ -324,7 +324,7 @@ export function registerMmDevApiClasses(host){
                     {
                         return E_POINTER;
                     }
-                    const key = Object.values(KEYS)[index >>> 0];
+                    const key = Object.values(KEYS)[index];
                     if (key === undefined)
                     {
                         return E_INVALIDARG;
@@ -393,7 +393,7 @@ export function registerMmDevApiClasses(host){
              */
             { sig: 'HRESULT OpenPropertyStore(DWORD stgmAccess, IPropertyStore **ppProperties)',
                 name: 'OpenPropertyStore', invoke: (_, [access, out])=>{
-                    if ((access >>> 0) > STGM_READWRITE)
+                    if (access > STGM_READWRITE)
                     {
                         return E_INVALIDARG;
                     }
@@ -502,7 +502,7 @@ export function registerMmDevApiClasses(host){
                     {
                         return E_POINTER;
                     }
-                    if ((index >>> 0) >= object.state.length)
+                    if (index >= object.state.length)
                     {
                         guest.setPtr(out, 0);
                         return E_INVALIDARG;
@@ -533,12 +533,12 @@ export function registerMmDevApiClasses(host){
                             return E_POINTER;
                         }
                         guest.setPtr(out, 0);
-                        if ((flow >>> 0) > E_ALL || ((mask >>> 0) & ~0xf) !== 0)
+                        if ((flow >>> 0) > E_ALL || (mask & ~0xf) !== 0)
                         {
                             return E_INVALIDARG;
                         }
                         const listed = (flow >>> 0) !== E_CAPTURE
-                            && ((mask >>> 0) & DEVICE_STATE_ACTIVE) !== 0 ? [SPEAKERS] : [];
+                            && (mask & DEVICE_STATE_ACTIVE) !== 0 ? [SPEAKERS] : [];
                         return handOut([collection], IID_IMMDEVICE_COLLECTION, listed, out);
                     } },
                     { sig: 'HRESULT GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, '

@@ -31,8 +31,6 @@ const ATOMS = BLOCK / 16;
 const CLASS_AT = 80;
 /** The first atom past a block's header. */
 const FIRST_ATOM = 18;
-/** A heap's full collections so far, which each block repeats: more is no block's header. */
-const MOST_FULLS = 2 ** 20;
 const [MARKS, FRESH] = [5, 21];
 
 /** @typedef {{ words: Uint32Array, pages: number }} Block  `pages`: of its four, those there. */
@@ -40,7 +38,7 @@ const [MARKS, FRESH] = [5, 21];
 const high = (/** @type {Uint32Array} */ words, /** @type {number} */ at)=>words[at * 2 + 1];
 const quad = (/** @type {Uint32Array} */ words, /** @type {number} */ at)=>
     words[at * 2 + 1] * 2 ** 32 + words[at * 2];
-const mapped = (/** @type {number} */ value)=>value > 0x550000000000 && value < 0x7fffffffffff;
+const mapped = (/** @type {number} */ value)=>value > 0x7f0000000000 && value < 0x7fffffffffff;
 
 /**
  * The machine a block is of, or null where the 16 KB are no block.
@@ -51,8 +49,8 @@ const mapped = (/** @type {number} */ value)=>value > 0x550000000000 && value < 
 export function machineOf(words){
     const [handle, machine] = [quad(words, 0), quad(words, 1)];
     const cycle = words[8];
-    return mapped(handle) && mapped(machine) && machine % 16 === 0
-        && high(words, 3) >>> 25 === 0x7f && cycle > 0 && cycle < MOST_FULLS ? machine : null;
+    return mapped(handle) && mapped(machine) && machine % PAGE === 0
+        && high(words, 3) >>> 25 === 0x7f && cycle > 0 && cycle < 64 ? machine : null;
 }
 
 /** The atoms a block's bitmap from word `from` has set. */

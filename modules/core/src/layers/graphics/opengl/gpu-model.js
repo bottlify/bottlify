@@ -88,9 +88,9 @@ export function createModelRenderer(){
             // ranges in the same order on both sides (`kept-ranges.js`).
             const indices = request.indices;
             const entry = indices && !indices.bytes
-                ? /** @type {NonNullable<typeof request.keep>} */ (request.keep)(
-                    indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring)
-                : null;
+                ? indices.ring?.taken ?? /** @type {NonNullable<typeof request.keep>} */ (
+                    request.keep)(indexKind(indices.type), indices.offset, indices.length ?? 0,
+                    indices.ring) : null;
             // The slots alone: what the twin reads is theirs, and this runs every draw.
             if (!planSlots(request.arrays, plan))
             {

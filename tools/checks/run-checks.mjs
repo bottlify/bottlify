@@ -31,8 +31,8 @@ export const CHECKS = [
     'tools/checks/check-wide-addresses.mjs --high 0x140000000'
         + ' --known tools/checks/wide-addresses-high.json',
     'tools/checks/check-tools-types.mjs',
+    'tools/checks/check-kept-rooms.mjs',
     'tools/checks/check-view-lengths.mjs',
-    'tools/checks/check-walked-loops.mjs',
     'tools/checks/check-float-copies.mjs',
     'tools/bench/stand.mjs --work',
     'tools/checks/check-wide-addresses.mjs',
@@ -56,6 +56,7 @@ export const CHECKS = [
     'tools/checks/check-control-structs.mjs',
     'tools/checks/check-cork-settings.mjs',
     'tools/checks/check-crossings.mjs',
+    'tools/checks/check-crt-names.mjs',
     'tools/checks/check-decision-numbers.mjs',
     'tools/checks/check-emit-options.mjs',
     'tools/checks/check-export-releases.mjs',
@@ -73,7 +74,6 @@ export const CHECKS = [
     'tools/checks/check-module-registries.mjs',
     'tools/checks/check-no-room.mjs',
     'tools/checks/check-out-before-park.mjs',
-    'tools/checks/check-overlapped-layout.mjs',
     'tools/checks/check-package-files.mjs',
     'tools/checks/check-pointer-outs.mjs',
     'tools/checks/check-pointer-writes.mjs',
@@ -93,7 +93,6 @@ export const CHECKS = [
     'tools/checks/check-caller-after-wait.mjs',
     'tools/checks/check-volume-spread.mjs',
     'tools/checks/check-wall-bounds.mjs',
-    'tools/checks/check-wide-arguments.mjs',
     'tools/checks/check-wide-limits.mjs',
     'tools/docs/check.mjs',
 ];

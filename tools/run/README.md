@@ -222,11 +222,6 @@ engine's own cabinet and installer-database readers; without them every row is "
 The report is `to_install/vcredist/matrix/report.md`, or `--out DIR`. Run it after any change to
 activation contexts, the loader's search or a runtime the engine answers itself.
 
-`tools/checks/arg-bytes-audit.mjs <spec directory>` checks the bytes every stdcall
-entry of the win32 layer pops against Wine's export spec files kept locally:
-one argument too many moves the caller's stack a call at a time, and the
-program returns to nowhere far from the call that did it.
-
 ## [`frames.mjs`](frames.mjs): where a frame's time goes
 
 The whole-run scenario is the wrong question for a frame rate: a run is
@@ -414,6 +409,10 @@ Reading it:
   the worker gives up where a frame's is refused, how many times it had to, and how many waits of
   up to a second brought no room (one a second at first, then after 2, 4, 8 and 16): more than a few, and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
+- Which rooms were asked of the run's cache in one piece of more than 1 MiB: `largeRooms` on the
+  cache line for the program's thread, `workerLargeRooms` on the graphics line for the graphics
+  worker's; by name, how often, the largest, and how often there was none. A bottle nearly full
+  may refuse such a room with several times as much free in smaller pieces.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the
   program's thread, which with a graphics worker records and holds a copy of its own.
@@ -624,14 +623,6 @@ their ages, and the Cache API's and IndexedDB's names; "Copy as text" puts the w
 clipboard. A file's size is its length, not what the disk holds: a bundle's `.blocks` file is as
 long as the bundle unpacked, written only where blocks arrived, so the files can sum to many times
 what the estimate says. A file a running engine holds open may not answer and is counted as locked.
-
-## `../webkit-probe/simd-extmul.html`: has the browser's interpreter wasm's widening multiply
-
-One file, opened as it is. Three modules of a few instructions, each called once, and 5 is right in
-each: `i64x2.extmul_low_i32x4_u` of two constants, `i64x2.mul` of two loads, `extmul` of two loads.
-WebKitGTK 2.52.6 with `JSC_useWasmIPIntSIMD=1` throws "Unreachable code should not be executed" at
-the first and ends the page's process at the third, every time; without the switch all are right.
-A `pmuludq` of a program becomes one.
 
 ## Two rules the numbers depend on
 

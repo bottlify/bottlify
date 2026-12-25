@@ -636,22 +636,20 @@ from memory -- no time, no size, an empty path -- and GetFontFileData has no byt
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
 
-**A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
-message queue and every handler that sends, posts or answers a message keep its parameters as
-the dwords a 32-bit process has; at 64 bits a value is widened as its type widens a 32-bit one,
-a WPARAM (UINT_PTR) zero-extended and an LPARAM (LONG_PTR) sign-extended, when it reaches a
-window procedure, a hook procedure (and the next one through CallNextHookEx) or a MSG, and an
-LRESULT is sign-extended into RAX, a late one included. Every
-pointer and handle the engine hands out lies below 2 GiB, so a pointer in either parameter
-reaches the procedure whole and -1 is -1; a value that needs the high half of a quadword loses
-it. Carrying quadwords through the queue would change every handler that reads a message;
-revisit when a program is found that passes one. *2026-10-29.*
+**A63. A message's WPARAM and LPARAM are kept whole, and a value no number holds is its dword to
+the host's own controls.** The queue, a send, a post, a hook and a MSG hold the two as numbers: a
+WPARAM (UINT_PTR) unsigned, an LPARAM (LONG_PTR) by its sign, the dwords unsigned in a 32-bit
+process. A program's procedure is handed what was sent, and the sender what the procedure
+answered, all 64 bits of either. A quadword past 2^53 - a program's own value, no pointer or
+handle of ours - is kept as a bigint beside its low dword, and a control on this side (a list box,
+DefWindowProc) reckons with the dword: Windows' own would read such a wParam as an index it
+refuses. *2026-10-29, where the two were dwords; revisited 2026-12-23.*
 
 *Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
-data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
-the message (`wide`, `common/pointers.js`) through every way of sending, the queue and MSG to the
-procedure, the hook procedures and back in the LRESULT. One sent to another process still
-carries the dwords alone; one posted there is whole. *2026-12-23.*
+data lie. The bridge hands both to a handler whole, and they stay so through every way of sending,
+the queue and MSG to the procedure, the hook procedures and back in the LRESULT. One sent to
+another process still carries the dwords alone; one posted there is whole. *2026-12-23; the
+second value that rode beside the dwords went 2026-12-25.*
 
 **A64. A run is on a 64-bit Windows when its first program is a 64-bit one.** A 64-bit process
 needs a 64-bit Windows beneath it, and a 32-bit process started on that machine runs under WOW64:
@@ -1787,9 +1785,7 @@ compares the arithmetic flags at a divide error only. *2026-10-26.*
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the
-source's - until the engine optimises: wasm leaves the choice open, and V8's optimised code may
-swap an addition's or a multiplication's operands and answer with the source's (`addsd`, `mulsd` of
-two NaNs, node 24, after some thousand calls; `x86-corpus.mjs` counts such answers apart); only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
+source's; only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
 processor's default one, sign set, and only on a host whose own default NaN is positive, an arm64
 one. There a NaN operand's payload may come out as that host's rule chooses it. Modelling the
 processor's choice after every float operation cost the long-mode translator three vector
@@ -2771,8 +2767,7 @@ movs and runs on one executor only on such a host.
 **A278. A 64-bit handler's `size_t` / `SIZE_T` result is sign-extended into RAX.** Handlers answer
 in dwords, and the C runtime's sizes carry their errors as `(size_t)-1` and `(size_t)-2` (mbrtowc's
 INCOMPLETE, wcstombs' failure): only a sign-extension makes those the quadword a 64-bit caller
-compares against. So a size is no address to the bridge (`check-wide-arguments.mjs` refuses
-`returns: 'pointer'` over one). The cost: a host size of 2 GiB or more comes back wrong unless its
+compares against. So a size is no address to the bridge. The cost: a host size of 2 GiB or more comes back wrong unless its
 handler answers a quadword. Pointer-sized integers (`ULONG_PTR`, `UINT_PTR`, `DWORD_PTR`,
 `uintptr_t`, `WPARAM`) are decided by meaning: GetClassLongPtr's value may be an address and is
 declared one. A function that has guest code is the exception, because its code answers too: its
@@ -2993,14 +2988,16 @@ read. The answer follows the same table: RAX takes a dword answer zero-extended 
 a kind no dword answer places (a float, a quadword, a misspelling) is refused when the function is
 registered, where a misspelt `'ptr'` used to be sign-extended. What did not change: every value
 is the one it was (the gate, `arguments.test.js`, holds the new decode to the old on seeded
-registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
-parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
+registers and stacks), and the size's cost of A278 stands. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.* *Revisited 2026-12-23:* the
 kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
 handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
 function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
 divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
+What a caller passes for `...` is one more argument, the address of the first, so a variadic
+function is its `va_list` form's handler; on x86-64 the bridge puts the registers in the home
+space the callee owns, as compiled code does.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
@@ -3448,6 +3445,14 @@ Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better
 the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
 Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
 
+**A348. Texels a program asks its driver to compress are compressed, and lose what blocks lose.**
+`glTexImage2D` with an S3TC format and plain texels lay on the GPU as RGBA, four to eight times the
+memory the program asked for. The GPU makes the blocks now, by the encoder D3DX uses here; another
+driver's would be other blocks of the same picture. The generic formats are ours to choose: DXT1
+for RGB, DXT5 for RGBA. A texture written in part or drawn into after that goes back to texels and
+stays there: compressing it again at each write would lose more of the picture every time.
+*2026-12-25.*
+
 **A328. An executor is opened by need and let go by the lack of it, not by a thread's first wish.**
 One was asked for as soon as two threads were ready at once, or as the last run had them, and went
 only after ten seconds without one slice: a thread of a millisecond a second held a worker, its
@@ -3580,3 +3585,14 @@ session reads it whole, over the network it may be, and stopped half way parts a
 two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
+
+**A364. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
+thread that has ended answer ERROR_GEN_FAILURE for its debug registers alone too, as for the
+rest. Chosen by likeness: no test of Wine's says what Windows does there. *2026-12-25.*
+
+**A363. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
+characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
+answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still
+draws all its text in its one font, from the left. What an RTF stream says of formats is read past.
+Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
+controls share. *2026-12-25.*

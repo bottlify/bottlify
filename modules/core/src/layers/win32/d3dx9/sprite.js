@@ -254,7 +254,7 @@ export function createSprites(host){
         methods: [
             { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
                 name: 'GetDevice', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -266,7 +266,7 @@ export function createSprites(host){
                 } },
             { sig: 'HRESULT GetTransform(D3DXMATRIX *pTransform)',
                 name: 'GetTransform', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -281,7 +281,7 @@ export function createSprites(host){
                 } },
             { sig: 'HRESULT SetTransform(CONST D3DXMATRIX *pTransform)',
                 name: 'SetTransform', invoke: (object, [at])=>{
-                    if ((at >>> 0) === 0)
+                    if (at === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -305,16 +305,16 @@ export function createSprites(host){
             name: 'Draw', invoke: (object, args)=>{
                 const [texture, source, center, position, color] = args;
                 const state = object.state;
-                if (!state.begun || (texture >>> 0) === 0)
+                if (!state.begun || texture === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                const rect = (source >>> 0) === 0 ? null
+                const rect = source === 0 ? null
                     : [0, 1, 2, 3].map(i=>guest.u32(source + i * 4) | 0);
-                state.queue.push({ texture: texture >>> 0, source: rect,
-                    center: (center >>> 0) === 0 ? [0, 0, 0] : floats(center, 3),
-                    position: (position >>> 0) === 0 ? [0, 0, 0] : floats(position, 3),
-                    color: color >>> 0, transform: state.transform });
+                state.queue.push({ texture, source: rect,
+                    center: center === 0 ? [0, 0, 0] : floats(center, 3),
+                    position: position === 0 ? [0, 0, 0] : floats(position, 3),
+                    color, transform: state.transform });
                 return D3D_OK;
             } },
             { sig: 'HRESULT Flush()',
@@ -348,7 +348,7 @@ export function createSprites(host){
     const create = device=>{
         const vtables = /** @type {NonNullable<SpriteHost['vtables']>} */ (host.vtables);
         const object = createComObject(IID_ID3DXSPRITE, { interfaces: [sprite],
-            state: { device: device >>> 0, transform: IDENTITY.slice(), queue: [], begun: false,
+            state: { device, transform: IDENTITY.slice(), queue: [], begun: false,
                 flags: 0, saved: 0 } });
         const pointer = vtables.publish(object, IID_ID3DXSPRITE);
         byPointer.set(pointer, object);
@@ -360,12 +360,12 @@ export function createSprites(host){
      *
      * @param {number} device
      */
-    const detached = device=>({ device: device >>> 0, transform: IDENTITY.slice(), queue: [],
+    const detached = device=>({ device, transform: IDENTITY.slice(), queue: [],
         begun: false, flags: 0, saved: 0 });
 
     return { create, start, finish, detached, sprite,
         /** @param {number} pointer */
-        stateAt: pointer=>byPointer.get(pointer >>> 0)?.state ?? null };
+        stateAt: pointer=>byPointer.get(pointer)?.state ?? null };
 }
 
 /**

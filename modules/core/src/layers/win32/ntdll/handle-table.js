@@ -5,7 +5,6 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The Rtl handle tables: fixed-size records a program allocates from one
@@ -64,10 +63,9 @@ export function createHandleTableFunctions(host){
                 + 'PRTL_HANDLE_TABLE HandleTable)',
             /** @param {number[]} args */
             handler: ([count, size, handed])=>{
-                const table = wholeAddress(handed);
-                guest.fill(table, 0, TABLE_SIZE);
-                guest.set32(table + MAX_HANDLE_COUNT, count);
-                guest.set32(table + HANDLE_SIZE, size);
+                guest.fill(handed, 0, TABLE_SIZE);
+                guest.set32(handed + MAX_HANDLE_COUNT, count);
+                guest.set32(handed + HANDLE_SIZE, size);
                 return 0;
             },
         },
@@ -79,40 +77,39 @@ export function createHandleTableFunctions(host){
             sig: 'PRTL_HANDLE RtlAllocateHandle(PRTL_HANDLE_TABLE, PULONG HandleIndex)',
             /** @param {number[]} args */
             handler: ([given, index])=>{
-                const table = wholeAddress(given);
-                const size = guest.u32(table + HANDLE_SIZE);
-                const count = guest.u32(table + MAX_HANDLE_COUNT);
-                if (guest.ptr(table + RESERVED_MEMORY) === 0)
+                const size = guest.u32(given + HANDLE_SIZE);
+                const count = guest.u32(given + MAX_HANDLE_COUNT);
+                if (guest.ptr(given + RESERVED_MEMORY) === 0)
                 {
                     const reserved = size * count === 0 ? 0 : host.allocate(size * count);
                     if (reserved === 0)
                     {
                         return 0;
                     }
-                    guest.setPtr(table + RESERVED_MEMORY, reserved);
-                    guest.setPtr(table + FIRST_HANDLE, reserved);
-                    guest.setPtr(table + MAX_HANDLE, reserved + size * count);
+                    guest.setPtr(given + RESERVED_MEMORY, reserved);
+                    guest.setPtr(given + FIRST_HANDLE, reserved);
+                    guest.setPtr(given + MAX_HANDLE, reserved + size * count);
                 }
-                const first = guest.ptr(table + FIRST_HANDLE);
-                let record = guest.ptr(table + NEXT_FREE);
+                const first = guest.ptr(given + FIRST_HANDLE);
+                let record = guest.ptr(given + NEXT_FREE);
                 if (record !== 0)
                 {
-                    guest.setPtr(table + NEXT_FREE, guest.ptr(record));
+                    guest.setPtr(given + NEXT_FREE, guest.ptr(record));
                 }
                 else
                 {
-                    const handed = guest.u32(table + HANDED_OUT);
+                    const handed = guest.u32(given + HANDED_OUT);
                     if (handed >= count)
                     {
                         return 0;
                     }
                     record = first + handed * size;
-                    guest.set32(table + HANDED_OUT, handed + 1);
+                    guest.set32(given + HANDED_OUT, handed + 1);
                 }
                 guest.fill(record, 0, size);
-                if (wholeAddress(index) !== 0)
+                if (index !== 0)
                 {
-                    guest.set32(wholeAddress(index), (record - first) / size);
+                    guest.set32(index, (record - first) / size);
                 }
                 return record;
             },
@@ -122,16 +119,14 @@ export function createHandleTableFunctions(host){
             sig: 'BOOLEAN RtlFreeHandle(PRTL_HANDLE_TABLE, PRTL_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([handed, given])=>{
-                const table = wholeAddress(handed);
-                const record = wholeAddress(given);
-                const first = guest.ptr(table + FIRST_HANDLE);
-                if (record < first || record >= guest.ptr(table + MAX_HANDLE)
-                    || (guest.u32(record) & ALLOCATED) === 0)
+                const first = guest.ptr(handed + FIRST_HANDLE);
+                if (given < first || given >= guest.ptr(handed + MAX_HANDLE)
+                    || (guest.u32(given) & ALLOCATED) === 0)
                 {
                     return 0;
                 }
-                guest.setPtr(record, guest.ptr(table + NEXT_FREE));
-                guest.setPtr(table + NEXT_FREE, record);
+                guest.setPtr(given, guest.ptr(handed + NEXT_FREE));
+                guest.setPtr(handed + NEXT_FREE, given);
                 return 1;
             },
         },
@@ -139,15 +134,13 @@ export function createHandleTableFunctions(host){
             sig: 'BOOLEAN RtlIsValidHandle(PRTL_HANDLE_TABLE, PRTL_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([handed, given])=>{
-                const table = wholeAddress(handed);
-                const record = wholeAddress(given);
-                const first = guest.ptr(table + FIRST_HANDLE);
-                const size = guest.u32(table + HANDLE_SIZE);
-                if (size === 0 || record < first || (record - first) % size !== 0)
+                const first = guest.ptr(handed + FIRST_HANDLE);
+                const size = guest.u32(handed + HANDLE_SIZE);
+                if (size === 0 || given < first || (given - first) % size !== 0)
                 {
                     return 0;
                 }
-                return inUseAt(table, (record - first) / size) === record ? 1 : 0;
+                return inUseAt(handed, (given - first) / size) === given ? 1 : 0;
             },
         },
         RtlIsValidIndexHandle: {
@@ -155,12 +148,12 @@ export function createHandleTableFunctions(host){
                 + 'PRTL_HANDLE *ValidHandle)',
             /** @param {number[]} args */
             handler: ([table, index, out])=>{
-                const record = inUseAt(wholeAddress(table), index >>> 0);
+                const record = inUseAt(table, index);
                 if (record === 0)
                 {
                     return 0;
                 }
-                guest.setPtr(wholeAddress(out), record);
+                guest.setPtr(out, record);
                 return 1;
             },
         },
@@ -168,13 +161,12 @@ export function createHandleTableFunctions(host){
             sig: 'NTSTATUS RtlDestroyHandleTable(PRTL_HANDLE_TABLE)',
             /** @param {number[]} args */
             handler: ([handed])=>{
-                const table = wholeAddress(handed);
-                const reserved = guest.ptr(table + RESERVED_MEMORY);
+                const reserved = guest.ptr(handed + RESERVED_MEMORY);
                 if (reserved !== 0)
                 {
                     host.free(reserved);
                 }
-                guest.fill(table, 0, TABLE_SIZE);
+                guest.fill(handed, 0, TABLE_SIZE);
                 return STATUS_SUCCESS;
             },
         },

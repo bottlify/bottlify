@@ -39,7 +39,7 @@ import { sendDrawItem } from '../user32/owner-draw.js';
 import { RECT } from '../../../system/layout.js';
 import { TCHITTESTINFO, TCITEM, fieldsIn } from './structs.js';
 import { readText, textPointer, writeText } from './strings.js';
-import { messageAddress, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { keepBlock } from '../common/kept.js';
 
 /** The class name a program creates the control by. */
@@ -718,13 +718,13 @@ export function createTabProcedure(host, tk, images){
                 return held.items.length;
             case TCM_INSERTITEMA:
             case TCM_INSERTITEMW: {
-                if (messageAddress(message) === 0)
+                if (message.lParam === 0)
                 {
                     return -1 >>> 0;
                 }
                 /** @type {TabItem} */
                 const item = { text: '', image: -1, param: 0, state: 0 };
-                readItem(record, item, messageAddress(message), wide, false);
+                readItem(record, item, message.lParam, wide, false);
                 const index = Math.max(0, Math.min(held.items.length, message.wParam | 0));
                 held.items.splice(index, 0, item);
                 relayout(record);
@@ -752,21 +752,21 @@ export function createTabProcedure(host, tk, images){
             case TCM_GETITEMA:
             case TCM_GETITEMW: {
                 const item = held.items[message.wParam | 0];
-                if (messageAddress(message) === 0)
+                if (message.lParam === 0)
                 {
                     return 0;
                 }
-                writeItem(record, item, messageAddress(message), wide);
+                writeItem(record, item, message.lParam, wide);
                 return item ? 1 : 0;
             }
             case TCM_SETITEMA:
             case TCM_SETITEMW: {
                 const item = held.items[message.wParam | 0];
-                if (!item || messageAddress(message) === 0)
+                if (!item || message.lParam === 0)
                 {
                     return 0;
                 }
-                readItem(record, item, messageAddress(message), wide, true);
+                readItem(record, item, message.lParam, wide, true);
                 host.invalidate(record);
                 return 1;
             }
@@ -814,15 +814,15 @@ export function createTabProcedure(host, tk, images){
             }
             case TCM_GETITEMRECT: {
                 const rect = layout(record)[message.wParam | 0];
-                if (!rect || messageAddress(message) === 0)
+                if (!rect || message.lParam === 0)
                 {
                     return 0;
                 }
-                putRect(messageAddress(message), rect);
+                putRect(message.lParam, rect);
                 return 1;
             }
             case TCM_HITTEST: {
-                const at = messageAddress(message);
+                const at = message.lParam;
                 if (at === 0)
                 {
                     return -1 >>> 0;
@@ -836,7 +836,7 @@ export function createTabProcedure(host, tk, images){
                 // The pane inside a window rectangle (FALSE), or the window
                 // rectangle around a pane (TRUE): the row of tabs above it,
                 // its border and margin around it.
-                const at = messageAddress(message);
+                const at = message.lParam;
                 if (at === 0)
                 {
                     return -1 >>> 0;

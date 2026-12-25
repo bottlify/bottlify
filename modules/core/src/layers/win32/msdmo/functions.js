@@ -234,17 +234,17 @@ export function createMsdmoFunctions(host){
                         invoke: (_object, [count, clsidsOut, namesOut, fetched])=>{
                             // More than one asked for needs a count to say how many came;
                             // an array is needed only once there is something to put in it.
-                            if ((count >>> 0) > 1 && fetched === 0)
+                            if (count > 1 && fetched === 0)
                             {
                                 return E_INVALIDARG;
                             }
                             if (clsidsOut === 0 && state.position < clsids.length
-                                && (count >>> 0) > 0)
+                                && count > 0)
                             {
                                 return E_INVALIDARG;
                             }
                             let given = 0;
-                            while (given < (count >>> 0) && state.position < clsids.length)
+                            while (given < count && state.position < clsids.length)
                             {
                                 const clsid = clsids[state.position++];
                                 guest.setGuid(clsidsOut + given * 16, clsid);
@@ -265,7 +265,7 @@ export function createMsdmoFunctions(host){
                             {
                                 guest.set32(fetched, given);
                             }
-                            return given === (count >>> 0) ? S_OK : S_FALSE;
+                            return given === count ? S_OK : S_FALSE;
                         },
                     },
                     {
@@ -275,8 +275,8 @@ export function createMsdmoFunctions(host){
                         invoke: (_object, [count])=>{
                             const left = clsids.length - state.position;
                             state.position = Math.min(clsids.length,
-                                state.position + (count >>> 0));
-                            return (count >>> 0) <= left ? S_OK : S_FALSE;
+                                state.position + count);
+                            return count <= left ? S_OK : S_FALSE;
                         },
                     },
                     {
@@ -334,9 +334,9 @@ export function createMsdmoFunctions(host){
                 host.registry.set(key, '', utf16z(name === 0 ? ''
                     : guest.wstr(name, NAME_BYTES * 4)), false);
                 host.registry.set(key, INPUT_TYPES,
-                    pairBytes(typesAt(inTypes, inCount >>> 0)), true);
+                    pairBytes(typesAt(inTypes, inCount)), true);
                 host.registry.set(key, OUTPUT_TYPES,
-                    pairBytes(typesAt(outTypes, outCount >>> 0)), true);
+                    pairBytes(typesAt(outTypes, outCount)), true);
                 if (flags & DMO_REGISTERF_IS_KEYED)
                 {
                     host.registry.set(key, KEYED, Uint8Array.of(1, 0, 0, 0), true);
@@ -391,8 +391,8 @@ export function createMsdmoFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const wantIn = typesAt(inTypes, inCount >>> 0);
-                const wantOut = typesAt(outTypes, outCount >>> 0);
+                const wantIn = typesAt(inTypes, inCount);
+                const wantOut = typesAt(outTypes, outCount);
                 /** @param {PartialType[]} registered @param {PartialType[]} wanted */
                 const fits = (registered, wanted)=>wanted.length === 0
                     || wanted.some(asked=>registered.some(each=>answers(each, asked)));
@@ -442,7 +442,7 @@ export function createMsdmoFunctions(host){
                 }
                 /** @param {PartialType[]} types @param {number} asked @param {number} given @param {number} to */
                 const give = (types, asked, given, to)=>{
-                    const count = Math.min(types.length, asked >>> 0);
+                    const count = Math.min(types.length, asked);
                     if (to !== 0 && count > 0)
                     {
                         guest.setBytes(to, pairBytes(types.slice(0, count)));
@@ -461,7 +461,7 @@ export function createMsdmoFunctions(host){
             sig: 'HRESULT MoInitMediaType(DMO_MEDIA_TYPE *pmt, DWORD cbFormat)',
             /** @param {number[]} args */
             handler: ([type, formatBytes])=>(type === 0 ? E_POINTER
-                : initType(type, formatBytes >>> 0)),
+                : initType(type, formatBytes)),
         },
         MoFreeMediaType: {
             sig: 'HRESULT MoFreeMediaType(DMO_MEDIA_TYPE *pmt)',
@@ -493,7 +493,7 @@ export function createMsdmoFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                const made = initType(type, formatBytes >>> 0);
+                const made = initType(type, formatBytes);
                 if (made !== S_OK)
                 {
                     host.free(type);

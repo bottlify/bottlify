@@ -155,14 +155,6 @@ test('an export declared once is its A and its W, each given its text', ()=>{
         handler: ()=>0, W: /** @type {any} */ ({ handler: ()=>1 }) } }), /FW parts from its twin/);
 });
 
-test('a mark on an entry, under a symbol, is on both its exports', ()=>{
-    const { A, W } = createGuest(accessorsOver(new Uint8Array(SIZE)));
-    const MARK = Symbol('mark');
-    const { FA, FW } = /** @type {any} */ (paired({ A, W },
-        { F: { text: true, sig: 'void F(void)', handler: ()=>0, [MARK]: true } }));
-    assert.deepEqual([FA[MARK], FW[MARK], 'text' in FA], [true, true, false]);
-});
-
 test('what a library hands another beside its exports, under a symbol, stays in its table', ()=>{
     const { A, W } = createGuest(accessorsOver(new Uint8Array(SIZE)));
     const BESIDE = Symbol('beside');

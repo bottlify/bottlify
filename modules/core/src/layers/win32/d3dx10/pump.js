@@ -24,7 +24,6 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { createDeviceCalls } from '../d3dx9/device.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -291,8 +290,7 @@ export function createThreadPumps(host, prefix){
                         guest.setPtr(object, 0);
                     }
                     /** @type {WorkItem} */
-                    const item = { loader: wholeAddress(loader), processor: wholeAddress(processor),
-                        result: wholeAddress(result), object: wholeAddress(object), purged: false };
+                    const item = { loader, processor, result, object, purged: false };
                     items.add(item);
                     loading.push(item);
                     startLoading();
@@ -320,7 +318,7 @@ export function createThreadPumps(host, prefix){
                 { sig: 'HRESULT ProcessDeviceWorkItems(UINT iWorkItemCount)',
                     name: 'ProcessDeviceWorkItems', invoke: async(self, [count])=>{
                         void self;
-                        await deviceWork(count >>> 0, host.currentThread?.());
+                        await deviceWork(count, host.currentThread?.());
                         return S_OK;
                     } },
                 { sig: 'HRESULT PurgeAllItems()',
@@ -362,8 +360,8 @@ export function createThreadPumps(host, prefix){
                 + 'ID3DX10ThreadPump **ppThreadPump)',
             /** @param {number[]} args */
             handler: ([ioThreads, processThreads, out])=>{
-                if ((ioThreads >>> 0) >= THREADS_REFUSED
-                    || (processThreads >>> 0) >= THREADS_REFUSED)
+                if (ioThreads >= THREADS_REFUSED
+                    || processThreads >= THREADS_REFUSED)
                 {
                     return E_FAIL;
                 }
@@ -375,8 +373,8 @@ export function createThreadPumps(host, prefix){
                 {
                     return E_FAIL;
                 }
-                const pointer = make((ioThreads >>> 0) || 1,
-                    (processThreads >>> 0) || DEFAULT_PROCESS_THREADS);
+                const pointer = make(ioThreads || 1,
+                    processThreads || DEFAULT_PROCESS_THREADS);
                 guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },

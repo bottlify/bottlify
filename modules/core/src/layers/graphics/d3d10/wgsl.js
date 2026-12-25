@@ -3866,7 +3866,9 @@ export function linkProgram(vs, ps, options = {}){
         if (element.systemValue === SYSTEM_VALUE.POSITION)
         {
             position = true;
-            vsOut.push('    @builtin(position) position: vec4<f32>,');
+            // Invariant, so that one mesh drawn in two passes under two pixel shaders - its depth
+            // first, then its colours at EQUAL - has the same position in both pipelines.
+            vsOut.push('    @builtin(position) @invariant position: vec4<f32>,');
             vsReturn.push(`bitcast<vec4<f32>>(${value})`);
             continue;
         }

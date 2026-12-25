@@ -69,6 +69,7 @@
   "sound": {
    "engine": {
     "sites": {
+     "(anonymous) modules/core/src/layers/audio/dsound/seam.js": 68.4,
      "(no JS caller)": 710,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 78.1,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 166,
@@ -110,10 +111,7 @@
     },
     "numbers": 1310,
     "waits": 1.5,
-    "numbersWaits": 1.71,
-    "unread": {
-     "numbers": "sound: 906 before"
-    }
+    "numbersWaits": 1.71
    },
    "audio": {
     "sites": {
@@ -129,7 +127,7 @@
      "(no JS caller)": 731,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 80,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 156,
-     "handler modules/core/src/layers/win32/kernel32/process.js": 45.9,
+     "handler modules/core/src/layers/win32/kernel32/process.js": 125,
      "js-to-wasm:iiiiii:i wasm": 82.3,
      "lookAsync cellar/src/bell.js": 154,
      "run modules/core/src/process/controller.js": 596,
@@ -192,8 +190,8 @@
    "engine": {
     "sites": {
      "(no JS caller)": 1090,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 36.5,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 72.7,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 87.3,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 172,
      "handler modules/core/src/layers/win32/kernel32/threading.js": 234,
      "js-to-wasm:iiiiii:i wasm": 69.5,
      "lookAsync cellar/src/bell.js": 196,
@@ -207,10 +205,7 @@
     },
     "numbers": 1140,
     "waits": 1.85,
-    "numbersWaits": 1.87,
-    "unread": {
-     "woken cellar/src/bell.js": "sound: 98.1 before"
-    }
+    "numbersWaits": 1.87
    },
    "audio": {
     "sites": {
@@ -464,10 +459,7 @@
     },
     "numbers": 2210,
     "waits": 0.333,
-    "numbersWaits": 0.333,
-    "unread": {
-     "fromWord modules/core/src/layers/graphics/gdi/surface.js": "memory: 19.9 before"
-    }
+    "numbersWaits": 0.333
    },
    "graphics": {
     "sites": {
@@ -542,11 +534,7 @@
      "make modules/core/src/layers/graphics/opengl/commands.js": 3.13,
      "setTexCoord modules/core/src/layers/graphics/opengl/context-textures.js": 4.65
     },
-    "numbers": 590,
-    "unread": {
-     "lookAsync cellar/src/bell.js": "graphics: 43.8 before",
-     "sleptAsync cellar/src/bell.js": "graphics: 15.6 before"
-    }
+    "numbers": 590
    }
   },
   "d3d8": {
@@ -664,6 +652,7 @@
      "called modules/core/src/layers/graphics/remote/channel.js": 186,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 185,
      "enabledBit modules/core/src/layers/graphics/opengl/context-arrays.js": 16.6,
+     "enterRegion modules/cork/src/emit/region.js": 48.4,
      "finish modules/core/src/layers/bridge/internal/callback.js": 47.4,
      "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 18.7,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 128,
@@ -718,12 +707,7 @@
      "forget modules/core/src/layers/graphics/opengl/level-spill.js": 3.67,
      "weigh modules/core/src/layers/graphics/webgpu/ledger.js": 4.98
     },
-    "numbers": 602,
-    "unread": {
-     "lookAsync cellar/src/bell.js": "graphics: 14.8 before",
-     "sleptAsync cellar/src/bell.js": "graphics: 8.79 before",
-     "woken cellar/src/bell.js": "graphics: 0 before"
-    }
+    "numbers": 602
    }
   },
   "gl-lists": {
@@ -733,7 +717,7 @@
      "answered modules/core/src/layers/bridge/internal/callback.js": 202,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 79.2,
      "called modules/core/src/layers/graphics/remote/channel.js": 262,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 156,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 266,
      "enterRegion modules/cork/src/emit/region.js": 32.8,
      "finish modules/core/src/layers/bridge/internal/callback.js": 99.8,
      "forcedStep modules/cork/src/runtime/diagnostics.js": 290,
@@ -762,6 +746,7 @@
    "graphics": {
     "sites": {
      "#allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 73.3,
+     "(anonymous) modules/core/src/layers/graphics/remote/worker.js": 110,
      "(no JS caller)": 18000,
      "Lease modules/core/src/layers/graphics/webgpu/internal/buffers.js": 79.5,
      "byBytes modules/core/src/layers/graphics/internal/index-bounds.js": 279,
@@ -815,7 +800,7 @@
   "d3d11": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 15300,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 86.1,
      "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 6.55,
      "(no JS caller)": 326,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 524,
@@ -834,7 +819,6 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 131,
      "lookAsync cellar/src/bell.js": 159,
      "make modules/core/src/layers/graphics/d3d10/commands.js": 5.25,
-     "map modules/core/src/layers/graphics/seam/d3d11.js": 205,
      "mapNow modules/core/src/layers/graphics/seam/d3d10.js": 75.7,
      "over cellar/src/link.js": 23.8,
      "presented modules/core/src/layers/graphics/seam/d3d10.js": 312,
@@ -866,7 +850,7 @@
    },
    "graphics": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 15100,
+     "(anonymous) modules/core/src/layers/graphics/d3d10/pipeline.js": 85.2,
      "(anonymous) modules/core/src/layers/graphics/d3d10/render.js": 615,
      "(no JS caller)": 520,
      "ClearRenderTargetView modules/core/src/layers/graphics/d3d10/device.js": 465,
@@ -880,7 +864,6 @@
      "goOn modules/core/src/layers/graphics/remote/ring.js": 380,
      "lookAsync cellar/src/bell.js": 81.9,
      "map modules/core/src/layers/graphics/d3d10/render.js": 201,
-     "rasterize modules/core/src/layers/graphics/d3d10/render.js": 7550,
      "record modules/core/src/layers/graphics/d3d10/render.js": 1480,
      "replay modules/core/src/layers/graphics/d3d10/render.js": 7700,
      "set modules/core/src/system/small.js": 171,

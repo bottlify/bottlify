@@ -37,7 +37,7 @@ export function createIeframe(host){
         // control with a site: the shell asks it whether a browser is still
         // open before it lets go of the library.
         SetQueryNetSessionCount: { argBytes: 4,
-            handler: ([command])=>browsers.sessionCount(command >>> 0) },
+            handler: ([command])=>browsers.sessionCount(command) },
         DllCanUnloadNow: { sig: 'HRESULT DllCanUnloadNow(void)', handler: ()=>S_FALSE },
     };
 

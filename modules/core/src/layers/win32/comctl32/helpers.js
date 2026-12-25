@@ -139,7 +139,7 @@ export function createHelperFunctions(host){
         handler: ([style, text, parent, id])=>
             withBlock((STATUSBAR_CLASS.length + 1) * 2, name=>{
                 guest[width === 'W' ? 'writeWide' : 'writeAnsi'](name, STATUSBAR_CLASS);
-                return api('user32', `CreateWindowEx${width}`, [0, name, wholeAddress(text),
+                return api('user32', `CreateWindowEx${width}`, [0, name, text,
                     style >>> 0, 0, 0, 0, 0, parent, id, 0, 0]);
             }, 0),
     });
@@ -153,9 +153,9 @@ export function createHelperFunctions(host){
      */
     const loadIconOf = (instance, name, cx, cy, out)=>{
         guest.setPtr(out, 0);
-        const text = wholeAddress(name) > 0xffff;
-        const module = wholeAddress(instance) !== 0;
-        if (wholeAddress(name) === 0 || (cx | 0) <= 0 || (cy | 0) <= 0)
+        const text = name > 0xffff;
+        const module = instance !== 0;
+        if (name === 0 || (cx | 0) <= 0 || (cy | 0) <= 0)
         {
             return E_INVALIDARG;
         }
@@ -220,7 +220,7 @@ export function createHelperFunctions(host){
                         put(block + name, bitmap, 'hInst',
                             instance === 0xffffffff ? -1 : instance);
                         put(block + name, bitmap, 'nID', bitmapId);
-                        const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
+                        const steps = [send(TB_BUTTONSTRUCTSIZE, structSize, 0)];
                         // Each pair is used when neither side is zero, -1 a
                         // side left as it is; the buttons' pair sizes the
                         // images too, and the buttons are those and their
@@ -234,13 +234,13 @@ export function createHelperFunctions(host){
                                     ((y & 0xffff) << 16 | x & 0xffff) >>> 0));
                             }
                         }
-                        if ((bitmaps | 0) > 0)
+                        if (bitmaps > 0)
                         {
-                            steps.push(send(TB_ADDBITMAP, bitmaps | 0, block + name));
+                            steps.push(send(TB_ADDBITMAP, bitmaps, block + name));
                         }
-                        if ((count | 0) > 0 && wholeAddress(buttons) !== 0)
+                        if (count > 0 && buttons !== 0)
                         {
-                            steps.push(send(TB_ADDBUTTONSA, count | 0, wholeAddress(buttons)));
+                            steps.push(send(TB_ADDBUTTONSA, count, buttons));
                         }
                         return after(steps.reduce((done, step)=>after(done, step),
                             /** @type {any} */ (0)), ()=>hwnd >>> 0);
@@ -289,9 +289,9 @@ export function createHelperFunctions(host){
                     return 0;
                 }
                 /** @type {[number, number][]} */
-                const pairs = wholeAddress(map) !== 0 && (entries | 0) > 0
-                    ? Array.from({ length: Math.min(entries | 0, MAX_MAP) }, (_, at)=>{
-                        const pair = wholeAddress(map) + at * MAP.SIZE;
+                const pairs = map !== 0 && entries > 0
+                    ? Array.from({ length: Math.min(entries, MAX_MAP) }, (_, at)=>{
+                        const pair = map + at * MAP.SIZE;
                         return [get(pair, MAP, 'from') & 0xffffff, get(pair, MAP, 'to') & 0xffffff];
                     })
                     : DEFAULT_MAP.map(([from, index])=>[from,
@@ -387,7 +387,7 @@ export function createHelperFunctions(host){
                     if (px < left || px >= right || py < top || py >= bottom)
                     {
                         const now = host.now?.() ?? Date.now();
-                        if ((scroll | 0) !== 0 && px >= left && px < right
+                        if (scroll !== 0 && px >= left && px < right
                             && now - lastScroll >= SCROLL_INTERVAL)
                         {
                             const to = py < top ? first - 1 : first + 1;

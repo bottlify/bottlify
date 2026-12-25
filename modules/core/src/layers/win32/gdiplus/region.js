@@ -592,11 +592,11 @@ export function createRegionFunctions(kit, deps){
          */
         GdipCreateRegionRgnData: fn('Status GdipCreateRegionRgnData(const BYTE *data, INT size, '
             + 'GpRegion **region)', ([data, size, out])=>{
-            if (!data || !out || (size | 0) <= 0)
+            if (!data || !out || size <= 0)
             {
                 return InvalidParameter;
             }
-            const node = parseRegionData(guestFields(guest, data, size | 0));
+            const node = parseRegionData(guestFields(guest, data, size));
             if (node === 'empty-path')
             {
                 return GenericError;

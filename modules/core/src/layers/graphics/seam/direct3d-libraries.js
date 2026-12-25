@@ -355,7 +355,7 @@ export function createDirect3DLibraries(services){
                     sig: 'HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps, '
                         + 'BOOL errorReturn, char **errors)',
                     /** @param {number[]} args */
-                    handler: ([code, caps, errorReturn, errors])=>((code >>> 0) === 0
+                    handler: ([code, caps, errorReturn, errors])=>(code === 0
                         ? E_FAIL
                         : validated(
                             shaderFault(code, caps, 0, {
@@ -573,13 +573,12 @@ export function createDirect3DLibraries(services){
                             return DDERR_INVALIDPARAMS;
                         }
                         const object = graphics.create('ddraw', ddraw().rootOptions(7));
-                        const made = object.createClipper(flags >>> 0,
-                            { outer: wholeAddress(outer) });
+                        const made = object.createClipper(flags, { outer });
                         if (made.hr !== DD_OK)
                         {
                             return made.hr;
                         }
-                        memory.guest.setPtr(wholeAddress(out), publisher.publish(
+                        memory.guest.setPtr(out, publisher.publish(
                             made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                         return DD_OK;
                     },

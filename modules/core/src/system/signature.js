@@ -5,13 +5,12 @@
  */
 
 /**
- * A Win32 signature as its comment writes it (`RET Name(params)` in a doc
- * comment over a spec), read once for every tool and layer that needs its
- * types: each parameter's kind (`KINDS`, `parametersOf`), the 32-bit stack
- * layout the handlers are written in (`layoutOf`), the dwords that hold an
- * address (`pointersOf`, which tools/checks/check-pointer-arguments.mjs
- * writes into layers/win32/common/pointer-arguments.js), the pointers out
- * (`outsOf`) and how a result widens into RAX (`resultOf`, `resultKindOf`).
+ * A Win32 signature as a spec writes it (`sig: 'RET Name(params)'`), read
+ * once for every tool and layer that needs its types: each parameter's kind
+ * (`KINDS`, `parametersOf`), the 32-bit stack layout the handlers are written
+ * in (`layoutOf`), the dwords that hold an address (`pointersOf`), the
+ * pointers out (`outsOf`) and how a result widens into RAX (`resultOf`,
+ * `resultKindOf`).
  * Plain text in, plain data out: nothing here reads a file.
  */
 
@@ -19,7 +18,7 @@ import { signatureOfName } from './undname.js';
 
 /** Integers of eight bytes, unsigned and signed. */
 const U64 = ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t', 'QWORD',
-    'ULARGE_INTEGER', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
+    'ULARGE_INTEGER', 'uintmax_t', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'uint64',
     // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
     'SteamAPICall_t', 'CSteamID', 'CGameID', 'VkDeviceSize', 'GLuint64',
     // Vulkan's handles that are not dispatchable: eight bytes on either Windows.
@@ -27,7 +26,7 @@ const U64 = ['ULONGLONG', 'UINT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'uint64_t
     'VkDeviceMemory', 'VkEvent', 'VkFence', 'VkFramebuffer', 'VkImage', 'VkImageView',
     'VkPipeline', 'VkPipelineCache', 'VkPipelineLayout', 'VkQueryPool', 'VkRenderPass',
     'VkSampler', 'VkSemaphore', 'VkShaderModule', 'VkSurfaceKHR', 'VkSwapchainKHR'];
-const I64 = ['LONGLONG', 'INT64', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
+const I64 = ['LONGLONG', 'INT64', 'intmax_t', 'LONG64', '__int64', 'int64_t', 'LARGE_INTEGER',
     'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID'];
 /** What one slot holds whole of eight bytes: an integer, or a structure of two dwords. */
 const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL']);
@@ -36,12 +35,15 @@ const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REF
 /** Floating types of four bytes. */
 const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclampf']);
 const [SPACE, OPEN, CLOSE, COMMA] = [0x20, 0x28, 0x29, 0x2c];
-const [STAR, SLASH, UNDERLINE, SMALL_A, SMALL_Z] = [0x2a, 0x2f, 0x5f, 0x61, 0x7a];
-/** Structures wider than eight bytes, by their size in dwords: a pointer to a copy on x86-64. */
+/**
+ * Structures wider than eight bytes on x86-64, by their size in dwords on a 32-bit stack: a
+ * pointer to a copy there.
+ */
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
     ['D3DXVECTOR4', 4], ['D3DXCOLOR', 4], ['D3DCOLORVALUE', 4], ['D2D1_COLOR_F', 4],
-    ['PROPVARIANT', 4], ['_complex', 4], ['MSG', 7], ['Quality', 6]]);
+    ['PROPVARIANT', 4], ['_complex', 4], ['MSG', 7], ['Quality', 6],
+    ['DHCPCAPI_PARAMS_ARRAY', 2]]);
 
 /**
  * @typedef {Object} Layout
@@ -92,18 +94,15 @@ const splitParams = list=>{
 export const paramsOf = list=>{
     /** @type {string[]} */
     const params = [];
-    /** The last parameter that said its type. */
-    let typed = '';
+    let base = '';
     const parts = splitParams(list);
     for (let i = 0; i < parts.length; i++)
     {
-        let param = parts[i].trim();
-        param = param.includes('/') ? param.replace(/(\w)(?:\/\w+)+/g, '$1') : param;
+        let param = parts[i].trim().replace(/(\w)(?:\/\w+)+/g, '$1');
         if (!param)
         {
             continue;
         }
-        const base = typed !== '' && mayBeBare(param) ? baseOf(typed) : '';
         const bare = base ? /^(\**)\s*([a-z_]\w*)$/.exec(param) : null;
         const type = bare ? lastWord(base) : '';
         const float = DOUBLE.has(type) || SINGLE.has(type);
@@ -113,30 +112,13 @@ export const paramsOf = list=>{
         }
         else
         {
-            typed = param;
+            const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
+            base = typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
         }
         params.push(param);
     }
     return params;
 };
-
-/** Whether a parameter begins as one named bare does: a star, a small letter or a line under.
- * @param {string} param */
-const mayBeBare = param=>{
-    const code = param.charCodeAt(0);
-    return code === STAR || code === UNDERLINE || code >= SMALL_A && code <= SMALL_Z;
-};
-
-/** The type a parameter gives those named bare after it; none where it is unnamed itself.
- * @param {string} param */
-const baseOf = param=>{
-    const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
-    return typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
-};
-
-/** The characters a function's name is of, a C++ one's among them. */
-const NAME_CODES = Uint8Array.from({ length: 128 },
-    (_, code)=>(/[\w$:~]/.test(String.fromCharCode(code)) ? 1 : 0));
 
 /** The lowercase words of C that are a type, not a parameter's name. */
 const C_TYPES = /^(?:void|int|char|short|long|float|double|unsigned|signed|bool|va_list|\w+_t)$/;
@@ -311,7 +293,7 @@ const ENUMS = [
  * sign-extended, as INVALID_HANDLE_VALUE is -1 whole; a dword type's high half
  * the caller never reads.
  */
-export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWSTR', 'PTSTR',
+const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWSTR', 'PTSTR',
     'size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t', 'WPARAM',
     'HGLOBAL', 'HLOCAL', 'HMODULE', 'HINSTANCE', 'HDPA', 'HDSA',
     'FARPROC', 'HRSRC', 'BSTR', 'PSLIST_ENTRY',
@@ -402,27 +384,13 @@ export function returnsPointer(written){
 const NOT_POINTERS = new Set(['POINT', 'POINTL', 'POINTS', 'PROPVARIANT', 'PROPID', 'PROPERTYKEY',
     'PROCESS_DPI_AWARENESS', 'PDH_STATUS', 'LPARAM', ...ENUMS]);
 
-/**
- * Results typed as a handle that are, in Windows as here, the address of what
- * they name in the process's memory, by function name: a heap's handle is its
- * base, a timer queue's its block. Zero-extended like any address (`returns: 'pointer'`); every
- * other handle the host makes up is sign-extended, INVALID_HANDLE_VALUE -1 whole.
- */
-export const ADDRESS_HANDLES = new Map([
-    ['GetProcessHeap', 'a heap\'s handle is its base'],
-    ['HeapCreate', 'a heap\'s handle is its base'],
-    ['_get_heap_handle', 'the CRT heap\'s handle, its base'],
-    ['CreateTimerQueue', 'a timer queue is a block in the process\'s memory'],
-]);
-
 /** Pointer-sized types that are a size or a number, not an address: wide, but no pointer. */
 const SIZES = new Set(['size_t', 'SIZE_T', 'ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t',
     'WPARAM', 'LOG_CONF', 'RES_DES', 'NCRYPT_HANDLE', 'NCRYPT_PROV_HANDLE', 'NCRYPT_KEY_HANDLE']);
 
 /**
  * The dwords of a signature's parameters, in the 32-bit layout, that hold an
- * address: what a 64-bit handler reads whole (`pointerArg`, the bridge's
- * `args.high`) once addresses pass 4 GiB. A wide argument before one moves it
+ * address: what a handler is given whole. A wide argument before one moves it
  * as `layoutOf` counts; a by-value structure is no address.
  *
  * @param {string} list  The text between the parentheses.
@@ -738,12 +706,14 @@ export function noRoomOf(written, name = ''){
  *     (LONG_PTR, WPARAM), taken whole by its sign.
  * @property {Record<number, DwordKind>} dwords  Each dword that is not a signed one, with the kind
  *     it is taken as.
+ * @property {boolean} [list]  Whether it ends in `...`: the arguments past the declared ones are
+ *     handed as one more, the address of the first, which is a `va_list`.
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
-    'addresses', 'sizes', 'numbers', 'dwords', 'returns']);
+    'addresses', 'sizes', 'numbers', 'dwords', 'list', 'returns']);
 
 /**
  * A signature in its parts: the result's type as written, the name, and the
@@ -758,43 +728,50 @@ export function partsOf(sig){
     let close = -1;
     for (let at = open; at >= 0 && at < sig.length; at++)
     {
-        const code = sig.charCodeAt(at);
-        if (code === OPEN)
+        if (sig[at] === '(')
         {
             depth++;
         }
-        else if (code === CLOSE && --depth === 0)
+        else if (sig[at] === ')' && --depth === 0)
         {
             close = at;
             break;
         }
     }
-    let end = Math.max(open, 0);
-    while (end > 0 && sig.charCodeAt(end - 1) <= SPACE)
-    {
-        end--;
-    }
-    let from = end;
-    while (from > 0 && NAME_CODES[sig.charCodeAt(from - 1)] === 1)
-    {
-        from--;
-    }
-    if (from > 0 && sig.charCodeAt(from - 1) === SLASH)
-    {
-        // Several names for one signature: `EnumSystemLocalesA/W`.
-        from = /[\w$:~]+(?:\/\w+)*$/.exec(sig.slice(0, end))?.index ?? 0;
-    }
-    if (close < 0 || from === end || from === 0)
+    const head = open < 0 ? '' : sig.slice(0, open).trimEnd();
+    const named = /[\w$:~]+(?:\/\w+)*$/.exec(head);
+    if (close < 0 || !named || named.index === 0)
     {
         throw new SyntaxError(`not a signature, \`RET Name(params)\`: ${sig}`);
     }
-    return { result: sig.slice(0, from).trim(), name: sig.slice(from, end),
-        params: sig.includes('\n', open) ? sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ')
-            : sig.slice(open + 1, close) };
+    return { result: head.slice(0, named.index).trim(), name: named[0],
+        params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
 }
 
 /** The pointer-sized integers that are a size: one past a dword is the largest there is. */
 const COUNTS = new Set(['size_t', 'SIZE_T']);
+
+/**
+ * The dwords that hold a pointer-sized integer which is no size, by its sign: what a program
+ * keeps in one is its own - an index, a hash, an address - and comes back as it was given.
+ *
+ * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
+ */
+function numbersOf(params, shift){
+    /** @type {Record<number, 'iptr' | 'uptr'>} */
+    const numbers = {};
+    let word = shift;
+    for (const { written, kind, words } of parametersOf(params))
+    {
+        if (kind === 'iptr' || (kind === 'size' && !COUNTS.has(firstWord(
+            written.replace(NOT_TYPE, ' ').trim()))))
+        {
+            numbers[word] = kind === 'iptr' ? 'iptr' : 'uptr';
+        }
+        word += words;
+    }
+    return numbers;
+}
 
 /** @typedef {'u32' | 'handle' | 'u16' | 'i16' | 'u8' | 'i8'} DwordKind */
 
@@ -802,66 +779,24 @@ const COUNTS = new Set(['size_t', 'SIZE_T']);
 const DWORDS = new Set(['u32', 'handle', 'u16', 'i16', 'u8', 'i8']);
 
 /**
- * What a parameter's type says of a call's arguments. Its kind is taken where it says more than
- * a dword's 32 bits do: how much of the slot is the value - a caller leaves the rest of a WORD's
- * as it was - and by what sign (`dword`); or a pointer-sized integer that is no size, by its
- * sign: what a program keeps in one is its own and comes back as it was given (`number`).
+ * The dwords whose kind says more than their 32 bits: how much of the slot is the value - a
+ * caller leaves the rest of a WORD's as it was - and by what sign.
  *
- * @typedef {{ words: number, quad: boolean, float: 'f32' | 'f64' | null, struct: number,
- *     address: boolean, size: boolean, number: 'iptr' | 'uptr' | null,
- *     dword: DwordKind | null }} Facts
+ * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
  */
-
-/** @type {Facts} */
-const POINTER = Object.freeze({ words: 1, quad: false, float: null, struct: 0, address: true,
-    size: false, number: null, dword: null });
-
-/** By a type, or by a whole parameter where its name is not told from it. */
-/** @type {Map<string, Facts>} */
-const factsByType = new Map();
-/** What a type is not said by alone: the word after it may be more of it. */
-const QUALIFIERS = /\b(?:const|CONST|struct|enum|unsigned|signed|IN|OUT|OPTIONAL|_\w*)$/;
-
-/**
- * A parameter as it is kept: without its name, where it ends in one. A process declares
- * thousands of parameters of a few hundred types.
- *
- * @param {string} param
- */
-function typeIn(param){
-    const at = param.lastIndexOf(' ');
-    const code = param.charCodeAt(at + 1);
-    if (at < 0 || code < SMALL_A || code > SMALL_Z || C_TYPES.test(param.slice(at + 1)))
+function dwordsOf(params, shift){
+    /** @type {Record<number, DwordKind>} */
+    const dwords = {};
+    let word = shift;
+    for (const { kind, words } of parametersOf(params))
     {
-        return param;
+        if (kind !== null && DWORDS.has(kind))
+        {
+            dwords[word] = /** @type {DwordKind} */ (kind);
+        }
+        word += words;
     }
-    const type = param.slice(0, at);
-    return QUALIFIERS.test(type) ? param : type;
-}
-
-/** @param {string} param @returns {Facts} */
-function factsOf(param){
-    if (param.includes('*') || param.includes('['))
-    {
-        return POINTER;
-    }
-    const key = typeIn(param);
-    let facts = factsByType.get(key);
-    if (facts === undefined)
-    {
-        const type = valueType(param);
-        const kind = kindOf(param);
-        const one = [param];
-        facts = { words: wordCount(type), quad: QUAD.has(type),
-            float: DOUBLE.has(type) ? 'f64' : SINGLE.has(type) ? 'f32' : null,
-            struct: STRUCT.get(type) ?? 0, address: pointerWords(one, true, false).length > 0,
-            size: pointerWords(one, false, true).length > 0,
-            number: kind === 'iptr' ? 'iptr' : kind === 'size' && !COUNTS.has(firstWord(
-                param.replace(NOT_TYPE, ' ').trim())) ? 'uptr' : null,
-            dword: kind !== null && DWORDS.has(kind) ? /** @type {DwordKind} */ (kind) : null };
-        factsByType.set(key, facts);
-    }
-    return facts;
+    return dwords;
 }
 
 /**
@@ -935,31 +870,8 @@ export function noRoomFor({ sig, noRoom }){
     return noRoomOf(result, name);
 }
 
-/** By signature: a function's, a method's and a thiscall's. */
-/** @type {Map<string, Shape>[]} */
-const shapes = [new Map(), new Map(), new Map()];
-/** @type {Omit<Shape, 'argBytes' | 'addresses' | 'returns'>} */
-const NOTHING = Object.freeze({
-    quadwords: /** @type {number[]} */ (/** @type {unknown} */ (Object.freeze([]))),
-    floats: Object.freeze({}), structs: Object.freeze({}),
-    sizes: /** @type {number[]} */ (/** @type {unknown} */ (Object.freeze([]))),
-    numbers: Object.freeze({}), dwords: Object.freeze({}) });
-
-/** @type {string[]} */
-const NO_PARAMETERS = [];
-
-/** Whether each result, as it is written, is an address. @type {Map<string, boolean>} */
-const addressed = new Map();
-/** @param {string} result */
-function answersAddress(result){
-    let known = addressed.get(result);
-    if (known === undefined)
-    {
-        known = resultOf(result) === 'address';
-        addressed.set(result, known);
-    }
-    return known;
-}
+/** @type {Map<string, Shape>} */
+const shapes = new Map();
 
 /**
  * An interface's methods in vtable order, each by the signature a header gives it: its name,
@@ -983,75 +895,60 @@ export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
  * @returns {Shape}
  */
 export function declarationOf(sig, { method = false, thiscall = false } = {}){
-    const known = shapes[method ? 1 : thiscall ? 2 : 0];
-    const before = known.get(sig);
-    if (before)
+    const key = `${method ? 'm' : thiscall ? 't' : 'f'}|${sig}`;
+    const known = shapes.get(key);
+    if (known)
     {
-        return before;
+        return known;
     }
     const { result, params } = partsOf(sig);
-    const listed = paramsOf(params);
-    const args = listed.length === 1 && /^void$/i.test(listed[0]) ? NO_PARAMETERS : listed;
-    // What few signatures have is one for all of them that have none.
-    /** @type {{ quadwords: number[], floats: Shape['floats'], structs: Shape['structs'],
-     *     sizes: number[], numbers: Shape['numbers'], dwords: Shape['dwords'] }} */
-    let { quadwords, floats, structs, sizes, numbers, dwords } = NOTHING;
-    const addresses = method || thiscall ? [0] : [];
-    let at = addresses.length;
-    const first = at;
-    for (let slot = 0; slot < args.length && args[slot] !== '...'; slot++)
+    const shift = method || thiscall ? 1 : 0;
+    const args = paramsOf(params);
+    const { layout, words } = parameterLayout(args);
+    const quadwords = layout.quad.map(word=>word + shift);
+    /** @type {Record<number, 'f32' | 'f64'>} */
+    const floats = {};
+    for (const [word, kind] of Object.entries(layout.floats))
     {
-        const facts = factsOf(args[slot]);
-        const { words, float, number, dword } = facts;
-        const inStruct = facts.struct !== 0;
-        if (facts.quad)
+        // A double is two dwords for a 64-bit caller and one slot; a float is in
+        // an XMM register among the first four slots, and past them its stack
+        // slot's low dword, which needs no word.
+        if (kind === 'f64' || layout.slots[Number(word)] + shift < 4)
         {
-            quadwords = quadwords === NOTHING.quadwords ? [at] : [...quadwords, at];
+            floats[Number(word) + shift] = kind;
         }
-        else if (float !== null)
-        {
-            // A double is two dwords for a 64-bit caller and one slot; a float is in
-            // an XMM register among the first four slots, and past them its stack
-            // slot's low dword, which needs no word.
-            if (float === 'f64' || slot + first < 4)
-            {
-                floats = floats === NOTHING.floats ? {} : floats;
-                floats[at] = float;
-            }
-        }
-        else if (inStruct)
-        {
-            structs = structs === NOTHING.structs ? {} : structs;
-            structs[at] = facts.struct;
-        }
-        else if (facts.address)
-        {
-            addresses.push(at);
-        }
-        else if (facts.size)
-        {
-            sizes = sizes === NOTHING.sizes ? [at] : [...sizes, at];
-        }
-        if (number !== null)
-        {
-            numbers = numbers === NOTHING.numbers ? {} : numbers;
-            numbers[at] = number;
-        }
-        if (dword !== null)
-        {
-            dwords = dwords === NOTHING.dwords ? {} : dwords;
-            dwords[at] = dword;
-        }
-        at += words;
     }
+    /** @type {Record<number, number>} */
+    const structs = {};
+    for (const [word, size] of Object.entries(layout.structs))
+    {
+        structs[Number(word) + shift] = size;
+    }
+    /** @param {number[]} places */
+    const placed = places=>places.map(word=>word + shift).filter(at=>!quadwords.includes(at)
+        && !quadwords.includes(at - 1) && floats[at] === undefined
+        && !Object.entries(structs).some(([from, size])=>at >= Number(from)
+            && at < Number(from) + size));
     /** @type {Shape} */
-    const shape = { argBytes: at * 4, quadwords, floats, structs, addresses, sizes, numbers,
-        dwords };
-    if (answersAddress(result))
+    const shape = {
+        argBytes: (words + shift) * 4,
+        quadwords,
+        floats,
+        structs,
+        addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
+        sizes: placed(pointerWords(args, false, true)),
+        numbers: numbersOf(params, shift),
+        dwords: dwordsOf(params, shift),
+    };
+    if (args.at(-1) === '...')
+    {
+        shape.list = true;
+    }
+    if (resultOf(result) === 'address')
     {
         shape.returns = 'pointer';
     }
-    known.set(sig, Object.freeze(shape));
+    shapes.set(key, Object.freeze(shape));
     return shape;
 }
 
@@ -1094,8 +991,8 @@ export const isDeclared = (spec, form)=>signatureIn(spec, form) !== undefined
 
 /**
  * A spec's call: its `sig`'s declaration, each field a spec names beside it
- * taking that field's place (what a signature cannot say, as a variadic's
- * count). A spec with no `sig` has only what it names.
+ * taking that field's place (what a signature cannot say, as a constructor's
+ * hidden flag). A spec with no `sig` has only what it names.
  *
  * A C++ function's decorated name is a declaration too (`name`, read by
  * `signatureOfName`). A thiscall's `this`, its first dword, is an address.
@@ -1118,8 +1015,8 @@ export function shapeOf(spec, form){
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
     }
     // A spec that says its own bytes, other than its signature's, has arguments the
-    // signature does not (a variadic's) or lacks some it has (a comment cut short): what the
-    // signature derives past the spec's own dwords is no argument of it.
+    // signature does not say (a constructor's virtual-base flag) or takes them elsewhere (in
+    // registers): what the signature derives past the spec's own dwords is no argument of it.
     if (spec.argBytes !== undefined && derived.argBytes !== undefined
         && spec.argBytes !== derived.argBytes)
     {
@@ -1182,15 +1079,3 @@ export const signed = (sig, spec, noRoom)=>{
     return /** @type {T & { sig: string }} */ (spec === undefined ? undefined
         : { ...spec, sig, ...noRoom === undefined ? {} : { noRoom } });
 };
-
-/**
- * Every spec a helper makes at once (`...both('PathIsUNC', 4, body)`: the A and
- * the W) given the one signature.
- *
- * @template {Record<string, any>} T
- * @param {string} sig  `RET Name(params)`
- * @param {T} specs
- * @returns {T}
- */
-export const signedAll = (sig, specs)=>/** @type {T} */ (Object.fromEntries(
-    Object.entries(specs).map(([name, spec])=>[name, signed(sig, spec)])));

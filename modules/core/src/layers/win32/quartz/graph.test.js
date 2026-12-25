@@ -99,7 +99,7 @@ function soundMs(blocks){
 function createHost({ clip } = {}){
     const bytes = new Uint8Array(0x4000);
     const view = new DataView(bytes.buffer);
-    /** @type {{ hwnd: number, message: number, wParam: number, lParam: number }[]} */
+    /** @type {{ hwnd: number, message: number, wParam: number, lParam: number | bigint }[]} */
     const posted = [];
     /** @type {string[]} */
     const reported = [];
@@ -127,7 +127,7 @@ function createHost({ clip } = {}){
         },
         /** @param {string} api @param {string} detail */
         divergence: (api, detail)=>reported.push(`${api}: ${detail}`),
-        /** @param {{ hwnd: number, message: number, wParam: number, lParam: number }} m */
+        /** @param {{ hwnd: number, message: number, wParam: number, lParam: number | bigint }} m */
         post: m=>{
             posted.push(m);
         },

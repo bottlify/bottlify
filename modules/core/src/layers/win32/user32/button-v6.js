@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { messageAddress, messageWord } from '../common/pointers.js';
 
 /**
  * The messages only Common Controls 6's button answers (BCM_*): its image
@@ -391,8 +390,7 @@ export function createButtonV6(env){
      * button's.
      *
      * @param {any} record @param {any} state
-     * @param {{ message: number, wParam: number, lParam: number,
-     *     wide?: import('../common/pointers.js').WideParams }} message
+     * @param {{ message: number, wParam: number, lParam: number }} message
      * @returns {number | undefined}
      */
     const answer = (record, state, message)=>{
@@ -402,7 +400,7 @@ export function createButtonV6(env){
         }
         const six = sixOf(state);
         const kind = record.style & BS_TYPEMASK;
-        const [wParam, lParam] = [messageWord(message), messageAddress(message)];
+        const [wParam, lParam] = [message.wParam, message.lParam];
         switch (message.message){
             case BCM_GETIDEALSIZE:
                 return idealSize(record, state, lParam);

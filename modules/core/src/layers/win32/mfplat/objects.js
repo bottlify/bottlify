@@ -442,11 +442,11 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT SetCurrentLength(DWORD current)',
             name: 'SetCurrentLength', invoke: (object, [current])=>{
-                if ((current >>> 0) > object.state.max)
+                if (current > object.state.max)
                 {
                     return E_INVALIDARG;
                 }
-                object.state.current = current >>> 0;
+                object.state.current = current;
                 return S_OK;
             } },
         { sig: 'HRESULT GetMaxLength(DWORD *max)',
@@ -606,7 +606,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT SetSampleFlags(DWORD flags)',
             name: 'SetSampleFlags', invoke: (object, [flags])=>{
-                object.state.flags = flags >>> 0;
+                object.state.flags = flags;
                 return S_OK;
             } },
         { sig: 'HRESULT GetSampleTime(LONGLONG *time)',
@@ -628,7 +628,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT GetBufferByIndex(DWORD index, IMFMediaBuffer **buffer)',
             name: 'GetBufferByIndex', invoke: (object, [index, out])=>{
-                const pointer = object.state.buffers[index >>> 0];
+                const pointer = object.state.buffers[index];
                 if (pointer === undefined || out === 0)
                 {
                     return E_INVALIDARG;
@@ -694,11 +694,11 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT RemoveBufferByIndex(DWORD index)',
             name: 'RemoveBufferByIndex', invoke: (object, [index])=>{
-                if ((index >>> 0) >= object.state.buffers.length)
+                if (index >= object.state.buffers.length)
                 {
                     return E_INVALIDARG;
                 }
-                const [pointer] = object.state.buffers.splice(index >>> 0, 1);
+                const [pointer] = object.state.buffers.splice(index, 1);
                 const thread = host.callerThread?.();
                 return drive((function* (){
                     yield kit.release(pointer, thread);

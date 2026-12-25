@@ -14,6 +14,8 @@
  * own (`PassRules`), kept where a real device refuses a frame.
  */
 
+import { bufferCopyRefusal, copyRefusal, mappedRefusal } from './copy-rules.fixture.js';
+
 /** @type {readonly any[]} */
 const NO_ENTRIES = Object.freeze([]);
 const NO_DESCRIPTOR = Object.freeze({});
@@ -23,6 +25,11 @@ const STENCIL_FORMATS = new Set(['stencil8', 'depth24plus-stencil8', 'depth32flo
 const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !== 'keep')
     || (face.depthFailOp !== undefined && face.depthFailOp !== 'keep')
     || (face.passOp !== undefined && face.passOp !== 'keep'));
+
+/** A side of a command's that is gone, or is the program's yet, as it is submitted.
+ * @param {string} what @param {any} one @returns {string | null} */
+export const goneRefusal = (what, one)=>(one.destroyed ? `${what}: "${one.descriptor?.label ?? ''}"`
+    + ' is destroyed' : one.mapped ? `${what}: "${one.descriptor?.label ?? ''}" is mapped` : null);
 
 /** A size's width, height or layers, given as a dictionary or a sequence.
  * @param {any} size @param {0 | 1 | 2} at */
@@ -289,8 +296,8 @@ class StillEncoder {
         this.told = told;
         this.invalid = false;
         this.pass = new StillPass(this, told);
-        /** The buffers its copies name, asked at submit whether they are there yet: three
-         * places each, why it is refused and the two. */
+        /** What its copies name, asked at submit whether it is there yet and not mapped: three
+         * places each, the copy and its two sides. */
         this.named = new Kept();
         /** What it is finished as. */
         this.commands = { kind: 'commandBuffer', encoder: this };
@@ -322,8 +329,14 @@ class StillEncoder {
         return COMPUTE;
     }
 
-    /** @param {any} source @param {number} _from @param {any} destination */
-    copyBufferToBuffer(source, _from, destination){
+    /**
+     * @param {any} source @param {number} from @param {any} destination @param {number} to
+     * @param {number} size
+     */
+    copyBufferToBuffer(source, from, destination, to, size){
+        this.hold(bufferCopyRefusal(source, from, destination, to, size)
+            ?? mappedRefusal(source, 'copyBufferToBuffer')
+            ?? mappedRefusal(destination, 'copyBufferToBuffer'));
         this.name('copyBufferToBuffer', source, destination);
     }
 
@@ -334,70 +347,56 @@ class StillEncoder {
 
     /** @param {any} source @param {any} destination @param {any} size */
     copyBufferToTexture(source, destination, size){
-        this.blocks(source, destination, size);
+        this.copied(source, destination, size, 'copyBufferToTexture');
     }
 
     /** @param {any} source @param {any} destination @param {any} size */
     copyTextureToBuffer(source, destination, size){
-        this.blocks(source, destination, size);
+        this.copied(source, destination, size, 'copyTextureToBuffer');
     }
 
     /** @param {any} source @param {any} destination @param {any} size */
     copyTextureToTexture(source, destination, size){
-        this.blocks(source, destination, size);
+        this.copied(source, destination, size, 'copyTextureToTexture');
     }
 
-    /** @param {any} source @param {any} destination @param {any} size */
-    blocks(source, destination, size){
-        const why = blocksRefusal(source, destination, size);
-        why !== null && this.name(why, null, null);
+    /** @param {any} source @param {any} destination @param {any} size @param {string} what */
+    copied(source, destination, size, what){
+        const from = source.texture ?? source.buffer;
+        const to = destination.texture ?? destination.buffer;
+        this.hold(copyRefusal(source, destination, size) ?? mappedRefusal(from, what)
+            ?? mappedRefusal(to, what));
+        this.name(what, from, to);
     }
 
     finish(){
         return this.commands;
     }
 
-    /** Its commands are taken: what they are refused for is told, and it holds nothing more. */
-    submitted(){
+    /** Why its commands are refused as they are submitted, or null. @returns {string | null} */
+    refusal(){
         if (this.invalid)
         {
-            this.told.refuse('[Invalid CommandBuffer] is invalid.');
+            return '[Invalid CommandBuffer] is invalid.';
         }
         const { items, count } = this.named;
-        for (let n = 0; n < count && !this.invalid; n += 3)
+        for (let n = 0; n < count; n += 3)
         {
-            if (items[n + 1] === null)
+            const why = goneRefusal(items[n], items[n + 1]) ?? goneRefusal(items[n], items[n + 2]);
+            if (why !== null)
             {
-                this.told.refuse(items[n]);
-            }
-            else if (items[n + 1].destroyed || items[n + 2].destroyed)
-            {
-                this.told.refuse(`${items[n]}: a destroyed buffer`);
+                return why;
             }
         }
+        return null;
+    }
+
+    /** Its commands are taken, and it holds nothing more. */
+    submitted(){
         this.named.clear();
         this.pass.rules.clear();
         this.invalid = false;
     }
-}
-
-/** Whether a side of a copy is a compressed texture's and cuts a block of it.
- * @param {any} side @param {number} width @param {number} height */
-const cutsBlock = (side, width, height)=>!!side.texture?.blocks && ((side.origin?.x ?? 0) % 4 !== 0
-    || (side.origin?.y ?? 0) % 4 !== 0 || width % 4 !== 0 || height % 4 !== 0);
-
-/**
- * Why a copy between these is refused, or null: a compressed texture is copied in whole blocks,
- * its origin and the copy's extent multiples of the block, a level of 2x2 or 1x1 as its 4x4.
- *
- * @param {any} from @param {any} to @param {any} size @returns {string | null}
- */
-export function blocksRefusal(from, to, size){
-    const width = sizeAt(size, 0);
-    const height = sizeAt(size, 1);
-    const wrong = cutsBlock(from, width, height) ? from : cutsBlock(to, width, height) ? to : null;
-    return wrong === null ? null : `a copy of ${wrong.texture.descriptor.format} is not in whole`
-        + ` blocks: ${width}x${height} at ${wrong.origin?.x ?? 0},${wrong.origin?.y ?? 0}`;
 }
 
 /**
@@ -412,6 +411,13 @@ export function createStillFrames(told){
     return {
         createCommandEncoder: ()=>spare.pop() ?? new StillEncoder(told),
         submitted(buffers){
+            // One that is refused takes the whole submit with it.
+            let why = null;
+            for (let n = 0; n < buffers.length && why === null; n++)
+            {
+                why = buffers[n].encoder.refusal();
+            }
+            why !== null && told.refuse(why);
             for (let n = 0; n < buffers.length; n++)
             {
                 buffers[n].encoder.submitted();

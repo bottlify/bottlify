@@ -26,7 +26,7 @@ function setup(pointerSize = 4){
 test('an interface it lacks is absent, and named once an id', ()=>{
     const { call, reported } = setup();
     assert.equal(call('nvapi_QueryInterface', 0x0150e828), 'NvAPI_Initialize'.length);
-    for (const id of [0x12345678, 0x9abdd40d | 0, 0x12345678, 0x9abdd40d | 0])
+    for (const id of [0x12345678, 0x9abdd40d, 0x12345678, 0x9abdd40d])
     {
         assert.equal(call('nvapi_QueryInterface', id), 0);
     }

@@ -12,6 +12,8 @@ import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { EEXIST, EINVAL } from './globals.js';
+import { spreadLists } from './variadic.fixture.js';
 
 // The volume fake lives with the rest of the harness; other layers' tests
 // import it from here.
@@ -37,7 +39,8 @@ function build(options = {}){
         iob: ()=>IOB,
         errno: code=>errno.push(code),
     }));
-    return { memory, files, fns, console, errno };
+    return { memory, files, console, errno,
+        fns: spreadLists(fns, memory.guest, memory.allocate(64)) };
 }
 
 test('a stream reads whole elements, tells its position, seeks and closes', ()=>{
@@ -95,6 +98,34 @@ test('a file that is not there is null to open for reading, and made to open for
     assert.equal(fns.ftell.handler([again]), 10);
     fns.fclose.handler([again]);
     assert.equal(String.fromCharCode(...files.files['C:\\new.txt']), 'hellohello');
+});
+
+test('x makes a file that must not be there, and goes with a w alone', ()=>{
+    const { memory, files, fns, errno } = build();
+    const path = memory.put('C:\\new.txt');
+    const open = (/** @type {string} */ mode)=>fns.fopen.handler([path, memory.put(mode)]);
+    for (const mode of ['wx', 'w+x', 'wbx'])
+    {
+        const stream = open(mode);
+        assert.notEqual(stream, 0, mode);
+        fns.fclose.handler([stream]);
+        assert.equal(open(mode), 0, `${mode} over a file`);
+        assert.equal(errno.at(-1), EEXIST);
+        delete files.files['C:\\new.txt'];
+    }
+    for (const mode of ['rx', 'ax', 'xw'])
+    {
+        assert.equal(open(mode), 0, mode);
+        assert.equal(errno.at(-1), EINVAL);
+    }
+});
+
+test('a temporary file is in the root of the drive, not in the program\'s folder', ()=>{
+    const { files, fns } = build();
+    const before = Object.keys(files.files);
+    assert.notEqual(fns.tmpfile.handler([]), 0);
+    const [made] = Object.keys(files.files).filter(path=>!before.includes(path));
+    assert.match(made, /^\\t[0-9a-z.]+$/);
 });
 
 test('a read whose bytes are still on their way answers when they arrive', async()=>{
@@ -250,7 +281,6 @@ test('fopen and fclose say why they failed in errno', ()=>{
     // tests, test_fopen_fclose_fcloseall).
     const { memory, fns, errno } = build();
     const ENOENT = 2;
-    const EINVAL = 22;
 
     assert.equal(fns.fopen.handler([memory.put('C:\\none.txt'), memory.put('r')]), 0);
     assert.deepEqual(errno.splice(0), [ENOENT]);
@@ -305,8 +335,6 @@ function runtime(contents, { fmode = 0 } = {}){
     const host = {
         ...memory, free: (/** @type {number} */ at)=>freed.push(at) > 0, files, iob: ()=>IOB,
         errno: record,
-        varargs: (/** @type {number} */ list)=>
-            Array.from({ length: 8 }, (_, slot)=>memory.u32(list + slot * 4)),
     };
     const fns = /** @type {Record<string, any>} */ ({
         ...createIoFunctions(host, descriptors),
@@ -324,7 +352,8 @@ function runtime(contents, { fmode = 0 } = {}){
     const flag = stream=>memory.u32(stream + FLAG);
     /** @param {string} name */
     const text = name=>String.fromCharCode(...files.files[name]);
-    return { memory, files, fns, errno, open, gets, flag, text, console, freed };
+    return { memory, files, errno, open, gets,
+        fns: spreadLists(fns, memory.guest, memory.allocate(64)), flag, text, console, freed };
 }
 
 test('the end of the file and an error reach the record\'s _flag, where the macros read them', ()=>{
@@ -589,7 +618,6 @@ test('fgetpos and fsetpos refuse a null argument, and fsetpos a position before 
     const { memory, fns, open, errno } = runtime({ 'C:\\data.bin': 'abc' });
     const file = open('C:\\data.bin', 'rb');
     const pos = memory.allocate(8);
-    const EINVAL = 22;
 
     assert.notEqual(fns.fgetpos.handler([file, 0]), 0);
     assert.notEqual(fns.fgetpos.handler([0, pos]), 0);
@@ -789,7 +817,9 @@ test('a stream on a descriptor on a handle: fclose closes all three', ()=>{
     const O_TEXT = 0x4000;
     const out = fns._fdopen.handler([fns._open_osfhandle.handler([STD_OUTPUT, O_TEXT]),
         memory.put('w')]);
-    fns.fprintf.handler([out, memory.put('%d'), 42]);
+    const list = memory.allocate(4);
+    memory.guest.set32(list, 42);
+    fns.fprintf.handler([out, memory.put('%d'), list]);
     assert.deepEqual(console, [[2, '42']]);
 });
 

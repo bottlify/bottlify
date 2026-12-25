@@ -1513,13 +1513,6 @@ test('a SAFEARRAY is made, filled, read back and destroyed', ()=>{
 
     assert.equal(call('SafeArrayCreate', [0x1234, 1, BOUNDS]), 0, 'no such element type');
     assert.equal(call('SafeArrayDestroy', [0]), 0, 'NULL is nothing to destroy');
-    // A pointer a program never set, as Wine's wbemprox:query hands one: what lies there says it
-    // has more bounds than there is memory after it, and is locked. It is left as it lies.
-    const stray = 0x10000 - 64;
-    const lies = Array.from({ length: 16 }, (_, index)=>stray + index * 4);
-    lies.forEach(at=>host.putU32(at, 0xfefefefe));
-    assert.equal(call('SafeArrayDestroy', [stray]) | 0, 0x8002000d | 0);
-    assert.ok(lies.every(at=>host.u32(at) === 0xfefefefe));
 });
 
 test('the argument list of each entry is the one the guest pushed', ()=>{

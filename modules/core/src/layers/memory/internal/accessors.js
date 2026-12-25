@@ -122,9 +122,6 @@ function wideEnd(found, offset, bytes, from = 0, length = bytes.length){
 }
 const LOW_ZERO = -2;
 
-/** What a scan found: one, as every string a program hands over is scanned. */
-const FOUND = { index: 0, byte: 0 };
-
 /**
  * @typedef {{ index: number, byte: number }} Match
  * @param {Uint8Array | Match} wanted @param {number} offset @param {Uint8Array} bytes
@@ -141,9 +138,7 @@ function findByte(wanted, offset, bytes, from = 0, length = bytes.length){
         const byte = bytes[from + i];
         if (byte === 0 || wanted[byte] !== 0)
         {
-            FOUND.index = offset + i;
-            FOUND.byte = byte;
-            return FOUND;
+            return { index: offset + i, byte };
         }
     }
     return wanted;
@@ -885,7 +880,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          * @param {number} limit    Refuses to scan past this many bytes.
          * @param {Uint8Array} wanted  Byte values that end the scan, nonzero at
          *     the ones that do. The terminator ends it whether marked or not.
-         * @returns {{ index: number, byte: number }}  read at once: the next scan writes over it
+         * @returns {{ index: number, byte: number }}
          */
         scanCString(address, limit = 4096, wanted = NO_BYTES){
             const found = /** @type {{ index: number, byte: number }} */ (
@@ -904,7 +899,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          */
         readWideString(address, limit = 8192){
             const units = scanWideString(address, limit);
-            return readGuestText(foldBytes, address, units * 2, true, readInto);
+            return readGuestText(foldBytes, address, units * 2, true);
         },
 
         scanWideString,

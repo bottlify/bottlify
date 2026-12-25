@@ -33,6 +33,7 @@
 
 import { encodeAnsi } from '../kernel32/locale.js';
 import { after } from '../common/after.js';
+import { numberOf } from '../common/message.js';
 import { wholeAddress } from '../common/pointers.js';
 import { dialogTemplate } from '../common/dialog-template.js';
 import { utf16z } from '../common/utf16.js';
@@ -1637,7 +1638,7 @@ export function createPropertySheetFunctions(host){
             host.divergence?.('PropertySheet', 'no window manager to make a sheet with');
             return -1;
         }
-        if (wholeAddress(header) === 0 || get(header, PSH, 'dwSize') < SHEET_1)
+        if (header === 0 || get(header, PSH, 'dwSize') < SHEET_1)
         {
             return -1;
         }
@@ -1694,7 +1695,8 @@ export function createPropertySheetFunctions(host){
                 return -1;
             }
             sheetProcedure ||= /** @type {NonNullable<SheetHost['procedure']>} */ (
-                host.procedure)('PropertySheetProc', sheetProc);
+                host.procedure)('PropertySheetProc',
+                /** @param {(number | bigint)[]} args */ args=>sheetProc(args.map(numberOf)));
             return after(sheetCallback(sheet, 0, PSCB_PRECREATE, sheet.template, thread), ()=>{
                 const key = nextKey++;
                 pending.set(key, sheet);

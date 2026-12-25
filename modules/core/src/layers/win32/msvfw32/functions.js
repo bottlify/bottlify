@@ -227,12 +227,12 @@ export function createMsvfwFunctions(host){
         /** Closes its codec and frees its frame. */
         DrawDibClose: { sig: 'BOOL DrawDibClose(HDRAWDIB hdd)',
             handler: async(/** @type {number[]} */ [handle])=>{
-                const state = drawdibs.get(handle >>> 0);
+                const state = drawdibs.get(handle);
                 if (!state)
                 {
                     return 0;
                 }
-                drawdibs.delete(handle >>> 0);
+                drawdibs.delete(handle);
                 if (state.hic)
                 {
                     await icm.close(state.hic);
@@ -260,14 +260,14 @@ export function createMsvfwFunctions(host){
         handler: async(/** @type {number[]} */ args)=>{
             const [handle, dc, xDst, yDst, dxDst, dyDst, info, data, xSrc, ySrc, dxSrc,
                 dySrc] = args;
-            const state = drawdibs.get(handle >>> 0);
+            const state = drawdibs.get(handle);
             const header = readHeader(guest, info);
             if (!state || !header || header.width <= 0 || header.height <= 0 || !host.stretchDIBits)
             {
                 return 0;
             }
-            let format = wholeAddress(info);
-            let bits = wholeAddress(data);
+            let format = info;
+            let bits = data;
             if (header.compression !== BI_RGB && header.compression !== BI_BITFIELDS)
             {
                 if (!await decompressFor(state, info, data, header))
@@ -277,8 +277,8 @@ export function createMsvfwFunctions(host){
                 format = state.format;
                 bits = state.bits;
             }
-            const width = (dxDst | 0) < 0 ? dxSrc | 0 : dxDst | 0;
-            const height = (dyDst | 0) < 0 ? dySrc | 0 : dyDst | 0;
+            const width = dxDst < 0 ? dxSrc : dxDst;
+            const height = dyDst < 0 ? dySrc : dyDst;
             const drawn = host.stretchDIBits([dc, xDst, yDst, width, height, xSrc, ySrc, dxSrc,
                 dySrc,
                 bits, format, DIB_RGB_COLORS, SRCCOPY]);
@@ -289,16 +289,16 @@ export function createMsvfwFunctions(host){
         DrawDibBegin: { sig: 'BOOL DrawDibBegin(HDRAWDIB hdd, HDC hdc, int dxDest, int dyDest, '
                 + 'LPBITMAPINFOHEADER lpbi, int dxSrc, int dySrc, UINT wFlags)',
         handler: (/** @type {number[]} */ [handle])=>
-            (drawdibs.has(handle >>> 0) ? 1 : 0) },
+            (drawdibs.has(handle) ? 1 : 0) },
         DrawDibEnd: { sig: 'BOOL DrawDibEnd(HDRAWDIB hdd)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+                (drawdibs.has(handle) ? 1 : 0) },
         DrawDibStart: { sig: 'BOOL DrawDibStart(HDRAWDIB hdd, DWORD rate)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+                (drawdibs.has(handle) ? 1 : 0) },
         DrawDibStop: { sig: 'BOOL DrawDibStop(HDRAWDIB hdd)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+                (drawdibs.has(handle) ? 1 : 0) },
         /**
          * The
          * colours that changed in the system palette - none, the display is
@@ -311,7 +311,7 @@ export function createMsvfwFunctions(host){
         /** A true-colour display takes any. */
         DrawDibSetPalette: { sig: 'BOOL DrawDibSetPalette(HDRAWDIB hdd, HPALETTE hpal)',
             handler: (/** @type {number[]} */ [handle])=>
-                (drawdibs.has(handle >>> 0) ? 1 : 0) },
+                (drawdibs.has(handle) ? 1 : 0) },
         /** None, on a true-colour display. */
         DrawDibGetPalette: { sig: 'HPALETTE DrawDibGetPalette(HDRAWDIB hdd)', handler: ()=>0 },
 

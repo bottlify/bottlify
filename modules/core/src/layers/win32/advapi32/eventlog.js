@@ -29,7 +29,6 @@
 import { ThreadValues } from '../common/thread-values.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { HKEY_LOCAL_MACHINE } from './registry.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { ERROR_DISK_FULL, readInOrder, writeAt } from '../kernel32/vfs.js';
 
@@ -314,7 +313,7 @@ export function createEventLogFunctions(host){
     const handleOf = (handle, kind)=>{
         try
         {
-            const object = host.handles.resolve(handle >>> 0, 'eventlog');
+            const object = host.handles.resolve(handle, 'eventlog');
             return object && (kind === undefined || object.kind === kind) ? object : null;
         }
         catch (e){
@@ -343,16 +342,16 @@ export function createEventLogFunctions(host){
         /** @param {number[]} args */
         handler: ([serverName, sourceName])=>{
             const read = readerOf(wide);
-            if ((sourceName >>> 0) === 0)
+            if (sourceName === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            if (!isLocal((serverName >>> 0) === 0 ? null : read(wholeAddress(serverName),
+            if (!isLocal(serverName === 0 ? null : read(serverName,
                 MAX_NAME)))
             {
                 return fail(RPC_S_SERVER_UNAVAILABLE);
             }
-            const source = read(wholeAddress(sourceName), MAX_NAME);
+            const source = read(sourceName, MAX_NAME);
             const log = logFor(source);
             return host.handles.open('eventlog', { kind: 'log', log, source, cursor: null,
                 register });
@@ -380,18 +379,18 @@ export function createEventLogFunctions(host){
                 texts.push(pointer === 0 ? '' : read(pointer, MAX_NAME));
             }
             // Copies: the record keeps its SID and data past the call, as the log does.
-            const sidBytes = (sid >>> 0) === 0 ? null
+            const sidBytes = sid === 0 ? null
                 : guest.snapshot(sid, 8 + 4 * guest.u8(sid + 1));
             if ((type & 0xffff) === EVENTLOG_ERROR_TYPE)
             {
-                host.reportError?.(object.source, id >>> 0, texts);
+                host.reportError?.(object.source, id, texts);
             }
             append(object.log, {
-                id: id >>> 0, type: type & 0xffff, category: category & 0xffff,
+                id: id, type: type & 0xffff, category: category & 0xffff,
                 source: object.source, sid: sidBytes, strings: texts,
-                data: (data >>> 0) === 0 || (dataSize >>> 0) === 0
+                data: data === 0 || dataSize === 0
                     ? new Uint8Array(0) : guest.snapshot(data,
-                        dataSize >>> 0),
+                        dataSize),
             });
             return 1;
         },
@@ -418,10 +417,10 @@ export function createEventLogFunctions(host){
         handler: (/** @type {number[]} */ [handle, flags, offset, buffer, size, read, needed])=>{
             const how = flags & (EVENTLOG_SEQUENTIAL_READ | EVENTLOG_SEEK_READ);
             const way = flags & (EVENTLOG_FORWARDS_READ | EVENTLOG_BACKWARDS_READ);
-            if ((read >>> 0) === 0 || (needed >>> 0) === 0
+            if (read === 0 || needed === 0
                 || (how !== EVENTLOG_SEQUENTIAL_READ && how !== EVENTLOG_SEEK_READ)
                 || (way !== EVENTLOG_FORWARDS_READ && way !== EVENTLOG_BACKWARDS_READ)
-                || (buffer >>> 0) === 0)
+                || buffer === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -435,7 +434,7 @@ export function createEventLogFunctions(host){
             let index;
             if (how === EVENTLOG_SEEK_READ)
             {
-                index = records.findIndex(record=>record.number === (offset >>> 0));
+                index = records.findIndex(record=>record.number === offset);
                 if (index < 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
@@ -458,7 +457,7 @@ export function createEventLogFunctions(host){
             for (let at = index; at >= 0 && at < records.length; at += forwards ? 1 : -1)
             {
                 const bytes = recordBytes(records[at], wide);
-                if (used + bytes.length > (size >>> 0))
+                if (used + bytes.length > size)
                 {
                     if (out.length === 0)
                     {
@@ -472,7 +471,7 @@ export function createEventLogFunctions(host){
                 used += bytes.length;
                 object.cursor = records[at].number;
             }
-            let at = wholeAddress(buffer);
+            let at = buffer;
             for (const bytes of out)
             {
                 guest.setBytes(at, bytes);
@@ -652,7 +651,7 @@ export function createEventLogFunctions(host){
         sig: 'BOOL BackupEventLog(HANDLE hEventLog, LPCTSTR lpBackupFileName)',
         /** @param {number[]} args */
         handler: ([handle, fileName])=>{
-            if ((fileName >>> 0) === 0)
+            if (fileName === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -661,7 +660,7 @@ export function createEventLogFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            const error = backup(records, readerOf(wide)(wholeAddress(fileName), MAX_NAME));
+            const error = backup(records, readerOf(wide)(fileName, MAX_NAME));
             return error === ERROR_SUCCESS ? 1 : fail(error);
         },
     });
@@ -672,16 +671,16 @@ export function createEventLogFunctions(host){
         /** @param {number[]} args */
         handler: ([serverName, fileName])=>{
             const read = readerOf(wide);
-            if ((fileName >>> 0) === 0)
+            if (fileName === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            if (!isLocal((serverName >>> 0) === 0 ? null : read(wholeAddress(serverName),
+            if (!isLocal(serverName === 0 ? null : read(serverName,
                 MAX_NAME)))
             {
                 return fail(RPC_S_SERVER_UNAVAILABLE);
             }
-            const path = read(wholeAddress(fileName), MAX_NAME);
+            const path = read(fileName, MAX_NAME);
             const { files } = host;
             const found = files?.stat(path);
             if (!files || !found?.exists || found.isDirectory)
@@ -726,9 +725,9 @@ export function createEventLogFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if ((fileName >>> 0) !== 0)
+            if (fileName !== 0)
             {
-                const error = backup(object.log.records, readerOf(wide)(wholeAddress(fileName),
+                const error = backup(object.log.records, readerOf(wide)(fileName,
                     MAX_NAME));
                 if (error !== ERROR_SUCCESS)
                 {
@@ -748,7 +747,7 @@ export function createEventLogFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        host.handles.close(handle >>> 0);
+        host.handles.close(handle);
         return 1;
     };
 
@@ -765,7 +764,7 @@ export function createEventLogFunctions(host){
             + 'PEVENT_TRACE_PROPERTIES Properties)',
         /** @param {number[]} args */
         handler: ([out, nameAddress, properties])=>{
-            if ((out >>> 0) === 0 || (properties >>> 0) === 0 || (nameAddress >>> 0) === 0)
+            if (out === 0 || properties === 0 || nameAddress === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -774,7 +773,7 @@ export function createEventLogFunctions(host){
             {
                 return ERROR_BAD_LENGTH;
             }
-            const name = readerOf(wide)(wholeAddress(nameAddress), MAX_NAME);
+            const name = readerOf(wide)(nameAddress, MAX_NAME);
             const nameAt = guest.u32(properties + TRACE.LOGGER_NAME);
             const fileAt = guest.u32(properties + TRACE.LOG_FILE_NAME);
             if (nameAt + (name.length + 1) * (wide ? 2 : 1) > size)
@@ -816,19 +815,19 @@ export function createEventLogFunctions(host){
             + 'PEVENT_TRACE_PROPERTIES Properties, ULONG ControlCode)',
         /** @param {number[]} args */
         handler: ([low, , nameAddress, properties, control])=>{
-            if ((properties >>> 0) === 0)
+            if (properties === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const named = (nameAddress >>> 0) === 0 ? null
-                : readerOf(wide)(wholeAddress(nameAddress), MAX_NAME).toUpperCase();
+            const named = nameAddress === 0 ? null
+                : readerOf(wide)(nameAddress, MAX_NAME).toUpperCase();
             const key = named ?? [...sessions].find(([, handle])=>handle === (low >>> 0))?.[0];
             if (key === undefined || !sessions.has(key))
             {
                 return named === null && (low >>> 0) === 0 ? ERROR_INVALID_PARAMETER
                     : ERROR_WMI_INSTANCE_NOT_FOUND;
             }
-            if ((control >>> 0) === EVENT_TRACE_CONTROL_STOP)
+            if (control === EVENT_TRACE_CONTROL_STOP)
             {
                 sessions.delete(key);
             }
@@ -910,8 +909,8 @@ export function createEventLogFunctions(host){
             + 'LPCTSTR MofImagePath, LPCTSTR MofResourceName, PTRACEHANDLE RegistrationHandle)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [request, , control, count, guids, , , out])=>{
-            if ((request >>> 0) === 0 || (control >>> 0) === 0 || (out >>> 0) === 0
-                || ((count >>> 0) !== 0 && (guids >>> 0) === 0))
+            if (request === 0 || control === 0 || out === 0
+                || (count !== 0 && guids === 0))
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -920,9 +919,9 @@ export function createEventLogFunctions(host){
             // TRACE_GUID_REGISTRATION: the GUID's pointer, then the handle Windows
             // fills in, each a pointer wide.
             const word = host.guest.pointerSize;
-            for (let at = 0; at < (count >>> 0); at++)
+            for (let at = 0; at < count; at++)
             {
-                const slot = wholeAddress(guids) + at * 2 * word + word;
+                const slot = guids + at * 2 * word + word;
                 guest.set32(slot, handle);
                 if (word === 8)
                 {
@@ -1008,14 +1007,14 @@ export function createEventLogFunctions(host){
         TraceEvent: {
             sig: 'ULONG TraceEvent(TRACEHANDLE SessionHandle, PEVENT_TRACE_HEADER EventTrace)',
             /** @param {number[]} args */
-            handler: ([, , header])=>(wholeAddress(header) === 0
+            handler: ([, , header])=>(header === 0
                 ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE),
         },
         /** Cdecl, and none of its arguments is read. */
         TraceMessage: {
             sig: 'ULONG TraceMessage(TRACEHANDLE LoggerHandle, ULONG MessageFlags, '
                 + 'LPCGUID MessageGuid, USHORT MessageNumber, ...)',
-            argBytes: 0,
+            convention: 'cdecl',
             handler: ()=>ERROR_INVALID_HANDLE,
         },
 
@@ -1033,8 +1032,8 @@ export function createEventLogFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                return wholeAddress(descriptor) === 0 || ((count >>> 0) !== 0
-                    && wholeAddress(data) === 0)
+                return descriptor === 0 || (count !== 0
+                    && data === 0)
                     ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
             },
         },
@@ -1047,8 +1046,8 @@ export function createEventLogFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                return wholeAddress(descriptor) === 0 || ((count >>> 0) !== 0
-                    && wholeAddress(data) === 0)
+                return descriptor === 0 || (count !== 0
+                    && data === 0)
                     ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
             },
         },
@@ -1069,7 +1068,7 @@ export function createEventLogFunctions(host){
             sig: 'ULONG EventActivityIdControl(ULONG ControlCode, LPGUID ActivityId)',
             /** @param {number[]} args */
             handler: ([code, pointer])=>{
-                if (wholeAddress(pointer) === 0 || (code >>> 0) < 1 || (code >>> 0) > 5)
+                if (pointer === 0 || code < 1 || code > 5)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -1085,7 +1084,7 @@ export function createEventLogFunctions(host){
                 };
                 // A copy: the thread keeps its activity id past the call.
                 const given = ()=>guest.snapshot(pointer, 16);
-                switch (code >>> 0)
+                switch (code)
                 {
                     case 1:
                         guest.setBytes(pointer, current);
@@ -1147,7 +1146,7 @@ export function createEventLogFunctions(host){
             sig: 'BOOL GetNumberOfEventLogRecords(HANDLE hEventLog, PDWORD NumberOfRecords)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -1165,7 +1164,7 @@ export function createEventLogFunctions(host){
             sig: 'BOOL GetOldestEventLogRecord(HANDLE hEventLog, PDWORD OldestRecord)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -1185,7 +1184,7 @@ export function createEventLogFunctions(host){
                 + 'LPVOID lpBuffer, DWORD cbBufSize, LPDWORD pcbBytesNeeded)',
             /** @param {number[]} args */
             handler: ([handle, level, buffer, size, needed])=>{
-                if ((level >>> 0) !== EVENTLOG_FULL_INFO)
+                if (level !== EVENTLOG_FULL_INFO)
                 {
                     return fail(ERROR_INVALID_LEVEL);
                 }
@@ -1193,12 +1192,12 @@ export function createEventLogFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(buffer) === 0 || wholeAddress(needed) === 0)
+                if (buffer === 0 || needed === 0)
                 {
                     return fail(RPC_X_NULL_REF_POINTER);
                 }
                 guest.set32(needed, 4);
-                if ((size >>> 0) < 4)
+                if (size < 4)
                 {
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
@@ -1227,7 +1226,7 @@ export function createEventLogFunctions(host){
                 + 'ULONG PropertyArrayCount, PULONG GuidCount)',
             /** @param {number[]} args */
             handler: ([, , count])=>{
-                if (wholeAddress(count) === 0)
+                if (count === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -1241,7 +1240,7 @@ export function createEventLogFunctions(host){
                 + 'PVOID CallbackContext, PREGHANDLE RegHandle)',
             /** @param {number[]} args */
             handler: ([guid, , , out])=>{
-                if (wholeAddress(guid) === 0 || wholeAddress(out) === 0)
+                if (guid === 0 || out === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
@@ -1271,7 +1270,7 @@ export function createEventLogFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
-                return wholeAddress(text) === 0 ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
+                return text === 0 ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS;
             },
         },
     };

@@ -37,7 +37,7 @@
 
 /**
  * @typedef {'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'f32' | 'u64' | 'i64' | 'f64'
- *     | 'ptr' | 'handle' | 'iptr' | 'tchar'} Scalar
+ *     | 'ptr' | 'handle' | 'iptr' | 'uptr' | 'tchar'} Scalar
  * @typedef {readonly [string | null, Scalar | Layout]
  *     | readonly [string | null, Scalar | Layout, number]} Declared
  * @typedef {Readonly<Record<string, number>> & { readonly SIZE: number }} Table
@@ -48,12 +48,9 @@
  * @typedef {import('./port.js').Port} Port
  */
 
-/**
- * The bytes of each scalar kind; `ptr`, `handle` and `iptr` are the width's,
- * `tchar` the text's.
- */
+/** The bytes of each scalar kind; `ptr`, `handle`, `iptr` and `uptr` are the width's. */
 const BYTES = Object.freeze({ u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, f32: 4,
-    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0, tchar: 0 });
+    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0, uptr: 0, tchar: 0 });
 
 /** @param {Scalar} kind @param {4 | 8} width @param {1 | 2} unit */
 const scalarSize = (kind, width, unit)=>(kind === 'tchar' ? unit : BYTES[kind] || width);
@@ -67,30 +64,10 @@ const alignOfKind = (kind, width, unit)=>(typeof kind === 'string'
 /**
  * Each table a layout made, to what it holds at its width.
  *
- * @typedef {{ fields: Field[] | null, byName: Map<string, Field> | null, width: 4 | 8,
- *     unit: 1 | 2, layout: Layout, walked: (width: 4 | 8, unit: 1 | 2,
- *         name: (label: string, offset: number, kind: Scalar | Layout, size: number,
- *             count: number) => void) => unknown }} Made
- * @type {WeakMap<object, Made>}
+ * @type {WeakMap<object, { fields: Field[], byName: Map<string, Field>, width: 4 | 8,
+ *     layout: Layout }>}
  */
 const made = new WeakMap();
-/** A table's fields by offset, made where they are first asked for: most tables are only
- * indexed. @param {Made} entry */
-const listed = entry=>{
-    if (entry.fields === null)
-    {
-        /** @type {Field[]} */
-        const fields = [];
-        entry.walked(entry.width, entry.unit, (name, offset, kind, size, count)=>{
-            fields.push(typeof kind === 'string' ? { kind, size, count, name, offset }
-                : { kind: 'struct', size, count, of: kind, name, offset });
-        });
-        entry.fields = fields.sort((a, b)=>a.offset - b.offset);
-    }
-    return entry.fields;
-};
-/** And by name. @param {Made} entry */
-const namesOf = entry=>entry.byName ??= new Map(listed(entry).map(field=>[field.name, field]));
 
 /**
  * @typedef {Object} Layout
@@ -109,7 +86,7 @@ const namesOf = entry=>entry.byName ??= new Map(listed(entry).map(field=>[field.
  * @returns {Layout}
  */
 function define(declared, { union = false, pack = 8 }){
-    /** @type {Map<number, { table: Table, align: number }>} */
+    /** @type {Map<number, { table: Table, fields: Field[], align: number }>} */
     const widths = new Map();
     const text = declared.some(([, kind])=>(typeof kind === 'string' ? kind === 'tchar'
         : kind.text));
@@ -124,28 +101,17 @@ function define(declared, { union = false, pack = 8 }){
         }
         /** @type {Record<string, number>} */
         const table = {};
-        const { end, align } = walked(width, unit, (label, offset)=>{
+        /** @type {Field[]} */
+        const fields = [];
+        /** @param {string} label @param {number} offset @param {Omit<Field, 'name' | 'offset'>} rest */
+        const name = (label, offset, rest)=>{
             if (Object.hasOwn(table, label) || label === 'SIZE')
             {
                 throw new TypeError(`a layout names ${label} twice`);
             }
             table[label] = offset;
-        });
-        table.SIZE = Math.ceil(end / align) * align;
-        const entry = { table: /** @type {Table} */ (Object.freeze(table)), align };
-        made.set(entry.table, { fields: null, byName: null, width, unit, layout, walked });
-        widths.set(width * unit + unit, entry);
-        return entry;
-    };
-    /**
-     * Each named field told where it lies, those of a structure with no name of its own too;
-     * where the last ends, and how the whole is aligned.
-     *
-     * @param {4 | 8} width @param {1 | 2} unit
-     * @param {(label: string, offset: number, kind: Scalar | Layout, size: number,
-     *     count: number) => void} name
-     */
-    const walked = (width, unit, name)=>{
+            fields.push({ ...rest, name: label, offset });
+        };
         let end = 0;
         let align = 1;
         for (const [field, kind, count = 1] of declared)
@@ -157,19 +123,24 @@ function define(declared, { union = false, pack = 8 }){
             end = Math.max(end, offset + size * count);
             if (field !== null)
             {
-                name(field, offset, kind, size, count);
+                name(field, offset, typeof kind === 'string' ? { kind, size, count }
+                    : { kind: 'struct', size, count, of: kind });
             }
             else if (typeof kind !== 'string')
             {
                 for (const inner of kind.fields(width, unit))
                 {
-                    name(inner.name, offset + inner.offset,
-                        inner.of ?? /** @type {Scalar} */ (inner.kind), inner.size,
-                        inner.count);
+                    name(inner.name, offset + inner.offset, inner);
                 }
             }
         }
-        return { end, align };
+        table.SIZE = Math.ceil(end / align) * align;
+        fields.sort((a, b)=>a.offset - b.offset);
+        const entry = { table: /** @type {Table} */ (Object.freeze(table)), fields, align };
+        made.set(entry.table, { fields, byName: new Map(fields.map(f=>[f.name, f])), width,
+            layout });
+        widths.set(width * unit + unit, entry);
+        return entry;
     };
     const layout = {
         text,
@@ -189,7 +160,7 @@ function define(declared, { union = false, pack = 8 }){
             return table[field];
         },
         /** @param {4 | 8} width @param {number} [unit] */
-        fields: (width, unit)=>listed(madeOf(laid(width, unit).table)),
+        fields: (width, unit)=>laid(width, unit).fields,
     };
     return Object.freeze(layout);
 }
@@ -229,7 +200,7 @@ const madeOf = table=>{
  * @param {Table} table
  * @returns {readonly Field[]}
  */
-export const fieldsOf = table=>listed(madeOf(table));
+export const fieldsOf = table=>madeOf(table).fields;
 
 /**
  * A table's field by name; undefined for a name it does not have, or for a
@@ -238,10 +209,7 @@ export const fieldsOf = table=>listed(madeOf(table));
  * @param {Readonly<Record<string, number>>} table @param {string} name
  * @returns {Field | undefined}
  */
-export const fieldOf = (table, name)=>{
-    const entry = made.get(table);
-    return entry && namesOf(entry).get(name);
-};
+export const fieldOf = (table, name)=>made.get(table)?.byName.get(name);
 
 /** The width a table was laid out at. @param {Table} table @returns {4 | 8} */
 export const widthOf = table=>madeOf(table).width;
@@ -256,7 +224,7 @@ export const layoutOf = table=>madeOf(table).layout;
 
 /** @param {Table} table @param {string} name */
 const scalar = (table, name)=>{
-    const field = namesOf(madeOf(table)).get(name);
+    const field = madeOf(table).byName.get(name);
     if (!field || field.kind === 'struct' || field.count !== 1)
     {
         throw new RangeError(`${name} is not a scalar field of the layout`);
@@ -289,6 +257,10 @@ export function read(port, address, table, name){
             const value = size === 8
                 ? port.u32(at) + port.i32(at + 4) * 2 ** 32 : port.i32(at);
             return Number.isSafeInteger(value) ? value : port.i64(at);
+        }
+        case 'uptr': {
+            const value = port.u32(at) + (size === 8 ? port.u32(at + 4) * 2 ** 32 : 0);
+            return Number.isSafeInteger(value) ? value : port.u64(at);
         }
         case 'f32': return port.f32(at);
         case 'f64': return port.f64(at);
@@ -355,7 +327,7 @@ export function write(port, address, table, name, value){
             }
             return;
         }
-        case 'iptr': {
+        case 'iptr': case 'uptr': {
             if (typeof value === 'bigint' && size === 8)
             {
                 port.set64(at, value);

@@ -36,7 +36,6 @@
 import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import * as layouts from './layouts.js';
 import { createMessages } from './messages.js';
-import { callArgument, wholeAddress } from '../common/pointers.js';
 
 const RPC_S_OK = 0;
 const RPC_S_OUT_OF_MEMORY = 14;
@@ -420,7 +419,7 @@ export function createMidl(host){
         running = job;
         /** What the stub's routine answered, or that it raised: `null` for the second. */
         const ended = await (host.guardedCall ?? host.call)(routine,
-            [callArgument(message)], thread)
+            [message], thread)
             .catch(e=>{
                 report(`a stub raised in a call: ${e instanceof Error ? e.message : e}`);
                 return null;
@@ -655,7 +654,7 @@ export function createMidl(host){
             const text = composeStringBinding({ object: objectText, protseq: sequence,
                 address: textAt(address, wide) ?? '', endpoint: textAt(endpointText, wide) ?? '',
                 options: textAt(options, wide) ?? '' });
-            if (wholeAddress(out) === 0)
+            if (out === 0)
             {
                 return RPC_S_OK;
             }
@@ -664,7 +663,7 @@ export function createMidl(host){
             {
                 return RPC_S_OUT_OF_MEMORY;
             }
-            setPtr(wholeAddress(out), made);
+            setPtr(out, made);
             return RPC_S_OK;
         },
     });
@@ -693,7 +692,7 @@ export function createMidl(host){
             const handle = nextBinding++;
             bindings.set(handle, { object: uuid === null ? null : formatGuid(uuid),
                 protseq: parts.protseq, address: parts.address, endpoint: parts.endpoint });
-            setPtr(wholeAddress(out), handle);
+            setPtr(out, handle);
             return RPC_S_OK;
         },
     });
@@ -720,8 +719,8 @@ export function createMidl(host){
             {
                 report('RPC_IF_AUTOLISTEN: the server listens only when RpcServerListen is called');
             }
-            return registerInterface(wholeAddress(spec), wholeAddress(managerType),
-                wholeAddress(epv));
+            return registerInterface(spec, managerType,
+                epv);
         },
     });
 
@@ -749,7 +748,7 @@ export function createMidl(host){
                 + 'unsigned int WaitForCallsToComplete)',
             /** @param {number[]} args */
             handler: ([spec, managerType])=>{
-                if (wholeAddress(spec) === 0)
+                if (spec === 0)
                 {
                     const had = served.length > 0;
                     served = [];
@@ -759,7 +758,7 @@ export function createMidl(host){
                 const major = u16(spec + INTERFACE.ID + GUID_SIZE);
                 const minor = u16(spec + INTERFACE.ID + GUID_SIZE + 2);
                 const type =
-                    wholeAddress(managerType) === 0 ? null : guidAt(wholeAddress(managerType));
+                    managerType === 0 ? null : guidAt(managerType);
                 const kept = served.filter(one=>!(one.uuid === uuid && one.major === major
                     && one.minor === minor && (type === null || one.managerType === type)));
                 const found = kept.length !== served.length;
@@ -785,7 +784,7 @@ export function createMidl(host){
                 {
                     return RPC_S_ALREADY_LISTENING;
                 }
-                if ((dontWait >>> 0) !== 0)
+                if (dontWait !== 0)
                 {
                     report('RpcServerListen without waiting: the stubs have no thread to run on,'
                         + ' and a call to them is refused');
@@ -812,7 +811,7 @@ export function createMidl(host){
             sig: 'RPC_STATUS RpcMgmtStopServerListening(RPC_BINDING_HANDLE Binding)',
             /** @param {number[]} args */
             handler: ([binding])=>{
-                if (wholeAddress(binding) !== 0)
+                if (binding !== 0)
                 {
                     report('RpcMgmtStopServerListening on a binding: only the server of this'
                         + ' process is stopped');
@@ -846,9 +845,9 @@ export function createMidl(host){
                 + 'PMIDL_STUB_MESSAGE pStubMsg, PMIDL_STUB_DESC pStubDescriptor)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor])=>{
-                messages.initialize(wholeAddress(message), wholeAddress(rpc),
-                    wholeAddress(descriptor), false);
-                messages.takeBuffer(wholeAddress(message));
+                messages.initialize(message, rpc,
+                    descriptor, false);
+                messages.takeBuffer(message);
                 return 0;
             },
         },
@@ -861,13 +860,13 @@ export function createMidl(host){
             sig: 'RPC_STATUS I_RpcGetBuffer(RPC_MESSAGE *Message)',
             /** @param {number[]} args */
             handler: ([message])=>{
-                const buffer = allocateBuffer(messages.rpc(wholeAddress(message),
+                const buffer = allocateBuffer(messages.rpc(message,
                     'BUFFER_LENGTH'));
                 if (buffer === 0)
                 {
                     return RPC_S_OUT_OF_MEMORY;
                 }
-                messages.setRpc(wholeAddress(message), { BUFFER: buffer });
+                messages.setRpc(message, { BUFFER: buffer });
                 return RPC_S_OK;
             },
         },
@@ -876,8 +875,8 @@ export function createMidl(host){
             sig: 'RPC_STATUS I_RpcFreeBuffer(RPC_MESSAGE *Message)',
             /** @param {number[]} args */
             handler: ([message])=>{
-                freeBuffer(messages.rpc(wholeAddress(message), 'BUFFER'));
-                messages.setRpc(wholeAddress(message), { BUFFER: 0 });
+                freeBuffer(messages.rpc(message, 'BUFFER'));
+                messages.setRpc(message, { BUFFER: 0 });
                 return RPC_S_OK;
             },
         },
@@ -899,16 +898,16 @@ export function createMidl(host){
             sig: 'RPC_STATUS RpcBindingFree(RPC_BINDING_HANDLE *Binding)',
             /** @param {number[]} args */
             handler: ([slot])=>{
-                if (wholeAddress(slot) === 0)
+                if (slot === 0)
                 {
                     return RPC_S_INVALID_BINDING;
                 }
-                const handle = ptr(wholeAddress(slot));
+                const handle = ptr(slot);
                 if (!bindings.delete(handle))
                 {
                     return RPC_S_INVALID_BINDING;
                 }
-                setPtr(wholeAddress(slot), 0);
+                setPtr(slot, 0);
                 return RPC_S_OK;
             },
         },
@@ -919,9 +918,9 @@ export function createMidl(host){
                 + 'unsigned int ProcNum)',
             /** @param {number[]} args */
             handler: ([rpc, message, descriptor, procedure])=>{
-                messages.request(wholeAddress(rpc), wholeAddress(descriptor), procedure);
-                messages.initialize(wholeAddress(message), wholeAddress(rpc),
-                    wholeAddress(descriptor), true);
+                messages.request(rpc, descriptor, procedure);
+                messages.initialize(message, rpc,
+                    descriptor, true);
                 return 0;
             },
         },
@@ -931,15 +930,15 @@ export function createMidl(host){
                 + 'unsigned long BufferLength, RPC_BINDING_HANDLE Handle)',
             /** @param {number[]} args */
             handler: ([message, length, handle])=>{
-                const rpc = messages.stub(wholeAddress(message), 'RPC_MESSAGE');
-                const buffer = allocateBuffer(length >>> 0);
+                const rpc = messages.stub(message, 'RPC_MESSAGE');
+                const buffer = allocateBuffer(length);
                 if (buffer === 0)
                 {
                     return host.raise(RPC_S_OUT_OF_MEMORY);
                 }
-                messages.setRpc(rpc, { HANDLE: wholeAddress(handle), BUFFER: buffer,
+                messages.setRpc(rpc, { HANDLE: handle, BUFFER: buffer,
                     BUFFER_LENGTH: length });
-                return messages.takeBuffer(wholeAddress(message));
+                return messages.takeBuffer(message);
             },
         },
 
@@ -953,16 +952,16 @@ export function createMidl(host){
             /** @param {number[]} args */
             handler: ([message, end])=>{
                 const thread = host.callerThread();
-                const rpc = messages.stub(wholeAddress(message), 'RPC_MESSAGE');
+                const rpc = messages.stub(message, 'RPC_MESSAGE');
                 messages.setRpc(rpc, { BUFFER_LENGTH:
-                    wholeAddress(end) - messages.rpc(rpc, 'BUFFER') });
+                    end - messages.rpc(rpc, 'BUFFER') });
                 return sendReceive(rpc).then(status=>{
                     if (status !== RPC_S_OK)
                     {
                         report(`a call failed with RPC status ${status}`);
                         return host.raiseLater(status, thread);
                     }
-                    return messages.takeBuffer(wholeAddress(message));
+                    return messages.takeBuffer(message);
                 });
             },
         },
@@ -971,7 +970,7 @@ export function createMidl(host){
             sig: 'void NdrFreeBuffer(PMIDL_STUB_MESSAGE pStubMsg)',
             /** @param {number[]} args */
             handler: ([message])=>{
-                const rpc = messages.stub(wholeAddress(message), 'RPC_MESSAGE');
+                const rpc = messages.stub(message, 'RPC_MESSAGE');
                 if (rpc !== 0)
                 {
                     freeBuffer(messages.rpc(rpc, 'BUFFER'));

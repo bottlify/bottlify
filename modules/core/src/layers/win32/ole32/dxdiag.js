@@ -265,18 +265,18 @@ export function registerDxDiagClasses(host){
      * @param {string[]} names @param {number} index @param {number} out @param {number} size
      */
     const enumerate = (names, index, out, size)=>{
-        if (out === 0 || (size >>> 0) === 0)
+        if (out === 0 || size === 0)
         {
             return E_INVALIDARG;
         }
-        const name = names[index >>> 0];
+        const name = names[index];
         if (name === undefined)
         {
             guest.writeWide(out, '');
             return E_INVALIDARG;
         }
-        guest.writeWide(out, name.slice(0, (size >>> 0) - 1));
-        return name.length < (size >>> 0) ? S_OK : DXDIAG_E_INSUFFICIENT_BUFFER;
+        guest.writeWide(out, name.slice(0, size - 1));
+        return name.length < size ? S_OK : DXDIAG_E_INSUFFICIENT_BUFFER;
     };
 
     /** @param {number} address @returns {string} */

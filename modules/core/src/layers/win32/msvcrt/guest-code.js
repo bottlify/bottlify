@@ -30,7 +30,6 @@
 import { compiledAt } from '../../../system/guest-code.js';
 import { isNaNWords, leaveResult, leaveSigned, nanOf, singleNaN, widened } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
-import { VARIADIC } from './cdecl.js';
 import { createGuest } from '../common/guest.js';
 import { writeMade } from '../../../system/port.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -684,10 +683,22 @@ export function guestEntry(source, compiled, host, fallback){
                 }
                 slot++;
             }
+            else if (type === 'i64')
+            {
+                values.push(BigInt.asIntN(64, BigInt(args[slot + 1] >>> 0) << 32n
+                    | BigInt(args[slot] >>> 0)));
+                slot += 2;
+            }
+            else if (type === 'ptr')
+            {
+                // Whole from a 64-bit caller (the spec's `addresses`).
+                values.push(args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0);
+                slot++;
+            }
             else
             {
-                values.push(wholeNumber(type, args, slot));
-                slot += type === 'i64' ? 2 : 1;
+                values.push(type === 'i32' ? args[slot] | 0 : args[slot] >>> 0);
+                slot++;
             }
         }
         if (host.signs)
@@ -707,15 +718,10 @@ export function guestEntry(source, compiled, host, fallback){
                 return fallback.handler(args);
             } } : own;
         const result = helpers === null ? source(...values) : source(helpers, ...values);
-        return handed ? result : answered(result, nan, nans);
-    };
-    /**
-     * A result where the x86 leaves it.
-     *
-     * @param {any} result @param {import('./float.js').Words | null} nan
-     * @param {Map<number, import('./float.js').Words> | null} nans
-     */
-    const answered = (result, nan, nans)=>{
+        if (handed)
+        {
+            return result;
+        }
         for (let i = 0; i < onStack; i++)
         {
             /** @type {import('./float.js').FloatHost} */ (host.fpu).pop();
@@ -724,7 +730,7 @@ export function guestEntry(source, compiled, host, fallback){
         {
             case 'f64':
             case 'f32':
-                if (host.signs && nans?.has(0))
+                if (host.signs && nans.has(0))
                 {
                     leaveSigned(/** @type {import('./float.js').FloatHost} */ (host.fpu),
                         /** @type {import('./float.js').Words} */ (nans.get(0)), result < 0,
@@ -752,50 +758,7 @@ export function guestEntry(source, compiled, host, fallback){
                 return result;
         }
     };
-    if (params.some(type=>type === 'x87' || type === 'f64' || type === 'f32'))
-    {
-        return { ...guestExport(compiled, fallback), handler };
-    }
-    // With no float among them there is no NaN to carry: nothing is made a call. The list is
-    // read out as the call is made, and may be the next call's by the time it returns.
-    /** @type {(number | bigint)[]} */
-    const values = [];
-    /** The call that `host()` hands over, and whether it did. */
-    let given = /** @type {number[]} */ ([]);
-    let handed = false;
-    const helpers = handsOver && guest && fallback ? { ...guest, host: ()=>{
-        const answer = fallback.handler(given);
-        handed = true;
-        return answer;
-    } } : guest;
-    /** @param {number[]} args */
-    const whole = args=>{
-        for (let i = 0, slot = 0; i < params.length; i++)
-        {
-            values[i] = wholeNumber(params[i], args, slot);
-            slot += params[i] === 'i64' ? 2 : 1;
-        }
-        given = args;
-        handed = false;
-        const result = helpers === null ? source(...values) : source(helpers, ...values);
-        return handed ? result : answered(result, null, null);
-    };
-    return { ...guestExport(compiled, fallback), handler: whole };
-}
-
-/**
- * An argument that is no float, from its place in the 32-bit signature.
- *
- * @param {string} type @param {number[]} args @param {number} slot
- */
-function wholeNumber(type, args, slot){
-    if (type === 'i64')
-    {
-        return BigInt.asIntN(64, BigInt(args[slot + 1] >>> 0) << 32n | BigInt(args[slot] >>> 0));
-    }
-    // An address is whole from a 64-bit caller (the spec's `addresses`).
-    return type === 'i32' ? args[slot] | 0
-        : type === 'ptr' && args[slot] >= 2 ** 32 ? args[slot] : args[slot] >>> 0;
+    return { ...guestExport(compiled, fallback), handler };
 }
 
 /**
@@ -812,8 +775,8 @@ function wholeNumber(type, args, slot){
  *   form:                                 ; the v form's code
  *
  * A call the form hands to the host reaches the form's handler with a frame
- * of its own, whose return is to the `add` above. `own` is the function's
- * spec as it was: its signature and its handler, the reference the code is held to.
+ * of its own, whose return is to the `add` above. The function's own handler is
+ * the form's: the bridge hands it the same list (`Shape.list`).
  *
  * Where the form has x86-64 code (`long`), so has the function: the four
  * argument registers put in the home space the caller left above the return
@@ -829,12 +792,13 @@ function wholeNumber(type, args, slot){
  *     ret
  *   form:                                  ; the v form's x86-64
  *
- * @param {number} fixed  the arguments before `...`
- * @param {{ code: Uint8Array | ((builder?: CodeBuilder) => Uint8Array),
+ * @param {string} sig  the function's own, `...` last
+ * @param {{ handler: (args: any[]) => any,
+ *     code: Uint8Array | ((builder?: CodeBuilder) => Uint8Array),
  *     long?: (builder?: CodeBuilder) => Uint8Array }} form
- * @param {{ argBytes?: number, sig?: string, handler: (args: number[]) => number }} own
  */
-export function variadicEntry(fixed, form, own){
+export function variadicEntry(sig, form){
+    const fixed = /** @type {number} */ (argBytesOf({ sig })) / 4;
     const reach = 4 + 4 * fixed;
     const head = [0x8d, 0x44, 0x24, reach, 0x50];
     for (let i = 0; i < fixed; i++)
@@ -880,8 +844,7 @@ export function variadicEntry(fixed, form, own){
         0x48, 0x83, 0xc4, 0x28,                             // add rsp, 40
         0xc3,                                               // ret
     ];
-    return { ...own.sig === undefined ? {} : { sig: own.sig }, convention: 'cdecl',
-        argBytes: argBytesOf(own), handler: own.handler, [VARIADIC]: /** @type {any} */ (own)[VARIADIC],
+    return { sig, convention: /** @type {'cdecl'} */ ('cdecl'), handler: form.handler,
         code: (/** @type {CodeBuilder | undefined} */ builder)=>joined(head, form.code, builder),
         ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             joined(longHead, long, builder) } : {} };

@@ -228,8 +228,6 @@ export function typesAt(sig, letter){
 
 /** What an entry says of the pair itself, which neither export's spec has. */
 const FORM_FIELDS = ['text', 'bare', 'A', 'W', 'why'];
-/** @type {Record<string, any>} */
-const NO_DIFFERENCE = Object.freeze({});
 
 /**
  * A library's table with each entry marked `text` made its A and its W, the handler given the
@@ -259,24 +257,12 @@ export function paired(texts, table){
                 throw new TypeError(`${name}${letter} parts from its twin and does not say why`);
             }
             const text = texts[letter];
-            const handler = difference?.handler ?? entry.handler;
-            /** @type {Record<string, any>} */
-            const spec = {};
-            for (const said of [entry, difference ?? NO_DIFFERENCE])
-            {
-                // A mark is a field too, under a symbol (`VARIADIC`).
-                for (const field of Reflect.ownKeys(said))
-                {
-                    if (!FORM_FIELDS.includes(/** @type {string} */ (field)))
-                    {
-                        spec[/** @type {string} */ (field)] = said[/** @type {string} */ (field)];
-                    }
-                }
-            }
-            spec.sig = signatureAt(spec.sig, letter);
-            spec.handler = (/** @type {any} */ args, /** @type {any} */ frame)=>
-                handler(args, text, frame);
-            all[`${name}${letter}`] = spec;
+            const spec = { ...entry, ...difference };
+            const { handler } = spec;
+            FORM_FIELDS.forEach(field=>delete spec[field]);
+            all[`${name}${letter}`] = { ...spec, sig: signatureAt(spec.sig, letter),
+                handler: (/** @type {any} */ args, /** @type {any} */ frame)=>
+                    handler(args, text, frame) };
         }
         if (entry.bare)
         {

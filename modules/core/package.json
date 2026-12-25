@@ -212,6 +212,7 @@
     "src/layers/log/internal/journal.js",
     "src/layers/log/internal/shared-journal.js",
     "src/system/buffer-now.js",
+    "src/system/names-held.js",
     "src/process/module-table.js"
   ],
   "dependencies": {

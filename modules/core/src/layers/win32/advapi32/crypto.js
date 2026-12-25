@@ -298,19 +298,19 @@ export function createCryptoFunctions(host){
 
     /** @param {number} handle */
     const asProvider = handle=>{
-        const object = handles.get(handle >>> 0);
+        const object = handles.get(handle);
         return object && object.kind === 'provider' ? object : null;
     };
 
     /** @param {number} handle */
     const asHash = handle=>{
-        const object = handles.get(handle >>> 0);
+        const object = handles.get(handle);
         return object && object.kind === 'hash' ? object : null;
     };
 
     /** @param {number} handle */
     const asKey = handle=>{
-        const object = handles.get(handle >>> 0);
+        const object = handles.get(handle);
         return object && object.kind === 'key' ? object : null;
     };
 
@@ -336,7 +336,7 @@ export function createCryptoFunctions(host){
             return fail(ERROR_INVALID_PARAMETER);
         }
         const room = guest.u32(sizePointer);
-        if ((buffer >>> 0) === 0)
+        if (buffer === 0)
         {
             guest.set32(sizePointer, data.length);
             return 1;
@@ -601,8 +601,8 @@ export function createCryptoFunctions(host){
                     return fail(NTE_BAD_ALGID);
                 }
             }
-            key = sessionKey(id, value, (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
-            key.prov = provHandle >>> 0;
+            key = sessionKey(id, value, (flags & CRYPT_EXPORTABLE) !== 0);
+            key.prov = provHandle;
             key.owner = owner;
         }
         catch (e){
@@ -703,7 +703,7 @@ export function createCryptoFunctions(host){
             }
             name = provider.name;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -790,25 +790,23 @@ export function createCryptoFunctions(host){
             {
                 return fail(NTE_BAD_KEY);
             }
-            const dwFlags = flags >>> 0;
-            if ((dwFlags & ~(CRYPT_NOHASHOID | CRYPT_X931_FORMAT)) !== 0)
+            if ((flags & ~(CRYPT_NOHASHOID | CRYPT_X931_FORMAT)) !== 0)
             {
                 return fail(NTE_BAD_FLAGS);
             }
-            const len = wholeAddress(sigLen);
-            if (len !== pub.keyLen)
+            if (sigLen !== pub.keyLen)
             {
                 return fail(NTE_BAD_SIGNATURE);
             }
-            if ((signature >>> 0) === 0)
+            if (signature === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const value = hashValue(hash);
-            const encoded = guest.foldBytes(signature, len, readInteger, 0n);
-            const recovered = bigIntToBe(modPow(encoded, pub.rsa.e, pub.rsa.n), len);
+            const encoded = guest.foldBytes(signature, sigLen, readInteger, 0n);
+            const recovered = bigIntToBe(modPow(encoded, pub.rsa.e, pub.rsa.n), sigLen);
             if (matchesEm(recovered, hash.algid, value, false)
-                || ((dwFlags & CRYPT_NOHASHOID) === 0
+                || ((flags & CRYPT_NOHASHOID) === 0
                     && matchesEm(recovered, hash.algid, value, true)))
             {
                 return 1;
@@ -824,7 +822,7 @@ export function createCryptoFunctions(host){
             /** @param {number[]} args */
             handler: ([out, container, provider, provType, flags])=>
                 acquire(guest.optionalText(container, false, 512),
-                    guest.optionalText(provider, false, 512), provType >>> 0, flags >>> 0, out),
+                    guest.optionalText(provider, false, 512), provType, flags, out),
         },
 
         CryptAcquireContextW: {
@@ -833,7 +831,7 @@ export function createCryptoFunctions(host){
             /** @param {number[]} args */
             handler: ([out, container, provider, provType, flags])=>
                 acquire(guest.optionalText(container, true, 512 * 2),
-                    guest.optionalText(provider, true, 512 * 2), provType >>> 0, flags >>> 0, out),
+                    guest.optionalText(provider, true, 512 * 2), provType, flags, out),
         },
 
         /**
@@ -858,9 +856,9 @@ export function createCryptoFunctions(host){
                     {
                         drop(child);
                     }
-                    drop(handle >>> 0);
+                    drop(handle);
                 }
-                return (flags >>> 0) === 0 ? 1 : fail(NTE_BAD_FLAGS);
+                return flags === 0 ? 1 : fail(NTE_BAD_FLAGS);
             },
         },
 
@@ -869,11 +867,11 @@ export function createCryptoFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, reserved, flags])=>{
                 const prov = asProvider(handle);
-                if (!prov || wholeAddress(reserved) !== 0)
+                if (!prov || reserved !== 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
@@ -900,14 +898,14 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const text = (/** @type {string} */ words)=>
                     new Uint8Array([...words].map(c=>c.charCodeAt(0) & 0xff).concat(0));
                 const container = prov.container.slice(prov.container.indexOf(':') + 1);
-                switch (param >>> 0)
+                switch (param)
                 {
                     case PP_NAME:
                         return copyOut(buffer, size, text(prov.name));
@@ -928,7 +926,7 @@ export function createCryptoFunctions(host){
                     case PP_ENUMALGS:
                     case PP_ENUMALGS_EX:
                     {
-                        const at = ((flags >>> 0) & CRYPT_FIRST) !== 0 ? 0 : prov.enumAt ?? 0;
+                        const at = (flags & CRYPT_FIRST) !== 0 ? 0 : prov.enumAt ?? 0;
                         const entry = ALGORITHMS[at];
                         if (!entry)
                         {
@@ -936,7 +934,7 @@ export function createCryptoFunctions(host){
                         }
                         const [algid, bits, min, max, name] = /** @type {[number, number, number,
                             number, string]} */ (entry);
-                        const ex = (param >>> 0) === PP_ENUMALGS_EX;
+                        const ex = param === PP_ENUMALGS_EX;
                         const out = new Uint8Array(ex ? 4 + 4 * 3 + 4 + 20 + 4 + 40 : 32);
                         const view = new DataView(out.buffer);
                         view.setUint32(0, algid, true);
@@ -956,7 +954,7 @@ export function createCryptoFunctions(host){
                             out.set(text(name), 12);
                         }
                         const done = copyOut(buffer, size, out);
-                        if (done && wholeAddress(buffer) !== 0)
+                        if (done && buffer !== 0)
                         {
                             prov.enumAt = at + 1;
                         }
@@ -967,14 +965,14 @@ export function createCryptoFunctions(host){
                         const prefix = prov.container.slice(0, prov.container.indexOf(':') + 1);
                         const names = [...containers].filter(name=>name.startsWith(prefix))
                             .map(name=>name.slice(prefix.length));
-                        const at = ((flags >>> 0) & CRYPT_FIRST) !== 0 ? 0
+                        const at = (flags & CRYPT_FIRST) !== 0 ? 0
                             : prov.containerAt ?? 0;
                         if (at >= names.length)
                         {
                             return fail(ERROR_NO_MORE_ITEMS);
                         }
                         const done = copyOut(buffer, size, text(names[at]));
-                        if (done && wholeAddress(buffer) !== 0)
+                        if (done && buffer !== 0)
                         {
                             prov.containerAt = at + 1;
                         }
@@ -982,8 +980,8 @@ export function createCryptoFunctions(host){
                     }
                     case PP_KEYSET_SEC_DESCR:
                     {
-                        const descriptor = containerDescriptor(flags >>> 0);
-                        if (wholeAddress(buffer) === 0)
+                        const descriptor = containerDescriptor(flags);
+                        if (buffer === 0)
                         {
                             guest.set32(size, descriptor.length);
                             host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
@@ -1011,11 +1009,11 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(data) === 0)
+                if (data === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                return (param >>> 0) === PP_KEYSET_SEC_DESCR ? 1 : fail(NTE_BAD_TYPE);
+                return param === PP_KEYSET_SEC_DESCR ? 1 : fail(NTE_BAD_TYPE);
             },
         },
 
@@ -1034,16 +1032,16 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const stream = key.stream !== null || key.rsa !== null;
-                switch (param >>> 0)
+                switch (param)
                 {
                     case KP_ALGID:
                         return copyOut(buffer, size, dwordBytes(key.algid));
@@ -1083,15 +1081,15 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(data) === 0)
+                if (data === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
-                switch (param >>> 0)
+                switch (param)
                 {
                     case KP_PERMISSIONS:
                         key.permissions = guest.u32(data);
@@ -1101,9 +1099,9 @@ export function createCryptoFunctions(host){
                     {
                         // The provider keeps the salt past the call, as rsaenh does: in
                         // its heap. KP_SALT_EX is a CRYPT_DATA_BLOB, the size then the bytes.
-                        const ex = (param >>> 0) === KP_SALT_EX;
+                        const ex = param === KP_SALT_EX;
                         const length = ex ? guest.u32(data) : 11;
-                        const at = keep(ex ? guest.u32(data + 4) : data, length);
+                        const at = keep(ex ? guest.ptr(data + guest.pointerSize) : data, length);
                         if (at === 0)
                         {
                             return fail(NTE_NO_MEMORY);
@@ -1133,11 +1131,11 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(reserved) !== 0 || wholeAddress(out) === 0)
+                if (reserved !== 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
@@ -1174,7 +1172,7 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_KEY);
                 }
-                if (((flags >>> 0) & ~1) !== 0)
+                if ((flags & ~1) !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
@@ -1184,7 +1182,7 @@ export function createCryptoFunctions(host){
                 }
                 // CRYPT_LITTLE_ENDIAN hashes the bytes as they are; without it
                 // the provider hashes them reversed.
-                hash.digest.update((flags >>> 0) === 1 ? key.value : key.value.slice().reverse());
+                hash.digest.update(flags === 1 ? key.value : key.value.slice().reverse());
                 return 1;
             },
         },
@@ -1203,24 +1201,24 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const digest = createDigest(algid >>> 0);
-                const size = HASH_SIZE.get(algid >>> 0);
+                const digest = createDigest(algid);
+                const size = HASH_SIZE.get(algid);
                 if (!digest || size === undefined)
                 {
                     return fail(NTE_BAD_ALGID);
                 }
-                if ((key >>> 0) !== 0)
+                if (key !== 0)
                 {
                     host.divergence?.('CryptCreateHash',
-                        `${(algid >>> 0).toString(16)}: keyed hash (HMAC) is not built`);
+                        `${algid.toString(16)}: keyed hash (HMAC) is not built`);
                     return fail(NTE_BAD_KEY);
                 }
-                return publish(prov, { kind: 'hash', prov: provHandle >>> 0,
-                    algid: algid >>> 0, digest, size, value: null }, out);
+                return publish(prov, { kind: 'hash', prov: provHandle,
+                    algid: algid, digest, size, value: null }, out);
             },
         },
 
@@ -1233,7 +1231,7 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
@@ -1241,10 +1239,9 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_HASH_STATE);
                 }
-                const len = length >>> 0;
-                if (len > 0)
+                if (length > 0)
                 {
-                    guest.foldBytes(data, len, feedDigest, hash.digest);
+                    guest.foldBytes(data, length, feedDigest, hash.digest);
                 }
                 return 1;
             },
@@ -1260,11 +1257,11 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0 || sizePointer === 0)
+                if (flags !== 0 || sizePointer === 0)
                 {
-                    return fail((flags >>> 0) !== 0 ? NTE_BAD_FLAGS : ERROR_INVALID_PARAMETER);
+                    return fail(flags !== 0 ? NTE_BAD_FLAGS : ERROR_INVALID_PARAMETER);
                 }
-                switch (param >>> 0){
+                switch (param){
                     case HP_ALGID:
                     {
                         const bytes = new Uint8Array(4);
@@ -1299,11 +1296,11 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
-                if ((param >>> 0) !== HP_HASHVAL)
+                if (param !== HP_HASHVAL)
                 {
                     return fail(NTE_BAD_TYPE);
                 }
@@ -1331,8 +1328,8 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                drop(hashHandle >>> 0);
-                asProvider(hash.prov)?.children.delete(hashHandle >>> 0);
+                drop(hashHandle);
+                asProvider(hash.prov)?.children.delete(hashHandle);
                 return 1;
             },
         },
@@ -1348,9 +1345,9 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0 || wholeAddress(out) === 0)
+                if (flags !== 0 || out === 0)
                 {
-                    return fail((flags >>> 0) !== 0 ? NTE_BAD_FLAGS : ERROR_INVALID_PARAMETER);
+                    return fail(flags !== 0 ? NTE_BAD_FLAGS : ERROR_INVALID_PARAMETER);
                 }
                 const valueAt = hash.valueAt ? keep(hash.valueAt, hash.size) : 0;
                 if (hash.valueAt && !valueAt)
@@ -1378,21 +1375,20 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const id = wholeAddress(algid);
-                if ((id & ALG_CLASS_MASK) !== ALG_CLASS_DATA_ENCRYPT)
+                if ((algid & ALG_CLASS_MASK) !== ALG_CLASS_DATA_ENCRYPT)
                 {
                     return fail(NTE_BAD_ALGID);
                 }
-                const keyBytes = keyLengthOf(id, flags >>> 0);
+                const keyBytes = keyLengthOf(algid, flags);
                 if (keyBytes === 0 || keyBytes > MAX_KEY_BYTES || keyBytes > 2 * hash.size)
                 {
                     return fail(NTE_BAD_FLAGS);
                 }
-                return storeSession(prov, provHandle, id, flags, out, keyBytes,
+                return storeSession(prov, provHandle, algid, flags, out, keyBytes,
                     hashValue(hash), hash.algid);
             },
         },
@@ -1412,27 +1408,26 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const id = wholeAddress(algid);
-                if ((id & ALG_CLASS_MASK) !== ALG_CLASS_DATA_ENCRYPT)
+                if ((algid & ALG_CLASS_MASK) !== ALG_CLASS_DATA_ENCRYPT)
                 {
                     host.divergence?.('CryptGenKey',
-                        `${id.toString(16)}: only session keys are generated here`);
+                        `${algid.toString(16)}: only session keys are generated here`);
                     return fail(NTE_FAIL);
                 }
-                if (id !== CALG_RC4)
+                if (algid !== CALG_RC4)
                 {
                     host.divergence?.('CryptGenKey',
-                        `${id.toString(16)}: no cipher for this algorithm here`);
+                        `${algid.toString(16)}: no cipher for this algorithm here`);
                     return fail(NTE_BAD_ALGID);
                 }
-                const keyBytes = keyLengthOf(id, flags >>> 0) || (DEFAULT_RC4_BITS >>> 3);
-                const key = sessionKey(id, randomBytes(keyBytes),
-                    (flags >>> 0 & CRYPT_EXPORTABLE) !== 0);
-                key.prov = provHandle >>> 0;
+                const keyBytes = keyLengthOf(algid, flags) || (DEFAULT_RC4_BITS >>> 3);
+                const key = sessionKey(algid, randomBytes(keyBytes),
+                    (flags & CRYPT_EXPORTABLE) !== 0);
+                key.prov = provHandle;
                 return publish(prov, key, out);
             },
         },
@@ -1450,11 +1445,11 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((spec >>> 0) !== AT_KEYEXCHANGE && (spec >>> 0) !== AT_SIGNATURE)
+                if (spec !== AT_KEYEXCHANGE && spec !== AT_SIGNATURE)
                 {
                     return fail(NTE_BAD_KEY);
                 }
@@ -1471,8 +1466,8 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                drop(keyHandle >>> 0);
-                asProvider(key.prov)?.children.delete(keyHandle >>> 0);
+                drop(keyHandle);
+                asProvider(key.prov)?.children.delete(keyHandle);
                 return 1;
             },
         },
@@ -1503,12 +1498,12 @@ export function createCryptoFunctions(host){
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const len = guest.u32(sizePointer);
-                if ((bufLen >>> 0) < len)
+                if (bufLen < len)
                 {
                     guest.set32(sizePointer, len);
                     return fail(ERROR_MORE_DATA);
                 }
-                if ((hashHandle >>> 0) !== 0)
+                if (hashHandle !== 0)
                 {
                     const hash = asHash(hashHandle);
                     if (!hash)
@@ -1567,7 +1562,7 @@ export function createCryptoFunctions(host){
                 if (len > 0)
                 {
                     cipherInPlace(key.stream, data, len);
-                    if ((hashHandle >>> 0) !== 0)
+                    if (hashHandle !== 0)
                     {
                         const hash = asHash(hashHandle);
                         if (!hash)
@@ -1598,21 +1593,20 @@ export function createCryptoFunctions(host){
             sig: 'BOOLEAN SystemFunction036(PVOID RandomBuffer, ULONG RandomBufferLength)',
             /** @param {number[]} args */
             handler: ([buffer, length])=>{
-                const len = length >>> 0;
-                if (len === 0)
+                if (length === 0)
                 {
                     return 1;
                 }
                 // The whole range is checked before a byte is drawn: a length
                 // the buffer does not have fails at once, rather than after
                 // drawing gigabytes for nowhere.
-                if (wholeAddress(buffer) === 0 || host.canWrite?.(wholeAddress(buffer),
-                    len) === false)
+                if (buffer === 0 || host.canWrite?.(buffer,
+                    length) === false)
                 {
                     host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
-                writeRandom(guest, wholeAddress(buffer), len);
+                writeRandom(guest, buffer, length);
                 return 1;
             },
         },
@@ -1625,14 +1619,13 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const len = length >>> 0;
-                if (len === 0 || wholeAddress(buffer) === 0)
+                if (length === 0 || buffer === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 // Drawn as it is written: a length the buffer does not have
                 // faults where it ends, nothing drawn for the rest.
-                writeRandom(guest, wholeAddress(buffer), len);
+                writeRandom(guest, buffer, length);
                 return 1;
             },
         },
@@ -1653,43 +1646,41 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (wholeAddress(out) === 0 || wholeAddress(data) === 0)
+                if (out === 0 || data === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const len = wholeAddress(dataLen);
-                if (len < BLOBHEADER_SIZE)
+                if (dataLen < BLOBHEADER_SIZE)
                 {
                     return fail(NTE_BAD_DATA);
                 }
-                const at = wholeAddress(data);
-                verifyGuestRange(guest, at, len);
-                const type = guest.u8(at);
-                const version = guest.u8(at + 1);
-                const aiKeyAlg = guest.u32(at + 4);
+                verifyGuestRange(guest, data, dataLen);
+                const type = guest.u8(data);
+                const version = guest.u8(data + 1);
+                const aiKeyAlg = guest.u32(data + 4);
                 if (version !== CUR_BLOB_VERSION)
                 {
                     return fail(NTE_BAD_VER);
                 }
                 if (type === PUBLICKEYBLOB)
                 {
-                    if (len < BLOBHEADER_SIZE + RSAPUBKEY_SIZE)
+                    if (dataLen < BLOBHEADER_SIZE + RSAPUBKEY_SIZE)
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const magic = guest.u32(at + 8);
-                    const bitlen = guest.u32(at + 12);
-                    const pubexp = guest.u32(at + 16);
+                    const magic = guest.u32(data + 8);
+                    const bitlen = guest.u32(data + 12);
+                    const pubexp = guest.u32(data + 16);
                     if (magic !== RSA1_MAGIC || (bitlen & 7) !== 0)
                     {
                         return fail(NTE_BAD_DATA);
                     }
                     const modBytes = bitlen >>> 3;
-                    if (len < BLOBHEADER_SIZE + RSAPUBKEY_SIZE + modBytes)
+                    if (dataLen < BLOBHEADER_SIZE + RSAPUBKEY_SIZE + modBytes)
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const modulus = guest.foldBytes(at + BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
+                    const modulus = guest.foldBytes(data + BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
                         modBytes, readInteger, 0n);
                     const key = { kind: /** @type {const} */ ('key'), prov: 0,
                         algid: aiKeyAlg,
@@ -1698,22 +1689,22 @@ export function createCryptoFunctions(host){
                         keyLen: modBytes, value: new Uint8Array(0), exportable: true,
                         stream: null,
                         rsa: { n: modulus, e: BigInt(pubexp), bitlen } };
-                    key.prov = provHandle >>> 0;
+                    key.prov = provHandle;
                     return publish(prov, key, out);
                 }
                 if (type === PLAINTEXTKEYBLOB)
                 {
-                    if (len < BLOBHEADER_SIZE + 4)
+                    if (dataLen < BLOBHEADER_SIZE + 4)
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const keyBytes = guest.u32(at + 8);
-                    if (len < BLOBHEADER_SIZE + 4 + keyBytes || keyBytes > MAX_KEY_BYTES)
+                    const keyBytes = guest.u32(data + 8);
+                    if (dataLen < BLOBHEADER_SIZE + 4 + keyBytes || keyBytes > MAX_KEY_BYTES)
                     {
                         return fail(NTE_BAD_DATA);
                     }
                     return storeSession(prov, provHandle, aiKeyAlg, flags, out, keyBytes,
-                        { at: at + BLOBHEADER_SIZE + 4, length: keyBytes });
+                        { at: data + BLOBHEADER_SIZE + 4, length: keyBytes });
                 }
                 if (type === SIMPLEBLOB)
                 {
@@ -1727,33 +1718,33 @@ export function createCryptoFunctions(host){
                     // halves. The public part is kept so the key verifies a
                     // signature and exports its public blob; the private
                     // exponent is kept too, for signing.
-                    if (len < BLOBHEADER_SIZE + RSAPUBKEY_SIZE)
+                    if (dataLen < BLOBHEADER_SIZE + RSAPUBKEY_SIZE)
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const magic = guest.u32(at + 8);
-                    const bitlen = guest.u32(at + 12);
-                    const pubexp = guest.u32(at + 16);
+                    const magic = guest.u32(data + 8);
+                    const bitlen = guest.u32(data + 12);
+                    const pubexp = guest.u32(data + 16);
                     const modBytes = bitlen >>> 3;
                     const RSA2_MAGIC = 0x32415352;
                     // header, pubkey, modulus, prime1, prime2, exp1, exp2,
                     // coefficient (each a half), then the private exponent.
                     const privAt = BLOBHEADER_SIZE + RSAPUBKEY_SIZE + modBytes + modBytes / 2 * 5;
                     if (magic !== RSA2_MAGIC || (bitlen & 15) !== 0
-                        || len < privAt + modBytes)
+                        || dataLen < privAt + modBytes)
                     {
                         return fail(NTE_BAD_DATA);
                     }
-                    const modulus = guest.foldBytes(at + BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
+                    const modulus = guest.foldBytes(data + BLOBHEADER_SIZE + RSAPUBKEY_SIZE,
                         modBytes, readInteger, 0n);
                     const key = { kind: /** @type {const} */ ('key'), prov: 0, algid: aiKeyAlg,
                         role: /** @type {'data' | 'signature' | 'keyexchange'} */
                         (keyRole(aiKeyAlg) ?? 'signature'),
                         keyLen: modBytes, value: new Uint8Array(0),
-                        exportable: (flags >>> 0 & CRYPT_EXPORTABLE) !== 0, stream: null,
+                        exportable: (flags & CRYPT_EXPORTABLE) !== 0, stream: null,
                         rsa: { n: modulus, e: BigInt(pubexp), bitlen,
-                            d: guest.foldBytes(at + privAt, modBytes, readInteger, 0n) } };
-                    key.prov = provHandle >>> 0;
+                            d: guest.foldBytes(data + privAt, modBytes, readInteger, 0n) } };
+                    key.prov = provHandle;
                     return publish(prov, key, out);
                 }
                 return fail(NTE_BAD_TYPE);
@@ -1779,8 +1770,7 @@ export function createCryptoFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const type = wholeAddress(blobType);
-                if (type === PUBLICKEYBLOB)
+                if (blobType === PUBLICKEYBLOB)
                 {
                     if (!key.rsa)
                     {
@@ -1798,7 +1788,7 @@ export function createCryptoFunctions(host){
                         BLOBHEADER_SIZE + RSAPUBKEY_SIZE);
                     return copyOut(data, sizePointer, whole);
                 }
-                if (type === PLAINTEXTKEYBLOB)
+                if (blobType === PLAINTEXTKEYBLOB)
                 {
                     if (key.role !== 'data' || !key.exportable)
                     {
@@ -1819,7 +1809,7 @@ export function createCryptoFunctions(host){
                     guest.set32(sizePointer, size);
                     return 1;
                 }
-                if (type === SIMPLEBLOB)
+                if (blobType === SIMPLEBLOB)
                 {
                     const pub = asKey(expKeyHandle);
                     if (key.role !== 'data' || !pub || !pub.rsa)
@@ -1852,7 +1842,7 @@ export function createCryptoFunctions(host){
                     whole.set(cipher, BLOBHEADER_SIZE + 4);
                     return copyOut(data, sizePointer, whole);
                 }
-                return fail(type === 0 ? ERROR_INVALID_PARAMETER : NTE_BAD_TYPE);
+                return fail(blobType === 0 ? ERROR_INVALID_PARAMETER : NTE_BAD_TYPE);
             },
         },
 

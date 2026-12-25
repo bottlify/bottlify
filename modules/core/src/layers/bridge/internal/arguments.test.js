@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { argumentPlan, readLongArguments, typedArguments } from './arguments.js';
+import { shapeOf } from '../../../system/signature.js';
 import { halvesOf } from './long-machine.fixture.js';
 
 /*
@@ -269,7 +270,8 @@ function machineOf(next, d){
     const cpu = { readReg64, readRegHalf: halvesOf(readReg64),
         readXmm: (/** @type {number} */ i)=>xmm[i] };
     const memory = { readU32: (/** @type {number} */ at)=>stack.get(at)
-        ?? (Math.imul(at % 2 ** 32 ^ salt, 0x9e3779b1) ^ Math.floor(at / 2 ** 32)) >>> 0 };
+        ?? (Math.imul(at % 2 ** 32 ^ salt, 0x9e3779b1) ^ Math.floor(at / 2 ** 32)) >>> 0,
+    writeU32: ()=>assert.fail('no list to lay out') };
     return { plan, cpu, memory, rsp };
 }
 
@@ -286,16 +288,16 @@ function firstDifference(decode, plan, seed, cases){
         const d = declarationOf(next);
         const m = machineOf(next, d);
         const was = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
-        const is = { args: new Array(d.count).fill(0), high: new Array(d.count).fill(0) };
+        const is = new Array(d.count).fill(0);
         oldDecode(d, m.cpu, m.memory, m.rsp, was.args, was.high);
         patched(d, was.args);
-        decode(plan(d.count, d), m.cpu, m.memory, m.rsp, is.args, is.high);
+        decode(plan(d.count, d), m.cpu, m.memory, m.rsp, is);
         for (let i = 0; i < d.count; i++)
         {
-            if (!Object.is(was.args[i], is.args[i]) || was.high[i] !== is.high[i])
+            if (!Object.is(was.args[i], is[i]))
             {
-                return `case ${n} dword ${i} of ${JSON.stringify(d)}: was ${was.args[i]}/${
-                    was.high[i]}, is ${is.args[i]}/${is.high[i]}`;
+                return `case ${n} dword ${i} of ${JSON.stringify(d)}: was ${was.args[i]}, is ${
+                    is[i]}`;
             }
         }
     }
@@ -354,12 +356,35 @@ test('the gate fails a decode that keeps what a caller left above a WORD', async
     assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
 });
 
+test('a variadic call\'s list is its slots in a row, the registers put in the home space', ()=>{
+    const cpu = { readRegHalf: halvesOf(name=>BigInt(REGS.indexOf(name)) + 0x5_0000_0010n),
+        readXmm: ()=>[0, 0] };
+    /** @param {string} sig */
+    const read = sig=>{
+        const shape = shapeOf({ sig });
+        /** @type {[number, number][]} */
+        const written = [];
+        /** @type {number[]} */
+        const args = [];
+        readLongArguments(argumentPlan(/** @type {number} */ (shape.argBytes) / 4, shape), cpu, { readU32: ()=>0,
+            writeU32: (at, value)=>void written.push([at, value]) }, 0x10000, args);
+        return { args, written };
+    };
+    const two = read('int sprintf(char *buffer, const char *format, ...)');
+    assert.deepEqual(two.args, [0x5_0000_0010, 0x5_0000_0011, 0x10018]);
+    assert.deepEqual(two.written, [[0x10018, 0x12], [0x1001c, 5], [0x10020, 0x13], [0x10024, 5]]);
+    const five = read('int F(int a, int b, int c, int d, int e, ...)');
+    assert.equal(five.args[5], 0x10030, 'past the home space and the fifth argument');
+    assert.deepEqual(five.written, [], 'no register holds a part of it');
+});
+
 test('a structure\'s copy past 4 GiB is read there, not 4 GiB below', ()=>{
     const plan = argumentPlan(4, { structs: { 0: 4 } });
     const base = 0x1_0000_2000;
     const cpu = { readRegHalf: halvesOf(()=>BigInt(base)), readXmm: ()=>[0, 0] };
-    const memory = { readU32: (/** @type {number} */ at)=>(at >= 2 ** 32 ? at - base + 11 : 0) };
+    const memory = { readU32: (/** @type {number} */ at)=>(at >= 2 ** 32 ? at - base + 11 : 0),
+        writeU32: ()=>{} };
     const args = [0, 0, 0, 0];
-    readLongArguments(plan, cpu, memory, 0x10000, args, [0, 0, 0, 0]);
+    readLongArguments(plan, cpu, memory, 0x10000, args);
     assert.deepEqual(args, [11, 15, 19, 23]);
 });

@@ -94,7 +94,7 @@ import { describeNeed, describeWakes,
     describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
-    describeLongAnswers, describeReadSwitches, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -1035,7 +1035,6 @@ function describeHeld({ held, heldOver }){
  */
 function describeCork(cork, say){
     say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
-    say(`  ${describeReadSwitches(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
         + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
             + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
@@ -1787,6 +1786,7 @@ function describe(result, context, calls, symbols){
                 + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms`
                 + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
+            say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
                 + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
@@ -1942,7 +1942,13 @@ function describe(result, context, calls, symbols){
         // What the graphics worker's device holds at the end, by label: a
         // run that made and let go of several devices should hold one's.
         const gpuHeld = graphics.gpuMemory;
-        if (gpuHeld)
+        if (gpuHeld?.names)
+        {
+            say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${gpuHeld.buffers.bytes} bytes),`
+                + ` textures ${gpuHeld.textures.count} (${gpuHeld.textures.bytes} bytes);`
+                + ` by name ${gpuHeld.names}`);
+        }
+        else if (gpuHeld)
         {
             const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
             say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${mb(gpuHeld.buffers.bytes)} MB),`
@@ -2187,10 +2193,6 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
-    for (const line of describeLongAnswers(result.bridge?.longAnswers))
-    {
-        say(`  ${line}`);
-    }
     if ((result.bridge?.byFunction ?? []).length > 0)
     {
         say('  host functions since the start, by host time (name, calls, ms):');
