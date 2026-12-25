@@ -234,6 +234,34 @@ gl, 1456 steps in 1.5 s, 2.5 KB a frame, objects: Object 13.3, JSLexicalEnvironm
 
 From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/tools, dev 3c83717b4 with the fake GPU's still frames, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted. The kind 'iterator before the optimiser' is no object of Bun's: WebKitGTK 2.52 makes one for an array taken apart and for each for...of while the function is not compiled by its optimiser, and none after, so it counts only for code that runs seldom or is too large to compile; asked for by --kind, and left out of the weights. A bottle is counted from where a file of its own says, as --after 'C:\App\demo\qconsole.log:12300' with +set logFile 2 says Doom 3's level is open: before it, the frames are the loading screen's. Its graphics are drawn on the engine's thread there. A place's count says where to look, not what it made: a gain is the total's slope falling, which --slope measures (unpack of 16 and of 48 MB, five rounds by turns, medians) and tells of two trees only from 4 % on and where no round of one falls among the other's. Bun 1.4.5 is the steadier: 1.5.0 scattered by some 10 % from round to round.
 
+### Which places put a new key into a Map or a Set, or take one out, in a settled program, by thread and a frame?
+
+[`run/map-keys.mjs`](run/map-keys.mjs): `node tools/run/map-keys.mjs [--program gl,gl-lists,ddraw] [--settle 12] [--seconds 5] [--top 12] [--json]`
+
+```
+gl-lists: 612 steps in 5 s, a step:
+  engine: 0.01 keys new, 0.00 gone, 216.22 set that were there
+      0.00  Map new declarationOf modules/core/src/system/signature.js:956
+      0.00  Map new Object.writer modules/core/src/layers/memory/internal/writers.js:133
+      0.00  Map new handsOut modules/core/src/layers/graphics/remote/replay.js:95
+      0.00  Map new recordedAs modules/core/src/layers/graphics/remote/replay.js:2924
+      0.00  Map new make modules/core/src/layers/graphics/remote/replay.js:2266
+  fake-graphics-worker.mjs: 0.06 keys new, 0.00 gone, 122.59 set that were there
+      0.04  Set new scope.createDynamicBuffer modules/core/src/layers/graphics/webgpu/internal/scope.js:289
+      0.02  Map new Object.createDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js:2187
+      0.00  Map new handsOut modules/core/src/layers/graphics/remote/replay.js:95
+ddraw: 3167 steps in 5 s, a step:
+  engine: 1.43 keys new, 0.43 gone, 3.94 set that were there
+      0.86  Set new new Set < bandsOf modules/core/src/layers/win32/gdi32/regions.js:120
+      0.15  Set new new Set < Object.compose [as prepare] modules/core/src/layers/graphics/gdi/screen.js:222
+      0.14  Map new createContext modules/core/src/layers/win32/gdi32/functions.js:969
+      0.14  Map new contextOn modules/core/src/layers/win32/user32/paint.js:913
+      0.14  Map new Object.bind modules/core/src/layers/graphics/gdi/context.js:553
+  fake-graphics-worker.mjs: 0.00 keys new, 0.00 gone, 0.00 set that were there
+```
+
+From `node tools/run/map-keys.mjs --program gl-lists,ddraw --top 5, node 24.22.3 on a 4-core Linux VM with a test suite on it, dev 8a22ada62 with cloud/graphics 463c88dab7, 2026-12-25`. Exact counts of the window, not samples, a step of the program (a frame, or what the garbage gate counts the program by). A key set that was there makes nothing and has only its count: a thread that shows it was seen at work. Every thread counts for itself, so one that slept through the window tells nothing and is said not measured. A thousand keys put in and taken out on purpose have to be found, or nothing is measured. Maps the engine's own built-ins fill are not seen, nor are WeakMaps. fake-device*.fixture.js is the stand-in GPU's and left out. The place is the caller's: a map behind a helper shows the helper. The times of such a run mean nothing, as each new key takes a stack.
+
 ### How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?
 
 [`run/jsc-heap.mjs`](run/jsc-heap.mjs): `node tools/run/jsc-heap.mjs --bun PATH [--program input,threads,sound] [--root DIR] [--runs 1] [--settle 4] [--seconds 5]`
