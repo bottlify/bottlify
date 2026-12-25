@@ -14,7 +14,7 @@ import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest
 import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { buildFamily } from './families.mjs';
-import { handlersOfBundle } from './handler-arguments.mjs';
+import { listsOfBundle } from './lists-by-number.mjs';
 import { importsAhead } from './import-ahead.mjs';
 import { cellarStanding, refuseWrongCellar } from '../../../tools/lib/cellar-commit.mjs';
 
@@ -207,7 +207,7 @@ const HOST_GLOBALS = join(ROOT, 'scripts', 'lib', 'host-globals.js');
 const ENGINE_BUILD = {
     bundle: true,
     // The one form a bundle has otherwise than the sources: a handler's arguments.
-    plugins: [importsAhead(), binaryGuestCode(compiled), handlersOfBundle()],
+    plugins: [importsAhead(), binaryGuestCode(compiled), listsOfBundle()],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
