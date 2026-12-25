@@ -34,6 +34,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import { REPO_ROOT, bundleDir, isMain, number, option } from '../lib/common.mjs';
 import { fakeGpuModule } from '../lib/fake-gpu.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
@@ -365,6 +366,7 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
             ? `import '/sandbox/before.js';${code}` : code) });
     const page = await openPage(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc,
         browser);
+    const machine = watchMachine();
     try
     {
         /** @type {{ s: number, rss: number, frames: number }[]} */
@@ -403,7 +405,8 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
         return { agent: words.find(one=>one.started)?.started ?? '', rows,
             wasm: words.find(one=>one.wasm)?.wasm ?? null,
             losses: words.filter(one=>one.loss).map(one=>one.loss),
-            regions: now.regions, ...stood, disk: disk?.used ?? null, log: page.log };
+            regions: now.regions, ...stood, disk: disk?.used ?? null, log: page.log,
+            machine: await machine.end() };
     }
     finally
     {
@@ -460,6 +463,7 @@ if (isMain(import.meta.url))
     {
         const mb = (/** @type {number} */ bytes)=>Math.round(bytes / MB);
         console.log(run.agent);
+        console.log(describeMachine(run.machine));
         for (const { s, rss, frames } of run.rows)
         {
             console.log(`${String(s).padStart(5)} s ${String(mb(rss)).padStart(6)} MB, frame ${

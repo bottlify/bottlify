@@ -6,9 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildExe } from '../fixtures/make-pe.mjs';
 import {
-    WINETEST, baselineWidth, checkNode, checkPackage, classify, extractTest, markdown, parseArgs,
-    parseOutput, regressions, summarise, widthOf, windowsOf,
+    WINETEST, baselineWidth, checkNode, checkPackage, classify, createTranscript, extractTest,
+    markdown, parseArgs, parseOutput, regressions, runInChild, summarise, widthOf, windowsOf,
 } from './wine-tests.mjs';
 
 /** @param {Partial<import('./wine-tests.mjs').ChildResult>} [extra] */
@@ -293,4 +297,69 @@ test('a node older than package.json asks for is refused, with both versions', (
     checkNode('25.1.0', '>=24');
     assert.throws(()=>checkNode('22.24.0', '>=24'), /node 22\.24\.0.*>=24/);
     assert.throws(()=>checkNode('24.0.0', '^24 || 26'), /cannot be read/);
+});
+
+test('lines that come round and round are counted, not kept, and a program of them told', ()=>{
+    /** @type {string[]} */
+    const spun = [];
+    const kept = createTranscript(line=>spun.push(line));
+    let text = kept.write('begin\nsa');
+    for (let n = 0; n < 200_000; n++)
+    {
+        text += kept.write('me\nsa');
+    }
+    text += kept.write('me\nend') + kept.end();
+    assert.ok(text.length < 1000, `${text.length} characters of 200 000 lines`);
+    assert.match(text, /^begin\nsame\n/);
+    assert.match(text, /\n\[199\d+ more lines as these before, not kept\]\nend$/);
+    assert.deepEqual(spun, ['same'], 'told once');
+
+    const two = createTranscript(line=>spun.push(line));
+    let pair = '';
+    for (let n = 0; n < 20_000; n++)
+    {
+        pair += two.write('one\ntwo\n');
+    }
+    assert.ok(pair.length < 2000, 'a loop of two lines');
+    assert.equal(spun.length, 2);
+
+    const endless = createTranscript(line=>spun.push(line));
+    let dots = '';
+    for (let n = 0; n < 60_000; n++)
+    {
+        dots += endless.write('.'.repeat(4097));
+    }
+    assert.ok(dots.length < 500_000 && spun.at(-1)?.startsWith('..'),
+        'and of a line that never ends');
+
+    const plain = createTranscript(()=>assert.fail('it does not spin'));
+    const checks = Array.from({ length: 30_000 }, (_, n)=>`a.c:${n}: Test failed: no\n`).join('');
+    assert.equal(plain.write(checks) + plain.end(), checks, 'all of a long output that goes on');
+    const few = 'a.c:1: Test failed: no\n'.repeat(90);
+    const again = createTranscript(()=>{});
+    assert.equal(again.write(few) + again.end(), few, 'and a check that failed in a loop');
+});
+
+test('a program that prints one line for ever is stopped, and named by the line', async t=>{
+    const folder = mkdtempSync(join(tmpdir(), 'wine-spins-'));
+    t.after(()=>rmSync(folder, { recursive: true, force: true }));
+    const u32 = (/** @type {number} */ n)=>[n & 255, n >>> 8 & 255, n >>> 16 & 255, n >>> 24];
+    const line = 'spin.c:7: still waiting\n';
+    writeFileSync(join(folder, 'spin_test.exe'), buildExe({
+        imports: { 'KERNEL32.dll': ['GetStdHandle', 'WriteFile'] },
+        data: { line: [...Buffer.from(line)], wrote: [0, 0, 0, 0] },
+        code: ({ iat, at })=>{
+            const print = [0x6a, 0, 0x68, ...u32(at('wrote')), 0x6a, line.length,
+                0x68, ...u32(at('line')), 0x53, 0xff, 0x15, ...u32(iat('WriteFile'))];
+            return [0x6a, 0xf5, 0xff, 0x15, ...u32(iat('GetStdHandle')), 0x89, 0xc3,
+                ...print, 0xe9, ...u32(-(print.length + 5))];
+        },
+    }));
+    const ran = await runInChild(join(folder, 'spin_test.exe'), 'spin',
+        { timeout: 60, corkConfig: {} });
+    const report = summarise('spin', 'spin', ran);
+    assert.equal(report.status, 'spinning');
+    assert.equal(report.spins, 'spin.c:7: still waiting');
+    assert.equal(report.died, null, 'it did not die');
+    assert.ok(ran.output.length < 4000, `${ran.output.length} characters kept`);
 });
