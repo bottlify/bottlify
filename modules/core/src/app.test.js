@@ -2078,6 +2078,13 @@ test('cores the caller names open before the program starts, automatic ones as t
             .cpu?.eager, false, 'BOTTLIFY_CORES is the suite\'s choice, not the caller\'s');
     });
 
+test('every thread on the second executor is the suites\' in node, and no page\'s', ()=>{
+    const node = { node: true, named: '2', placement: 'beside' };
+    assert.deepEqual(withCpuSetup({}, node).cpu, { cores: 2, eager: true, placement: 'beside' });
+    assert.throws(()=>withCpuSetup({ cpu: { placement: 'beside' } },
+        { node: false, processors: 8 }), /in node/);
+});
+
 test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
     + ' graphics worker and the browser take, at most two; in node those BOTTLIFY_CORES names',
 ()=>{

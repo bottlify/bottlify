@@ -433,9 +433,10 @@ function isOpen(remotes, index){
  *     process's own, where it began (`settleDweller`).
  * @param {import('./executor-need.js').NeedRule} [options.needRule]  When one executor more is
  *        opened and one let go.
- * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
+ * @param {'spread' | 'concentrate' | 'beside' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
- *        none), or all taking turns on this one (`concentrate`), a debugging switch.
+ *        none), or all taking turns on this one (`concentrate`), a debugging switch; or each
+ *        with no mask of its own on the second (`beside`), the suites'.
  * @param {(thread: any) => void} [options.runsAgain]  Told as a thread that waited for a
  *        mutex begins a slice (`contention.js`).
  * @param {(count: number) => void} [options.readyChanged]  Told how many ready threads a
@@ -582,6 +583,8 @@ export function createScheduler(options){
     const wall = options.wall ?? (()=>performance.now());
     /** How the threads are placed: spread, unless the run concentrates them. */
     const concentrated = options.placement === 'concentrate';
+    /** Every thread with no mask of its own on the second executor, for the suites. */
+    const allBeside = options.placement === 'beside';
     /**
      * Told what a parked thread is about to be resumed with: which wait it
      * was in and the value the call answers. The only record of that answer
@@ -1783,6 +1786,11 @@ export function createScheduler(options){
      */
     const allowedOn = (thread, index)=>{
         const mask = queue.mask(thread);
+        if (allBeside && mask === undefined && index === 0)
+        {
+            // On the first until there is another to be on.
+            return !isOpen(cpu.executors(), 1);
+        }
         return mask === undefined || (mask >>> playedBy(index) & 1) === 1;
     };
 
@@ -2117,6 +2125,10 @@ export function createScheduler(options){
      * @returns {number} the executor's index, 0 for this one
      */
     const homeOf = (thread, remotes)=>{
+        if (allBeside && isOpen(remotes, 1) && allowedOn(thread, 1))
+        {
+            return 1;
+        }
         if (dweller !== null && isOpen(remotes, dwellsOn))
         {
             // Its executor is its own: another whose home that is lives here, where it may.

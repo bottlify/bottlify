@@ -861,10 +861,10 @@ export const translatorsBeside = (cores, host)=>Math.max(1,
  * milliseconds late, a stall in the middle of a game. Automatic cores stay
  * lazy, so a program of one thread pays for none.
  *
- * @template {{ cpu?: { cores?: number, eager?: boolean } }} T
+ * @template {{ cpu?: { cores?: number, eager?: boolean, placement?: string } }} T
  * @param {T} options
  * @param {CoresHost} [host]  where the run is made (`coresHost`)
- * @returns {T & { cpu?: { cores?: number, eager?: boolean } }}
+ * @returns {T & { cpu?: { cores?: number, eager?: boolean, placement?: string } }}
  */
 export function withCpuSetup(options, host = coresHost()){
     if (/** @type {any} */ (options).executors !== undefined)
@@ -882,7 +882,14 @@ export function withCpuSetup(options, host = coresHost()){
         throw new Error(`cpu: ${JSON.stringify(cores)} cores -- a whole number from 1 to`
             + ` ${MAX_EXECUTORS}, as many as an affinity mask has bits`);
     }
-    return { ...options, cpu: { ...options.cpu, cores, eager: options.cpu?.eager ?? named } };
+    const placement = host.placement ?? options.cpu?.placement;
+    if (placement === 'beside' && !host.node)
+    {
+        throw new Error('cpu: placement `beside` is for the suites, in node');
+    }
+    return { ...options, cpu: { ...options.cpu, cores,
+        eager: options.cpu?.eager ?? (named || placement === 'beside'),
+        ...placement === undefined ? {} : { placement } } };
 }
 
 export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
@@ -899,7 +906,12 @@ export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
  * and 830 MB holding an untouched 512 MB buffer); a phone has the least memory
  * to give it.
  *
- * @typedef {{ node: boolean, named?: string, processors?: number, oneCore?: boolean }}
+ * `placement`: `BOTTLIFY_PLACEMENT`, over the run's own `cpu.placement`: `beside` puts every
+ * thread on the second executor, where a call that asks after a wait who made it is answered
+ * wrong, so a suite finds it.
+ *
+ * @typedef {{ node: boolean, named?: string, processors?: number, oneCore?: boolean,
+ *     placement?: string }}
  *     CoresHost
  */
 
@@ -908,6 +920,8 @@ export function coresHost(){
     const scope = /** @type {any} */ (globalThis);
     return { node: scope.process?.versions?.node !== undefined,
         named: scope.process?.env?.BOTTLIFY_CORES,
+        ...scope.process?.env?.BOTTLIFY_PLACEMENT
+            ? { placement: scope.process.env.BOTTLIFY_PLACEMENT } : {},
         processors: scope.navigator?.hardwareConcurrency,
         oneCore: mobileOrSafari(scope.navigator ?? {}) };
 }

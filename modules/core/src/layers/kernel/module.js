@@ -407,7 +407,8 @@ export function createKernelModule(){
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
-                placement: config?.placement === 'concentrate' ? 'concentrate' : null,
+                placement: config?.placement === 'concentrate' || config?.placement === 'beside'
+                    ? config.placement : null,
                 needRule: { ...NEED_RULE, ...config?.needRule },
                 fillerBeside: config?.fillerBeside,
                 // The guest's Sleep reads it (`mirrorReady`).
