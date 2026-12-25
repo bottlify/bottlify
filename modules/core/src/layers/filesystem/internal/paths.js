@@ -242,7 +242,7 @@ export function normalise(components){
 
 /**
  * @param {string} drive
- * @param {string[]} components
+ * @param {readonly string[]} components
  * @returns {string} `C:\` for a root, `C:\Game\Data` otherwise.
  */
 export function formatPath(drive, components){
