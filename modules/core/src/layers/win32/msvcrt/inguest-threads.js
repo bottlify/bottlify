@@ -34,8 +34,10 @@ export const CLOSE = new Uint32Array(1);
 /** The library's own: milliseconds left until an xtime, and a started thread's block let go of. */
 export const TIME_LEFT = new Uint32Array(1);
 export const LET_GO = new Uint32Array(1);
-/** Starts the thread a _Pad waits for, or throws. */
+/** Starts the thread a _Pad waits for, 0, or throws; any other answer: it was not run. */
 export const START_PAD = new Uint32Array(1);
+/** Throws what std::thread does where the system has no thread for it. */
+export const CANNOT_START = new Uint32Array(1);
 /** The lock every call_once shares and, eight bytes on, what waits for one that runs. */
 export const ONCE = new Uint32Array(1);
 /** Calls a call_once's routine under a frame of the exceptions' (`onceUnwound`). */
@@ -517,10 +519,9 @@ export function threadStart({ ptr, call, pointerBytes }, block){
 }
 
 /**
- * void std::_Pad::_Launch(_Thrd_t *thread)
- *
- * The pad's mutex, held since it was made, is let go of asleep, until the thread
- * says it has what it needs (`releasePad`).
+ * void std::_Pad::_Launch(_Thrd_t *thread) - the pad's mutex, held since it was made, is let go
+ * of asleep, until the thread says it has what it needs (`releasePad`). With no thread there is
+ * nobody to say it: the creator throws, or with no memory for that has a thread that is none.
  *
  * @guestCode thiscall
  * @param {Guest} guest @param {ptr} pad @param {ptr} thread
@@ -528,7 +529,12 @@ export function threadStart({ ptr, call, pointerBytes }, block){
  */
 export function launchPad({ u8, u32, setU32, ptr, teb, call, callStd, pointerBytes }, pad, thread){
     const block = ptr(pad + pointerBytes * 2);
-    call(START_PAD[0], thread, pad);
+    if (call(START_PAD[0], thread, pad) !== 0)
+    {
+        setU32(thread + pointerBytes, 0);
+        call(CANNOT_START[0]);
+        return;
+    }
     while (u8(pad + pointerBytes * 3) === 0)
     {
         sleepOn({ u32, setU32, teb, callStd, pointerBytes }, ptr(pad + pointerBytes), block,

@@ -163,21 +163,23 @@ export function createCxxThreadFunctions(crt, host,
         free(block);
     };
 
-    /** Each answers 0 where there is no memory for the call: nothing done, no time left. */
-    const noRoomIsZero = (/** @type {Record<string, any>} */ calls)=>Object.fromEntries(
-        Object.entries(calls).map(([name, call])=>[name, { ...call, noRoom: 0 }]));
     /** What the guest's code calls here, one trap each. */
-    const traps = noRoomIsZero({
-        TIME_LEFT: cdecl('int TimeLeft(const xtime *until)',
-            ([until])=>between(now(), timeAt(wholeAddress(until)))),
-        LET_GO: cdecl('void LetGo(void *block)', ([block])=>{
+    const traps = {
+        /** No memory for the call: no time left, and the wait is over. */
+        TIME_LEFT: { ...cdecl('int TimeLeft(const xtime *until)',
+            ([until])=>between(now(), timeAt(wholeAddress(until)))), noRoom: 0 },
+        LET_GO: { ...cdecl('void LetGo(void *block)', ([block])=>{
             free(block);
             return 0;
-        }),
-        AT_EXIT: cdecl('void AtExit(void)', doAtExit),
-        START_PAD: cdecl('void StartPad(_Thrd_t *thread, void *pad)', ([thread, pad])=>
+        }), noRoom: 0 },
+        /** With no memory for it, who waits for this thread's end is not woken. */
+        AT_EXIT: { ...cdecl('void AtExit(void)', doAtExit), noRoom: 0 },
+        /** Any answer but 0 is no thread, which `launchPad` looks at. */
+        START_PAD: { ...cdecl('int StartPad(_Thrd_t *thread, void *pad)', ([thread, pad])=>
             (start(thread, placed?.padStart ?? 0, pad) === SUCCESS ? 0 : cannotStart())),
-    });
+        noRoom: FAILED },
+        CANNOT_START: { ...cdecl('void CannotStart(void)', ()=>cannotStart()), noRoom: 0 },
+    };
     /**
      * The addresses the guest's tables hold, and the routines threads start in,
      * placed as the library's first export is bound.

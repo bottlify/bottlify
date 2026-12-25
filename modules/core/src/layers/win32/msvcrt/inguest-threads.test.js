@@ -174,6 +174,27 @@ test('one in the program\'s own object answers and writes as the one behind a po
     }
 });
 
+test('a std::thread whose start was refused comes back to its creator, a thread that is none', ()=>{
+    for (const pointerBytes of [4, 8])
+    {
+        const [START, CANNOT] = [0x1000, 0x2000];
+        [sources.START_PAD[0], sources.CANNOT_START[0]] = [START, CANNOT];
+        /** @type {number[]} */
+        const called = [];
+        const bytes = new DataView(new ArrayBuffer(0x100));
+        bytes.setUint32(0x40 + pointerBytes, 77, true);
+        const no = ()=>assert.fail('it slept');
+        sources.launchPad(/** @type {any} */ ({ pointerBytes, callStd: no, teb: no,
+            ptr: ()=>0x80, u8: ()=>(called.length > 8 ? no() : 0),
+            u32: (/** @type {number} */ at)=>bytes.getUint32(at, true),
+            setU32: (/** @type {number} */ at, /** @type {number} */ x)=>
+                bytes.setUint32(at, x, true),
+            call: (/** @type {number} */ fn)=>(called.push(fn), fn === START ? 4 : 0) }), 0x10, 0x40);
+        assert.deepEqual(called, [START, CANNOT], 'std::thread\'s error');
+        assert.equal(bytes.getUint32(0x40 + pointerBytes, true), 0, 'and nothing to join');
+    }
+});
+
 test('a call_once already done calls nothing', ()=>{
     same('_Call_onceEx', { stack: [HANDLE, CALLBACK, BLOCK],
         memory: [[HANDLE, [1, 0, 0, 0]]] }, EXPORT);
