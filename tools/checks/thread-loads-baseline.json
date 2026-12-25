@@ -65,6 +65,7 @@
   "core/src/layers/graphics/webgpu/internal/pacer.js",
   "core/src/layers/graphics/webgpu/internal/presenter.js",
   "core/src/layers/graphics/webgpu/internal/run-screen.js",
+  "core/src/layers/graphics/webgpu/loss.js",
   "core/src/layers/index.js",
   "core/src/layers/input/route.js",
   "core/src/layers/kernel/internal/contention.js",

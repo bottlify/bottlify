@@ -593,6 +593,8 @@ function join(worker, connection, run, link){
  *     wait of this thread for the worker is made through it
  * @param {import('./read-back.js').KeepFrames} [options.keepFrames]  and its frames kept for the
  *     worker to read through such a wait
+ * @param {number} [options.ringBytes]  a root's ring of calls (`CALLS_BYTES`), for a gate that
+ *     has its writer wait often
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the
  *     worker's GPU drawing (`graphics.maxFrameLatency`); absent, Direct3D's three, 0 no bound
  * @param {boolean} [options.countsInGuest]  false: a lent root's occlusion counts come as
@@ -605,7 +607,7 @@ function join(worker, connection, run, link){
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
         ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, outsideFrames,
-        keepFrames, divergence, lost,
+        keepFrames, ringBytes, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -804,7 +806,8 @@ export function connectGraphicsWorker(options){
             const lending = memory && table >= 0 && holdPages && lendable()
                 && (mayBlock ??= mayWait()) ? lendingIn(run) : null;
             // The worker returns the rings and permission word as the root ends there.
-            const { places, ...rings } = placeRings(run, { write: !!lending && !!openWrite });
+            const { places, ...rings } = placeRings(run,
+                { calls: ringBytes, write: !!lending && !!openWrite });
             const plain = { ...plainOf(services), pointerSize };
             const sharing = shares.of(id);
             const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };

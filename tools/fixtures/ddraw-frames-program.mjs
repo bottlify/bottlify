@@ -47,15 +47,18 @@ const SLOTS = /** @type {Record<string, readonly (readonly [string, number, stri
 /** @typedef {(object: string, name: string, ...args: any[]) => void} On */
 
 /**
- * A window with its primary, a surface of its size and a small one, and frames for ever.
+ * A window with its primary, a surface of its size and a small one, and frames: so many, or for
+ * ever where not said.
  *
  * @param {Object} shape
+ * @param {number} [shape.frames]
  * @param {number} shape.canvas @param {number} shape.sprite  their DDSCAPS
  * @param {string[]} [shape.variables] @param {Record<string, number[]>} [shape.data]
  * @param {(on: On, at: (name: string) => number) => void} shape.before  once
  * @param {(on: On, at: (name: string) => number) => void} shape.frame  what is on `canvas`
  */
-const framesOf = ({ canvas, sprite, variables = [], data = {}, before, frame })=>callProgram({
+const framesOf = ({ frames = 0, canvas, sprite, variables = [], data = {}, before,
+    frame })=>callProgram({
     bits: 32,
     imports: { 'DDRAW.dll': ['DirectDrawCreateEx'], 'KERNEL32.dll': ['Sleep'],
         'USER32.dll': ['CreateWindowExA', 'PeekMessageA', 'DispatchMessageA'] },
@@ -71,6 +74,7 @@ const framesOf = ({ canvas, sprite, variables = [], data = {}, before, frame })=
         whole: rect(0, 0, WIDTH, HEIGHT),
         heart: rect(16, 16, 48, 48),
         red: fill(0xc03020),
+        left: dwords([frames]),
         ...data,
     },
     routines: {},
@@ -99,12 +103,15 @@ const framesOf = ({ canvas, sprite, variables = [], data = {}, before, frame })=
         p.call('PeekMessageA', p.at('msg'), 0, 0, 0, 1);
         p.call('DispatchMessageA', p.at('msg'));
         p.call('Sleep', 1);
-        p.bytes.push(0xe9, ...le(start - (p.bytes.length + 5), 4));
+        p.bytes.push(0xff, 0x0d, ...le(p.at('left'), 4)); //                 dec [left]
+        p.bytes.push(0x0f, 0x85, ...le(start - (p.bytes.length + 6), 4)); // jnz start
+        p.bytes.push(0x31, 0xc0); //                                         xor eax, eax
     },
 });
 
-/** @returns {Uint8Array} */
-export const ddrawFramesProgram = ()=>framesOf({
+/** @param {{ frames?: number }} [shape] @returns {Uint8Array} */
+export const ddrawFramesProgram = shape=>framesOf({
+    ...shape,
     canvas: OFFSCREEN,
     sprite: OFFSCREEN,
     data: {
@@ -134,8 +141,9 @@ const HAL_DEVICE = '{84E63DE0-46AA-11CF-816F-0000C020156E}';
 const [TARGET_3D, TEXTURE, D3DFVF_XYZ_TEX1, TRIANGLES, WORLD] = [0x2040, 0x1000, 0x102, 4, 1];
 const [ALPHABLENDENABLE, LIGHTING, CULLMODE, STAGE_COLOROP, STAGE_MAGFILTER] = [27, 137, 22, 1, 16];
 
-/** @returns {Uint8Array} */
-export const d3d7FramesProgram = ()=>framesOf({
+/** @param {{ frames?: number }} [shape] @returns {Uint8Array} */
+export const d3d7FramesProgram = shape=>framesOf({
+    ...shape,
     canvas: TARGET_3D,
     sprite: TEXTURE,
     variables: ['direct3d', 'device'],

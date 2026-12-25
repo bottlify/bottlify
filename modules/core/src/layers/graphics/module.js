@@ -9,7 +9,7 @@ import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { createShares } from './internal/sharing.js';
 import { trackDevice } from './webgpu/ledger.js';
-import { deviceLoss } from './webgpu/loss.js';
+import { deviceLoss, lossOf } from './webgpu/loss.js';
 import { blockTexturesOn, gpuFacts } from './webgpu/features.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/ring-trace.js';
@@ -352,37 +352,6 @@ export const bytesHeldOf = (own, worker)=>{
 const DISPLAY_RAMP = 'display';
 
 /**
- * Who hears that a GPU device went away, by device. The device is the run's
- * and every machine of the run is built on it, but a reaction on its `lost`
- * promise can never be taken back: one made in a machine's own scope held
- * that machine - its memory with it - for as long as the device lived, every
- * process the run had ever started (an installer's, 560 MB each). So each
- * device is listened to once, from here, and a machine joins and leaves.
- *
- * @type {WeakMap<object, ReturnType<typeof deviceLoss>>}
- */
-const deviceLosses = new WeakMap();
-
-/** @param {any} gpu  a GPUDevice @returns {ReturnType<typeof deviceLoss>} */
-function lossOf(gpu){
-    let loss = deviceLosses.get(gpu);
-    if (!loss)
-    {
-        const made = deviceLoss();
-        loss = made;
-        deviceLosses.set(gpu, made);
-        gpu.lost?.then?.((/** @type {{ reason?: string }} */ info)=>{
-            // A device the host destroyed is the run ending, not the GPU failing.
-            if (info?.reason !== 'destroyed')
-            {
-                made.lose();
-            }
-        });
-    }
-    return loss;
-}
-
-/**
  * Host memory a machine's graphics keep - a blit's rooms, a level decoded on
  * its way up, a staging mirror between calls, a Direct3D 10 resource's bytes
  * for its life - held in the run's cache (`cache/scratch.js`). Made out here,
@@ -655,6 +624,7 @@ export function createGraphicsModule(){
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,
+                    ringBytes: config?.ringBytes,
                     countsInGuest: config?.countsInGuest,
                     // The process its frames are told apart by on the screen.
                     source: typeof config?.processId === 'number' ? config.processId : undefined,
@@ -1329,6 +1299,7 @@ export function createGraphicsModule(){
                 schedule: config?.schedule,
                 maxFps: config?.maxFps,
                 maxFrameLatency: config?.maxFrameLatency,
+                frameEnds: ()=>state.backend?.counted('the end of a frame') ?? null,
                 scratches,
             });
             // The backend is asked for on the first present rather than now, so a
