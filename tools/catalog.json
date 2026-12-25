@@ -169,6 +169,23 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/jsc-objects.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What objects does a settled program have JavaScriptCore, Safari's engine, make on the engine's thread, and at which places of our code?",
+   "command": "node tools/run/jsc-objects.mjs --bun PATH [--program files,gl,unpack] [--kind all|JSLexicalEnvironment,Function] [--top 12] [--root DIR] [--settle 2] [--seconds 1.5]",
+   "tests": [
+    "tools/run/jsc-objects.test.js"
+   ],
+   "parts": [
+    "tools/run/jsc-objects-run.mjs"
+   ],
+   "sample": "Bun 1.4.5, the engine of <checkout>\ngl, 412 steps in 1.5 s, 16.6 KB a frame, objects: Function 97.7, Object 58.2, JSLexicalEnvironment 53.0, Array 31.9, string 21.0, Uint8Array 14.1, BigInt 10.0, Cell Butterfly 7.4, Map Iterator 4.7, Set 4.3, Promise 3.7, DataView 3.3, FullPromiseReaction 1.3, FunctionCodeBlock 1.1\n  by file, KB, the bytes of each reckoned by its kind:\n     13.46  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js\n      2.90  modules/core/src/layers/graphics/opengl/exports.js\n      0.44  modules/core/src/layers/graphics/webgpu/internal/run-screen.js\n      0.38  modules/core/src/layers/graphics/opengl/gpu.js\n      0.31  modules/core/src/layers/cpu/internal/cork-host.js\n      0.22  modules/core/src/layers/memory/module.js\n  by place:\n      4.83  103.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:804 setPipeline\n      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}\n      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:713 beginRenderPass\n      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:792 beginRenderPass\n      0.38  8.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:388 object\n      0.31  5.0 Uint8Array modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1279 writeBuffer\n  JSLexicalEnvironment: made 53.0, by place 92.3\n     53.00  modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}\n      4.01  modules/core/src/layers/memory/module.js:1011 compareExchangeU32 {address, expected, value}\n      4.00  modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}\n      3.50  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:858 setBindGroup {offsets}\n      3.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:998 createCommandEncoder {encoder, deferred}\n      2.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:487 moveTexels {from, to}",
+   "source": "node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/jsc-objects 5754ca27d, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25",
+   "read": "The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted."
+  },
+  {
    "path": "tools/run/jsc-heap.mjs",
    "category": "run",
    "kind": "instrument",
@@ -1259,6 +1276,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-rare-closures.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks",
+   "command": "node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]",
+   "tests": [
+    "tools/checks/check-rare-closures.test.js"
+   ],
+   "parts": [
+    "tools/checks/rare-closures-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",
@@ -2318,6 +2349,17 @@
    "command": "",
    "tests": [
     "tools/lib/heap-sites.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/jsc-places.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Where JavaScriptCore makes objects in a source, and the source with a counter at every function and block",
+   "command": "",
+   "tests": [
+    "tools/lib/jsc-places.test.js"
    ]
   },
   {

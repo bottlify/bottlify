@@ -102,7 +102,8 @@ export function sceneOf(name, translator, rate){
         heard: heard === true, options: {
             ...windows ? { windows } : {},
             ...heard ? { audio: { drained: true, sampleRate: rate } } : {},
-            // One with no thread is closed after some 20 s, which the longest windows live to see.
-            ...cores ? { cpu: { cores, executorIdleMs: 2 ** 31 - 1 },
+            // One not needed is closed after some 30 s, which the longest windows live to see. A
+            // number, as an infinite one is null by the time it is on a page.
+            ...cores ? { cpu: { cores, executorNeed: { closeAfter: Number.MAX_SAFE_INTEGER } },
                 cork: { config: { workerUrl: translator } } } : {} } };
 }
