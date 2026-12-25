@@ -148,6 +148,7 @@ const executorAccount = cork=>{
 const report = whole=>(running === null ? null : {
     ...executorAccount(whole ? running.corkDiagnostics() : running.corkFigures()),
     interpreterReused,
+    leftInstructions: running.leftInstructions(),
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
         waits: waits?.figures() ?? null },
     storeRecords: { ...storeRelay?.counts } });

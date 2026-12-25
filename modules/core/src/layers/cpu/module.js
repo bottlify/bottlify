@@ -2697,6 +2697,8 @@ export function createCpuModule(){
                     // it retired, so a run that makes no progress says where it sits.
                     recent: instance.host.recentSlices ? instance.host.recentSlices() : null,
                     recentStarts: instance.host.recentStarts ? instance.host.recentStarts() : null,
+                    // What the wasm interpreter left to the JavaScript one, by opcode.
+                    leftInstructions: instance.host.leftInstructions?.() ?? null,
                     // Where the guest is right now. A thread that spins in guest
                     // code makes no host call, so nothing else in this report can
                     // say what it is doing; sampled repeatedly from outside, this
