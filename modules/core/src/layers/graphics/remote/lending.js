@@ -299,7 +299,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     let closed = false;
     /** The figures as they stood at the end. @type {Record<string, any> | null} */
     let atEnd = null;
-    const figures = ()=>({ ...lender.figures(), ...refusals,
+    const figures = ()=>({ ...lender.figures(), ...refusals, ...forRoom,
         // Blocks let go of that wait for their reads: the program's heap counts them full.
         blocksLeaving: leaving.length, blocksLeavingBytes: leavingBytes,
         longWaits: watch?.figures() ?? 'not measured' });
@@ -334,6 +334,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
      */
     const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0,
         stashRoomless: 0, stashedAtOnce: 0 };
+    /**
+     * What a wait for a page inside a call had copied, on the program's thread: how many times,
+     * the lends and their bytes, and the milliseconds in all and at the most.
+     */
+    const forRoom = { roomCopies: 0, roomCopiedLends: 0, roomCopiedBytes: 0, roomCopiesMs: 0,
+        roomCopyMsPeak: 0 };
     /**
      * A claim that could not wait - past its limit, or on a thread that may not block -
      * said as a loss; anything else thrown on.
@@ -554,13 +560,29 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             // Half a call is never played: its lends, and those of the calls before it in the
             // batch, are copied as far as the stash has room.
+            const before = forRoom.roomCopiedLends;
+            const began = performance.now();
             for (let k = 0; k < unsent.length; k++)
             {
-                const slot = unsent.at(k) % LEND_SLOTS;
-                if (lender.readsInPlace(unsent.at(k)))
+                const lend = unsent.at(k);
+                const slot = lend % LEND_SLOTS;
+                // One copied at an earlier look is passed by.
+                if (lender.readsInPlace(lend))
                 {
                     eachRun(starts[slot], lengths[slot], stashRun);
+                    if (!lender.readsInPlace(lend))
+                    {
+                        forRoom.roomCopiedLends++;
+                        forRoom.roomCopiedBytes += lengths[slot];
+                    }
                 }
+            }
+            if (forRoom.roomCopiedLends > before)
+            {
+                const ms = performance.now() - began;
+                forRoom.roomCopies++;
+                forRoom.roomCopiesMs += ms;
+                forRoom.roomCopyMsPeak = Math.max(forRoom.roomCopyMsPeak, ms);
             }
         },
         look: null,
