@@ -167,6 +167,8 @@ const side = linkSide({ handlers: { translator: loans.handlers, worker: {
         tellOpen(opened, 'executor', 'lost', [detail]);
     }
 } });
+/** Puts what its translator made and took ready into its words. @type {(() => void) | null} */
+let tellCode = null;
 /** How often regions asked for ahead are looked for, and how long at a time, in ms. */
 const WARM_LOOK_MS = 1;
 const WARM_WAIT_MS = 100;
@@ -190,6 +192,7 @@ const warm = async list=>{
         }
         if (said.some(one=>one !== null) || performance.now() > until)
         {
+            tellCode?.();
             return said;
         }
         host.formPending();
@@ -417,6 +420,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;
     });
+    tellCode = ()=>{
+        words.store(Word.NEW_CODE, Math.round(host.newCodeBytes() / 1024));
+        words.store(Word.READY_CODE, Math.round(host.readyCodeBytes() / 1024));
+    };
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);
     // Keep clock readings across awaits without boxing them on every slice.
@@ -527,8 +534,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         host.formPending();
         spent.feedMs += performance.now() - feedFrom;
         words.store(Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
-        words.store(Word.NEW_CODE, Math.round(host.newCodeBytes() / 1024));
-        words.store(Word.READY_CODE, Math.round(host.readyCodeBytes() / 1024));
+        tellCode();
     }
 }
 

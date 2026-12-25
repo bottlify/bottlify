@@ -69,5 +69,7 @@ test('an executor opened while a program runs keeps the code it took as a thread
         assert.ok(opening?.taken >= FUNCTIONS * 0.9, JSON.stringify(opening));
         const { soFar: one } = cpu.executors.find((/** @type {any} */ remote)=>remote.index === 1);
         t.diagnostic(`${one.interpreted} of ${one.ran} interpreted; ${JSON.stringify(opening)}`);
+        // It takes it as the first one made it, by the state of the processor code is made by.
+        assert.ok(opening.made < 100_000, `${opening.made} bytes of code made again`);
         assert.ok(one.interpreted < 1_000_000, `${one.interpreted} interpreted of ${one.ran}`);
     });

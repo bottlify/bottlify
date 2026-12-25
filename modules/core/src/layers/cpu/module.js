@@ -934,7 +934,8 @@ export function createCpuModule(){
                     state.ready = [...state.ready, remote].sort((a, b)=>a.index - b.index);
                     if (state.opened.length < OPENINGS_KEPT)
                     {
-                        state.opened.push({ ...opening, ready: performance.now(), ...told });
+                        state.opened.push({ ...opening, ready: performance.now(), ...told,
+                            made: remote.newCodeBytes?.() ?? 0 });
                     }
                 };
                 if (list.length === 0 || !remote.warm)
