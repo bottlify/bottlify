@@ -6,6 +6,7 @@
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { MODE_64 } from '../../modules/cork/src/decode/decoder.js';
+import { FrameFallback } from '../../modules/cork/src/emit/region.js';
 import { formRegion } from '../../modules/cork/src/region.js';
 import {
     CODE, POOL, bodyOf, preambleOf, programBytes, random,
@@ -22,6 +23,9 @@ export const IMAGE_BASE = 0x401000;
 export const HOST = { simd: true, tailCalls: true, sharedMemory: true, defaultNaNNegative: true,
     armHost: false };
 
+/** One run of a space's frames, as a process is given it. */
+export const RUN = { at: 128 << 20, bytes: 2 ** 31 - (128 << 20) };
+
 /** The option sets a module is emitted under: the configurations runs use. */
 export const OPTIONS = [
     {},
@@ -31,6 +35,10 @@ export const OPTIONS = [
     { wide: true },
     { checked: false },
 ].map(options=>({ ...options, hostFeatures: HOST }));
+
+/** Those of a process of one run: its flat code, and a region gone to the frame table there. */
+export const RUN_OPTIONS = [0, FrameFallback.TABLE].map(frameFallback=>({ hash: true,
+    callReturn: true, looseStacks: true, run: RUN, frameFallback, hostFeatures: HOST }));
 
 /** @param {Uint8Array} image @param {32 | 64} bits @param {number} [limit] @param {number} [outside] */
 export function imageEntries(image, bits, limit = 80, outside = 0xf4){

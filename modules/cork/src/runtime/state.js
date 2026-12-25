@@ -298,9 +298,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} [entryMisses]  held before the first instruction
  * @property {number} [heldMisses]  the times it left held in the span of instructions below
  * @property {number} [heldSpan]  the span it last left held in (`HELD_SPAN` in variants.js)
- * @property {number} [runMisses]  accesses it left for that its space's run does not have, in
- *     the span `runSpan` (`runMissed`)
- * @property {number} [runSpan]
+ * @property {number} [runMisses]  accesses it left for that its space's run does not have
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it

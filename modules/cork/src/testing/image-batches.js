@@ -47,11 +47,12 @@ export function regionsOf(bits, name, most = 24){
 }
 
 /** An image's first regions as one batch; every third with its copies.
- * @param {number} bits @param {string} name @param {boolean} place */
-export function batchOf(bits, name, place){
+ * @param {number} bits @param {string} name @param {boolean} place
+ * @param {Parameters<typeof emitBatch>[3]} [options]  beside those */
+export function batchOf(bits, name, place, options = {}){
     const { regions, layout } = regionsOf(bits, name);
     return emitBatch(regions.map((region, i)=>({ region, entryTop: 0, copies: i % 3 === 0 })),
-        layout, FEATURES, { hash: true, place }).module;
+        layout, FEATURES, { hash: true, place, ...options }).module;
 }
 
 /** The batches the tests go over: each image's, its functions placed and not. */

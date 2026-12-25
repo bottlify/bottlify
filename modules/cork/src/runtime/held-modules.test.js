@@ -439,13 +439,14 @@ async function ceilingRun(seed, config){
 /** @type {[number, Record<string, boolean>][]} */
 const CEILING_RUNS = [[61, {}], [62, {}], [63, { callReturn: false }],
     [64, { dispatch: true, crossTailCalls: false }],
-    [65, { dispatch: true, crossTailCalls: false, callReturn: false }]];
+    [65, { dispatch: true, crossTailCalls: false, callReturn: false }],
+    [66, { crossTailCalls: false }]];
 for (const [seed, mode] of CEILING_RUNS)
 {
     test(`a program run under a ceiling a few modules high, its modules let go and brought back`
         + ` all the time, runs as it does without one (seed ${seed}, ${JSON.stringify(mode)})`,
     async t=>{
-        if (mode.dispatch && !probeFeatures().tailCalls)
+        if (mode.crossTailCalls === false && !probeFeatures().tailCalls)
         {
             t.skip(NO_TAIL_CALLS);
             return;

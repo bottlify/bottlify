@@ -1145,9 +1145,20 @@ export function finishModule(context, functions){
         crossed();
         b.end();
     }
-    pass();
-    tableIndex();
-    b.returnCallIndirect(regionType, 0);
+    if (context.crossTailCalls === false)
+    {
+        // Only a job of this module not emitted comes here: what is at its index may be
+        // another instance's. `eip` holds the label by now.
+        b.localGet(slotAt).load('i32').localSet(eip);
+        writeCarried(context, b, eip);
+        b.i32const(Exit.UNTRANSLATED).return();
+    }
+    else
+    {
+        pass();
+        tableIndex();
+        b.returnCallIndirect(regionType, 0);
+    }
     b.end(); // miss
     writeCarried(context, b, eip);
     if (context.resume !== undefined)

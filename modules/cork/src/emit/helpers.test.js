@@ -17,6 +17,7 @@ import { buildHelpersModule, HELPER_NAMES } from './helpers.js';
 import { Tables, ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
+import { BY_TABLE } from './memory.js';
 
 const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
 
@@ -75,4 +76,21 @@ test('spanHit finds code in any granule a span reaches, windowHit an inaccessibl
     assert.equal(windowHit(page, 0x7f, 1, 0), 0, 'no stores');
     assert.equal(windowHit(0x6ff0, 0x1f, 1, 0), 1, 'running into the unmapped page');
     assert.equal(windowHit(0x7000, 0, 1, 0), 1, 'starting in it');
+});
+
+test('windowHit closes a page off the run to flat code, not to code by the frame table', ()=>{
+    // A process of one run, as `inRun` says it.
+    const bytes = buildHelpersModule({ ...layout, runBase: 0x10000 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    const { windowHit } = /** @type {Record<string, Function>} */ (new WebAssembly.Instance(
+        new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)),
+        { env: { memory } }).exports);
+    const flags = new Uint8Array(memory.buffer, layout.tables + Tables.PAGE_FLAGS);
+    flags[5] = PageFlag.AWAY;
+    flags[7] = PageFlag.INACCESSIBLE;
+    const answers = (/** @type {number} */ asks)=>[0x4000, 0x5000, 0x4ff0, 0x7000, 0x6ff0]
+        .map(at=>windowHit(at, 0x1f | asks, 1, 0));
+    assert.deepEqual(answers(0), [0, 1, 1, 1, 1], 'flat code');
+    assert.deepEqual(answers(BY_TABLE), [0, 0, 0, 1, 1], 'by the frame table');
+    assert.equal(windowHit(0x5000, 0xfff | BY_TABLE, 1, 0), 0, 'the longest window');
 });

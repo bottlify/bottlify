@@ -92,11 +92,14 @@ const BYTEWISE_COPY = 256;
 const PAGE_WATCHED = 4 | 64;
 /** cork's NO_EXECUTE: a page that reads and runs nothing. */
 const PAGE_NO_EXECUTE = 16;
+/** cork's AWAY: a page code flat over a space's run does not find there. */
+const PAGE_AWAY = 128;
 /**
- * A page closed only while another thread reads it where it lies
- * (`holdPages`): the translator has no use for the bit, past its own flags'.
+ * A page closed only while another thread reads it where it lies (`holdPages`): closed, and
+ * told from one the program closed by the mark of what runs nothing, which only the pages below
+ * `runsFrom` have beside. All of it in one byte, as one look must tell the two apart.
  */
-const PAGE_HELD = 128;
+const PAGE_HELD = PAGE_INACCESSIBLE | PAGE_NO_EXECUTE;
 /** `Frames.windowStateAt`'s word: every frame of the space in its run has its page, one may be
  * away (its pages' flags say so), or the space's frames lie in one run no more. */
 const RUN_WHOLE = 0;
@@ -204,6 +207,7 @@ const ENGINE_EXPORTS = Object.freeze([
     'interpret', 'blockState', 'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
     'sharedCodeBytes', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
+    'HOT_SLOTS',
 ]);
 
 /**
@@ -1315,9 +1319,9 @@ export function createCorkHost(config){
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
-        // memory under it told translated code by the flag a held page has.
+        // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
-            ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
+            ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_AWAY } } : false });
     if (frames !== null && executor === 0)
     {
         config.onSpace?.(framesAt, /** @type {number} */ (stateAt) / 65536, slotBytes / 65536);
@@ -1398,8 +1402,7 @@ export function createCorkHost(config){
     const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
         ()=>isUnmapped(frameTable(), frame, nullAt));
     /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
-     * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
-     * @param {number} frame */
+     * Past there it leaves by the address. @param {number} frame */
     const runFlagged = frame=>spaceRun !== null && frame < 2 ** 32 / 0x10000;
     /** Whether the space's frame has a page outside its run. @param {number} frame */
     const elsewhere = frame=>runFlagged(frame) && !inRunNow(frame)
@@ -1430,13 +1433,11 @@ export function createCorkHost(config){
     };
     /**
      * Whether a page whose flags were `found` is held for another thread's read
-     * (`holdPages`): with a run, the bit says so only of a page in it, elsewhere that flat
-     * code does not find the page. One look at the flags: another thread may move them.
+     * (`holdPages`). One look at the flags: another thread may move them.
      *
      * @param {number} found @param {number} page
      */
-    const isHeld = (found, page)=>(found & PAGE_HELD) !== 0
-        && (!runFlagged(page >>> 4) || inRunNow(page >>> 4));
+    const isHeld = (found, page)=>(found & PAGE_HELD) === PAGE_HELD && page * 4096 >= runsFrom;
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1930,7 +1931,7 @@ export function createCorkHost(config){
                 pastRun = true;
                 if (runFlagged(frame))
                 {
-                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_AWAY);
                 }
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
@@ -3607,24 +3608,19 @@ export function createCorkHost(config){
     // The runtime drains its queue hottest first: the count keeps growing while a
     // candidate waits and is handed over at every power of two.
     const hotThreshold = hotThresholdOf(corkConfig);
-    // The counts live in a flat array rather than a map: one byte per four
-    // bytes of the first sixteen megabytes of address space, wrapping there.
-    // A map grew an entry for every instruction a straight-line loader ran
-    // once and never again, which a real route's loading code is millions of;
-    // a slot two addresses share only makes the count reach the threshold a
-    // visit early, and a candidate noted for an address that is not hot is a
-    // translation the runtime declines for nothing.
-    const HOT_SLOTS = 1 << 22;
-    const HOT_MASK = HOT_SLOTS - 1;
-    const hotCounts = wasmTier?.hotCounts.length === HOT_SLOTS
-        ? wasmTier.hotCounts : new Uint8Array(HOT_SLOTS);
+    // One table for this loop and the wasm tier, whose size it is: with two, code each
+    // ran was hot in neither. A map grew an entry for every instruction a loader ran
+    // once; a slot two addresses share only brings a count to the threshold early.
+    const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
+    const HOT_MASK = hotCounts.length - 1;
     // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
     const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
-    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
+    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
+        hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
         const since = totals[HOT] - totals[DECAYED_AT];
@@ -5108,7 +5104,7 @@ export function createCorkHost(config){
             {
                 for (let page = pageOf(start); page < Math.ceil(end / 4096); page++)
                 {
-                    if (runtime.pages.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD | PAGE_WATCHED))
+                    if (runtime.pages.get(page) & (PAGE_INACCESSIBLE | PAGE_WATCHED))
                     {
                         return null;
                     }
@@ -5505,28 +5501,20 @@ export function createCorkHost(config){
                 const to = Math.min(range.from, inside);
                 if (to > from)
                 {
-                    if (open)
-                    {
-                        runtime.pages.clearRange(from, to - from, PAGE_INACCESSIBLE);
-                    }
-                    else
-                    {
-                        runtime.pages.markRange(from, to - from, PAGE_INACCESSIBLE);
-                    }
                     // A held page the program closes stays closed when the hold
                     // ends; one it opens stays held until then.
                     for (let page = from >>> 12; page < Math.ceil(to / 4096); page++)
                     {
-                        if ((runtime.pages.get(page) & PAGE_HELD) !== 0)
+                        const holding = isHeld(runtime.pages.get(page), page);
+                        if (!open)
                         {
-                            if (open)
-                            {
-                                runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
-                            }
-                            else
-                            {
-                                runtime.pages.clearRange(page * 4096, 4096, PAGE_HELD);
-                            }
+                            runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                            holding && runtime.pages.clearRange(page * 4096, 4096,
+                                PAGE_NO_EXECUTE);
+                        }
+                        else if (!holding)
+                        {
+                            runtime.pages.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                         }
                     }
                 }
@@ -5543,7 +5531,7 @@ export function createCorkHost(config){
          * Translated reads, which do not test their page, read it as before.
          * A page held already stays as it is. Answers whether it held them: not
          * where any page is closed by the program, the engine's, past the RAM held,
-         * below `closedBelow`, or one whose stores go untested (a thread's stack
+         * below `runsFrom`, or one whose stores go untested (a thread's stack
          * while stores through esp test no page).
          *
          * @param {number} address @param {number} length  page-aligned
@@ -5566,7 +5554,7 @@ export function createCorkHost(config){
                         // A page the program closed meanwhile stays closed.
                         const shut = mapped && keptClosed !== null && keptShut(page);
                         flags.clearRange(page * 4096, 4096,
-                            shut ? PAGE_HELD : PAGE_HELD | PAGE_INACCESSIBLE);
+                            shut ? PAGE_NO_EXECUTE : PAGE_HELD);
                         frames?.release(page * 4096, 4096);
                     }
                 }
@@ -5574,17 +5562,15 @@ export function createCorkHost(config){
             }
             // In a space the range is the program's where its frames are backed;
             // elsewhere where the memory holds it.
-            if (start < closedBelow || (!mapped && end > held))
+            if (start < runsFrom || (!mapped && end > held))
             {
                 return false;
             }
             for (let page = pageOf(start); page < end / 4096; page++)
             {
                 const pageFlags = flags.get(page);
-                // One flat code finds elsewhere has no flag of its own to be held by.
                 if (!isHeld(pageFlags, page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
-                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))
-                    || elsewhere(page >>> 4)))
+                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))))
                 {
                     return false;
                 }
@@ -5635,8 +5621,7 @@ export function createCorkHost(config){
                 const to = earlier?.[i + 1] ?? high;
                 if (success)
                 {
-                    flags.markRange(from * 4096, (to - from) * 4096,
-                        PAGE_INACCESSIBLE | PAGE_HELD);
+                    flags.markRange(from * 4096, (to - from) * 4096, PAGE_HELD);
                 }
                 else
                 {
