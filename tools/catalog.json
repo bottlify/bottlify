@@ -2063,14 +2063,17 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list",
-   "command": "node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]",
+   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 10 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone",
+   "command": "node tools/checks/check-garbage.mjs [scenario...] [--chrome] [--write | --anew] [--list]",
    "tests": [
     "tools/checks/check-garbage.test.js"
    ],
    "parts": [
     "tools/checks/garbage-run.mjs",
-    "tools/checks/garbage-baseline.json"
+    "tools/checks/garbage-page.mjs",
+    "tools/checks/garbage-windows.mjs",
+    "tools/checks/garbage-baseline.json",
+    "tools/checks/garbage-chrome-baseline.json"
    ]
   },
   {
@@ -2325,6 +2328,17 @@
    "question": "A heap snapshot in V8's layout, of a list of nodes and edges, for the tests of what reads one",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/lib/garbage-scene.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "An endless program of the garbage gate at work, the same in node and in a page's worker: the fake GPU, a mark of how far it is, and garbage made on purpose for the window to find.",
+   "tests": [],
+   "parts": [
+    "tools/lib/garbage-scene.worker.mjs"
+   ]
   },
   {
    "path": "tools/lib/heap-sites.mjs",
