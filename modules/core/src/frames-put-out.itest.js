@@ -191,5 +191,8 @@ test('over a disk that fills they end, and it is said which frame could not come
     const { ended, losses } = await runTwo(60 * MiB);
     assert.notEqual(ended, 0);
     assert.doesNotMatch(String(ended), /timed? ?out/i);
-    assert.ok(losses.some(one=>/could not be brought back/.test(one)), `${ended}: ${losses}`);
+    // The first to give up says why, whether or not the other thread gets to say its own.
+    const [first] = losses;
+    assert.match(first, /^frame 0x[0-9a-f]+ of the space (was given no page: |could not be brought)/);
+    assert.doesNotMatch(first, /none yet/, 'the reason, not that this look had not asked');
 });

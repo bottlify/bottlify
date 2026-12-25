@@ -396,7 +396,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             /** @param {number} source @returns {Promise<number>} */
             async surfaces(source){
                 const { run } = await opened();
-                const at = run.place(SHOWN_BYTES);
+                const at = run.place(SHOWN_BYTES, { name: 'shown' });
                 displays.set(source, { at, run,
                     taken: openShown(run.memory, at, true) });
                 ended.delete(source);

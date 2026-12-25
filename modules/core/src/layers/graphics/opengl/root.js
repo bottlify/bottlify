@@ -115,7 +115,7 @@ export function createOpenglRoot(services){
     const run = given && {
         memory: given.memory,
         place(bytes){
-            const at = given.place(bytes);
+            const at = given.place(bytes, { name: 'gl' });
             places.add(at);
             return at;
         },

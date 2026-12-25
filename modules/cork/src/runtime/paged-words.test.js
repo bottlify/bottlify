@@ -61,3 +61,28 @@ test('the pages of a table that grew with its memory are viewed through one buff
     assert.equal(run.figures().places.small.used, 0, 'every page given back');
     run.close();
 });
+
+test('the tables of a memory view it through one buffer, however it grows between their pages',
+    async()=>{
+        const run = await createMemory({ memory: { hot: 64 << 20 }, threads: 2 });
+        const tables = Array.from({ length: 4 }, ()=>createPagedWords(run));
+        for (let step = 0; step < 40; step++)
+        {
+            tables[step % 4].add();
+            const { pages } = tables[step % 4];
+            pages[pages.length - 1][7] = step;
+            // Something else makes the memory longer.
+            run.place(1 << 20);
+        }
+        const buffers = new Set(tables.flatMap(({ pages })=>pages.map(({ buffer })=>buffer)));
+        assert.equal(buffers.size, 1);
+        for (let step = 0; step < 40; step++)
+        {
+            assert.equal(tables[step % 4].pages[Math.floor(step / 4)][7], step, 'the same words');
+        }
+        tables[0].release();
+        tables[1].add();
+        assert.equal(tables[0].pages.length, 0, 'one let go of is viewed no more');
+        tables.slice(1).forEach(table=>table.release());
+        run.close();
+    });

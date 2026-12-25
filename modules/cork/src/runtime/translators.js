@@ -214,7 +214,8 @@ export function createTranslators(state){
         try
         {
             // An owned worker has no loan word. Keep its exact job past the tables.
-            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0));
+            return runOfWorkspace.place(WORKER_WORKSPACE_BYTES + (own ? 4 : 0),
+                { name: 'emit' });
         }
         catch (e){
             refused[`worker workspace: ${String(e).slice(0, 120)}`] = 1;

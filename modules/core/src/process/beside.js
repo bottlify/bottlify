@@ -451,6 +451,14 @@ export function processesBeside(deps){
             /** @param {string} method @param {any[]} args */
             const report = (method, args)=>(link ? link.call('report', method, args)
                 : Promise.resolve(null));
+            /**
+             * A process's tables with this side's of its link, which only this thread has: how
+             * long a send of the engine's stood for room is no layer's to say.
+             *
+             * @param {any[] | null | undefined} tables
+             */
+            const withLink = tables=>tables && link ? [...tables, { name: 'engine-link',
+                status: 'ready', metrics: link.figures() }] : tables;
             let inputDropped = false;
             const asked = { image: request.imagePath, id: request.id,
                 get link(){
@@ -477,7 +485,8 @@ export function processesBeside(deps){
                     return true;
                 },
                 ready: built.promise,
-                diagnostics: (/** @type {boolean} */ whole)=>report('diagnostics', [whole]),
+                diagnostics: async(/** @type {boolean} */ whole)=>
+                    withLink(await report('diagnostics', [whole])),
                 counters: ()=>(held.tables ? countersAt(held.tables, options.run.memory) : null),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
@@ -492,7 +501,7 @@ export function processesBeside(deps){
                     if (!('code' in data))
                     {
                         reject(Object.assign(new Error(data.message), {
-                            diagnostics: data.diagnostics,
+                            diagnostics: withLink(data.diagnostics),
                             ...data.reason ? { reason: data.reason } : {},
                             code: data.memoryRefused ? 'MACHINE_MEMORY' : undefined,
                         }));
@@ -509,7 +518,7 @@ export function processesBeside(deps){
                         events.emit('process-journal', { image: request.imagePath,
                             id: request.id, entries: data.journal });
                     }
-                    resolve({ code: data.code, diagnostics: data.diagnostics,
+                    resolve({ code: data.code, diagnostics: withLink(data.diagnostics),
                         systemLibraries: data.systemLibraries });
                 });
                 side.handlers.process.result = received.result;

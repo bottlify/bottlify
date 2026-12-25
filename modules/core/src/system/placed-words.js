@@ -12,6 +12,7 @@
  */
 
 import { bufferReaching, wordsBytes } from '@bottlify/cellar';
+import { viewsTo } from '@bottlify/cellar/advanced';
 
 /**
  * A place of `count` words, zeros, the placing thread's until `run.give(at)`: Cellar's
@@ -19,12 +20,12 @@ import { bufferReaching, wordsBytes } from '@bottlify/cellar';
  * @typedef {{ memory: WebAssembly.Memory | SharedArrayBuffer, at: number, count: number }}
  *     PlacedWords
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @param {number} count
  * @returns {PlacedWords}
  */
 export function placeWords(run, count){
-    return { memory: run.memory, at: run.place(wordsBytes({ count })), count };
+    return { memory: run.memory, at: run.place(wordsBytes({ count }), { name: 'words' }), count };
 }
 
 /**
@@ -40,21 +41,10 @@ export function wordsAt({ memory, at, count }){
 }
 
 /**
- * The run's memory as words, for those each named by its index from the memory's start:
- * a view that reaches `index`, made again only as the memory grows past it.
+ * The run's memory as words, for those each named by its index from the memory's start: a view
+ * that reaches `index`, the thread's one (Cellar's `viewsTo`).
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer }} run
  * @returns {(index: number) => Int32Array}
  */
-export function runWords({ memory }){
-    /** @type {Int32Array} */
-    let view = new Int32Array(0);
-    return index=>{
-        if (index >= view.length)
-        {
-            view = new Int32Array(memory instanceof WebAssembly.Memory
-                ? bufferReaching(memory, (index + 1) * 4) : memory);
-        }
-        return view;
-    };
-}
+export const runWords = ({ memory })=>index=>viewsTo(memory, (index + 1) * 4).ints;

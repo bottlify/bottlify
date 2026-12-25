@@ -1051,6 +1051,29 @@ export function describeRun({ runHomes, runLeft }){
 }
 
 /**
+ * The frames away from their homes now and who holds those (Cellar's `away`), the most first:
+ * null for a process with no homes, undefined from a build that did not count.
+ *
+ * @param {any} layers  a run's layer diagnostics
+ */
+export function describeAway(layers){
+    const metrics = (layers ?? []).find((/** @type {any} */ layer)=>layer.name === 'cpu')?.metrics;
+    const away = metrics?.frames === null ? null : metrics?.frames?.away;
+    if (!away)
+    {
+        return `homes: ${away === null ? 'the process has none' : 'not measured'}`;
+    }
+    const { frames, cache, taken, free, names } = away;
+    const { '': unnamed = 0, ...named } = names;
+    const held = Object.entries({ ...named, frames, cache, 'placed with no name': unnamed, taken })
+        .filter(([, pages])=>pages > 0).sort(([, a], [, b])=>b - a);
+    const all = held.reduce((sum, [, pages])=>sum + pages, free);
+    return `homes: ${all} frames away`
+        + (held.length ? `, theirs held by ${held.map(one=>one.join(' ')).join(', ')}` : '')
+        + (free > 0 ? `; ${free} free` : '');
+}
+
+/**
  * A run can cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */
