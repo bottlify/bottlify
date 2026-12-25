@@ -368,7 +368,7 @@ export function engineContractProblem(engineModule, url){
  *     more from which on the others are gathered anew without them, 0 for never.
  *     Default 0.25.
  * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
- *     they are let go to the store. Default false.
+ *     they are let go to the store. Default true.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without
  *     forming it; false: formed as its record says, then compared.
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside

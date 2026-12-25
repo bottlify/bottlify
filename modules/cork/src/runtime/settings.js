@@ -480,9 +480,10 @@ export const SETTINGS = {
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
-    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
-    // never came, moved from module to module by each relink.
-    relinkUnrun: { kind: 'test', value: false,
+    // Let go, they came back: of 11.8 MiB in Doom 3 the program had asked for 9.3 itself. And as
+    // a relink's first chunk goes out next, alone, what is entered then for the first time is
+    // interpreted till it is back.
+    relinkUnrun: { kind: 'test', value: true,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,

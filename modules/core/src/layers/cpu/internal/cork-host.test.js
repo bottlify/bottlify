@@ -4758,7 +4758,7 @@ test('a program that runs untranslated for a while is told of, and one translate
         {
             h.runSlice(100_000);
         }
-        const stretches = /** @type {any[]} */ (/** @type {any} */ (h.corkDiagnostics()).stretches);
+        const { stretches } = /** @type {any} */ (h.corkDiagnostics());
         assert.equal(stretches.length, translate ? 0 : 1);
         assert.ok(translate || stretches[0].ms >= 100 && stretches[0].interpreted > 1000);
     }
