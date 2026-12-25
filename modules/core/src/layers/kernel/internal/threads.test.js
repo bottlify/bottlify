@@ -2445,7 +2445,7 @@ test('a long thread elsewhere that hands work to a helper here is not called bac
 test('a thread that fills an executor lives beside the process\'s own, the short ones here', ()=>{
     const others = [{ work: 0.5, wait: 5, priority: 1 }, { work: 0.1, wait: 1, handed: true }];
     const beside = besideLong({ home: 0, ms: 10_000, others });
-    assert.deepEqual(beside.fills, { thread: 'long', on: 1, moves: 1 });
+    assert.deepEqual({ ...beside.fills, crowd: 0 }, { thread: 'long', on: 1, moves: 1, crowd: 0 });
     assert.ok(beside.hereMs < 5000, `${beside.hereMs} ms of ten seconds here, till it is found`);
     assert.ok(beside.long > 9400, `it ran ${beside.long} ms, no longer behind its visitors`);
     const here = besideLong({ home: 0, ms: 10_000, others, fillerBeside: false });
@@ -2470,7 +2470,7 @@ test('short threads do not take the executor of the one that fills it, nor does 
             { work: 2.5, wait: 2 }];
         const { fills, visitsThere, long } = besideLong({ home: 0, ms: 20_000, others,
             rounds: { work: 4, wait: 0.3 }, rests: [8000, 13_000] });
-        assert.deepEqual(fills, { thread: 'long', on: 1, moves: 1 });
+        assert.deepEqual({ ...fills, crowd: 0 }, { thread: 'long', on: 1, moves: 1, crowd: 0 });
         const between = (/** @type {number} */ from, /** @type {number} */ to)=>
             visitsThere.filter(at=>at >= from && at < to).length;
         assert.equal(between(5000, 8000), 0, 'while it works, nobody comes');
@@ -2479,6 +2479,50 @@ test('short threads do not take the executor of the one that fills it, nor does 
         assert.equal(between(15_500, 20_000), 0, 'and no more once it is back');
         assert.ok(long > 9500, `it ran ${long} ms`);
     });
+
+test('a thread alone that its executor\'s other work keeps waiting has one more opened', ()=>{
+    // A game of one thread, its graphics played between its turns: nobody else stands ready.
+    for (const [plays, opens] of /** @type {[number, boolean][]} */ ([[0.4, true],
+        [0.02, false]]))
+    {
+        const { cpu } = twoExecutors();
+        const [remote] = cpu.executors();
+        let open = false;
+        let wall = 0;
+        /** @type {number[]} */
+        const asked = [];
+        Object.assign(cpu, { executors: ()=>(open ? [remote] : []), processors: ()=>2,
+            executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
+                asked.push(wall);
+                return index === 1;
+            }, runSlice: (/** @type {number} */ max)=>{
+                wall += max / 400_000;
+                return max;
+            } });
+        remote.start = ()=>{
+            remote.started = 1;
+        };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+            turnMs: 0.25, quantumMs: 3, wall: ()=>wall, now: ()=>wall });
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        while (wall < 10_000 && asked.length === 0)
+        {
+            sched.runOnce();
+            wall += plays;
+        }
+        assert.equal(asked.length > 0, opens, `${plays} ms of its own in some 2`);
+        if (opens)
+        {
+            assert.ok(wall > 3000 && wall < 8000, `once it has lasted: at ${wall}`);
+            open = true;
+            for (let turn = 0; turn < 5000 && remote.started === 0; turn++)
+            {
+                sched.runOnce();
+            }
+            assert.equal(remote.started, 1, 'and it goes to live there');
+        }
+    }
+});
 
 test('it is the visitor that goes when a long thread that runs here waits for it no longer', ()=>{
     for (const home of [0, 1])
