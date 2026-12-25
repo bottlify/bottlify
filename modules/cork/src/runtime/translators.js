@@ -86,7 +86,16 @@ export function createTranslators(state){
         return scanning;
     };
     /** Whether any translator takes batches, free or not. */
-    const translatorReady = ()=>translators.some(one=>one.ready && !one.leaving);
+    const translatorReady = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (translators[k].ready && !translators[k].leaving)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /**
      * Whether a translator was made and has not loaded yet -- or none is
      * opened here and the host's pool has yet to lend the first: what is asked
@@ -94,7 +103,16 @@ export function createTranslators(state){
      */
     const translatorLoading = ()=>translators.some(one=>!one.ready)
         || (awaitingLend && translators.length === 0);
-    const batchesOut = ()=>translators.some(one=>one.pending !== null);
+    const batchesOut = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (translators[k].pending !== null)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Whether work that can wait has a translator to wait for: one here, or a pool's, which
      * takes an idle one back and lends it again. */
     const translatorComes = ()=>workerUrl !== null && !workerClosed

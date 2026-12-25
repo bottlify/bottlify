@@ -490,17 +490,22 @@ export function createCodeWrites(state){
         pages.markWrittenRange(address, size);
         storeIntoBlock(address, size, own);
     };
-    /** @param {number} offset @param {number} length */
-    const markPages = (offset, length)=>{
-        codeShared?.mark(Math.floor(offset / 4096), Math.floor((offset + length - 1) / 4096));
-        granules?.store(offset, length);
-    };
     /** The pages of a store into code, already made, marked for the process's other executors.
      * @param {number} address @param {number} size */
     const tellOthers = (address, size)=>{
-        if (codeShared !== null)
+        if (codeShared === null)
         {
-            inBlock(address, size, markPages, true);
+            return;
+        }
+        // Not by `inBlock`: an offset past 2^30, as each of a 64-bit program is, given to
+        // another function is an object made in V8, a page's number is not.
+        const offset = layout.space === undefined ? address >>> 0 : address - codeBase;
+        const start = Math.max(0, offset);
+        const end = layout.space === undefined ? offset + size : Math.min(2 ** 32, offset + size);
+        if (start < end)
+        {
+            codeShared.mark(Math.floor(start / 4096), Math.floor((end - 1) / 4096));
+            granules?.store(start, end - start);
         }
     };
     /**
