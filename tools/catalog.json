@@ -1252,6 +1252,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-rare-closures.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No function in a hot folder is given a scope at every call for a closure it makes only sometimes, nor changes two variables over by a list; what is there already only shrinks",
+   "command": "node tools/checks/check-rare-closures.mjs [--write | --anew] [--list]",
+   "tests": [
+    "tools/checks/check-rare-closures.test.js"
+   ],
+   "parts": [
+    "tools/checks/rare-closures-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",
