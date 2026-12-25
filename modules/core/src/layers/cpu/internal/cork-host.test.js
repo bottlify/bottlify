@@ -2590,7 +2590,8 @@ test('an access to a page held again each time it is let go of is a fault after 
     h.runSlice(1000);
     assert.equal(asked, 20);
     assert.equal(h.fault()?.address, 0x200000);
-    assert.match(lost.join(), /page 0x200000 was held again each time/);
+    assert.equal(lost.length, 1, lost.join('; '));
+    assert.match(lost[0], /page 0x200000 was held again each time/);
 });
 
 test('an ask of another executor the handler puts off is asked again at the guest\'s next back'

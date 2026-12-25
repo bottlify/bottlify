@@ -1559,22 +1559,52 @@ export function createCorkHost(config){
             /** @type {NonNullable<typeof frames>} */ (frames).settle();
             return source?.wait?.(frame) ?? false;
         });
-    /** The frame an access could not have its bytes back for, until its fault says so (an
-     * instruction run again on another tier asks again meanwhile); -1 for none. */
-    let unbrought = -1;
-    /** @param {number} frame @param {string} why */
-    const unfilled = (frame, why)=>{
-        unbrought = frame;
-        lose(`frame 0x${frame.toString(16)} of the space could not be filled: ${why}`);
+    /** What the machine had retired as it was last looked at. */
+    const retiredNow = ()=>blockView.getUint32(inBlock.counter, true);
+    /**
+     * Whether the instruction at hand is the one of `access` still, made again: an instruction
+     * refused counts as one retired, a second is one that ran.
+     *
+     * @param {{ eip: number, retired: number }} access
+     */
+    const sameAccess = access=>access.eip === eip() && retiredNow() - access.retired >>> 0 <= 1;
+    /**
+     * The access given up last, for which frame, or page (below 0): it faults, and its loss was
+     * said. A program's stays given up until another instruction ran or its fault was handled, as
+     * one tier after another makes it again; a host call's (`once`) until its fault says so.
+     */
+    const givenUp = { what: NaN, eip: 0, retired: 0, once: false };
+    /** @param {number} what @param {string} why @param {boolean} [once] @returns {false} */
+    const giveUp = (what, why, once = false)=>{
+        givenUp.what = what;
+        givenUp.eip = eip();
+        givenUp.retired = retiredNow();
+        givenUp.once = once;
+        lose(why);
         return false;
     };
+    /** @param {number} what */
+    const isGivenUp = what=>{
+        if (givenUp.what !== what || !givenUp.once && !sameAccess(givenUp))
+        {
+            return false;
+        }
+        givenUp.retired = retiredNow();
+        return true;
+    };
+    /** @param {number} frame @param {string} why @param {boolean} slice */
+    const unfilled = (frame, why, slice)=>giveUp(frame,
+        `frame 0x${frame.toString(16)} of the space could not be filled: ${why}`, !slice);
     /** What a fault at `address` says of it beside the address. @param {number} address */
     const inPageAt = address=>{
-        if (unbrought < 0 || frameOf(address) !== unbrought)
+        if (!isGivenUp(frameOf(address)))
         {
             return null;
         }
-        unbrought = -1;
+        if (givenUp.once)
+        {
+            givenUp.what = NaN;
+        }
         return { inPage: IN_PAGE_STATUS };
     };
     /** The access asked again: for which frame, or page (below 0), at which instruction,
@@ -1583,17 +1613,13 @@ export function createCorkHost(config){
     /** Whether the access to `what` may be asked again still (`AGAIN_MS`). @param {number} what */
     const goesOn = what=>{
         const at = performance.now();
-        const retired = blockView.getUint32(inBlock.counter, true);
-        const here = eip();
-        // An instruction refused counts as one retired: a second is one that ran.
-        if (what !== again.what || here !== again.eip || retired - again.retired >>> 0 > 1
-            || at - again.last > AGAIN_GAP_MS)
+        if (what !== again.what || !sameAccess(again) || at - again.last > AGAIN_GAP_MS)
         {
             again.what = what;
-            again.eip = here;
+            again.eip = eip();
             again.since = at;
         }
-        again.retired = retired;
+        again.retired = retiredNow();
         again.last = at;
         return at - again.since < AGAIN_MS;
     };
@@ -1605,6 +1631,7 @@ export function createCorkHost(config){
      * An access of the program's whose frame gets no page (`why`) looks again in a while: on
      * the process's own executor its thread parks and others run, which may give one back; past
      * that it stands, as nothing else runs there. False past `ROOM_MS`: a loss, the access's fault.
+     * The time is the access's all the same (`again`): a page had and lost again and again ends.
      *
      * @param {number} frame @param {string} why
      * @returns {boolean} whether to ask again now
@@ -1615,9 +1642,7 @@ export function createCorkHost(config){
         if (at - wait.since >= ROOM_MS)
         {
             short.delete(frame);
-            unbrought = frame;
-            lose(why);
-            return false;
+            return giveUp(frame, why);
         }
         if (at - wait.since >= AGAIN_GAP_MS && !wait.said)
         {
@@ -1629,6 +1654,7 @@ export function createCorkHost(config){
         {
             /** @type {NonNullable<typeof section>} */ (section).outside(()=>
                 frames?.waitRoom(ROOM_LOOK_MS));
+            again.last = performance.now();
             return true;
         }
         frameLater = true;
@@ -1669,16 +1695,15 @@ export function createCorkHost(config){
         }
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         syncImages();
-        if (frame === unbrought)
+        if (isGivenUp(frame))
         {
             return false;
         }
-        unbrought = -1;
-        if (!goesOn(frame))
+        // While it waits for a page that wait has its own end, and says it.
+        if (!goesOn(frame) && !short.has(frame))
         {
-            lose(`frame 0x${frame.toString(16)} of the space was put out as often as it was`
-                + ` brought back, for ${AGAIN_MS} ms`);
-            return false;
+            return giveUp(frame, `frame 0x${frame.toString(16)} of the space was put out as often`
+                + ` as it was brought back, for ${AGAIN_MS} ms`, !slice);
         }
         for (let waited = false; ; waited = true)
         {
@@ -1727,9 +1752,7 @@ export function createCorkHost(config){
                         + ' back';
                     if (!slice)
                     {
-                        unbrought = frame;
-                        lose(why);
-                        return false;
+                        return giveUp(frame, why, true);
                     }
                     if (roomLater(frame, why))
                     {
@@ -1747,7 +1770,7 @@ export function createCorkHost(config){
                 const arrival = source?.arrival?.() ?? null;
                 if (typeof arrival === 'string')
                 {
-                    return unfilled(frame, arrival);
+                    return unfilled(frame, arrival, slice);
                 }
                 if (arrival === true && !waited)
                 {
@@ -1766,7 +1789,7 @@ export function createCorkHost(config){
             const awaited = broughtFor(source, frame);
             if (typeof awaited === 'string')
             {
-                return unfilled(frame, awaited);
+                return unfilled(frame, awaited, slice);
             }
         }
     };
@@ -3697,6 +3720,12 @@ export function createCorkHost(config){
         {
             lastFault = fault;
         }
+        else
+        {
+            // Handled: made again, the access is asked for anew.
+            givenUp.what = NaN;
+            again.last = -Infinity;
+        }
         halted = true;
     };
 
@@ -4131,11 +4160,15 @@ export function createCorkHost(config){
         {
             return (found & PAGE_INACCESSIBLE) === 0;
         }
-        if (!goesOn(-1 - pageOf(address)))
+        const awaited = -1 - pageOf(address);
+        if (isGivenUp(awaited))
         {
-            lose(`page 0x${address.toString(16)} was held again each time it was let go of,`
-                + ` for ${AGAIN_MS} ms`);
             return false;
+        }
+        if (!goesOn(awaited))
+        {
+            return giveUp(awaited, `page 0x${address.toString(16)} was held again each time it was`
+                + ` let go of, for ${AGAIN_MS} ms`);
         }
         if (heldPageHandler?.(address) === true)
         {

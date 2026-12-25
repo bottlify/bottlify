@@ -242,25 +242,35 @@ for (const seed of [2, 3])
 // A frame a program's own access touches while every page of the run is taken: the slice ends and
 // its thread waits, others running meanwhile; it goes on once a page came. One that never comes is
 // a loss said and the access's fault, not a wait for ever.
-for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false, executor: 0 },
-    { comes: false, executor: 1 }])
+// A program that handles the fault, by its own code or by none, has the page if one came since.
+for (const { comes, executor, handled = null } of [{ comes: true, executor: 0 },
+    { comes: false, executor: 0 }, { comes: false, executor: 1 },
+    ...[0, 1].flatMap(on=>[0x20000n, 0x20100n].map(to=>
+        ({ comes: false, executor: on, handled: to })))])
 {
     test(`a program's access that finds no page for its frame waits for one${comes ? ''
-        : ', not for ever'}, executor ${executor}`, async()=>{
+        : ', not for ever'}, executor ${executor}${handled === null ? ''
+        : `, the fault handled at 0x${handled.toString(16)}`}`, async()=>{
         const { file } = syntheticImage(3);
         const base = 0x40000000;
         const layout = imageLayout(parsePe(file, { wide: true }), base, file.length);
         const run = await createMemory({ memory: { hot: RAM } });
         /** @type {string[]} */
         const losses = [];
+        /** Each wait of a second or more says once that the run stands. @type {string[]} */
+        const stands = [];
         const first = host({ run, cacheSpace: blocksOf(file, new Set()).cacheSpace, bits: 64,
-            space: 2 ** 34, onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+            space: 2 ** 34, onLoss: (/** @type {string} */ detail)=>losses.push(detail),
+            onStands: (/** @type {string} */ detail)=>stands.push(detail) });
         const end = base + Math.ceil(layout.size / 0x10000) * 0x10000;
         assert.equal(first.mapFile(base, end, { layout, place: { space: 'blocks', prefix: 'f/',
             firstBlock: 0, blockSize: BLOCK, size: file.length } }, true), true);
         assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
         // mov eax, [base + 0x40]; hlt
         first.writePhysical(0x20000, Uint8Array.of(0x8b, 0x04, 0x25, 0x40, 0, 0, 0x40, 0xf4));
+        // Three nops, and the access again.
+        first.writePhysical(0x20100, Uint8Array.of(0x90, 0x90, 0x90, 0xe9, 0xf8, 0xfe, 0xff,
+            0xff)); // jmp 0x20000
         first.writeReg64('rip', 0x20000n);
         // Its own tables are had before the pages are taken.
         const room = executor === 0 ? null : first.makeRoomFor(executor);
@@ -280,8 +290,17 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
         // An executor of its own thread has nothing else to run: it stands and waits.
         const runs = executor === 0 ? first : host({ run, bits: 64, space: 2 ** 34,
             cacheSpace: blocksOf(file, new Set()).cacheSpace, executor, ...room,
-            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail),
+            onStands: (/** @type {string} */ detail)=>stands.push(detail) });
         runs.writeReg64('rip', 0x20000n);
+        if (handled !== null)
+        {
+            runs.onFault(()=>{
+                taken.splice(0).forEach(at=>run.give(at));
+                runs.writeReg64('rip', handled);
+                return true;
+            });
+        }
         let parked = 0;
         while (!runs.halted() && runs.fault() === null && performance.now() - from < 60_000)
         {
@@ -297,16 +316,18 @@ for (const { comes, executor } of [{ comes: true, executor: 0 }, { comes: false,
                 await coming;
             }
         }
-        assert.ok(executor === 1 ? performance.now() - from >= 9000 : parked >= 2,
-            `it waited, parked ${parked} times`);
-        assert.equal(runs.fault() === null, comes);
+        assert.ok(comes || performance.now() - from >= 9000, 'it waited');
+        assert.equal(stands.length, comes ? 0 : 1, `one wait: ${stands.join('; ')}`);
+        assert.ok(executor === 1 || parked >= 2, `parked ${parked} times`);
+        const had = comes || handled !== null;
+        assert.equal(runs.fault() === null, had);
         assert.equal(losses.length, comes ? 0 : 1, losses.join('; '));
-        if (comes)
+        if (had)
         {
-            assert.equal(first.readReg32('eax'), new DataView(layOutWhole(file, base).buffer)
+            assert.equal(runs.readReg32('eax'), new DataView(layOutWhole(file, base).buffer)
                 .getUint32(0x40, true), 'the image as it is laid out');
         }
-        else
+        if (!comes)
         {
             assert.match(losses[0], /no page|brought back/);
         }
