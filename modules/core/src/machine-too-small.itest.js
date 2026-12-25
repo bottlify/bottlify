@@ -32,7 +32,8 @@ function start(memorySize){
 test('a bottle too small for its first process reports the refused placement', async()=>{
     await assert.rejects(start(4 << 20), {
         code: 'MACHINE_MEMORY',
-        message: /log: .*? [1-9]\d* bytes/,
+        // Whichever of a process's first places it is that the bottle has no room for.
+        message: /(log: .*? |tables \()[1-9]\d* bytes/,
     });
 });
 

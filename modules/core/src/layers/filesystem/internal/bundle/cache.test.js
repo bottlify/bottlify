@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { reserveFlags } from '@bottlify/cellar';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createBlockCache, resolveBlockStore } from './cache.js';
 import { BLOCK_DIRECTORY, blockCacheName, blockPrefixOf } from './saved.js';
@@ -13,6 +14,7 @@ import { bundleResidency, savedBlocks } from '../../../../bundle-saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
+import { STORE_SPACE } from '../../../cpu/internal/store-relay.js';
 import { buffersListed, watchBuffers } from '../../../../system/buffers.js';
 import { putBlock } from './cache.fixture.js';
 
@@ -32,7 +34,7 @@ const blockOf = index=>{
  * bundle's blocks in it. `close` ends both, as a run's end does.
  *
  * @param {any} root
- * @param {{ budget?: number, kept?: boolean, blocksHot?: number, now?: () => number,
+ * @param {{ budget?: number, kept?: boolean, hotMost?: Record<string, number>, now?: () => number,
  *     onFull?: (reason: string) => void, onLoss?: (detail: string) => void }} [options]
  */
 const open = async(root, { budget = 16 << 20, kept = true, ...options } = {})=>{
@@ -91,11 +93,34 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
     cache.close();
 });
 
+test('a bound a run names for one space holds for it and leaves the others theirs', async()=>{
+    const cache = await open(fakeOpfs().root, { hotMost: { texels: 2 * BLOCK } });
+    for (let index = 0; index < 4; index++)
+    {
+        assert.ok(cache.run.reader.put(`texels/1/${index}`, blockOf(index),
+            reserveFlags({ onlyCopy: true, disk: 'run' })));
+    }
+    const { hotMost } = cache.run.figures();
+    assert.equal(hotMost['texels/'].hotBytes, 2 * BLOCK);
+    assert.equal(hotMost['blocks/'].most, 32 << 20, 'the blocks\' own');
+    assert.deepEqual(cache.run.reader.with('texels/1/0', (/** @type {Uint8Array} */ body)=>
+        body.slice(), { wait: true }), blockOf(0), 'back from the disk as it was');
+    cache.close();
+    const named = await open(fakeOpfs().root, { hotMost: { [STORE_SPACE]: BLOCK } });
+    assert.equal(named.run.figures().hotMost[`${STORE_SPACE}/`].most, BLOCK, 'by its real name');
+    named.close();
+    for (const [space, most] of /** @type {const} */ ([['records', BLOCK], ['texels', 0]]))
+    {
+        await assert.rejects(open(fakeOpfs().root, { hotMost: { [space]: most } }),
+            /cache\.hotMost/);
+    }
+});
+
 test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
     const origin = fakeOpfs();
     // A read's time is a number of milliseconds: each use one of its own.
     let ms = 0;
-    const cache = await open(origin.root, { blocksHot: 3 * BLOCK, now: ()=>ms++ });
+    const cache = await open(origin.root, { hotMost: { blocks: 3 * BLOCK }, now: ()=>ms++ });
     const hot = ()=>Array.from({ length: 10 }, (_, index)=>index).filter(index=>cache.hot(index));
     for (let index = 0; index < 10; index++)
     {
@@ -422,7 +447,7 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
     // their bodies reach them, so one can be held to fewer.
     const memory = await createMemory({ memory: { hot: 128 * MIB } });
     const run = await openRunCache({ account: account.machine, store: fakeOpfs().root,
-        memory: memory.arena, pages: memory.pages, blocksHot: 1024 * MIB });
+        memory: memory.arena, pages: memory.pages, hotMost: { blocks: 1024 * MIB } });
     const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096 });
     try
     {

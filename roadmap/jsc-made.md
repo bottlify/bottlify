@@ -1,0 +1,338 @@
+# What our JavaScript makes on JavaScriptCore, place by place
+
+Status: a measurement, no plan and no code. 2026-12-25, one run.
+
+**What it is.** Bytes of cells our code had made on each thread, garbage or not, by the function
+that made them: what a collector finds lying depends on the collector, what is made only on us.
+Buffers of 1 MB and more are left out.
+
+**Conditions.** WebKitGTK 2.52.6 on Linux x64, 4 cores, a page of its own, no company;
+`JSC_useWasmIPIntSIMD=1` as Safari 26.2 and later; the shipped build of dev 549f04d74 with its
+names kept and shorthand properties spelled out (`{ x: x }`); Doom 3's demo, its first level, a
+bottle of 1024 MB, one executor, a stand-in card. The level loads from 60 to 95 s, and is played
+from 180 to 235 s, slowly: 1,646 frames in 244 s, so a second of play here is not a second on a
+Mac. The build matters: with `{ x }` inside an arrow function this engine makes an `arguments`
+object at every call of the function around it, which minified code does not have.
+
+**How to read it.** The bytes of a thread are exact (`JSC::Heap::didAllocate`, told of each free
+list used up); a place is where a list ran out, so a line of few samples is rough. `a < b`: `a`,
+called by `b`. A name is a compiled function: what the optimiser inlined into it counts as its
+own, and an anonymous function has none. `not yet compiled` is code still interpreted, told by
+the engine's entry that ran it. The kind is read off the engine's own stack: `scope` is a closure's
+variables, `butterfly` an array's or object's storage; `function` may hold a few objects of
+others. `ownedBuffer` in the graphics thread is the stand-in card's, not ours. A place under 0.15 %
+of its thread is left out.
+
+## engine: 2023.9 MB made in 238 s; 60 to 95 s 605.4 MB, 180 to 235 s 77.8 MB (1.42 MB/s)
+MB/s by 20 s: 26.1 8.8 18.7 20.1 12.9 3.1 2.7 2.5 2.3 2.6 1.2 0.1
+
+| all, MB | load, MB | play, MB | kind | place | samples |
+| ---: | ---: | ---: | --- | --- | ---: |
+| 321.8 | 148.3 | 0.0 | Uint8Array | (anonymous) < (anonymous) < next | 5162 |
+| 99.4 | 34.3 | 8.1 | iterator | leave < run | 6486 |
+| 48.4 | 17.9 | 0.0 | scope | unspecified < run | 3593 |
+| 42.1 | 12.7 | 2.9 | iterator | answerAsked < run | 2744 |
+| 41.6 | 12.5 | 2.8 | iterator | enter < run | 2717 |
+| 38.6 | 12.5 | 2.9 | iterator | tick < run | 2521 |
+| 38.4 | 12.7 | 3.0 | iterator | drainRings < drainRings < run | 2507 |
+| 34.4 | 12.7 | 3.1 | iterator | tick < tick < run | 2247 |
+| 30.7 | 4.5 | 2.4 | typed array | (not yet compiled: JSC::Wasm::Module) | 13927 |
+| 27.8 | 9.6 | 0.2 | promise | (not yet compiled: JSC::JSPromise::performPromiseThenWithInternalMicrotask) | 1820 |
+| 25.5 | 9.3 | 0.0 | other | wait < run | 1673 |
+| 23.8 | 11.6 | 0.0 | Uint8Array | (anonymous) < next < pour | 396 |
+| 23.4 | 1.6 | 1.0 | iterator | drain < leave < run | 1528 |
+| 21.4 | 0.0 | 0.0 | iterator | (not yet compiled: llint_op_call_ignore_result) | 1408 |
+| 19.9 | 2.1 | 1.0 | butterfly | uncoverKeys < publishOn < translateNow | 611 |
+| 16.6 | 0.0 | 0.0 | other | growMemory < growMemory < holding | 68 |
+| 14.3 | 1.1 | 1.0 | butterfly | cover < onWorkerResults < (anonymous) | 272 |
+| 13.9 | 5.1 | 0.0 | function | unspecified < run | 1033 |
+| 13.7 | 5.1 | 0.0 | butterfly | unspecified < run | 1035 |
+| 13.6 | 7.0 | 0.0 | Uint8Array | (not yet compiled: JSC::Heap::addReference) | 217 |
+| 13.2 | 1.2 | 0.5 | iterator | applyBuilt < place < publishOn | 1120 |
+| 12.8 | 4.6 | 0.0 | promise | wait < run | 842 |
+| 12.4 | 4.5 | 0.0 | promise | waitForAsync < idleAsync < wait | 820 |
+| 11.1 | 0.0 | 0.0 | other | growMemory < holding < topOver | 90 |
+| 10.4 | 0.0 | 0.0 | iterator | waveTick < run | 677 |
+| 10.1 | 0.8 | 0.4 | scope | applyBuilt < place < publishOn | 801 |
+| 9.6 | 1.2 | 0.5 | function | (not yet compiled: llint_call_javascript) | 4328 |
+| 9.5 | 0.5 | 0.0 | butterfly | missAt < run < runSliceInside | 53 |
+| 9.3 | 3.3 | 0.7 | function | cross < dispatch < (anonymous) | 5598 |
+| 8.4 | 1.5 | 0.6 | function | (not yet compiled: llint_op_call) | 5587 |
+| 8.0 | 3.8 | 0.0 | iterator | handler < cross < (anonymous) | 521 |
+| 7.8 | 3.7 | 0.0 | Uint8Array | (not yet compiled: llint_op_call) | 194 |
+| 7.6 | 0.5 | 0.1 | Uint8Array | regionOfSummary < regionOfSummary < (anonymous) | 1272 |
+| 7.6 | 0.1 | 0.0 | iterator | run | 500 |
+| 7.5 | 4.3 | 0.0 | butterfly | returnSpan < free < handler | 301 |
+| 7.5 | 2.3 | 0.7 | object | unspecified < answerAsked < run | 559 |
+| 7.4 | 2.5 | 0.0 | other | idleAsync < run | 484 |
+| 7.1 | 1.2 | 0.1 | butterfly | finishBatch < formOn < translateNow | 335 |
+| 6.9 | 0.9 | 0.3 | other | (not yet compiled: llint_op_call) | 2091 |
+| 6.8 | 1.6 | 0.5 | other | (not yet compiled: llint_call_javascript) | 4238 |
+| 6.4 | 0.3 | 0.0 | butterfly | unqueue < formOn < translateNow | 322 |
+| 6.2 | 1.9 | 0.0 | scope | wait < run | 457 |
+| 5.3 | 1.1 | 0.5 | other | cross < dispatch < (anonymous) | 2938 |
+| 5.3 | 1.0 | 0.1 | butterfly | readAnswer < (anonymous) < deliver | 502 |
+| 5.2 | 0.2 | 0.2 | butterfly | applyBuilt < place < publishOn | 255 |
+| 5.1 | 0.3 | 0.0 | butterfly | formOn < translateNow < translatePending | 399 |
+| 4.9 | 1.8 | 0.0 | scope | idleAsync < run | 403 |
+| 4.7 | 0.3 | 0.3 | Uint8Array | packRegion < keepBuilt < publishOn | 2322 |
+| 4.6 | 1.7 | 0.0 | Uint8Array | handPart < handPart < readHot | 342 |
+| 4.6 | 1.1 | 0.0 | butterfly | enqueue < noteHot < interpretWasm | 138 |
+| 4.3 | 0.3 | 0.3 | typed array | insert < add < applyBuilt | 285 |
+| 4.3 | 3.2 | 0.0 | iterator | allocate < handler < cross | 279 |
+| 4.1 | 1.4 | 0.0 | array | pour < (anonymous) | 132 |
+| 4.1 | 1.2 | 0.4 | function | (not yet compiled: llint_op_call_ignore_result) | 2994 |
+| 3.9 | 1.0 | 0.4 | object | unspecified < drainRings < drainRings | 286 |
+| 3.8 | 1.2 | 0.0 | promise | idleAsync < run | 252 |
+| 3.8 | 2.5 | 0.0 | butterfly | takeKept < allocate < handler | 216 |
+| 3.8 | 1.3 | 0.0 | promise | waitForAsync < idleAsync < idleAsync | 251 |
+| 3.8 | 0.4 | 0.0 | iterator | (not yet compiled: JSC::Interpreter::executeCall) | 245 |
+| 3.8 | 0.7 | 0.5 | typed array | turn < run | 355 |
+| 3.7 | 0.1 | 0.0 | butterfly | (anonymous) < deliver | 288 |
+| 3.7 | 0.4 | 0.0 | function | cross < (anonymous) < raiseTrap | 1628 |
+| 3.3 | 0.0 | 0.0 | butterfly | enqueue < noteHot < runSliceInside | 79 |
+| 3.3 | 1.4 | 0.0 | object | open < (anonymous) < attempt | 234 |
+| 3.2 | 1.5 | 0.0 | scope | readInto < handler < cross | 234 |
+| 3.1 | 1.1 | 0.4 | object | unspecified < drain < leave | 242 |
+
+## translator: 1404.3 MB made in 238 s; 60 to 95 s 237.2 MB, 180 to 235 s 105.8 MB (1.92 MB/s)
+MB/s by 20 s: 11.0 11.2 8.7 7.4 8.1 7.9 5.0 2.4 3.3 3.1 2.1 0.0
+
+| all, MB | load, MB | play, MB | kind | place | samples |
+| ---: | ---: | ---: | --- | --- | ---: |
+| 86.5 | 14.1 | 3.5 | iterator | formAll < formBatch < (anonymous) | 1202 |
+| 32.0 | 2.3 | 1.2 | iterator | formAll < (anonymous) < receive | 465 |
+| 31.2 | 5.0 | 1.6 | scope | emitForm < emitX87 < emitInstructions | 2481 |
+| 29.1 | 18.6 | 0.0 | Uint8Array | (anonymous) < readHot < with | 165 |
+| 25.2 | 1.8 | 0.0 | function | goesOn < run2 < formRegion | 1725 |
+| 22.9 | 2.6 | 0.6 | Uint8Array | sourcesOf < run2 < formRegion | 4057 |
+| 22.4 | 6.9 | 0.0 | other | compileFunctions < aheadHere < (anonymous) | 7629 |
+| 22.1 | 1.2 | 0.4 | butterfly | _RegionEmitter < emitRegion < (anonymous) | 1578 |
+| 21.4 | 3.5 | 0.9 | typed array | createHeldReader < formAll < formBatch | 727 |
+| 18.2 | 1.8 | 0.5 | butterfly | emit < emitRegion < (anonymous) | 1348 |
+| 16.4 | 5.0 | 4.5 | iterator | formAll | 244 |
+| 15.7 | 1.3 | 0.4 | butterfly | trackTables < trackRegion < trackedAt | 1091 |
+| 15.5 | 1.3 | 0.0 | butterfly | (anonymous) < forEach < goesOn | 1076 |
+| 15.1 | 1.4 | 0.6 | Uint8Array | take < encode < toBytes | 113 |
+| 14.2 | 2.3 | 2.0 | array | (not yet compiled: JSC::Wasm::Module) | 1936 |
+| 14.2 | 1.7 | 9.8 | iterator | (not yet compiled: llint_call_javascript) | 179 |
+| 11.8 | 2.1 | 1.0 | scope | guard2 < emitForm < emitX87 | 920 |
+| 10.9 | 1.4 | 0.0 | function | unspecified < emitX87 < emitInstructions | 721 |
+| 10.0 | 1.0 | 0.0 | typed array | run2 < run2 < formRegion | 1141 |
+| 8.9 | 0.7 | 0.3 | Uint8Array | toBytes < emitJobs < relinkBatch | 26 |
+| 8.7 | 0.9 | 0.6 | iterator | stackRunLength < stackRun < push2 | 572 |
+| 8.6 | 1.0 | 0.0 | butterfly | formAll < formBatch < (anonymous) | 350 |
+| 8.6 | 1.8 | 1.2 | scope | loadFloat2 < emitForm < emitX87 | 711 |
+| 8.5 | 1.8 | 0.5 | other | emitForm < emitX87 < emitInstructions | 762 |
+| 8.2 | 0.8 | 0.0 | function | unspecified < trackTables < trackRegion | 576 |
+| 8.2 | 1.1 | 0.2 | array | emit < emitRegion < (anonymous) | 654 |
+| 8.0 | 2.1 | 2.2 | other | (not yet compiled: llint_op_call) | 2648 |
+| 7.8 | 0.6 | 0.3 | typed array | formAll < (anonymous) < receive | 270 |
+| 6.8 | 1.3 | 0.0 | typed array | run2 < formRegion < formFirst | 613 |
+| 6.7 | 1.7 | 2.6 | other | from | 1726 |
+| 6.6 | 0.3 | 0.0 | butterfly | formAll < (anonymous) < receive | 171 |
+| 6.6 | 0.7 | 0.4 | butterfly | emitBlockCode < emitRange < emitFunction | 510 |
+| 6.4 | 1.7 | 1.5 | Uint8Array | (not yet compiled: JSC::Interpreter::executeCall) | 36 |
+| 6.3 | 0.7 | 0.3 | typed array | unspecified < helperAt < expand | 516 |
+| 6.3 | 1.7 | 2.0 | function | (not yet compiled: llint_op_call) | 3844 |
+| 6.2 | 0.5 | 0.2 | function | trackTables < trackRegion < analyseX87 | 417 |
+| 6.0 | 0.6 | 0.3 | butterfly | leafOf < run2 < formRegion | 477 |
+| 6.0 | 0.9 | 0.2 | scope | thunkCall < run2 < formRegion | 663 |
+| 6.0 | 0.3 | 0.1 | butterfly | _RegionEmitter < emitCopies < emitFunction | 434 |
+| 5.8 | 0.4 | 0.0 | array | flatOf < (anonymous) < from | 459 |
+| 5.7 | 1.1 | 0.3 | object | emitForm < emitX87 < emitInstructions | 455 |
+| 5.5 | 0.5 | 0.0 | iterator | run2 < formRegion < formFirst | 401 |
+| 5.5 | 0.6 | 1.1 | object | Recorded < (anonymous) < from | 394 |
+| 5.5 | 0.7 | 0.0 | Uint8Array | encode < toBytes < emitJobs | 12 |
+| 5.0 | 1.0 | 0.1 | butterfly | emitRegion < (anonymous) < from | 362 |
+| 4.9 | 0.2 | 0.0 | object | _RegionEmitter < emitRegion < (anonymous) | 365 |
+| 4.8 | 0.0 | 0.0 | object | unspecified < (anonymous) < from | 340 |
+| 4.7 | 0.3 | 0.0 | object | unspecified < run2 < formRegion | 388 |
+| 4.7 | 1.3 | 1.8 | function | from | 1833 |
+| 4.7 | 0.1 | 0.0 | function | (anonymous) < receive | 1748 |
+| 4.7 | 0.6 | 0.3 | scope | storeFloat2 < emitForm < emitX87 | 375 |
+| 4.7 | 0.9 | 1.0 | other | (not yet compiled: llint_op_call_ignore_result) | 1002 |
+| 4.6 | 0.2 | 0.1 | other | (anonymous) < receive | 1409 |
+| 4.4 | 1.3 | 1.1 | typed array | formAll | 152 |
+| 4.4 | 3.3 | 0.0 | Uint8Array | take < bufferOf < room | 73 |
+| 4.3 | 0.6 | 0.5 | typed array | unspecified < next < decodeAt | 347 |
+| 4.3 | 0.3 | 0.1 | iterator | run2 < formRegion < (anonymous) | 302 |
+| 4.2 | 0.9 | 1.3 | function | (not yet compiled: llint_op_call_ignore_result) | 1274 |
+| 4.1 | 0.3 | 0.3 | iterator | formAgain < formAll < formBatch | 322 |
+| 4.0 | 0.3 | 0.2 | function | planStack < analyseX87 < _RegionEmitter | 267 |
+| 4.0 | 0.2 | 0.0 | function | unspecified < emitInstructions < emitBlockCode | 269 |
+| 3.9 | 0.6 | 0.0 | function | trackTables < trackRegion < trackedAt | 264 |
+| 3.9 | 0.5 | 2.6 | typed array | (not yet compiled: llint_call_javascript) | 94 |
+| 3.8 | 0.4 | 0.2 | function | planCarried < prepareX87 < _RegionEmitter | 255 |
+| 3.8 | 0.5 | 0.0 | object | unspecified < goesOn < run2 | 272 |
+| 3.6 | 1.3 | 0.6 | Uint8Array | encode | 22 |
+| 3.6 | 1.1 | 0.0 | typed array | (anonymous) < receive | 2659 |
+| 3.5 | 1.4 | 0.5 | function | emitInstructions < emitBlockCode < emitBlock | 661 |
+| 3.5 | 1.5 | 0.0 | Uint8Array | readHot < with < open | 23 |
+| 3.5 | 0.3 | 0.0 | butterfly | goesOn < run2 < formRegion | 262 |
+| 3.4 | 0.3 | 0.2 | array | span < fillDeferred < emitFunction | 269 |
+| 3.3 | 0.6 | 0.1 | butterfly | emitForm < emitX87 < emitInstructions | 269 |
+| 3.3 | 0.9 | 0.0 | function | compileFunctions < aheadHere < (anonymous) | 351 |
+| 3.2 | 0.2 | 0.1 | array | trackTables < trackRegion < trackedAt | 253 |
+| 3.2 | 0.4 | 0.3 | butterfly | freezeKill < emitInstructions < emitBlockCode | 248 |
+| 3.2 | 3.0 | 0.0 | Uint8Array | place < whole < put | 43 |
+| 3.1 | 0.1 | 0.0 | object | unspecified < performIteration < _RegionEmitter | 211 |
+| 3.0 | 0.7 | 0.0 | butterfly | compileFunctions < aheadHere < (anonymous) | 225 |
+| 3.0 | 0.4 | 0.1 | iterator | stackRunLength < stackRun < emitValueCase | 198 |
+| 3.0 | 0.2 | 0.1 | butterfly | keptOf < run2 < formRegion | 214 |
+| 2.9 | 0.4 | 0.1 | array | keptOf < run2 < formRegion | 226 |
+| 2.9 | 0.2 | 0.1 | array | labelBlocks < x87EntryCheck < emitFunction | 226 |
+| 2.9 | 0.2 | 0.7 | Uint8Array | (not yet compiled: llint_op_call) | 231 |
+| 2.7 | 0.6 | 0.1 | scope | armFixed < checkAccess < prepare | 245 |
+| 2.7 | 1.0 | 0.0 | Uint8Array | take < (anonymous) < receive | 33 |
+| 2.7 | 0.3 | 0.1 | typed array | unspecified < maskedHash < isAt | 221 |
+| 2.7 | 0.4 | 0.0 | array | _RegionEmitter < emitRegion < (anonymous) | 207 |
+| 2.7 | 0.0 | 0.3 | Uint8Array | (anonymous) < receive | 179 |
+| 2.7 | 0.2 | 0.0 | butterfly | WindowPlan < (anonymous) < optionalTables | 209 |
+| 2.6 | 2.6 | 0.0 | Uint8Array | (anonymous) < (anonymous) < readHot | 12 |
+| 2.6 | 1.5 | 0.0 | typed array | unpackRegion < unpackRegion < readHot | 5156 |
+| 2.6 | 0.2 | 0.3 | butterfly | returnsOf < inlineReturns < successorTable | 203 |
+| 2.6 | 0.5 | 0.6 | other | (not yet compiled: JSC::Interpreter::executeCall) | 3435 |
+| 2.5 | 0.1 | 0.0 | typed array | (anonymous) < (anonymous) < receive | 9064 |
+| 2.5 | 0.3 | 0.2 | array | emitForm < emitX87 < emitInstructions | 206 |
+| 2.5 | 0.1 | 0.0 | butterfly | performIteration < _RegionEmitter < emitRegion | 180 |
+| 2.5 | 0.2 | 0.2 | butterfly | returnsOf < inlineReturns < _RegionEmitter | 186 |
+| 2.5 | 0.1 | 0.0 | array | unspecified < fillDeferred < emitFunction | 177 |
+| 2.4 | 0.4 | 0.1 | butterfly | openSegment < emitEntryTests < emitRange | 187 |
+| 2.4 | 0.1 | 0.1 | array | planCarried < prepareX87 < _RegionEmitter | 177 |
+| 2.4 | 0.4 | 0.3 | function | emitForm < emitX87 < emitInstructions | 286 |
+| 2.4 | 0.5 | 0.1 | object | unspecified < resolveRm < decodeAt | 243 |
+| 2.4 | 0.3 | 0.1 | butterfly | translatable < expand < run2 | 182 |
+| 2.3 | 1.4 | 0.0 | Uint8Array | unpackRegion < unpackRegion < readHot | 1532 |
+| 2.2 | 0.3 | 0.2 | butterfly | flatOf < (anonymous) < from | 175 |
+| 2.2 | 0.2 | 0.1 | array | inlineReturns < _RegionEmitter < emitRegion | 162 |
+| 2.2 | 0.1 | 0.6 | scope | emitForm2 < emitSimd < emitInstructions | 173 |
+| 2.2 | 0.2 | 0.3 | array | x87EntryCheck < emitFunction < emit | 173 |
+| 2.2 | 0.2 | 0.0 | array | planStack < analyseX87 < _RegionEmitter | 160 |
+| 2.2 | 0.4 | 0.0 | typed array | unspecified < decodeAt < decodeAt2 | 173 |
+| 2.1 | 0.1 | 0.4 | function | emitSimd < emitInstructions < emitBlockCode | 82 |
+| 2.1 | 0.2 | 0.0 | object | run2 < formRegion < formFirst | 190 |
+| 2.1 | 0.0 | 0.0 | object | unspecified < _RegionEmitter < emitRegion | 147 |
+| 2.1 | 0.2 | 0.0 | object | Body < layout < fillDeferred | 143 |
+| 2.1 | 0.1 | 0.1 | array | trackTables < trackRegion < analyseX87 | 154 |
+
+## graphics: 290.9 MB made in 238 s; 60 to 95 s 132.7 MB, 180 to 235 s 36.3 MB (0.66 MB/s)
+MB/s by 20 s: 1.7 0.3 0.1 3.0 4.1 0.6 0.7 1.3 0.9 1.1 0.7 0.0
+
+| all, MB | load, MB | play, MB | kind | place | samples |
+| ---: | ---: | ---: | --- | --- | ---: |
+| 52.9 | 49.2 | 0.0 | typed array | ownedBuffer < createBuffer < (anonymous) | 21855 |
+| 7.2 | 0.1 | 2.2 | function | beginRenderPass < beginPass < beginPass | 473 |
+| 4.8 | 0.1 | 2.1 | scope | (anonymous) < setBindings < bindGroup | 317 |
+| 4.3 | 0.0 | 1.4 | scope | createBindGroup < get < setBindings | 278 |
+| 4.2 | 1.0 | 1.0 | function | (not yet compiled: llint_op_call) | 2611 |
+| 4.0 | 0.6 | 0.8 | other | playRun | 876 |
+| 3.8 | 0.8 | 0.7 | other | (not yet compiled: llint_op_call) | 1278 |
+| 3.2 | 3.2 | 0.0 | typed array | createBuffer < (anonymous) < told | 1700 |
+| 3.0 | 0.2 | 0.7 | other | play < play < playCall | 988 |
+| 2.6 | 0.5 | 0.0 | function | playRun | 1384 |
+| 2.5 | 0.9 | 0.6 | butterfly | play < play < playCall | 177 |
+| 2.5 | 2.4 | 0.0 | Uint8Array | repackRows < repackRows < upload | 167 |
+| 2.5 | 0.0 | 0.8 | function | createBindGroup < get < setBindings | 161 |
+| 2.4 | 0.0 | 0.1 | scope | (anonymous) < setBindings < submit | 158 |
+| 2.2 | 0.3 | 0.5 | function | play < play < playCall | 1319 |
+| 2.2 | 2.1 | 0.0 | Uint8Array | window < (anonymous) < unpackImage | 144 |
+| 2.2 | 0.0 | 0.4 | object | unspecified < setBindings < submit | 141 |
+| 2.1 | 0.2 | 0.4 | other | playRun < runCommands < playPieces | 922 |
+| 2.0 | 1.9 | 0.0 | butterfly | markDirty < markDirty2 < compressedTexImage | 137 |
+| 2.0 | 0.0 | 0.6 | iterator | beginRenderPass < beginPass < beginPass | 129 |
+| 1.9 | 0.4 | 0.2 | other | (not yet compiled: llint_call_javascript) | 966 |
+| 1.9 | 1.6 | 0.0 | iterator | holderOf < follow < told | 125 |
+| 1.9 | 1.7 | 0.0 | butterfly | hold < keptBlocks < uploadedBlocks | 124 |
+| 1.9 | 0.6 | 0.3 | function | (not yet compiled: llint_op_call_ignore_result) | 1483 |
+| 1.8 | 0.0 | 0.6 | scope | beginRenderPass < beginPass < beginPass | 121 |
+| 1.8 | 1.5 | 0.0 | butterfly | set < compressedTexImage < glCompressedTexImage2DARB | 124 |
+| 1.7 | 1.5 | 0.0 | butterfly | uploadDirty < textureFor < uploadGiven | 114 |
+| 1.6 | 0.0 | 0.5 | Uint8Array | writeBuffer < told < flush | 103 |
+| 1.5 | 0.0 | 0.0 | function | createDynamicBuffer < createDynamicBuffer < (anonymous) | 101 |
+| 1.5 | 1.3 | 0.0 | function | createBuffer < (anonymous) < told | 105 |
+| 1.5 | 0.0 | 0.0 | function | moduleEvaluation < moduleEvaluation < requestImportModule | 294 |
+| 1.5 | 0.4 | 0.3 | promise | goOn | 100 |
+| 1.4 | 1.1 | 0.0 | scope | createBuffer < (anonymous) < told | 89 |
+| 1.3 | 0.0 | 0.4 | typed array | get < get < setBindings | 87 |
+| 1.2 | 0.1 | 0.1 | function | (not yet compiled: llint_call_javascript) | 849 |
+| 1.2 | 0.5 | 0.1 | butterfly | play < playCall < read | 85 |
+| 1.2 | 1.0 | 0.0 | butterfly | letGo < letGoOf < replaceBytes | 84 |
+| 1.2 | 1.0 | 0.0 | object | upload < send < uploadRows | 78 |
+| 1.1 | 0.0 | 0.4 | array | beginRenderPass < beginPass < beginPass | 75 |
+| 1.1 | 1.0 | 0.0 | object | s3tcLevel < compressedTexImage < glCompressedTexImage2DARB | 75 |
+| 1.1 | 0.7 | 0.1 | scope | moveTexels < submit < told | 74 |
+| 1.1 | 0.8 | 0.0 | object | createBuffer < (anonymous) < told | 74 |
+| 1.1 | 1.0 | 0.0 | scope | uploadBlockLevel < uploadDirty < textureFor | 74 |
+| 1.1 | 0.1 | 0.1 | other | (not yet compiled: llint_op_call_ignore_result) | 719 |
+| 1.1 | 1.1 | 0.0 | butterfly | replaceBytes < textureFor < uploadGiven | 71 |
+| 1.0 | 0.9 | 0.0 | object | upload < upload < send | 69 |
+| 1.0 | 0.0 | 0.0 | iterator | moduleEvaluation < moduleEvaluation < requestImportModule | 49 |
+| 1.0 | 0.0 | 0.0 | other | moduleEvaluation < moduleEvaluation < requestImportModule | 597 |
+| 1.0 | 0.4 | 0.0 | array | ownedBuffer < createBuffer < (anonymous) | 404 |
+| 1.0 | 0.0 | 0.1 | function | playRun < runCommands < playPieces | 568 |
+| 1.0 | 0.9 | 0.0 | butterfly | hold < keptTexels < readPixels | 63 |
+| 0.9 | 0.8 | 0.0 | object | Level < s3tcLevel < compressedTexImage | 59 |
+| 0.9 | 0.8 | 0.0 | object | settle2 < textureFor < uploadGiven | 58 |
+| 0.9 | 0.2 | 0.2 | typed array | turn < goOn | 59 |
+| 0.9 | 0.0 | 0.4 | butterfly | beginPass < beginPass < copySurface | 56 |
+| 0.9 | 0.9 | 0.0 | object | unspecified < s3tcLevel < compressedTexImage | 56 |
+| 0.8 | 0.0 | 0.4 | object | (anonymous) < setPipeline < submit | 55 |
+| 0.8 | 0.0 | 0.3 | other | record < drawArraysNumbered < drawArrays | 346 |
+| 0.8 | 0.7 | 0.0 | Uint8Array | createBuffer < (anonymous) < told | 52 |
+| 0.8 | 0.7 | 0.0 | scope | unpackImage < readPixels < texImage | 51 |
+| 0.8 | 0.0 | 0.0 | scope | createDynamicBuffer < createDynamicBuffer < (anonymous) | 50 |
+| 0.8 | 0.6 | 0.0 | Uint8Array | HeldRoom < HeldRoom < hold | 51 |
+| 0.7 | 0.2 | 0.2 | typed array | lookAsync < waitForAsync < goOn | 49 |
+| 0.7 | 0.7 | 0.0 | butterfly | markDirty < markDirty2 < texImage | 51 |
+| 0.7 | 0.7 | 0.0 | object | createSurface < (anonymous) < textureFor | 48 |
+| 0.7 | 0.5 | 0.0 | butterfly | createBuffer < (anonymous) < told | 50 |
+| 0.7 | 0.1 | 0.2 | butterfly | beginPass < beginPass < submit | 48 |
+| 0.7 | 0.0 | 0.0 | array | told < upload < send | 145 |
+| 0.7 | 0.7 | 0.0 | typed array | unspecified < createBuffer < (anonymous) | 77 |
+| 0.7 | 0.0 | 0.0 | other | runCommands < playPieces < play | 131 |
+| 0.7 | 0.0 | 0.0 | other | moduleEvaluation < moduleEvaluation | 499 |
+| 0.7 | 0.7 | 0.0 | butterfly | set < compressedTexImage < (anonymous) | 45 |
+| 0.7 | 0.6 | 0.0 | Uint8Array | upload < send < uploadRows | 45 |
+| 0.7 | 0.0 | 0.2 | array | filter < beginRenderPass < beginPass | 44 |
+| 0.7 | 0.0 | 0.0 | butterfly | get < setBindings < submit | 28 |
+| 0.7 | 0.0 | 0.1 | array | map < beginRenderPass < beginPass | 43 |
+| 0.6 | 0.5 | 0.0 | object | follow < told < upload | 42 |
+| 0.6 | 0.0 | 0.6 | function | effect | 348 |
+| 0.6 | 0.0 | 0.2 | object | beginRenderPass < beginPass < beginPass | 41 |
+| 0.6 | 0.6 | 0.0 | object | unspecified < compressedTexImage < (anonymous) | 39 |
+| 0.6 | 0.0 | 0.0 | object | newDraw < record < drawArraysNumbered | 39 |
+| 0.6 | 0.5 | 0.0 | function | uploadBlockLevel < uploadDirty < textureFor | 38 |
+| 0.6 | 0.0 | 0.0 | array | moduleEvaluation < moduleEvaluation < requestImportModule | 45 |
+| 0.6 | 0.0 | 0.3 | butterfly | get < setBindings < bindGroup | 7 |
+| 0.6 | 0.0 | 0.0 | butterfly | moduleEvaluation < moduleEvaluation < requestImportModule | 38 |
+| 0.6 | 0.6 | 0.0 | butterfly | keptBlocks < uploadedBlocks < compressedTexImage | 36 |
+| 0.5 | 0.0 | 0.0 | string | link < link < requestImportModule | 1146 |
+| 0.5 | 0.5 | 0.0 | iterator | installCopy < textureFor < uploadGiven | 36 |
+| 0.5 | 0.5 | 0.0 | butterfly | compressedTexImage < glCompressedTexImage2DARB < (anonymous) | 35 |
+| 0.5 | 0.5 | 0.0 | object | upload < uploadRows < (anonymous) | 35 |
+| 0.5 | 0.2 | 0.1 | promise | sleptAsync < waitForAsync < goOn | 35 |
+| 0.5 | 0.0 | 0.0 | function | moduleEvaluation < moduleEvaluation | 132 |
+| 0.5 | 0.5 | 0.0 | function | callProcedure | 290 |
+| 0.5 | 0.1 | 0.1 | other | submit < play < play | 203 |
+| 0.5 | 0.0 | 0.0 | typed array | run < unspecified < told | 110 |
+| 0.5 | 0.0 | 0.2 | array | record < read < read | 34 |
+| 0.5 | 0.4 | 0.0 | scope | imageRows < readPixels < texImage | 35 |
+| 0.5 | 0.5 | 0.0 | object | upload < upload < uploadRows | 33 |
+| 0.5 | 0.5 | 0.0 | butterfly | set < texImage < glTexImage2D | 34 |
+| 0.5 | 0.0 | 0.0 | Uint8Array | (not yet compiled: llint_call_javascript) | 28 |
+| 0.5 | 0.1 | 0.1 | scope | sleepOver | 32 |
+| 0.5 | 0.4 | 0.0 | array | texImage < glTexImage2D < (anonymous) | 32 |
+| 0.5 | 0.0 | 0.1 | object | get < get < setBindings | 31 |
+| 0.5 | 0.0 | 0.1 | other | beginRenderPass < beginPass < beginPass | 41 |
+| 0.5 | 0.0 | 0.1 | object | get < setBindings < bindGroup | 31 |
+| 0.5 | 0.4 | 0.0 | object | ownedBuffer < createBuffer < (anonymous) | 31 |
+| 0.5 | 0.0 | 0.0 | typed array | (not yet compiled: llint_call_javascript) | 33 |
+| 0.5 | 0.0 | 0.0 | object | createDynamicBuffer < createDynamicBuffer < (anonymous) | 31 |
+| 0.5 | 0.0 | 0.1 | scope | get < setBindings < bindGroup | 30 |
+| 0.5 | 0.0 | 0.2 | object | (anonymous) < submit < presentFrame | 30 |
+| 0.5 | 0.3 | 0.0 | string | object < createBuffer < (anonymous) | 30 |
+| 0.4 | 0.0 | 0.1 | butterfly | hold < (anonymous) | 30 |
+| 0.4 | 0.0 | 0.4 | object | unspecified < setBindings < bindGroup | 29 |
+| 0.4 | 0.4 | 0.0 | object | Level < texImage < glTexImage2D | 29 |
+| 0.4 | 0.4 | 0.0 | butterfly | weigh < follow < told | 9 |

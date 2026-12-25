@@ -515,7 +515,7 @@ export function createUniformPool(options){
                 outgrown.push(page);
                 ring = null;
             }
-            staging = room.bytes(size).fill(0);
+            staging = room.bytes(size, true);
             page = { ...placeOf(size), room, holders: 0, busy: false, generation: 1, use: new Use(),
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
