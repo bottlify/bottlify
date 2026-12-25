@@ -53,6 +53,7 @@ import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import * as cork from '../../../../../cork/src/index.js';
 import {
     DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, TEBS, WHOLE, u32, f, random, pair,
+    byWorker,
     VERTICES, VERTEX_BYTES, INDICES, vertexBytes, indexBytes, generate, standOn,
 } from '../../../gl-threads.fixture.js';
 
@@ -62,13 +63,17 @@ const { machine, play } = standOn(cork);
 /** @typedef {import('../../../gl-threads.fixture.js').Step} Step */
 
 /** The programs each mode runs: as many seeds as a gate's minute allows on each. */
-const SEEDS = /** @type {Record<Mode, number>} */ ({ processor: 120, device: 80, worker: 40 });
+const SEEDS = /** @type {Record<Mode, number>} */ ({ processor: 120, device: 80, worker: 40,
+    placed: 40 });
 const STEPS = 300;
+/** @type {Record<Mode, string>} */
+const WHERE = { processor: 'on the processor', device: 'on a device',
+    worker: 'through a graphics worker',
+    placed: 'through a graphics worker, the ring read in place' };
 
-for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
+for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker', 'placed']))
 {
-    test(`two threads drawing through the ring ${mode === 'processor' ? 'on the processor'
-        : mode === 'device' ? 'on a device' : 'through a graphics worker'} leave their contexts`
+    test(`two threads drawing through the ring ${WHERE[mode]} leave their contexts`
         + ' and the picture as every call made at once would', { timeout: 600000 }, async()=>{
         /** @type {string[]} */
         const wrong = [];
@@ -101,7 +106,7 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
         {
             assert.ok(total.draws > 0, 'the GPU was given draws');
         }
-        if (mode === 'worker')
+        if (byWorker(mode))
         {
             // Runs in no doubt, played without some calls, among those played whole.
             assert.ok(total.left > total.taken / 100 && total.left < total.taken * 0.9,
@@ -114,7 +119,7 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
  * The engine plays a ring between its turns too (`drainRings`), at no call of the program's
  * and with a thread stopped anywhere: the same programs, a turn before one step in three.
  */
-for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
+for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker', 'placed']))
 {
     test(`rings played between the engine's turns leave what calls made at once would, ${mode}`,
         { timeout: 600000 }, async()=>{
@@ -169,10 +174,10 @@ test('a ring played between turns comes after those of the contexts sharing its 
  * between the call and the ring's play or not, the GPU is given the indices the call
  * copied, as a call made at once is.
  */
-for (const mode of /** @type {const} */ (['device', 'worker']))
+for (const mode of /** @type {const} */ (['device', 'worker', 'placed']))
 {
     test(`a ring's draws from client indices rewritten or not before it is played draw what`
-        + ` the calls copied ${mode === 'device' ? 'on a device' : 'through a graphics worker'}`,
+        + ` the calls copied ${WHERE[mode]}`,
     { timeout: 600000 }, async()=>{
         /** @type {string[]} */
         const wrong = [];
@@ -202,10 +207,9 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
  * by each way a draw's indices go to the side that draws - in the record, named by their
  * address with the copy handed or kept, and lent by a call of the host's with a base vertex.
  */
-for (const mode of /** @type {const} */ (['device', 'worker']))
+for (const mode of /** @type {const} */ (['device', 'worker', 'placed']))
 {
-    test(`batches of indices that share a word are drawn whole ${mode === 'device'
-        ? 'on a device' : 'through a graphics worker'}`, async()=>{
+    test(`batches of indices that share a word are drawn whole ${WHERE[mode]}`, async()=>{
         const SHORT = 9;
         // Long enough to be named by its address (`KEPT_RECORD_WORDS`).
         const LONG = 1023;
@@ -285,10 +289,10 @@ test('indices rewritten in the ring reach the vertices they name at the next dra
  * Compare each draw alone with the whole run, including a large definition
  * followed by two small ones that give back its room.
  */
-for (const mode of /** @type {const} */ (['device', 'worker']))
+for (const mode of /** @type {const} */ (['device', 'worker', 'placed']))
 {
     test(`a draw before glBufferData reads the store it replaced, the room kept or not, `
-        + `${mode === 'device' ? 'on a device' : 'through a graphics worker'}`, async()=>{
+        + `${WHERE[mode]}`, async()=>{
         const SIZE = VERTICES * VERTEX_BYTES;
         /** @param {number} size @param {number} fill @returns {Step} */
         const vertices = (size, fill)=>{
