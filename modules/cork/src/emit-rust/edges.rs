@@ -121,9 +121,10 @@ impl Returns {
 pub fn returns_of(arena: &mut Arena, region: &Region, index: &Index) -> Returns {
     let blocks = region.blocks;
     let count = blocks.len();
+    let mark = arena.aside_mark();
+    let seen: T<i32> = arena.aside_table(count, 0);
+    let work: T<i32> = arena.aside(count);
     let mut out = Returns { head: arena.table(count, -1), rows: arena.list(count * 16 + 256) };
-    let seen: T<i32> = arena.table(count, 0);
-    let work: T<i32> = arena.room(count);
     for caller in 0..count {
         let block = &blocks[caller];
         let next = block.exit.next;
@@ -164,6 +165,8 @@ pub fn returns_of(arena: &mut Arena, region: &Region, index: &Index) -> Returns 
             }
         }
     }
+    arena.trim(&mut out.rows);
+    arena.aside_to(mark);
     out
 }
 

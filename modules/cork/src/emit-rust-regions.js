@@ -27,7 +27,7 @@ const LEFT = Object.freeze(['precise', 'undo', 'watchWrites', 'checkReads', 'che
     'blockProfile', 'countTransfers', 'markBlocks', 'expansion']);
 /** What a function's words are, from the answer's sixteenth. */
 const FUNCTIONS = 16, FUNCTION_WORDS = 8;
-/** The last reason, for which a region is tried once more with tables eight times over. */
+/** The last reason, for which a region is tried once more with tables three times over. */
 const ROOM = WHY[7], ROOMY = 1 << 15;
 const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
