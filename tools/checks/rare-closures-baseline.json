@@ -1050,6 +1050,7 @@
   "a list to change over"
  ],
  "modules/core/src/layers/memory/module.js": [
+  "compareExchangeU32",
   "compareExchangeU64"
  ],
  "modules/core/src/layers/win32/common/automation.js": [
