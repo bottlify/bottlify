@@ -23,25 +23,19 @@ import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTi
     bufferReaching, createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower,
     openLender, viewReaching,
 } from '@bottlify/cellar';
+import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
 import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
 
-/** The longest copy the stash holds in one room: a level of 2048 by 2048. */
-export const STASH_BYTES = 16 << 20;
 /**
- * The bytes the stash holds at the most: the copies claims make of lends not read yet. A lend
- * takes none; a claim's copy that finds no room waits for the lend's read. Twice the longest
- * copy, as the first step lies apart from the others: its half never holds one whole.
+ * The bytes the stash holds in a bottle of 1 GiB and more, fewer in a smaller one (`reservedOf`):
+ * the copies claims make of lends not read yet. A lend takes none; a claim's copy that finds no
+ * room waits for the lend's read.
  */
-const STASH_MOST = 2 * STASH_BYTES;
-/**
- * What of it is in the run's memory from the start, and what it grows by, given back once empty
- * a while: Doom 3 wrote 0.6 MiB of a stash placed whole.
- */
-const STASH_STEP = 1 << 20;
+export const STASH_BYTES = RESERVED_MOST;
 
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
@@ -172,13 +166,15 @@ function placeIn(table, base, address, length){
 /**
  * A lending placed in the run's memory; the played side gives it back at its close.
  *
- * @param {{ memory: WebAssembly.Memory,
+ * @param {{ memory: WebAssembly.Memory, hot: number,
  *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @param {number} [stash]  its bytes, a power of two
- * @param {number} [step]  those it begins with and grows by, `stash` for one placed whole
+ * @param {number} [step]  those it begins with and grows by
  * @returns {Lending}
  */
-export function placeLending(run, stash = STASH_MOST, step = Math.min(stash, STASH_STEP)){
+export function placeLending(run, stash = reservedOf(run), step = stash){
+    // Whole by default: a step asked of a full memory is made by frames put out, and the thread
+    // to put them out may be the very one that waits here for the step.
     const shape = { slots: LEND_SLOTS, stash, step };
     const bytes = lendingBytes(shape);
     const at = run.place(bytes + WATCH_BYTES, { name: 'stash' });

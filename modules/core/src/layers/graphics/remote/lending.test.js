@@ -152,6 +152,27 @@ test('the stash is taken of the run as copies need it, and what is read is as it
         assert.ok(run.pages.free() > before, 'given back whole');
     });
 
+test('a bottle\'s stash is there from the start: copies need no page of a full memory', async()=>{
+    const MIB = 1 << 20;
+    const run = await createMemory({ memory: { hot: 64 * MIB } });
+    const at = run.place(4 * MIB);
+    const lending = placeLending(run);
+    const lender = createLender({ lending, identity: run.identity, run, ramAt: at,
+        ramBytes: 4 * MIB, lost: unexpected });
+    while (run.pages.take() !== null)
+    {
+        // No page is left for a step.
+    }
+    for (let from = 0; from < 3 * MIB; from += 256 << 10)
+    {
+        assert.ok(lender.lend(from, 256 << 10) >= 0);
+        assert.equal(lender.claim(from, 256 << 10), true);
+    }
+    assert.equal(lender.diagnostics().stashed, 12);
+    assert.equal(lender.diagnostics().waited, 0);
+    lender.close();
+});
+
 test('a range outside the RAM or of no bytes is not lent; one longer than the stash is',
     async()=>{
         const { lender } = await pair();
@@ -672,13 +693,13 @@ test('the played side sees a place whole, though its thread sees the memory shor
     borrower.close();
 });
 
-test('in a bottle of 256 MB, whose stash grows by steps, the largest lend is read where it lies,'
+test('in a bottle of 256 MB, whose stash is a share of it, the largest lend is read where it lies,'
     + ' and one that must be copied at once is refused, to be fenced', async()=>{
     const MIB = 1 << 20;
     const run = await createMemory({ memory: { hot: 256 * MIB } });
     const lending = placeLending(run);
-    assert.equal(lending.stash, 2 * STASH_BYTES);
-    const length = 2 * STASH_BYTES + MIB;
+    assert.equal(lending.stash, 4 * MIB);
+    const length = 16 * MIB;
     const at = run.place(length);
     const ram = new Uint8Array(run.memory.buffer, at, length);
     const lender = createLender({ lending, identity: run.identity, run, ramAt: at, ramBytes: length,
@@ -696,5 +717,5 @@ test('in a bottle of 256 MB, whose stash grows by steps, the largest lend is rea
         assert.ok(lender.settled(slot));
     }
     assert.equal(lender.lend(0, length, 'level', false, true), -1);
-    assert.ok(lender.lend(0, STASH_BYTES, 'level', false, true) >= 0, 'one the stash holds');
+    assert.ok(lender.lend(0, 4 * MIB, 'level', false, true) >= 0, 'one the stash holds');
 });
