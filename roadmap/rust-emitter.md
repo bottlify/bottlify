@@ -32,8 +32,8 @@ the code is read where it lies. The same bytes at the same speed. Two things are
 - **One look at a byte.** Another thread may write the code as it is read. `live-bytes.js` gives the
   decoder and the hash the first value seen; the trial reads twice. The bytes are to be copied once
   as they are met, and everything after that reads the copy.
-- **The room.** A worker's is 1 MB: 134 KB of statics and stack, and tables of 115 KB for half the
-  regions of the corpus and 690 KB for the largest. In 512 KB 52 of 593 would be left.
+- **The room.** A worker's is 1 MB: 134 KB of statics and stack, and tables of up to 544 KB for the
+  regions of the corpus. In 512 KB 49 of 1,036 would be left, and larger regions are to come.
 
 ## The build
 

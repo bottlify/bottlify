@@ -182,6 +182,12 @@ impl<E: Copy> T<E> {
         T { p: unsafe { self.p.add(from) }, n: count as u32 }
     }
 
+    /// Writes `from`'s items from `at` on; the two may lie over each other.
+    pub fn put(&mut self, at: usize, from: T<E>) {
+        assert!(at + from.len() <= self.len());
+        unsafe { core::ptr::copy(from.p, self.p.add(at), from.len()) };
+    }
+
     pub fn address(&self) -> u32 {
         self.p as usize as u32
     }

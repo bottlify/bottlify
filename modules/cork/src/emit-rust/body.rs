@@ -181,8 +181,27 @@ impl Body {
     }
 
     pub fn new(arena: &mut Arena, room: usize, marks: usize) -> Self {
+        let bytes = arena.room(room);
+        Body::with(arena, bytes, marks)
+    }
+
+    /// A body its draft, `self`, is written over into, `room` bytes at most. Where the draft's
+    /// own room is as large the two share it, the draft moved to the end: `span` sees to it that
+    /// what is written never passes what is still to be read.
+    pub fn follow(&mut self, arena: &mut Arena, room: usize, marks: usize) -> Self {
+        if room > self.bytes.len() {
+            return Body::new(arena, room, marks);
+        }
+        let from = room - self.size;
+        self.bytes.items_mut().copy_within(..self.size, from);
+        let shared = self.bytes.part(0, room);
+        self.bytes = self.bytes.part(from, self.size);
+        Body::with(arena, shared, marks)
+    }
+
+    fn with(arena: &mut Arena, bytes: T<u8>, marks: usize) -> Self {
         Body {
-            bytes: arena.room(room),
+            bytes,
             touched: arena.table(TOUCHED, 0),
             hints: arena.list(marks),
             calls: arena.list(marks),
@@ -271,12 +290,23 @@ impl Body {
         self
     }
 
+    /// Bytes that may lie further on in this body's own room (`follow`).
+    fn take(&mut self, from: T<u8>) {
+        let own = self.bytes.address();
+        let passed = (own..own + self.size as u32).contains(&from.address());
+        if passed || self.size + from.len() > self.bytes.len() {
+            crate::out_of_room();
+        }
+        self.bytes.put(self.size, from);
+        self.size += from.len();
+    }
+
     /// Takes what `source` holds from where the last one ended to `end`, its hints and calls with
     /// it.
     pub fn span(&mut self, source: &mut Body, end: usize) {
         let start = source.span_start;
         let shift = self.size.wrapping_sub(start);
-        self.raw(&source.bytes.items()[start..end]);
+        self.take(source.bytes.part(start, end - start));
         while source.span_hint < source.hints.n && (source.hints[source.span_hint] as usize) < end {
             self.hints.push(source.hints[source.span_hint].wrapping_add(shift as u32));
             source.span_hint += 1;

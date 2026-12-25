@@ -14,7 +14,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
-import { Answer, PLACE_BYTES, createRustEmitter } from './emit-rust.js';
+import { Answer, createRustEmitter } from './emit-rust.js';
 import { formRegion } from './region.js';
 import { ANY_TOP, createEntries } from './runtime/entries.js';
 import { formFirst } from './runtime/first-form.js';
@@ -31,6 +31,8 @@ const TAKEN = 1081;
 const SEEDS = 1000;
 const CODE_AT = 0x1234, EMITTER_AT = (2 << 20) + 0x4560;
 const MARKS = 1 << 12;
+/** What a translator's thread is given for all of the Rust: forming fits in it. */
+const ROOM = 1 << 20;
 const PLACES = { code: CODE_AT, marks: 1 << 20 };
 const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt', 'cut',
     'trap', 'loop', 'fault', 'refused'];
@@ -123,9 +125,9 @@ function formHere(rust, asked, places, how = [0, 0]){
 
 /** @param {Iterable<Case>} regions */
 function compare(regions){
-    const pages = Math.ceil((EMITTER_AT + PLACE_BYTES) / 65536);
+    const pages = Math.ceil((EMITTER_AT + ROOM) / 65536);
     const rust = createRustEmitter(new WebAssembly.Memory({ initial: pages, maximum: pages,
-        shared: true }), EMITTER_AT);
+        shared: true }), EMITTER_AT, undefined, ROOM);
     let taken = 0;
     /** @type {Record<string, number>} */
     const left = {};
@@ -383,7 +385,7 @@ test('formed for the first time beside regions that run: the same stops, and the
         const entries = createEntries({ run });
         const facts = createRegionFacts(run);
         const places = { code: run.place(1 << 20), marks: run.place(MARKS) };
-        const rust = createRustEmitter(run.memory, run.place(PLACE_BYTES));
+        const rust = createRustEmitter(run.memory, run.place(ROOM), undefined, ROOM);
         const told = run.place(1 << 16);
         const next = random(77);
         const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
