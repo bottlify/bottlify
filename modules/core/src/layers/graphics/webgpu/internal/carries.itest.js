@@ -60,7 +60,7 @@ test('a draw reads what its buffer held when recorded, over any renames and late
         // The second reads a store of its caller's and sends each unlock at once, as OpenGL's.
         const buffers = owners.flatMap(owner=>[undefined, new Uint8Array(SIZE)].map(store=>({
             owner, model: new Uint8Array(SIZE), buffer: owner.createDynamicBuffer({ size: SIZE,
-                usage: 0, label: 'seeded', source: store && (()=>store) }) })));
+                usage: 0x2c, label: 'seeded', source: store && (()=>store) }) })));
         /** @type {Map<any, any[]>} */
         const drawn = new Map(owners.map(owner=>[owner, []]));
         /** @type {{ owner: any, cut: number, draws: any[] }[]} */
@@ -122,7 +122,7 @@ test('a draw reads what its buffer held when recorded, over any renames and late
 test('an owner that ends between a rename and its frame does not lose another\'s frame', ()=>{
     const { gpu, backend } = machine();
     const [ending, going] = [backend.scope(), backend.scope()];
-    const buffer = ending.createDynamicBuffer({ size: SIZE, usage: 0, label: 'ending' });
+    const buffer = ending.createDynamicBuffer({ size: SIZE, usage: 0x2c, label: 'ending' });
     write(buffer, 0, new Uint8Array(SIZE).fill(1), LockFlags.DISCARD);
     buffer.markRead(0, SIZE);
     write(buffer, 0, new Uint8Array(8).fill(2), LockFlags.DISCARD);
