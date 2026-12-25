@@ -181,11 +181,17 @@ class CountedByTheApi {
         else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
             && !api[AFTER_UNBIND])
         {
-            // A zero crossing can precede the last binding. A getter
-            // can also restore a reference before that binding goes.
-            api[AFTER_UNBIND] = ()=>this.#afterUnbind();
+            this.#awaitUnbound();
         }
         return left;
+    }
+
+    /**
+     * A zero crossing can precede the last binding. A getter can also restore a reference before
+     * that binding goes. Apart from `release`, which would make the closure's room at each call.
+     */
+    #awaitUnbound(){
+        this.#seat.api[AFTER_UNBIND] = ()=>this.#afterUnbind();
     }
 
     #afterUnbind(){
