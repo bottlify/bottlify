@@ -15,8 +15,7 @@ pub const REG: u8 = 1;
 pub const MEM: u8 = 2;
 pub const IMM: u8 = 3;
 pub const REL: u8 = 4;
-/// An operand no operation of the slice takes.
-pub const OTHER: u8 = 5;
+/// A segment register, by its number in `value`.
 pub const SEG: u8 = 6;
 /// A register of the x87 stack: ST(`reg`).
 pub const X87: u8 = 7;
@@ -39,6 +38,12 @@ pub const OF: u32 = 1 << 11;
 pub const USER_FLAGS: u32 = CF | PF | AF | ZF | SF | TF | DF | OF | 1 << 14 | 1 << 18 | 1 << 21;
 pub const ARITH_FLAGS: u32 = CF | PF | AF | ZF | SF | OF;
 
+// Segments by their number.
+const ES: u8 = 0;
+const SS: u8 = 2;
+pub const DS: u8 = 3;
+const FS: u8 = 4;
+
 /// An operand: a register and whether its high byte, an address, a value or a target.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Operand {
@@ -51,14 +56,16 @@ pub struct Operand {
     pub scale: u8,
     /// The displacement is an address of its own, unsigned (`mov eax, [moffs]`).
     pub absolute: bool,
-    /// From the thread block's base (`fs:`).
-    pub fs: bool,
+    /// By its number: all but `FS` lie at zero, and `GS` is told apart as it is.
+    pub segment: u8,
+    /// By sixteen bits of address.
+    pub short: bool,
     pub value: u32,
 }
 
 pub const NONE: Operand = Operand {
     kind: 0, size: 0, reg: 0, high: false, base: -1, index: -1, scale: 1, absolute: false,
-    fs: false, value: 0,
+    segment: DS, short: false, value: 0,
 };
 
 impl Operand {
@@ -69,6 +76,16 @@ impl Operand {
 
     pub fn is_reg(&self, size: u8) -> bool {
         self.kind == REG && self.size == size
+    }
+
+    /// From the thread block's base.
+    pub fn fs(&self) -> bool {
+        self.segment == FS
+    }
+
+    /// In a segment that is told apart: no plan answers for its accesses.
+    pub fn segmented(&self) -> bool {
+        self.segment >= FS
     }
 
     /// On the stack pointer alone.
@@ -93,13 +110,13 @@ pub struct Ins {
     pub segmented: bool,
     /// The operand-size prefix.
     pub narrow: bool,
+    /// The address-size prefix.
+    pub near: bool,
     pub lock: bool,
     /// A call through the slot of a stub it was made to, whose jump runs with it.
     pub stub: bool,
     /// It has an mm register, or is `emms`.
     pub mmx: bool,
-    /// Outside the slice for a prefix, a segment or an operand it has.
-    pub odd: bool,
     pub r: u16,
     pub w: u16,
     pub u: u16,
@@ -147,6 +164,13 @@ impl Ins {
         self.operands().iter().any(|operand| operand.kind == kind)
     }
 
+    /// The XMM registers it names, and the one a string compare's mask goes to unnamed.
+    pub fn vectors(&self) -> impl Iterator<Item = u8> + use<'_> {
+        let implied = matches!(self.op, PCMPESTRM | PCMPISTRM).then_some(0);
+        self.operands().iter().filter(|operand| operand.kind == XMM)
+            .map(|operand| operand.reg as u8).chain(implied)
+    }
+
     pub fn repeats(&self) -> bool {
         self.rep || self.repne
     }
@@ -167,7 +191,8 @@ impl Ins {
 
     /// The same count of a shift: -2 for no shift, -1 where it is dynamic.
     pub fn shift_count(&self) -> i32 {
-        if !matches!(self.op, SHL | SAL | SHR | SAR | ROL | ROR | SHLD | SHRD) {
+        if !matches!(self.op, SHL | SAL | SHR | SAR | ROL | ROR | RCL | RCR | SHLD
+            | SHRD) {
             return -2;
         }
         let count = &self.ops[self.n as usize - 1];
@@ -220,10 +245,18 @@ impl<R: FnMut(u32) -> u8> Cursor<'_, R> {
         let (mode, rm) = (m >> 6, m & 7);
         let mut out = Operand { kind: MEM, ..NONE };
         if !wide {
+            const FROM: [(i8, i8); 8] = [(3, 6), (3, 7), (5, 6), (5, 7), (-1, 6), (-1, 7), (5, -1),
+                (3, -1)];
+            out.short = true;
+            if mode == 0 && rm == 6 {
+                out.value = self.word();
+                return out;
+            }
+            (out.base, out.index) = FROM[rm as usize];
             if mode == 1 {
-                self.next();
-            } else if mode == 2 || rm == 6 && mode == 0 {
-                self.word();
+                out.value = self.next() as i8 as i32 as u32;
+            } else if mode == 2 {
+                out.value = self.word() as i16 as i32 as u32;
             }
             return out;
         }
@@ -270,7 +303,7 @@ fn register(index: u32, size: u8) -> Operand {
 pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut c = Cursor { read, from: eip, at: eip, long: false, modrm: -1 };
     let (mut lock, mut rep, mut repne, mut narrow, mut near) = (false, false, false, false, false);
-    let (mut segment, mut fs, mut told) = (false, false, false);
+    let mut segment = None;
     let mut opcode = c.next();
     loop {
         match opcode {
@@ -279,8 +312,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             0xf0 => lock = true,
             0xf2 => (repne, rep) = (true, false),
             0xf3 => (rep, repne) = (true, false),
-            0x26 | 0x2e | 0x36 | 0x3e => (segment, fs, told) = (false, false, true),
-            0x64 | 0x65 => (segment, fs, told) = (opcode == 0x65, opcode == 0x64, true),
+            0x26 | 0x2e | 0x36 | 0x3e => segment = Some((opcode >> 3 & 3) as u8),
+            0x64 | 0x65 => segment = Some((opcode & 7) as u8),
             _ => break,
         }
         if c.long {
@@ -351,9 +384,6 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let mut memory = false;
     let mut mmx = text == 0x177;
     let mut main = 0;
-    // Its store is at edi, in a segment no operand tells.
-    let mut odd = near || repne && !STRINGS.contains(&row.op)
-        || row.op == MASKMOVQ && told;
     for k in 0..row.n as usize {
         let form = row.forms[k];
         let size = sized(form);
@@ -368,7 +398,6 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 } else if class == 0xc {
                     return Decoded::Refused;
                 } else {
-                    odd |= segment;
                     Operand { size, ..c.memory(!near) }
                 }
             }
@@ -398,9 +427,8 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 Operand { kind: REL, size: 4, value, ..NONE }
             }
             7 => {
-                odd |= segment;
                 let value = if near { c.word() } else { c.dword() };
-                Operand { kind: MEM, size, value, absolute: true, ..NONE }
+                Operand { kind: MEM, size, value, absolute: true, short: near, ..NONE }
             }
             8 => match form & 7 {
                 0 => register(0, 1),
@@ -412,7 +440,6 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
             },
             9 if form == 0x90 => Operand { kind: IMM, size: 1, value: 1, ..NONE },
             9 => {
-                odd |= segment;
                 Operand { size: FIXED_SIZES[(form & 15) as usize - 1], ..c.memory(!near) }
             }
             0xa if form & !1 == 0xa8 => {
@@ -426,20 +453,25 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                 }
                 Operand { kind: SEG, value: c.modrm() >> 3 & 7, ..NONE }
             }
-            0xe => Operand { kind: SEG, ..NONE },
-            0xf if form == 0xf0 => Operand { kind: MEM, size, ..NONE },
+            0xe => Operand { kind: SEG, value: form as u32 & 15, ..NONE },
+            0xf if form == 0xf0 => {
+                Operand { kind: MEM, size: 1, base: 3, index: 0, short: near, ..NONE }
+            }
             0xf => {
                 // The source by esi takes a segment, the destination by edi none.
                 let source = form & 8 == 0;
-                odd |= segment && source;
-                Operand { kind: MEM, size, base: if source { 6 } else { 7 }, ..NONE }
+                Operand { kind: MEM, size, base: if source { 6 } else { 7 }, short: near, ..NONE }
             }
-            _ => Operand { kind: OTHER, ..NONE },
+            _ => NONE,
         };
-        let one = Operand { fs: fs && one.kind == MEM && form >> 3 != 0x1f, ..one };
+        // The destination by edi is in ES whatever the prefix.
+        let one = Operand { segment: match one.kind {
+            MEM if form >> 3 == 0x1f => ES,
+            MEM => segment.unwrap_or(if matches!(one.base, 4 | 5) { SS } else { DS }),
+            _ => DS,
+        }, ..one };
         memory |= one.kind == MEM;
         mmx |= one.kind == MM;
-        odd |= matches!(one.kind, OTHER | SEG);
         if k == 0 && one.kind != SEG {
             main = one.size;
         }
@@ -454,9 +486,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     }
     let lockable = matches!(row.op, ADD | ADC | AND | DEC | INC | NEG | NOT | OR | SBB | SUB | XOR
         | BTC | BTR | BTS | CMPXCHG | CMPXCHG8B | XADD | XCHG);
-    // Of the operations outside the slice some take a lock and some do not: `form` leaves a
-    // region that looks through one to the other emitter.
-    if lock && row.op < MINE && (!lockable || ops[0].kind != MEM) || lock && !memory
+    if lock && (!lockable || ops[0].kind != MEM) || lock && !memory
         || ops[0].kind == SEG && ops[0].value == 1 && row.op == MOV {
         return Decoded::Refused;
     }
@@ -471,12 +501,12 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         memory,
         rep,
         repne,
-        segmented: told,
+        segmented: segment.is_some(),
         narrow,
+        near,
         lock,
         stub: false,
         mmx,
-        odd,
         r: row.r,
         w: row.w,
         u: row.u,

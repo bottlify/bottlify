@@ -32,8 +32,7 @@ pub enum Kind {
     Cut,
     /// To the host, by a write to its port, which comes back past it.
     Trap,
-    /// A `loop` or `jecxz`; an instruction the processor faults on; bytes that are none. A region
-    /// with one is formed here and emitted by the other.
+    /// A `loop` or `jecxz`; an instruction the processor faults on; bytes that are none.
     Loop,
     Fault,
     Refused,

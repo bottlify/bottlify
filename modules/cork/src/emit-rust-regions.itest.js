@@ -24,7 +24,9 @@ import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
-import { MMX_OPS, VECTOR_OPS, integerProgram } from './testing/integer-programs.js';
+import { LEFT } from '../scripts/build-emit-rust.mjs';
+import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
+    from './testing/integer-programs.js';
 import { calls, copying, longProgram, pairs } from './testing/plan-limits.fixture.js';
 import { CLASSES, PORT, portProgram, program } from './testing/vector-exits.fixture.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
@@ -40,6 +42,8 @@ const STRING_SEEDS = 4000;
 const SIMD_SEEDS = 3000;
 /** Programs with MMX's. */
 const MMX_SEEDS = 2000;
+/** Programs with any instruction of the decoder's tables. */
+const ANY_SEEDS = 3000;
 
 before(placeTestWorkspace);
 
@@ -216,17 +220,20 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
 /** Each program the same with the Rust asked first, and every one taken.
  * @param {((floats?: boolean) => { module: Buffer, rows: any, bodies: any })[]} asked
  * @param {{ module: Buffer, rows: any, bodies: any }[]} wanted  the JavaScript's own
- * @param {number} [room] @param {boolean} [mayLeave]  for want of room */
-function sameByRust(asked, wanted, room, mayLeave = false){
+ * @param {{ room?: number, mayLeave?: boolean, name?: (at: number) => string }} [options]
+ *     mayLeave: for want of room; name: what one is called where it differs */
+function sameByRust(asked, wanted, { room, mayLeave = false,
+    name = seed=>`seed ${seed + 1}` } = {})
+{
     const { emitter, told } = rustEmitter(memory, 1024, { room });
     emitFirstBy(emitter);
     try
     {
         asked.forEach((emit, seed)=>{
             const { module, rows, bodies } = emit();
-            assert.ok(module.equals(wanted[seed].module), `seed ${seed + 1}: the module`);
-            assert.deepEqual(rows, wanted[seed].rows, `seed ${seed + 1}: the rows`);
-            assert.deepEqual(bodies, wanted[seed].bodies, `seed ${seed + 1}: the bodies`);
+            assert.ok(module.equals(wanted[seed].module), `${name(seed)}: the module`);
+            assert.deepEqual(rows, wanted[seed].rows, `${name(seed)}: the rows`);
+            assert.deepEqual(bodies, wanted[seed].bodies, `${name(seed)}: the bodies`);
         });
     }
     finally
@@ -510,11 +517,93 @@ test('regions at the limits of a plan and of a stack\'s proofs, and past them: t
         });
         emitFirstBy(null);
         const wanted = asked.map(emit=>emit());
-        sameByRust(asked.slice(0, dense), wanted, 16 << 20, true);
-        sameByRust(asked.slice(dense), wanted.slice(dense), 16 << 20);
+        sameByRust(asked.slice(0, dense), wanted, { room: 16 << 20, mayLeave: true });
+        sameByRust(asked.slice(dense), wanted.slice(dense), { room: 16 << 20 });
     });
 });
 
 test('an address taken under a segment prefix is the address alone: the same', ()=>
     takenAlike([[0x64, 0x8d, 0x03, 0xc3], [0x64, 0x8d, 0x44, 0xb3, 0x08, 0xc3],
         [0x64, 0x8d, 0x15, 0, 0x20, 0x40, 0, 0xc3]], [false]));
+
+/** The prefixes a form is tried under: none, each size's, the repeats, segments and the lock. */
+const UNDER = [[], [0x66], [0x67], [0xf2], [0xf3], [0x64], [0x65], [0x36], [0x3e], [0xf0]];
+/** Operations with code but for a form: another port than the host's, a nested frame, a store in
+ * a segment of its own, and a processor's name where the code does not know whose it is. */
+const IN_PART = ['cpuid', 'enter', 'maskmovdqu', 'maskmovq', 'out'];
+
+test('every operation the decoder knows, in each form and under each prefix: taken, the same, and'
+    + ' left before only where neither emitter has code', ()=>{
+    const sets = SETS.filter(({ leaveOut })=>leaveOut === undefined).map(batchOptions);
+    const forms = [...TABLE_FORMS, ...Array.from({ length: 64 }, (_, k)=>({ op: 'x87', prefix: [],
+        bytes: [0xd8 | k >> 3], row: k & 7 }))];
+    /** @type {{ op: string, code: number[], short: boolean, emit: () => any }[]} */
+    const asked = [];
+    for (const { op, prefix, bytes, row } of forms)
+    {
+        for (const under of UNDER)
+        {
+            // By [ebx], by a register and a byte past it, and of registers.
+            for (const modrm of [0x03, 0x44, 0xc1])
+            {
+                const code = [...under, ...prefix, ...bytes, modrm | Math.max(row, 0) << 3,
+                    1, 2, 0, 0, 0, 0x90, 0x8b, 0x04, 0x24, 0xc3];
+                const region = formRegion(address=>code[address - 0x80000] ?? 0xc3, 0x80000);
+                const [first] = region.blocks[0].instructions;
+                if (first === undefined)
+                {
+                    continue;
+                }
+                const { layout, features, options, job } = sets[asked.length % sets.length];
+                asked.push({ op: op === 'x87' ? op : first.op, code, short: under[0] === 0x67,
+                    emit(){
+                        const { module, rows, bodies } = emitBatch([{ region, ...job, copies: true,
+                            entryTop: 0, checked: true }], layout, features, options);
+                        return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                    } });
+            }
+        }
+    }
+    const met = new Set(asked.map(({ op })=>op));
+    assert.deepEqual(TABLE_FORMS.map(({ op })=>op).filter(op=>!met.has(op)
+        && !CONDITIONAL.test(op)), []);
+    emitFirstBy(null);
+    const wanted = asked.map(({ emit })=>emit());
+    sameByRust(asked.map(({ emit })=>emit), wanted,
+        { name: at=>Buffer.from(asked[at].code).toString('hex') });
+    const refused = new Set(asked.filter(({ short }, at)=>!short
+        && wanted[at].rows.text?.some((/** @type {string} */ text)=>/no-lowering/.test(text)))
+        .map(({ op })=>op));
+    assert.deepEqual([...refused].sort(), [...LEFT, ...IN_PART].sort());
+});
+/** Those the table names without the condition the instruction has. */
+const CONDITIONAL = /^(j|set|cmov)$/;
+
+test('seeded programs of any instruction, `loop` and `jecxz` among them: every one taken, the same',
+    ()=>{
+        const sets = SETS.map(batchOptions);
+        const met = new Set();
+        const asked = Array.from({ length: ANY_SEEDS }, (_, seed)=>{
+            const code = integerProgram(seed + 1, undefined, seed % 3 === 0 ? 0.2 : 0,
+                seed % 4 === 0 ? 0.2 : 0, seed % 5 === 0 ? 0.2 : 0, seed % 7 === 0 ? 0.2 : 0, 0,
+                0.2 + seed % 4 * 0.2);
+            const region = formRegion(address=>code[address - 0x80000] ?? 0xf4, 0x80000);
+            region.blocks.forEach(({ instructions, exit })=>{
+                met.add(`exit ${exit.kind}`);
+                instructions.forEach(({ op })=>met.add(op));
+            });
+            const { layout, features, options, job } = sets[seed % sets.length];
+            return ()=>{
+                const { module, rows, bodies } = emitBatch([{ region, ...job,
+                    copies: seed % 2 === 0, entryTop: 0, checked: seed % 3 !== 0 }], layout,
+                features, options);
+                return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+            };
+        });
+        emitFirstBy(null);
+        sameByRust(asked, asked.map(emit=>emit()));
+        const every = PLAIN_FORMS.map(({ op })=>op).filter(op=>!CONDITIONAL.test(op)
+            && !/^(set|cmov)/.test(op));
+        assert.deepEqual([...every, 'loop', 'loope', 'loopne', 'jecxz', 'exit loop', 'exit fault',
+            'exit trap', 'exit refused'].filter(form=>!met.has(form)), []);
+    });

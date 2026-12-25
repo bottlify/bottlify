@@ -10,10 +10,9 @@
 use crate::body::op;
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, REG, XMM, ZF};
 use crate::memory::PLAIN;
-use crate::region::{local, Emitter};
+use crate::region::{local, Emitter, Refused};
 use crate::simd::{dwords, ROUND, ZERO};
 use crate::tables::{simd as v, *};
-use crate::Why;
 
 const EVEN_DWORDS: [u8; 16] = [255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0];
 /// The low lane of the second vector over the first.
@@ -200,6 +199,10 @@ impl Emitter<'_> {
                 self.shuffle_one(src, &lanes(2, |k| {
                     if k & 4 == base { base + (how as usize >> (2 * (k & 3)) & 3) } else { k }
                 }));
+            }
+            MASKMOVDQU if one.segmented => {
+                self.refuse(Refused::NoLowering);
+                return;
             }
             MASKMOVDQU => {
                 // The line is read, its bytes picked and the whole of it stored.
@@ -469,8 +472,12 @@ impl Emitter<'_> {
                     self.b.v128(&lane_mask(!how, 4)).simd(v::AND);
                 }
             }
+            PCMPESTRI..=PCMPISTRM => {
+                self.compare_strings(one, live);
+                return;
+            }
             _ => {
-                self.nope(Why::Operation, one.op as u32);
+                self.refuse(Refused::NoLowering);
                 return;
             }
         }

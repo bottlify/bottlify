@@ -23,11 +23,12 @@ and the JavaScript emits it.
 | `sites.rs`, `edges.rs` | copies of callees for the loops that call them, edges and loops |
 | `plan.rs`, `memory.rs` | which accesses are tested together, and an access |
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
-| `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
+| `integer.rs`, `rest.rs`, `rare.rs`, `flags.rs` | the integer instructions, those written less often, and those hardly ever |
 | `x87.rs`, `x87_plan.rs`, `x87_stack.rs` | the x87: its instructions, what is known of the stack over the region, one instruction's effect on it |
 | `x87_precise.rs` | what a module with nothing relaxed adds: the exceptions, the NaN chosen of two, a NaN hunt's record |
 | `mmx.rs` | MMX: its registers, the stack's state after it, the forms that are not SSE's in a half |
 | `strings.rs` | the string instructions, those done at once and a loop that copies by them |
+| `compares.rs` | SSE4.2's string compares |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
 | `locked.rs` | those no other executor may come between, as the host's atomics |
 | `crt.rs` | a call to a runtime routine the dictionary knows, as the operation it is |
@@ -40,8 +41,9 @@ A layer is the instructions of one JavaScript file (`x87.js`, `simd.js`, ...).
    then has the range their numbers lie in, by the layer's name in capitals.
 2. Its code is a file of its own, `impl Emitter<'_>`, called from one arm of `emit_instruction`
    (`integer.rs`) for its range, with the instruction and whether its flags are read, as `rest.rs` is.
-3. What it cannot do yet it refuses while the region is read (`outside` of `form.rs`) or as it is
-   met (`nope`): the region is then the JavaScript's, and the reason is counted.
+3. An instruction it has no code for the region leaves before (`refuse`), for the interpreter, as
+   the JavaScript's does; `LEFT` of the build script lists those neither has code for. A shape it
+   cannot do yet leaves the region to the JavaScript (`nope`), and the reason is counted.
 4. A state of its own over the region is one field of `Emitter`; where `region.js` asks it
    something (an entry, an edge, an exit, a call that came back), `region.rs` calls it at the same
    place.
@@ -55,7 +57,8 @@ are committed: after a merge, `node tools/checks/after-merge.mjs` builds them ag
 - `emit-rust.itest.js`: whole modules, the corpus and seeded integer programs.
 - `emit-rust-forming.itest.js`: forming alone, the corpus and seeded programs, whatever the
   operations: blocks, ways out, tables, hash, pages and the bytes read.
-- `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set;
+- `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set, and
+  every form of the decoder's tables under each prefix, whose refusals must be `LEFT`'s;
   `emit-rust-relinks.itest.js`: regions formed there again, with calls predicted and hosted.
 - `tools/checks/two-emitters.mjs --other modules/cork/src/testing/emit-rust.other.js`: every
   option, layout and host in turn (`--bits 32` until the Rust has 64), and why it left the rest.

@@ -10,7 +10,6 @@
 
 use crate::arena::{Arena, Vek, T};
 use crate::decode::{decode, Decoded, Ins, Routine};
-use crate::form::outside;
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
 use crate::tables::*;
@@ -51,12 +50,6 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             let Decoded::One(one) = decode(read, eip) else {
                 return Err((Why::Undecodable, eip));
             };
-            if one.op >= MINE || one.odd {
-                return Err((Why::Operation, one.op as u32));
-            }
-            if outside(&one) {
-                return Err((Why::Form, one.op as u32));
-            }
             eip = one.next();
             if routines > 0 && one.eip == routine_at {
                 let routine = Routine { kind: next() as u8, lead: 0, word: next(), slot: next(),
@@ -82,6 +75,8 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             7 => Kind::Hlt,
             8 => Kind::Cut,
             9 => Kind::Trap,
+            10 => Kind::Loop,
+            11 => Kind::Fault,
             _ => return Err((Why::Forming, start)),
         };
         if told & STUB != 0 {
@@ -123,9 +118,6 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
                 cold: (told >> 16) as u8, table, count: held as u16, first: place,
                 next: after as u64 },
         };
-        if blocks[k].count == 0 {
-            return Err((Why::Forming, start));
-        }
     }
     arena.trim(&mut ins);
     Ok(Region { entry, blocks, ins, targets, tables, table_entries, bytes: code.len(), full: false,
@@ -158,9 +150,6 @@ fn formed(ins: &mut Vek<Ins>, call: &Ins, bytes: &[u8]) -> Result<(), (Why, u32)
         let Decoded::One(one) = decode(read, call.eip) else {
             return Err((Why::Undecodable, call.eip));
         };
-        if one.op >= MINE || one.odd || outside(&one) {
-            return Err((Why::Form, one.op as u32));
-        }
         from += one.length as usize;
         ins.push(Ins { length: 0, ..one });
     }

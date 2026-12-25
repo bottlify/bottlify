@@ -40,9 +40,7 @@ const STACK: u32 = 2;
 
 /// Whether an instruction reaches memory through esp alone.
 fn through_esp(one: &Ins) -> bool {
-    // Of all registers and of the flags, and `enter`: no operations of the emitter's.
-    const PUSHES: [u16; 3] = [0x60, 0x9c, 0xc8];
-    matches!(one.op, PUSH | CALL) || PUSHES.contains(&one.opcode)
+    matches!(one.op, PUSH | CALL | PUSHAD | PUSHF | ENTER)
         || one.ops[..one.n as usize].iter().any(|operand| operand.on_stack())
 }
 

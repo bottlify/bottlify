@@ -125,7 +125,7 @@ pub fn ways_of(arena: &mut Arena, region: &Region, index: &Index, call_return: b
     let mut end = 0;
     for (i, block) in region.blocks.items().iter().enumerate() {
         first[i] = end as i32;
-        let falls = matches!(block.exit.kind, Kind::Fallthrough | Kind::Jcc);
+        let falls = matches!(block.exit.kind, Kind::Fallthrough | Kind::Jcc | Kind::Loop);
         let past = falls.then_some(block.exit.next);
         let rets = (block.exit.kind == Kind::Ret).then(|| back(i)).into_iter().flatten();
         for target in region.targets(block).iter().copied().chain(past).chain(rets) {
@@ -661,7 +661,7 @@ pub fn plan_floats(arena: &mut Arena, region: &Region, edges: &Edges, returns: &
             continue;
         }
         let targets = region.targets(block);
-        if matches!(exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc) {
+        if matches!(exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc | Kind::Loop) {
             targets.iter().for_each(|&target| edge(target, true));
             continue;
         }

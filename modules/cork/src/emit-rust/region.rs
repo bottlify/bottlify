@@ -12,7 +12,7 @@ use crate::arena::{Arena, Vek, T};
 use crate::body::{bit, leb_length, op, signed_length, table_end, table_start, Body, Locals, EMPTY,
     F32, F64, I32, I64, LOAD, LOAD_8U, STORE, STORE_8, V128};
 use crate::config::Config;
-use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, Operand};
+use crate::decode::{Ins, ARITH_FLAGS, CF, DF, IMM, MEM, REG, ZF, Operand};
 use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, Returns, FLAGS as FLOW,
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
@@ -21,13 +21,14 @@ use crate::integer::StackRun;
 use crate::mmx::Mmx;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
-    Selected, Sources, Values, WindowPlan};
+    Selected, Sources, Values, WindowPlan, looks_at_budget, moves_stack,
+    reaches_host};
 use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::SimdState;
 use crate::strings::{repeats_compare, StringLocals};
 use crate::tables::*;
 use crate::x87::{self, X87State};
-use crate::form::{outside, Text};
+use crate::form::Text;
 use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
@@ -542,7 +543,7 @@ pub struct Emitter<'a> {
     /// The instructions left out, each where its region leaves before it: its opcode, why, how its
     /// block is come to, and whether the region's entry has a known x87 state.
     refusals: Vek<[u32; 4]>,
-    refused: Option<Refused>,
+    pub refused: Option<Refused>,
 }
 
 /// Forms and emits the region at `entry`, its summary put in `out` from the third word on.
@@ -605,25 +606,10 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
     emit_region(arena, config, &formed, copies, out)
 }
 
-/// `translate_formed` of a region formed here for whoever emits it, or why it is not this
-/// emitter's: an operation, a form or a way out it has no code for.
+/// `translate_formed` of a region formed here for whoever emits it.
 pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
     out: &mut [u32; crate::ANSWER]) -> (Why, u32)
 {
-    for one in formed.ins.items() {
-        if one.op >= MINE || one.odd {
-            return (Why::Operation, one.op as u32);
-        }
-        if outside(one) {
-            return (Why::Form, one.op as u32);
-        }
-    }
-    for block in formed.blocks.items() {
-        let trap = block.exit.kind == Kind::Trap && config.trap_port == 0;
-        if block.count == 0 || trap {
-            return (Why::Forming, block.start as u32);
-        }
-    }
     emit_region(arena, config, formed, copies, out)
 }
 
@@ -769,7 +755,14 @@ struct Touched {
 }
 
 fn touch(one: &Ins) -> Touched {
-    let mut out = Touched { whole: 0, written: 0, changed: 0, bytes: 0 };
+    // The lengths and the index of the string compares are registers no operand here tells.
+    let implied = match one.op {
+        PCMPESTRI => 7,
+        PCMPESTRM => 5,
+        PCMPISTRI => 2,
+        _ => 0,
+    };
+    let mut out = Touched { whole: implied, written: 0, changed: 0, bytes: 0 };
     let bit = |reg: i8| if (0..4).contains(&reg) { 1 << reg } else { 0 };
     for (k, operand) in one.ops[..one.n as usize].iter().enumerate() {
         if operand.kind == MEM {
@@ -889,7 +882,7 @@ fn moves_stack_anywhere(one: &Ins) -> bool {
     if one.op == LEAVE || matches!(one.op, XCHG | XADD) && is_pointer(&one.ops[1]) {
         return true;
     }
-    if matches!(one.op, PUSH | CALL | RET) || !is_stack_pointer(one) {
+    if matches!(one.op, PUSH | CALL | RET | ENTER | PUSHF | POPF) || !is_stack_pointer(one) {
         return false;
     }
     let by = &one.ops[1];
@@ -954,8 +947,7 @@ fn stack_window(code: &[Ins]) -> Option<StackWindow> {
         if one.op != HLT {
             values.effect(one);
         }
-        if !matches!(one.op, PUSH | POP | CALL | RET | LEAVE | PUSHF | POPF)
-            && !is_stack_pointer(one)
+        if !moves_stack(one) && !is_stack_pointer(one)
             && !(matches!(one.op, XCHG | XADD | CMPXCHG) && is_pointer(&one.ops[1])) {
             values.sym[4] = sym;
             values.delta[4] = delta;
@@ -1257,7 +1249,7 @@ impl<'a> Emitter<'a> {
         self.relaxed = self.arena.list(256);
         self.leaving.n = 0;
         // One each time a block is emitted: a loop's turns may be, tested and not.
-        self.refusals = self.arena.list(4 * count + 16);
+        self.refusals = self.arena.list(units);
         self.refused = None;
     }
 
@@ -3022,7 +3014,8 @@ impl<'a> Emitter<'a> {
     /// A block that is a loop by itself.
     fn loops_onto_itself(&self, index: usize) -> bool {
         let block = &self.region.blocks[index];
-        block.exit.kind == Kind::Jcc && self.region.targets(block)[0] == block.start
+        matches!(block.exit.kind, Kind::Jcc | Kind::Loop)
+            && self.region.targets(block)[0] == block.start
             && self.x87_turns(index)
     }
 
@@ -3052,7 +3045,7 @@ impl<'a> Emitter<'a> {
             let block = &self.region.blocks[i];
             instructions += block.count as usize;
             if i > lo && self.layout.loops[i] >= 0
-                || !matches!(block.exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc)
+                || !matches!(block.exit.kind, Kind::Fallthrough | Kind::Jump | Kind::Jcc | Kind::Loop)
                 || self.loops_onto_itself(i as usize) {
                 return false;
             }
@@ -3266,7 +3259,7 @@ impl<'a> Emitter<'a> {
         let mut keeps = |s: i32, registers: u32| {
             if changed[s] == -2 {
                 let code = region.code(&blocks[s]);
-                changed[s] = if code.iter().any(|one| matches!(one.op, CALL | HLT | OUT)) { -1 }
+                changed[s] = if code.iter().any(|one| reaches_host(one)) { -1 }
                     else { registers_changed(code) as i64 };
             }
             changed[s] != -1 && changed[s] as u32 & registers == 0
@@ -3327,7 +3320,7 @@ impl<'a> Emitter<'a> {
         let ways = self.layout.edges.lists(self.arena, FLOW, true);
         let blocks = self.region.blocks;
         let region = self.region;
-        let stops = |t: i32| region.code(&blocks[t]).iter().any(|one| matches!(one.op, HLT | OUT));
+        let stops = |t: i32| region.code(&blocks[t]).iter().any(|one| looks_at_budget(one));
         for t in 0..count {
             let at = t as i32;
             if !interior(self.copied(at)) || self.layout.loops[t] >= 0
@@ -3436,6 +3429,10 @@ impl<'a> Emitter<'a> {
         self.emitted[index] = true;
         if self.tested_once[index] >= 0 && !self.copying {
             self.b.i32(1).set(self.tested_once[index] as u32);
+        }
+        if block.count == 0 {
+            // It only leaves, for its own start: entered there it would without end.
+            self.no_way_in(index as i32);
         }
         self.x87_block_code(index, self.copying);
         self.self_loop = self.loops_onto_itself(index);
@@ -3601,21 +3598,7 @@ impl<'a> Emitter<'a> {
         self.block_retired = 0;
         self.plan_checked(index);
         if !self.emit_instructions(block, index, MemPlan::Window(CHECKED_PLAN)) {
-            // It ends at an instruction left out: the turns the streams' test cleared run the
-            // block plainly to the same way out.
-            while self.controls.n > depth {
-                self.close();
-            }
-            self.self_loop = false;
-            self.block_retired = 0;
-            self.block_depth = self.controls.n;
-            self.pending = None;
-            self.carry_bit = -1;
-            self.result_owed = None;
-            self.dead = false;
-            let counted = self.instructions;
-            self.emit_instructions(block, index, MemPlan::Window(REGION_PLAN));
-            self.instructions = counted;
+            self.run_once(block, index, depth);
             return;
         }
         self.charge();
@@ -3646,6 +3629,24 @@ impl<'a> Emitter<'a> {
         self.close();
         self.close();
         self.after_loop(block, index);
+    }
+
+    /// The block of a loop that ends at an instruction left out: its checked turn never comes
+    /// back, and a run whose streams' pages were clean goes past it to the same way out.
+    fn run_once(&mut self, block: &Block, index: usize, depth: usize) {
+        while self.controls.n > depth {
+            self.close();
+        }
+        self.self_loop = false;
+        self.block_retired = 0;
+        self.block_depth = self.controls.n;
+        self.pending = None;
+        self.carry_bit = -1;
+        self.result_owed = None;
+        self.dead = false;
+        let counted = self.instructions;
+        self.emit_instructions(block, index, MemPlan::Window(REGION_PLAN));
+        self.instructions = counted;
     }
 
     /// A loop that only reads: the same, its turns with each access tested written after.
@@ -3875,7 +3876,7 @@ impl<'a> Emitter<'a> {
                 self.charge();
                 self.jump_to(targets[0]);
             }
-            Kind::Jcc => {
+            Kind::Jcc | Kind::Loop => {
                 let (taken, not_taken) = (targets[0], targets[1]);
                 let falls = self.falls_to(index, not_taken);
                 if self.self_loop {
@@ -3905,16 +3906,16 @@ impl<'a> Emitter<'a> {
                 self.pay_result_for(not_taken);
                 self.go_on(not_taken, falls);
             }
-            Kind::Trap => {
+            // The host was called from here and the program went on past it.
+            Kind::Trap if region.code(block).last().is_some_and(|one| one.op == OUT) => {
                 self.charge();
                 self.jump_to(block.exit.next);
             }
-            Kind::Cut | Kind::Refused => {
+            // Of the others one that did not leave with its instruction leaves past it.
+            _ => {
                 self.charge();
                 self.exit_at(block.exit.next, exit::UNTRANSLATED, 0);
             }
-            // The others left with their instruction.
-            _ => self.nope(Why::Shape, block.start as u32),
         }
     }
 
@@ -3997,7 +3998,28 @@ impl<'a> Emitter<'a> {
 
     fn push_branch_condition(&mut self, block: &Block) {
         let last = self.region.ins[block.first + block.count - 1];
-        self.push_condition(last.cc as u32);
+        if last.op == JCC {
+            self.push_condition(last.cc as u32);
+            return;
+        }
+        // By ecx, or cx; a `loop` counted it down as it ran.
+        let ecx = self.register(1);
+        self.b.get(ecx);
+        if last.near {
+            self.b.i32(0xffff).op(op::AND);
+        }
+        if last.op == JECXZ {
+            self.b.op(op::EQZ);
+            return;
+        }
+        self.b.i32(0).op(op::NE);
+        if last.op != LOOP {
+            self.push_flag(ZF);
+            if last.op == LOOPNE {
+                self.b.op(op::EQZ);
+            }
+            self.b.op(op::AND);
+        }
     }
 
     pub fn jump_to(&mut self, target: u64) {
@@ -4139,13 +4161,18 @@ impl<'a> Emitter<'a> {
         self.exit_with_kind(kind, vector, live, Pushed::Nothing);
     }
 
+    fn no_way_in(&mut self, block: i32) {
+        if !self.leaving.items().contains(&block) {
+            self.leaving.push(block);
+        }
+    }
+
     /// Leaves for the current instruction itself, which another runs. A block that begins with it
     /// has run nothing then, and is no way in: entered there it would leave for its own start.
     pub fn exit_before(&mut self, kind: u32, vector: u32) {
         if kind == exit::UNTRANSLATED && vector != RARE && vector != MADE
-            && self.block_retired - self.block_carried == 1
-            && !self.leaving.items().contains(&(self.block_index as i32)) {
-            self.leaving.push(self.block_index as i32);
+            && self.block_retired - self.block_carried == 1 {
+            self.no_way_in(self.block_index as i32);
         }
         let eip = self.current().eip as u64;
         self.block_retired -= 1;
@@ -4157,7 +4184,7 @@ impl<'a> Emitter<'a> {
     /// goes on past the instruction unless the host put the program elsewhere.
     pub fn call_host(&mut self) {
         let next = self.current().next();
-        if self.mixed() {
+        if self.mixed() || self.cfg.trap == u32::MAX {
             // Past it: the host's loop answers the write the same.
             self.exit_at(next as u64, exit::TRAP, 0);
             self.dead = true;
@@ -4419,7 +4446,7 @@ pub enum Refused {
     NoStep = 0,
     /// Where the stack is is not known.
     NoState = 1,
-    /// Its class is left to the interpreter by the run's settings.
+    /// There is no code for it, or its class is left to the interpreter by the run's settings.
     NoLowering = 2,
 }
 

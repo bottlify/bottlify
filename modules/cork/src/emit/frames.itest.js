@@ -1000,6 +1000,23 @@ test('the prologue rejects a push before the first byte of a stack run', ()=>{
     assert.equal(machine.reg('esp'), 0x40000);
 });
 
+test('a push past a pushad is in the frame it reaches, not the one the block was entered in', ()=>{
+    const machine = createTestMachine({ precise: false, looseStacks: true });
+    const { memory, layout } = machine;
+    const view = new DataView(memory.buffer);
+    const pc = 0x10000;
+    // pushad; push ecx; pop ebx; popad; hlt - the push is the first below 0x40000.
+    machine.write(pc, [0x60, 0x51, 0x5b, 0x61, 0xf4]);
+    machine.setReg('esp', 0x40020);
+    machine.setReg('ecx', 0x77);
+    writeStackBounds(view, layout, 0x40000, 0x50000);
+    // The frame below lies two frames up.
+    view.setUint32(mmuAt(layout) + 4 * 3, 0x20000, true);
+    assert.equal(machine.translate(pc).run(pc).kind, Exit.HALT);
+    assert.deepEqual([0x5fffc, 0x3fffc].map(at=>view.getUint32(layout.ramBase + at, true)),
+        [0x77, 0]);
+});
+
 /**
  * A loop that only reads, summing `count` dwords from `start` by `stride`, twenty times:
  * its registers after, on a machine whose frames the table puts in `order`'s seeded order,

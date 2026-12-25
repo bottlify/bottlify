@@ -1556,6 +1556,7 @@
   "cork/src/whole.js"
  ],
  "translator-rust": [
+  "cork/src/cpuid.js",
   "cork/src/crt-dictionary.js",
   "cork/src/decode/decoder.js",
   "cork/src/decode/flag-word.js",

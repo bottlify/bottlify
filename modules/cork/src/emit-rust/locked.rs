@@ -12,7 +12,7 @@ use crate::decode::{Ins, Operand, CF, IMM, MEM, ZF};
 use crate::flags;
 use crate::integer::{load_of, store_of};
 use crate::memory::Options;
-use crate::region::{local, name, Emitter};
+use crate::region::{local, name, Emitter, Refused};
 use crate::tables::*;
 
 /// The atomic accesses, by the opcode of the 32-bit one.
@@ -248,7 +248,7 @@ impl Emitter<'_> {
                 self.close();
             }
             CMPXCHG8B => self.locked_quadword(dst, live),
-            other => self.nope(crate::Why::Form, other as u32),
+            _ => self.refuse(Refused::NoLowering),
         }
     }
 

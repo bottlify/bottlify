@@ -15,7 +15,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { corpus, HOST } from '../../../tools/lib/emit-corpus.mjs';
-import { digestOf, MINE, tablesOf } from '../scripts/build-emit-rust.mjs';
+import { digestOf, tablesOf } from '../scripts/build-emit-rust.mjs';
 import { emitRegion } from './emit/region.js';
 import { finishModule, prepareModule } from './emit/module.js';
 import { Answer, compileRustEmitter, createRustEmitter, PLACE_BYTES } from './emit-rust.js';
@@ -145,8 +145,7 @@ test('the module is built from the sources beside it, its tables from the decode
 test('the corpus: each region it takes is the JavaScript\'s, byte for byte', ()=>{
     const { taken, left } = compare(corpus(32));
     assert.ok(taken >= TAKEN, `${taken} regions taken of the ${TAKEN} it is known to`);
-    const own = left.filter(({ why })=>MINE.some(name=>why === `operation: ${name}`));
-    assert.deepEqual(own, [], 'an operation of its own refused');
+    assert.deepEqual(left.filter(({ why })=>!/^shape /.test(why)), []);
 });
 
 test('seeded integer programs: every one taken, byte for byte', ()=>{

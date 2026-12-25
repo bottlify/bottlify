@@ -12,7 +12,7 @@ use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, TF, USER_FLAG
 use crate::flags;
 use crate::integer::load_of;
 use crate::memory::{PLAIN, THROUGH};
-use crate::region::{exit, local, name, Emitter, RARE, TSC};
+use crate::region::{exit, local, name, Emitter, Refused, RARE, TSC};
 use crate::tables::*;
 
 impl Emitter<'_> {
@@ -242,11 +242,11 @@ impl Emitter<'_> {
                 self.b.get(local::T64).i64(32).op(op::SHR_U_64).op(op::WRAP);
                 self.write_own(2, 4, false);
             }
-            _ => self.nope(crate::Why::Operation, one.op as u32),
+            _ => self.refuse(Refused::NoLowering),
         }
     }
 
-    fn push_register(&mut self, reg: i8) {
+    pub fn push_register(&mut self, reg: i8) {
         let whole = self.register(reg);
         self.b.get(whole);
     }
@@ -255,7 +255,7 @@ impl Emitter<'_> {
         self.finish_write(&Operand { kind: REG, reg, size, ..NONE }, 0, exact);
     }
 
-    fn write_op(&mut self, dst: &Operand, src: &Operand, exact: bool) {
+    pub fn write_op(&mut self, dst: &Operand, src: &Operand, exact: bool) {
         let offset = self.begin_write(dst);
         self.read_op(src);
         self.finish_write(dst, offset, exact);
@@ -470,7 +470,7 @@ impl Emitter<'_> {
     }
 
     /// Puts a rotate's count in COUNT; false for a constant that turns nothing.
-    fn rotation_count(&mut self, count: &Operand) -> bool {
+    pub fn rotation_count(&mut self, count: &Operand) -> bool {
         if count.kind == IMM {
             let turns = count.value as i32 & 31;
             if turns != 0 {

@@ -10,13 +10,12 @@
  * code where it lies. One call a region; what it answers lies there until the next.
  */
 
-import { MODULE_BASE64, OPERATIONS, STATICS, TABLE } from './emit-rust.bytes.js';
+import { MODULE_BASE64, STATICS, TABLE } from './emit-rust.bytes.js';
 import { bufferReaching } from '@bottlify/cellar';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
 
 /** Why a region is not its own, by the answer's first word (`Why` of `emit-rust/lib.rs`). */
-export const WHY = Object.freeze(['emitted', 'operation', 'undecodable', 'forming', 'helper',
-    'form', 'shape', 'room']);
+export const WHY = Object.freeze(['emitted', 'undecodable', 'forming', 'helper', 'shape', 'room']);
 
 /** The answer's words, past why and what. */
 export const Answer = Object.freeze({
@@ -77,8 +76,7 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
     const words = new Uint32Array(buffer, exports.answer_at(), 43);
     const formed = new Uint32Array(buffer, exports.formed_at(), 43);
     /** @param {Uint32Array} of */
-    const refusal = (of = words)=>`${WHY[of[0]]}${of[0] === 1 || of[0] === 5
-        ? `: ${OPERATIONS[of[1]]}` : ` at ${of[1].toString(16)}`}`;
+    const refusal = (of = words)=>`${WHY[of[0]]} at ${of[1].toString(16)}`;
     return {
         /** The answer's words (`Answer`). */
         words,

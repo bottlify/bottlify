@@ -357,7 +357,7 @@ impl Emitter<'_> {
             does::AULLREM => (op::REM_U_64, 0),
             does::AULLDVRM => (op::DIV_U_64, op::REM_U_64),
             // One the dictionary has gained since is the JavaScript's.
-            _ => return self.nope(crate::Why::Form, one.op as u32),
+            _ => return self.nope(crate::Why::Helper, one.eip),
         };
         self.b.i32(0).set(local::ADDR);
         if what != does::ALLMUL {

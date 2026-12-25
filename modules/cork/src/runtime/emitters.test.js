@@ -19,7 +19,7 @@ import { placeTestWorkspace } from '../testing/workspace.fixture.js';
 
 before(placeTestWorkspace);
 
-/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, a string compare. */
+/** `inc eax; ret`, a loop and a string compare. */
 const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0x66, 0x0f, 0x3a, 0x63, 0xc0, 0, 0xc3]];
 
 test('a worker given the emitter in Rust answers the same module, and what each emitted',
@@ -32,7 +32,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         const form = { maxBlocks: 128 };
         const jobs = CODE.map((_, k)=>({ entry: 0x1000 + 64 * k, entryTop: 0,
             hash: formRegion(read, 0x1000 + 64 * k, form).hash }));
-        /** @param {{ counts: boolean, layers: boolean } | null} asked */
+        /** @param {{ counts: boolean, layers: boolean, bytes?: number } | null} asked */
         const answerOf = async(asked, emitRust = '')=>{
             const at = run.place(WORKER_WORKSPACE_BYTES);
             const rust = asked === null ? undefined
@@ -76,20 +76,22 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         assert.equal(plain.emitters, undefined);
         assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
         assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
-        assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [2, 1]);
-        assert.deepEqual(asked.emitters.why, [['operation: pcmpistri', 1]]);
-        assert.deepEqual(asked.emitters.layers, [['simd', 1]]);
-        // With no emitter in JavaScript what the Rust has no code for is a failure, and why.
+        assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [3, 0]);
+        assert.deepEqual([asked.emitters.why, asked.emitters.layers], [[], []]);
+        // With no emitter in JavaScript what the Rust does not emit is a failure, and why.
         const alone = await answerOf({ counts: false, layers: false }, 'alone');
-        assert.deepEqual(alone.failed,
-            [null, null, 'the emitter in Rust has no code for it: operation: pcmpistri']);
-        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions], [2, 1]);
+        assert.ok(alone.module.equals(plain.module));
+        assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions], [3, 0]);
+        const cramped = await answerOf({ counts: false, layers: false, bytes: 208 << 10 }, 'alone');
+        cramped.failed.forEach(why=>assert.match(String(why),
+            /^the emitter in Rust has no code for it: room/));
         const nowhere = await answerOf(null, 'alone');
         assert.deepEqual(nowhere.failed,
             CODE.map(()=>'the run has no room for the emitter in Rust'));
         const sum = noEmitters();
         addEmitters(sum, counted.emitters);
         addEmitters(sum, asked.emitters);
-        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.simd],
-            [2, 4, counted.emitters.left.bytes + asked.emitters.left.bytes, 1]);
+        addEmitters(sum, { ...asked.emitters, why: [['a routine', 2]], layers: [['routine', 2]] });
+        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.why['a routine'],
+            sum.layers.routine], [6, 3, counted.emitters.left.bytes, 2, 2]);
     });

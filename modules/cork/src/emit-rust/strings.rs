@@ -178,10 +178,10 @@ impl Emitter<'_> {
         self.b.i32(-size).i32(size).get(local::FLAGS).i32(DF as i32).op(op::AND).i32(0)
             .op(op::NE).op(op::SELECT).set(local::T2);
         let compare = matches!(one.op, CMPS | SCAS);
-        let scans = compare && !one.ops[0].fs;
+        let scans = compare && !one.ops[0].fs();
         if one.repeats() {
             self.open(name::STRING_DONE, EMPTY);
-            let bulky = !compare && one.op != LODS && !one.ops[1].fs;
+            let bulky = !compare && one.op != LODS && !one.ops[1].fs();
             if bulky {
                 self.short_string(one);
             }
@@ -265,7 +265,7 @@ impl Emitter<'_> {
     fn load_element(&mut self, one: &Ins, pointer: i8) {
         let r = self.register(pointer);
         self.b.get(r);
-        if pointer == ESI && one.operands().iter().any(|operand| operand.fs) {
+        if pointer == ESI && one.operands().iter().any(|operand| operand.fs()) {
             self.at_state(FS_BASE).op(op::ADD);
         }
         self.b.set(local::ADDR);

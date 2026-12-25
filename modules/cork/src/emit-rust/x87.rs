@@ -27,7 +27,6 @@ use crate::tables::*;
 use crate::x87_plan::*;
 use crate::x87_precise::Signals;
 use crate::x87_stack::*;
-use crate::Why;
 
 /// The opcodes of doubles, of floats and of the i64s their bits are read in.
 pub mod f64s {
@@ -1405,7 +1404,7 @@ impl Emitter<'_> {
             }
             FNSTCW => self.store_word(dst, local::X87_CONTROL),
             op if arithmetic_of(op).is_some() => self.compute(cx),
-            _ => self.nope(Why::Operation, one.op as u32),
+            _ => self.refuse(Refused::NoLowering),
         }
     }
 
