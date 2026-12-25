@@ -26,9 +26,11 @@ import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { decode, MODE_64 } from './decode/decoder.js';
+import { placeWorkspace, releaseWorkspace } from './emit/workspace.js';
 import { formRegion, formShared, REGION_BLOCKS, releaseBlocks } from './region.js';
 import { emitBatch, relinkBatch, relinkJob } from './runtime/emit-built.js';
 import { ownLayout } from './runtime/layout.js';
+import { placeTestWorkspace } from './testing/workspace.fixture.js';
 
 const BASE = 0x400000;
 const IMAGE_BYTES = 0x40000;
@@ -246,4 +248,36 @@ test('an emitter kept for the next region holds nothing of the last', async()=>{
         collect();
     }
     assert.equal(region.deref(), undefined);
+});
+
+test('an emitter kept for the next region holds no memory of a run that is over', async()=>{
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc');
+    // call F; ret; F: add eax, 1; ret - a region with a guest call in it.
+    const code = [0xe8, 1, 0, 0, 0, 0xc3, 0x83, 0xc0, 1, 0xc3];
+    const ran = ()=>{
+        const memory = new SharedArrayBuffer(1 << 20);
+        placeWorkspace(memory, 0, memory.byteLength, ()=>{
+            throw new Error('grew');
+        }, ()=>{});
+        const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
+        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
+            { hash: true, callReturn: true });
+        releaseWorkspace();
+        return new WeakRef(memory);
+    };
+    try
+    {
+        const memory = ran();
+        for (let round = 0; round < 10 && memory.deref() !== undefined; round++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+            collect();
+        }
+        assert.equal(memory.deref(), undefined);
+    }
+    finally
+    {
+        await placeTestWorkspace();
+    }
 });
