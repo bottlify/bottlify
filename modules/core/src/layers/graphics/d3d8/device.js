@@ -64,6 +64,7 @@ import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js
 import { processStreams } from './process.js';
 import { createBufferLocks } from './buffer-locks.js';
 import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
+import { createFilled } from '../internal/recorded.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
 import { TargetPictures } from '../internal/target-pictures.js';
 import { POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
@@ -514,7 +515,10 @@ export function createDirect3D8(options = {}){
     const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
+    const filled = createFilled();
     const root = {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** @returns {import('../figures.js').FrameFigures | null} */
         figures: ()=>made?.figures() ?? null,
         caps: resolved,
@@ -644,6 +648,7 @@ export function createDirect3D8(options = {}){
                     DeviceType: creation.DeviceType ?? D3DDEVTYPE.HAL,
                     hFocusWindow: creation.hFocusWindow ?? 0,
                     BehaviorFlags: behaviourFlags,
+                    filled: filled.leave,
                 });
             // A device holds a reference on the object that made it, which it
             // gives back when it goes: a program may release that object at
@@ -667,7 +672,8 @@ export function createDirect3D8(options = {}){
  */
 
 /**
- * @typedef {CreationParameters & { direct3D: any }} DeviceIdentity
+ * @typedef {CreationParameters & { direct3D: any,
+ *     filled?: (sent: Promise<void>) => void }} DeviceIdentity
  *     Everything about a device that came from the call that made it, including
  *     the object it was made through.
  */
@@ -947,6 +953,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,
+            filled: identity?.filled,
             compressedTextures: caps.compressedTextures,
         })
         : null;

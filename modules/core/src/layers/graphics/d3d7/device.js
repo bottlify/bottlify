@@ -64,6 +64,7 @@ import { validateStages } from '../d3d8/validity.js';
 import { D3DUSAGE } from '../d3d9/constants.js';
 import { writePixels } from '../d3d9/resources.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { createFilled } from '../internal/recorded.js';
 import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
@@ -377,6 +378,7 @@ function renderTargetRefusal(surface){
  * @param {RenderServices} [services]
  */
 export function createDirect3D7(ddraw, services = {}){
+    const filled = createFilled();
     const renderer = services.backend
         ? createRenderer({
             backend: services.backend,
@@ -396,6 +398,7 @@ export function createDirect3D7(ddraw, services = {}){
             texelCache: services.texelCache ?? null,
             compressedTextures: services.compressedTextures === true,
             divergence: services.divergence,
+            filled: filled.leave,
         })
         : null;
 
@@ -563,6 +566,8 @@ export function createDirect3D7(ddraw, services = {}){
     };
 
     return {
+        /** The sending of a recording that held its fill, once (`internal/recorded.js`). */
+        filled: filled.take,
         /** The three devices, in the order a program enumerates them. */
         enumDevices: ()=>DEVICE_DESCRIPTIONS.map(device=>({ ...device })),
 
