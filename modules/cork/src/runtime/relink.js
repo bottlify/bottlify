@@ -795,6 +795,32 @@ export function createRelink(state){
     // samples a few at a time over a long run.
     const CALL_WINDOW = settings.callWindow;
     let readings = 0;
+    /**
+     * The calls a look at gave nothing to: by page and address, until when their samples are
+     * passed over (`corkRetired`) and how long that was. Looked at again each forty-eight
+     * samples, those of a scene that stands were work and garbage for as long as it stood. A
+     * region published on the page wakes them (`wakeCalls`).
+     * @type {Map<number, Map<number, { until: number, wait: number }>>}
+     */
+    const resting = new Map();
+    /** @param {number} site */
+    const restCall = site=>{
+        if (settings.reformWait === 0)
+        {
+            return;
+        }
+        const page = site >>> 12;
+        const calls = resting.get(page) ?? new Map();
+        resting.set(page, calls);
+        const one = calls.get(site) ?? { until: 0, wait: settings.reformWait / 4 };
+        one.wait *= 4;
+        one.until = rt.corkRetired + one.wait;
+        calls.set(site, one);
+    };
+    /** @param {number} page */
+    const wakeCalls = page=>{
+        resting.delete(page);
+    };
     const profileAt = settings.callTargets === true && table !== null
         ? layout.callProfile ?? -1 : -1;
     /**
@@ -837,6 +863,10 @@ export function createRelink(state){
         {
             const site = words.getUint32(profileAt + 8 + i * 8, true);
             if (site === 0)
+            {
+                continue;
+            }
+            if (rt.corkRetired < (resting.get(site >>> 12)?.get(site)?.until ?? 0))
             {
                 continue;
             }
@@ -885,6 +915,15 @@ export function createRelink(state){
     const reformsWanted = new Map();
     /** When the first of them may be formed (`reformAfter`), by what was retired. */
     let reformsRipe = 0;
+    /** Whether a region is formed again for what it wants: never for a call to be quiet alone,
+     * unless it is small - every other forming again of Doom 3's was for no more than that.
+     * @param {RegionRecord} record */
+    const gainsBy = record=>settings.reformWait === 0 || (record.blocks ?? 0) <= QUIET_BLOCKS
+        || (reformsWanted.get(record)?.added.size ?? 0) > 0;
+    /** @param {RegionRecord} record */
+    const ripeAt = record=>(gainsBy(record) ? record.reformAfter ?? 0 : Infinity);
+    /** @param {RegionRecord} record */
+    const ripe = record=>rt.corkRetired >= ripeAt(record);
 
     /**
      * The callees a region could not take, by call, with why: kept by it and the one that
@@ -972,18 +1011,11 @@ export function createRelink(state){
             return false;
         }
         const wanted = reformsWanted;
-        // When a region is to be formed again: never for a call to be quiet alone, unless it is
-        // small - every other forming again of Doom 3's was for no more than that.
-        const ripeAt = (/** @type {RegionRecord} */ record)=>{
-            const gains = settings.reformWait === 0 || (record.blocks ?? 0) <= QUIET_BLOCKS
-                || (wanted.get(record)?.added.size ?? 0) > 0;
-            return gains ? record.reformAfter ?? 0 : Infinity;
-        };
-        const ripe = (/** @type {RegionRecord} */ record)=>rt.corkRetired >= ripeAt(record);
         let ready = 0;
-        wanted.forEach((_, record)=>{
+        for (const record of wanted.keys())
+        {
             ready += ripe(record) ? 1 : 0;
-        });
+        }
         for (const site of callsDue)
         {
             if (ready >= settings.batchRegions)
@@ -1021,6 +1053,7 @@ export function createRelink(state){
                 counts.predictNoShare++;
             }
             let placed = false;
+            let gains = false;
             let out = false;
             let quieted = false;
             for (const record of spanning)
@@ -1063,6 +1096,11 @@ export function createRelink(state){
                 wanted.set(record, one);
                 ready += !before && ripe(record) ? 1 : 0;
                 placed = true;
+                gains ||= gainsBy(record);
+            }
+            if (!gains)
+            {
+                restCall(site);
             }
             if (!placed)
             {
@@ -1220,6 +1258,7 @@ export function createRelink(state){
         return true;
     };
     return {
+        wakeCalls,
         pagesFor,
         sweepHeat: ()=>foldHeat(regions, true),
         relinkStep,

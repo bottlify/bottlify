@@ -9,14 +9,17 @@
  * part of the emitter that wrote it (the innermost one of its call stack that says what
  * the byte is for), against the guest bytes the live regions hold.
  *   node tools/translator/emit-bytes.mjs [--bits 32|64] [--space GIB] [--warm N] [--top N]
- *       [workload...]
+ *       [workload... | --stretch FILE | --exe FILE [--args TEXT]]
  * The workloads are the stand's (`modules/cork/bench/micro`), run as the stand runs them
  * (`tools/bench/stand.js`), translation in this thread. "written" is the bytes written
  * into bodies, the dropped and the rewritten among them; "made" the modules' own.
  * `--space` runs them in a space of so many GiB, its accesses through the frame table, as
  * a Windows process runs (2 at 32 bits, 8 to 64 at 64); without it the RAM lies flat.
+ * `--stretch` plays a recorded stretch of a program (`lib/stretch-host.mjs`) and `--exe` runs a
+ * program as the app does, its memory flat over the run where it is in the product.
  */
 import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createMemory } from '@bottlify/cellar';
 import { Body } from '../../modules/cork/src/wasm/encoder.js';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
@@ -39,6 +42,8 @@ const top = Number(option('--top', '4'));
 const space = Number(option('--space', '0')) * 2 ** 30;
 /** The RAM a workload has, a space's frames given it as a kernel gives them. */
 const RAM = 16 << 20;
+const stretch = option('--stretch', '');
+const exe = option('--exe', '');
 const names = args.filter((arg, i)=>!arg.startsWith('--') && !args[i - 1]?.startsWith('--'));
 
 /** The parts, by file and function: the first that matches from the innermost frame out. */
@@ -153,12 +158,35 @@ for (const method of ['byte', 'u32', 's32', 'op', 'i32const', 'i64const', 'f32co
 
 const dir = new URL(`../../modules/cork/bench/micro/${bits === 64 ? 'images64' : 'images'}/`,
     import.meta.url);
-const files = readdirSync(dir).filter(file=>file.endsWith('.bin')
+const files = readdirSync(dir).filter(file=>stretch === '' && exe === '' && file.endsWith('.bin')
     && (names.length === 0 || names.some(name=>file.startsWith(name)))).sort();
 const run = await createMemory({ memory: { hot: 2 ** 31 } });
 let made = 0;
 let guest = 0;
 let distinct = 0;
+/** @param {any} d  the translator's `diagnostics()` */
+const add = d=>{
+    made += d.moduleBytes;
+    guest += d.overlap.bytes;
+    distinct += d.overlap.distinctBytes;
+};
+if (stretch !== '')
+{
+    const root = fileURLToPath(new URL('../..', import.meta.url));
+    const { host, play } = await (await import('../lib/stretch-host.mjs')).stretchHost(root, stretch);
+    play({});
+    add(host.cork().diagnostics());
+}
+if (exe !== '')
+{
+    const { createApp } = await import('../../modules/core/src/app.js');
+    const app = await createApp({ memorySize: 2 ** 30, executable: readFileSync(exe),
+        commandLine: `program.exe ${option('--args', '')}`, exitNotice: false,
+        cork: { config: { clock: 'virtual', worker: false } } });
+    const code = await app.run();
+    add(app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu').metrics.cork);
+    console.log(`${exe.split('/').pop()} ended with ${code}`);
+}
 for (const file of files)
 {
     const host = createCorkHost({ memoryBudget: createRunAccount(run), engine, memorySize: RAM,
@@ -182,10 +210,7 @@ for (const file of files)
             host.runSlice(100_000);
         }
     }
-    const d = /** @type {any} */ (host.cork().diagnostics());
-    made += d.moduleBytes;
-    guest += d.overlap.bytes;
-    distinct += d.overlap.distinctBytes;
+    add(host.cork().diagnostics());
     if (space > 0)
     {
         host.unback(0, RAM);
@@ -193,8 +218,11 @@ for (const file of files)
     host.release?.();
 }
 const share = (/** @type {number} */ n)=>`${(100 * n / written).toFixed(1)}%`;
-console.log(`${bits}-bit ${space > 0 ? 'in a space' : 'flat'}`
-    + ` ${files.map(file=>file.slice(0, -4)).join(' ')}: written ${written} B,`
+const what = stretch !== '' ? `stretch ${stretch.split('/').pop()}`
+    : exe !== '' ? `${exe.split('/').pop()} ${option('--args', '')}`.trim()
+        : `${bits}-bit ${space > 0 ? 'in a space' : 'flat'}`
+            + ` ${files.map(file=>file.slice(0, -4)).join(' ')}`;
+console.log(`${what}: written ${written} B,`
     + ` made ${made} B; guest code in live regions ${guest} B (${distinct} distinct):`
     + ` ${(made / guest).toFixed(1)} wasm B a guest byte, ${(made / distinct).toFixed(1)} a distinct one`);
 for (const [part, { bytes, by }] of [...parts].sort((a, b)=>b[1].bytes - a[1].bytes))
