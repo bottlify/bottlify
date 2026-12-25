@@ -689,6 +689,7 @@ export function createCorkRuntime(env){
         /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
         imageMapped: rt.imageScans.mapped,
         translatedHere: rt.translatorDemand,
+        answersDue: rt.answersDue,
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */
         executorGone: index=>codeShared?.executorGone(index),

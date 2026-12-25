@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { TRANSLATION_WEIGHT } from './shared-charge.js';
 import { createBell, createRemoteExecutor } from './executor.js';
+import { TURN_MS } from './executor-arrivals.js';
 import { LAST_TURN_MS, openWorker } from '../../../system/open-worker.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
@@ -455,6 +456,78 @@ test('an executor gets a native port and returns it on a Cellar recall',
         }
         finally
         {
+            port1.close();
+            await remote.close();
+        }
+    });
+
+test('an executor that runs on gives its event loop turns while something is due, else seldom',
+    { timeout: 20_000 }, async()=>{
+        const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+        handle(process);
+        const bell = createBell(testRun);
+        bell.goOn(true);
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL, bell,
+            config: { ...CONFIG, executors: 2 } });
+        const { port1, port2 } = new MessageChannel();
+        /** @type {any[]} */
+        const said = [];
+        port1.onmessage = event=>said.push(event.data);
+        // L: inc eax; jmp L
+        begin(process, [0x40, 0xeb, 0xfd], random(1));
+        remote.block().set(process.block());
+        remote.start(20_000);
+        /** Its turns while it runs on, a report asked at once and `ms` later.
+         * @param {number} ms */
+        const turnsIn = async ms=>{
+            const at = performance.now();
+            const report = async()=>{
+                const asked = remote.diagnostics();
+                /** @type {any[]} */
+                const answers = [];
+                asked.then(got=>answers.push(got));
+                while (answers.length === 0)
+                {
+                    await settle();
+                    remote.step() !== null && remote.start(20_000);
+                }
+                return answers[0].spent;
+            };
+            const first = await report();
+            while (performance.now() - at < ms)
+            {
+                await settle();
+                remote.step() !== null && remote.start(20_000);
+            }
+            const last = await report();
+            return { turns: last.turns - first.turns, ms: last.wallMs - first.wallMs };
+        };
+        try
+        {
+            await turnsIn(200);
+            const quiet = await turnsIn(1000);
+            // A report owed is due itself: a turn or two for each of the two.
+            assert.ok(quiet.turns <= quiet.ms / TURN_MS + 5, JSON.stringify(quiet));
+            // A translator lent, and never ready: its port comes, and its answer stays due.
+            const lentAt = performance.now();
+            remote.lendTranslator(port2, 17);
+            while (said.length === 0)
+            {
+                await settle();
+                remote.step() !== null && remote.start(20_000);
+            }
+            assert.ok(performance.now() - lentAt < 5_000);
+            const due = await turnsIn(1000);
+            assert.ok(due.turns > 3 * quiet.turns + 10, JSON.stringify({ quiet, due }));
+        }
+        finally
+        {
+            bell.goOn(false);
+            while (remote.step() === null)
+            {
+                await settle();
+            }
             port1.close();
             await remote.close();
         }

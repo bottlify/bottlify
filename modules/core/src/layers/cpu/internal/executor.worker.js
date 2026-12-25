@@ -23,6 +23,7 @@ import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
+import { LOOK_MS, checkArrivals, turnDue } from './executor-arrivals.js';
 import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, clockUs, framesPrefix, lookFor,
     signalStopped } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
@@ -53,8 +54,6 @@ import { tellOpen } from '../../../system/link-tell.js';
 
 /** How long the executor waits in place for the next slice before its event loop does. */
 const IDLE_MS = 2;
-/** The longest it goes from slice to slice without a turn of its event loop. */
-const YIELD_MS = 4;
 /**
  * The longest it keeps a thread past its slice without a word to the process,
  * while nothing waits for an executor (`goOn`): what the process knows of the
@@ -100,7 +99,7 @@ let storeRelay = null;
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
     held: 0, idleMs: 0, slices: 0, traps: 0,
-    faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0,
+    faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, turns: 0, inChainYieldMs: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
     takenAfter: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), takenAfterMs: 0 };
@@ -153,20 +152,31 @@ const report = whole=>(running === null ? null : {
         waits: waits?.figures() ?? null },
     storeRecords: { ...storeRelay?.counts } });
 
+/** What this thread asked for and has no answer of, whose promise needs a turn (`ARRIVES`). */
+let asksOut = 0;
+/** @template T @param {Promise<T>} asked @returns {Promise<T>} */
+const awaited = asked=>{
+    asksOut++;
+    return asked.finally(()=>{
+        asksOut--;
+    });
+};
+
 /**
  * Its side of the link to the process (`linkSide`): what the process asks of this worker
  * beside its slices, a report of a game's translator running to hundreds of KB.
  */
 const side = linkSide({ handlers: { translator: loans.handlers, worker: {
-    diagnostics: (/** @type {boolean} */ whole)=>(inGuest ? new Promise(resolve=>{
+    diagnostics: (/** @type {boolean} */ whole)=>(inGuest ? awaited(new Promise(resolve=>{
         reportsAsked.push({ resolve, whole });
-    }) : report(whole)),
+    })) : report(whole)),
 } }, lost: detail=>{
     if (opened !== null)
     {
         tellOpen(opened, 'executor', 'lost', [detail]);
     }
 } });
+checkArrivals(side.handlers);
 /** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
 let opened = null;
 
@@ -223,7 +233,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     opened = link;
     const engine = await import(engineUrl);
     await loadHostEngine({ ...config, engine, run: here }, interpreter ?? null);
-    storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
+    storeRelay = storeClient({ call: (method, args)=>awaited(link.call('store', method, args)),
         tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);
     storeRelay.join(cache, records);
     // Its takes of the run's account ask the process across the link, which
@@ -388,7 +398,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);
     // Keep clock readings across awaits without boxing them on every slice.
-    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldedAt: performance.now() };
+    const time = { idleFrom: 0, chained: 0, fedAt: 0, sliceEnd: 0, yieldFrom: 0, lookedAt: 0,
+        yieldedAt: performance.now() };
     spent.startedAt = time.yieldedAt;
     /** The slice the process put on it, null while none. @type {Int32Array | null} */
     let run = null;
@@ -396,6 +407,27 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const ready = ()=>{
         run = link.takeWords();
         return run !== null || link.closed();
+    };
+    /** What the process put on the ring taken in, each `LOOK_MS`: whether a turn of the event
+     * loop is to be given now (`ARRIVES`). */
+    const looks = ()=>{
+        const now = performance.now();
+        if (now - time.lookedAt < LOOK_MS)
+        {
+            return false;
+        }
+        time.lookedAt = now;
+        link.pump();
+        time.yieldFrom = now;
+        return turnDue(asksOut > 0 || loans.owed() || host.cork().answersDue?.() === true,
+            now - time.yieldedAt);
+    };
+    /** After such a turn, counted under `where`. @param {'yieldMs' | 'inChainYieldMs'} where */
+    const turned = where=>{
+        link.pump();
+        time.yieldedAt = performance.now();
+        spent[where] += time.yieldedAt - time.yieldFrom;
+        spent.turns++;
     };
     for (;;)
     {
@@ -418,14 +450,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
             run ??= link.takeWords();
         }
-        if (performance.now() - time.yieldedAt >= YIELD_MS)
+        // Even a steady stream of requests lets come what is due.
+        if (looks())
         {
-            // Even a steady stream of requests must let translations arrive.
-            const yieldFrom = performance.now();
             await link.bell.turn();
-            link.pump();
-            time.yieldedAt = performance.now();
-            spent.yieldMs += time.yieldedAt - yieldFrom;
+            turned('yieldMs');
         }
         if (run === null)
         {
@@ -463,12 +492,10 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                     ? runOut() : 0;
                 break;
             }
-            if (time.sliceEnd - time.yieldedAt >= YIELD_MS)
+            if (looks())
             {
                 await link.bell.turn();
-                link.pump();
-                time.yieldedAt = performance.now();
-                spent.inChainYieldMs += time.yieldedAt - time.sliceEnd;
+                turned('inChainYieldMs');
             }
             if (time.sliceEnd - time.fedAt >= FEED_MS)
             {

@@ -10,6 +10,7 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
+import { turning } from '@bottlify/cellar/advanced';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { createBatchRooms } from './batch-rooms.js';
 import { batchWords, readAnswer, writeRequest } from './batch-record.js';
@@ -106,6 +107,30 @@ export function createTranslators(state){
      */
     const translatorLoading = ()=>translators.some(one=>!one.ready)
         || (awaitingLend && translators.length === 0);
+    /** What the browser was asked for and has not given: compiles, a worker's opening. */
+    let away = 0;
+    /** @template T @param {Promise<T>} asked @returns {Promise<T>} */
+    const awaited = asked=>{
+        away++;
+        return asked.finally(()=>{
+            away--;
+        });
+    };
+    /** A module compiled on the browser's threads. @param {Uint8Array} bytes */
+    const compileAway = bytes=>awaited(turning(WebAssembly.compile(
+        /** @type {Uint8Array<ArrayBuffer>} */ (bytes))));
+    /** Whether anything is on its way here that comes by the event loop alone. */
+    const answersDue = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            const one = translators[k];
+            if (one.pending !== null || !one.ready || one.asked.size > 0 || one.scanning === true)
+            {
+                return true;
+            }
+        }
+        return away > 0;
+    };
     const batchesOut = ()=>{
         for (let k = 0; k < translators.length; k++)
         {
@@ -635,7 +660,7 @@ export function createTranslators(state){
         {
             return;
         }
-        openTranslationWorker(workerUrl).then(adapter=>{
+        awaited(openTranslationWorker(workerUrl)).then(adapter=>{
             if (adapter !== null)
             {
                 attachTranslator(adapter, true);
@@ -684,6 +709,8 @@ export function createTranslators(state){
         wantTranslator,
         translatorDemand,
         batchesOut,
+        answersDue,
+        compileAway,
         coveredOut,
         coverKeys,
         cover,

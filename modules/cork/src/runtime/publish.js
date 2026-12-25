@@ -16,7 +16,6 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
-import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
@@ -1010,8 +1009,7 @@ export function createPublish(state, onPublished){
             counts.compiledApart++;
             // A module the store reads in place is read again and compiled inside that read.
             batch.started.push((bytes instanceof Uint8Array
-                ? turning(WebAssembly.compile(
-                    /** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
+                ? rt.compileAway(bytes)
                 : bytes.start())
                 .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
                     ? rt.compiledAhead(module, ahead) : module))

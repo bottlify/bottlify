@@ -72,6 +72,17 @@ export function translatorInbox(){
         }
     };
     return {
+        /** Whether a loan was told whose port has not come. */
+        owed(){
+            for (const entry of waiting.values())
+            {
+                if (entry.port === undefined)
+                {
+                    return true;
+                }
+            }
+            return false;
+        },
         /** @param {TranslatorReceiver} receiver */
         start(receiver){
             target = receiver;

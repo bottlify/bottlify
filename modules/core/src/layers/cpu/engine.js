@@ -1007,6 +1007,9 @@ export function engineContractProblem(engineModule, url){
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
  *     back: it takes no batch from then on, and goes once the one it holds is answered.
+ * @property {() => boolean} [answersDue]  Whether something the runtime asked for is on its way
+ *     by the event loop alone: a translator's answer, a module compiled by the browser. A thread
+ *     that runs guest code without end gives the loop its turns while so.
  * @property {() => number} [translatedHere]  The milliseconds emitted on the
  *     machine's own thread, ever, and the times work waited for a worker instead: a pool
  *     reads a rise as a process that wants one
