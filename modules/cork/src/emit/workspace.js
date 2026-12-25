@@ -16,6 +16,8 @@
 /** Where a table may start: coarse, so another region's tables fall on places whose views
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
 const ALIGN = 128;
+/** What the translator's ranges are called among the run's places. */
+const NAMED = { name: 'emit' };
 
 // A view can serve the same span again after its scope closes. Bound the
 // number of headers independently of the range size and drop them with it.
@@ -31,7 +33,8 @@ const doubles = new Array(VIEWS / 4);
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
  * @typedef {(bytesNeeded: number) => Range} Grow
  * @typedef {(offset: number) => void} Give
- * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @typedef {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void,
  *     pages: Pick<import('@bottlify/cellar').Pages,
  *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>,
@@ -521,9 +524,9 @@ export function leaveWorkspace(run){
 /** `placeWorkspaceIn`'s range, taken now. */
 function takeFromRun(){
     const run = /** @type {WorkspaceRun} */ (placedIn);
-    const offset = run.place(placedBytes);
+    const offset = run.place(placedBytes, NAMED);
     placeWorkspace(run.memory.buffer, offset, placedBytes,
-        wanted=>({ offset: run.place(wanted), buffer: run.memory.buffer, bytes: wanted }),
+        wanted=>({ offset: run.place(wanted, NAMED), buffer: run.memory.buffer, bytes: wanted }),
         at=>run.give(at));
     placedIn = run;
 }

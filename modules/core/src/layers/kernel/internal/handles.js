@@ -92,7 +92,7 @@ class ClosedHandles {
     grow(){
         const shape = { local: true, rows: Math.max(16, 2 * this.capacity),
             columns: ['first', 'last'] };
-        const at = this.run?.place(tableBytes(shape));
+        const at = this.run?.place(tableBytes(shape), { name: 'kernel' });
         let next;
         try
         {

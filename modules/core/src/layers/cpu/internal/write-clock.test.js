@@ -435,7 +435,7 @@ function clockShortOfRoom(engine){
     const clock = createWriteClock({ take: engine.take, epochs: ()=>engine.epochs }, {
         memory: testRun.memory,
         place(bytes, options){
-            assert.deepEqual(options, { wait: false }, 'a look waits for no room');
+            assert.deepEqual(options, { wait: false, name: 'writes' }, 'a look waits for no room');
             if (!given.room())
             {
                 given.refused++;

@@ -44,7 +44,7 @@ const CLOCK_WORDS = 4;
  * gives it back.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @returns {TscPlace}
  */
 export function placeTsc(run){

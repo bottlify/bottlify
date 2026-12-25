@@ -1036,7 +1036,7 @@ export function createCorkHost(config){
             machineBudget.give(bytes);
             return null;
         }
-        from.placed(run.page, executorPages);
+        from.placed(run.page, executorPages, from.named('tables'));
         return { at: run.page * 65536, cleared: run.given.length === 0 };
     };
     /** Gives an executor's pages back, its worker past its last write. @param {number} index */

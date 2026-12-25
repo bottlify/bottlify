@@ -112,7 +112,7 @@ export class KeyedRows {
         {
             const rows = this.#more();
             const at = this.run?.place(tableBytes({ columns: this.columns, rows }),
-                { wait: false });
+                { wait: false, name: 'rows' });
             if (at !== -1)
             {
                 this.#resize(rows, at);

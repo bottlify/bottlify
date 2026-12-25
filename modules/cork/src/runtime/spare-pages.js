@@ -55,7 +55,7 @@ export function placeSpare(run, bytes){
     }
     try
     {
-        return run.place(bytes);
+        return run.place(bytes, { name: 'emit' });
     }
     catch (e){
         if (/** @type {any} */ (e)?.name !== 'RoomRefused')

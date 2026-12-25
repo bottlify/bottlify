@@ -19,7 +19,9 @@ import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
  * @param {number} [extra]  Space for fractional columns.
  * @param {number} [at]  its placement, where the caller made it
  */
-export function localTable(run, shape, extra = 0, at = run?.place(tableBytes(shape) + extra)){
+export function localTable(run, shape, extra = 0,
+    at = run?.place(tableBytes(shape) + extra, { name: 'rows' }))
+{
     try
     {
         return openTable(createTableMemory({ local: true, ...shape, memory: run?.memory, at }));

@@ -89,7 +89,7 @@ const DIRECT = reply=>reply();
  * (`lookFor`). Placed in the run's memory, by `run.place`, for as long as its placer keeps it.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  */
 export function createBell(run){
     // A doorbell every executor's link rings at the end of each turn of its

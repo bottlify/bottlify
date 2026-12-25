@@ -60,7 +60,7 @@ export function createRunAccount(run, sizes = {}){
     const { machine, tab } = runAccountShapes(sizes);
     /** @param {{ limit: number, kinds: Record<string, number> }} shape */
     const placed = shape=>createAccountMemory({ ...shape, memory: run.memory,
-        at: run.place(accountBytes()) });
+        at: run.place(accountBytes(), { name: 'count' }) });
     return { machine: placed(machine), tab: placed(tab) };
 }
 

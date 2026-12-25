@@ -19,12 +19,12 @@ import { bufferReaching, wordsBytes } from '@bottlify/cellar';
  * @typedef {{ memory: WebAssembly.Memory | SharedArrayBuffer, at: number, count: number }}
  *     PlacedWords
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @param {number} count
  * @returns {PlacedWords}
  */
 export function placeWords(run, count){
-    return { memory: run.memory, at: run.place(wordsBytes({ count })), count };
+    return { memory: run.memory, at: run.place(wordsBytes({ count }), { name: 'words' }), count };
 }
 
 /**

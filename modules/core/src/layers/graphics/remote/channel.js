@@ -383,7 +383,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     // The worker can give its rings back before this thread hears they closed.
     // Only the sender reads and writes this row, so its place goes with it.
     // If the run is full the frame must still release its caller.
-    const sampleAt = run?.place(8 * SAMPLE_WORDS, { wait: false }) ?? -1;
+    const sampleAt = run?.place(8 * SAMPLE_WORDS, { wait: false,
+        name: 'calls' }) ?? -1;
     const sample = !run ? new Float64Array(SAMPLE_WORDS)
         : sampleAt < 0 ? null : new Float64Array(bufferReaching(run.memory,
             sampleAt + 8 * SAMPLE_WORDS), sampleAt, SAMPLE_WORDS);

@@ -163,13 +163,14 @@ function placeIn(table, base, address, length){
  * (`worker-watch.js`).
  *
  * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
- * @param {{ memory: WebAssembly.Memory, hot: number, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory, hot: number,
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  * @param {number} [stash]  its bytes, a power of two @returns {Lending}
  */
 export function placeLending(run, stash = reservedOf(run)){
     const shape = { slots: LEND_SLOTS, stash };
     const bytes = lendingBytes(shape);
-    const at = run.place(bytes + WATCH_BYTES);
+    const at = run.place(bytes + WATCH_BYTES, { name: 'lend' });
     new Uint8Array(bufferReaching(run.memory, at + bytes + WATCH_BYTES), at + bytes, WATCH_BYTES)
         .fill(0);
     return { ...createLendingMemory({ memory: run.memory, at, ...shape }), watch: at + bytes };

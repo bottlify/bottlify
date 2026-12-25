@@ -177,7 +177,7 @@ export const rectsOf = edges=>Array.from({ length: edges.length / 4 }, (_, i)=>(
  *     'veil' | 'unveil'>} [screen]  which lays its windows over its GPU's picture
  */
 export function processDisplay(run, device, presentTo, source = 0, uploadLayer, screen){
-    const at = run.place(SHOWN_BYTES);
+    const at = run.place(SHOWN_BYTES, { name: 'shown' });
     const shown = openShown(run.memory, at, true);
     const presentation = framePresenter(device, presentTo, ()=>{}, uploadLayer);
     /**
