@@ -32,8 +32,9 @@ the code is read where it lies. The same bytes at the same speed. Two things are
 - **One look at a byte.** Another thread may write the code as it is read. `live-bytes.js` gives the
   decoder and the hash the first value seen; the trial reads twice. The bytes are to be copied once
   as they are met, and everything after that reads the copy.
-- **The room.** A worker's is 1 MB: 198 KB of statics and stack, and tables of up to 544 KB for the
-  regions of the corpus. In 512 KB 49 of 1,036 would be left, and larger regions are to come.
+- **The room.** A worker's is 8 MB of the run's memory, touched as far as a region needs: 200 KB of
+  statics and stack, tables of up to 544 KB for a region of the corpus and 5.5 MB for one of 4,800
+  instructions. In 1 MB Doom 3 left 150 regions, most for lists too short rather than for the room.
 
 ## The build
 

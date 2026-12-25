@@ -1167,9 +1167,11 @@ impl<'a> Emitter<'a> {
     fn begin(&mut self, copies: bool) {
         let count = self.region.blocks.len();
         let units = units_of(&self.region, self.cfg.roomy);
-        let bytes = if self.x87.plan.is_some() || self.mmx.any() { 192 } else { 64 };
+        // By a unit of code, what nine functions in ten of large regions keep within: the most seen
+        // is 280 bytes, 6 calls, 2 hints and 2.5 ways out, which the roomy have.
+        let bytes = if self.x87.plan.is_some() || self.mmx.any() { 192 } else { 112 };
         self.copy_function = copies;
-        self.b = Body::new(self.arena, bytes * units, units);
+        self.b = Body::new(self.arena, bytes * units, 4 * units);
         self.locals = self.arena.list(256 + units / 2);
         LOCALS.iter().for_each(|&kind| { self.locals.push(kind); });
         if self.cfg.placed {
@@ -1185,8 +1187,8 @@ impl<'a> Emitter<'a> {
         self.byte_locals = [-1; 4];
         self.controls = self.arena.list(4 * count + 64 + self.region.table_entries.n);
         self.guard_at = -1;
-        self.deferred = self.arena.list(units + units / 2);
-        self.exits = self.arena.list((units / 2 + 32).min(EXITS_MOST));
+        self.deferred = self.arena.list(units + units / 4);
+        self.exits = self.arena.list((units + units / 8 + 32).min(EXITS_MOST));
         self.fixed_frames = self.arena.list(units.min(1024));
         self.stack_delta = -1;
         self.uses_stack_delta = false;
@@ -1207,7 +1209,7 @@ impl<'a> Emitter<'a> {
         self.kills = self.arena.table(count, None);
         self.sites = self.arena.list(count + 1);
         self.last_site = self.arena.table(count, -1);
-        self.points = self.arena.list((units / 2 + 32).min(POINTS_MOST));
+        self.points = self.arena.list((units + units / 8 + 32).min(POINTS_MOST));
         self.segment = None;
         self.segments_begun = false;
         self.stores_outside = false;
