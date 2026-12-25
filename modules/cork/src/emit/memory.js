@@ -27,7 +27,7 @@ import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }
     from '../runtime/layout.js';
 
 export { wrappedAddress };
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { PageFlag, STORE_FLAGS, shutTo } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
@@ -885,13 +885,16 @@ export function addSpanHitHelper(m, codeHit, wide = false){
     return m.function(type, [ValType.i32], b);
 }
 
+/** In `windowHit`'s `last`: the code that asks reads the frame table, in a process of one run. */
+export const BY_TABLE = 4096;
+
 /**
- * Adds the helper `windowHit(address, last, from, to, shut) -> 0|1`, the test of an
+ * Adds the helper `windowHit(address, last, from, to) -> 0|1`, the test of an
  * access group's window once its pages are flagged (`emitGroupChecks`):
- * whether the page of its first byte or of its byte `last` past it has a flag of
- * `shut`, those that close a page to the code that asks (`shutTo`), or a store to
- * its bytes `from` to `to` past it reaches translated code (none when `from` is
- * past `to`).
+ * whether the page of its first byte or of its byte `last` past it is closed to
+ * the code that asks (`shutTo`), or a store to its bytes `from` to `to` past it
+ * reaches translated code (none when `from` is past `to`). Flat code asks unless
+ * `last` has `BY_TABLE`: a window is no longer, and flat code pays no byte for it.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
@@ -902,12 +905,12 @@ export function addWindowHitHelper(m, layout, spanHit){
     const i32 = ValType.i32;
     // A space's address is its i64 one, the offsets past it i32 still.
     const wide = layout.space !== undefined;
-    const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32, i32],
-        results: [i32] });
+    const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
     const b = new Body();
+    // Over a run, what closes a page to the caller is a local.
     /** @type {number[]} */
-    const locals = [];
-    b.memory64 = helperMemory(layout, locals, 5);
+    const locals = layout.runBase === undefined ? [] : [i32];
+    b.memory64 = helperMemory(layout, locals, 4);
     const flags = pageFlagsAt(layout);
     /** The address and `offset`, the local of one past it, added. @param {number} [offset] */
     const past = offset=>{
@@ -936,9 +939,28 @@ export function addWindowHitHelper(m, layout, spanHit){
     };
     page();
     b.loadAt('i32_8u', flags);
+    if (layout.runBase !== undefined)
+    {
+        b.localGet(1).i32const(BY_TABLE).op(I32.and);
+        b.if(EMPTY);
+        b.i32const(shutTo(layout, false)).localSet(4);
+        b.localGet(1).i32const(BY_TABLE).op(I32.xor).localSet(1);
+        b.else();
+        b.i32const(shutTo(layout, true)).localSet(4);
+        b.end();
+    }
     page(1);
     b.loadAt('i32_8u', flags);
-    b.op(I32.or).localGet(4).op(I32.and);
+    b.op(I32.or);
+    if (layout.runBase !== undefined)
+    {
+        b.localGet(4);
+    }
+    else
+    {
+        b.i32const(shutTo(layout, false));
+    }
+    b.op(I32.and);
     b.if(EMPTY);
     b.i32const(1).op(0x0f); // return
     b.end();
@@ -3236,11 +3258,13 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         b.op(I32.or);
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
-        b.localGet(Local.addr).widenGuest().i32const(width - 1);
+        b.localGet(Local.addr).widenGuest()
+            .i32const(width - 1 | (e.context.flat || e.context.given.runBase === undefined ? 0
+                : BY_TABLE));
         if (stores > 0 && !plan.span(stores, 2))
         {
             b.i32const(plan.span(stores, 0) - lo).i32const(plan.span(stores, 1) - lo - 1)
-                .i32const(e.context.shut).call(e.context.windowHit);
+                .call(e.context.windowHit);
         }
         else if (stores)
         {
@@ -3260,7 +3284,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 }
                 if (first)
                 {
-                    b.i32const(from).i32const(i).i32const(e.context.shut).call(e.context.windowHit);
+                    b.i32const(from).i32const(i).call(e.context.windowHit);
                     first = false;
                 }
                 else
@@ -3273,7 +3297,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         }
         else
         {
-            b.i32const(1).i32const(0).i32const(e.context.shut).call(e.context.windowHit);
+            b.i32const(1).i32const(0).call(e.context.windowHit);
         }
         leaveWindowIf(e, at, shared, 'window');
         e.close();

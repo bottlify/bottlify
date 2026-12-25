@@ -117,7 +117,7 @@ export function importHelpers(m, wide = false, space = false, memory64 = false){
     const spanHit = m.importFunction('env', 'spanHit',
         m.type({ params: [guest, guest], results: [i32] }));
     const windowHit = m.importFunction('env', 'windowHit',
-        m.type({ params: [guest, i32, i32, i32, i32], results: [i32] }));
+        m.type({ params: [guest, i32, i32, i32], results: [i32] }));
     return {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder,
         spanHit, windowHit,
