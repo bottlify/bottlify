@@ -66,8 +66,9 @@ export function createStore(state){
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
-    const { batchInstances, checkedAt, counts, formableFrom, precisionAt, precisionFlags,
-        precisionOf, refused, regions, sharedModule, stamp, stubPage, trace,
+    const { batchInstances, checkedAt, counts, formableAt, formableFrom, precisionAt,
+        precisionFlags,
+        precisionOf, refused, regions, sharedModule, stampOf, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
     // is still starting, so it can answer the first batch's lookups at once.
@@ -112,9 +113,22 @@ export function createStore(state){
     const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>{
         const at = (any ? 16 : top) * 16 + (loose ? 1 : 0) + (wrapped === false ? 2 : 0)
             + (flat ? 4 : 0) + (byMap ? 8 : 0);
-        return keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
-            wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+        const place = (entry ^ entry >>> 9 ^ at * 3) & KEYS_KEPT - 1;
+        if (keptEntry[place] !== entry || keptAs[place] !== at + 1)
+        {
+            keptEntry[place] = entry;
+            keptAs[place] = at + 1;
+            keptKeys[place] = keyAt(entry, madeFor[at] ??= `${any ? 'x' : top}${loose ? '-s' : ''}${
+                wrapped === false ? '-q' : ''}${flat ? '-f' : ''}${byMap ? cutByMap : ''}`);
+        }
+        return keptKeys[place];
     };
+    /** The keys last made, by a hash of the entry and the end: a region's is asked before it is
+     * formed, as it is looked up and as it is stored. */
+    const KEYS_KEPT = 1024;
+    const keptEntry = new Uint32Array(KEYS_KEPT), keptAs = new Uint16Array(KEYS_KEPT);
+    /** @type {string[]} */
+    const keptKeys = new Array(KEYS_KEPT).fill('');
     /** The end of a key by the top and the modes it says: a few of them, and five strings were
      * made for each at every ask. @type {string[]} */
     const madeFor = new Array(17 * 16);
@@ -166,24 +180,29 @@ export function createStore(state){
      *     copies?: boolean, summary?: import('./summary.js').RegionSummary | null }} one
      * @returns {import('./cache.js').RegionShape}
      */
-    const shapeOf = one=>({ hash: one.region.hash,
-        ...((precisionAt.get(one.region.entry)?.misses ?? 0) > 0 ? { moved: true } : {}),
-        ...codeShapeOf(one),
-        ...summed(one) });
-    /**
-     * What of a region's shape its code is made of, past its bytes' hash: not where its
-     * entry's precision moved, nor its summary.
-     * @param {Parameters<typeof shapeOf>[0]} one
-     */
-    const codeShapeOf = one=>({
-        ...formationOf(one.region, one.targets),
-        ...(one.wide === true ? { wide: true } : {}),
-        ...(one.narrow === true ? { narrow: true } : {}),
-        ...(one.floats === true ? { floats: true } : {}),
-        ...(one.checked === true ? { checked: true } : {}),
-        ...(one.frameFallback ? { frameFallback: one.frameFallback } : {}),
-        ...(one.ownWindows === true ? { ownWindows: true } : {}),
-        ...(one.copies === true ? { copies: true } : {}) });
+    const shapeOf = one=>{
+        const { region } = one;
+        storedShape.hash = region.hash;
+        storedShape.moved = (precisionAt.get(region.entry)?.misses ?? 0) > 0;
+        storedShape.targets = one.targets;
+        storedShape.stops = region.stops;
+        storedShape.bases = region.bases;
+        for (let i = 0; i < CODE_FLAGS.length; i++)
+        {
+            storedShape[CODE_FLAGS[i]] = one[CODE_FLAGS[i]] === true;
+        }
+        storedShape.frameFallback = one.frameFallback;
+        storedShape.summary = settings.summaries === false || one.summary === null ? undefined
+            : one.summary ?? summaryOf(/** @type {any} */ (region), one.entryTop);
+        return storedShape;
+    };
+    /** The one shape `shapeOf` answers with, read into a record at once.
+     * @type {import('./cache.js').RegionShape} */
+    const storedShape = { hash: '' };
+    /** What a region's code is compiled as, past its bytes and what forming made of it: not
+     * where its entry's precision moved. */
+    const CODE_FLAGS = /** @type {const} */ (['wide', 'narrow', 'floats', 'checked', 'ownWindows',
+        'copies']);
     /**
      * A relink stores the running record's summary verbatim.
      * @param {import('./state.js').RegionRecord} record
@@ -215,15 +234,20 @@ export function createStore(state){
     /**
      * Whether a record's shape is of the code a running region is: its bytes and what it
      * was formed and compiled with.
-     * @param {import('./cache.js').RegionShape} shape @param {ReturnType<typeof storedOf>} one
+     * @param {import('./cache.js').RegionShape} theirs @param {ReturnType<typeof storedOf>} one
      */
-    const sameCode = (shape, one)=>{
-        const code = /** @type {Record<string, unknown>} */ (codeShapeOf(one));
-        const theirs = /** @type {Record<string, unknown>} */ ({ ...shape, hash: undefined,
-            moved: undefined, summary: undefined });
-        return shape.hash === one.region.hash
-            && Object.keys(theirs).every(name=>same(theirs[name], code[name]))
-            && Object.keys(code).every(name=>name in theirs);
+    const sameCode = (theirs, one)=>{
+        for (let i = 0; i < CODE_FLAGS.length; i++)
+        {
+            if ((theirs[CODE_FLAGS[i]] === true) !== (one[CODE_FLAGS[i]] === true))
+            {
+                return false;
+            }
+        }
+        return theirs.hash === one.region.hash
+            && (theirs.frameFallback ?? 0) === (one.frameFallback ?? 0)
+            && same(theirs.targets, one.targets) && same(theirs.stops, one.region.stops)
+            && same(theirs.bases, one.region.bases);
     };
     /**
      * Of each running region, its record where another executor relinked the same code, else
@@ -302,12 +326,6 @@ export function createStore(state){
         }
         return { waiting, left };
     };
-    /** A region's summary as its record's shape holds it: the formed region's, or
-     * the one a running region's record kept (`RegionRecord.summary`).
-     * @param {{ region: any, entryTop: number, summary?: MaybeSummary }} one  null: none to be
-     *     had */
-    const summed = one=>(settings.summaries === false || one.summary === null ? {}
-        : { summary: one.summary ?? summaryOf(one.region, one.entryTop) });
     /** The runs a batch's bytes are observed in. @type {Int16Array[]} */
     const batchRuns = [];
     /** Those of a region formed alone, which may be while a batch is. @type {Int16Array[]} */
@@ -331,6 +349,28 @@ export function createStore(state){
         const sharing = stubPage(eip >>> 12) ? undefined : together.shared;
         return formRegion(together.bytes.stable, eip, { ...formHere, translatable: formable,
             shared: sharing, ...baseOf === undefined ? {} : { baseOf }, ...formedWith(told) });
+    };
+    /** What a summary's region is looked at over (`regionOfSummary`), and formed by when asked.
+     * @type {import('./summary.js').StandsOver} */
+    const standsOver = { read, now: read, copy: copiesCode, formable: formableAt, form: region=>{
+        counts.storedFormed += region.stored === true ? 1 : 0;
+        return formAt(region.entry, region);
+    } };
+    /** The region a summary stands for, as the bytes are now; null where they are others.
+     * @param {number} entry @param {string} hash
+     * @param {import('./summary.js').RegionSummary} summary @param {number[] | undefined} stops
+     * @param {[number, number][] | undefined} bases
+     * @param {[number, number[]][] | undefined} targets */
+    const standing = (entry, hash, summary, stops, bases, targets)=>{
+        standsOver.now = readsHere();
+        const region = regionOfSummary(entry, hash, summary, standsOver);
+        if (region !== null)
+        {
+            region.stops = stops;
+            region.bases = bases;
+            region.targets = targets;
+        }
+        return region;
     };
     /**
      * A long-mode register's value as the guest holds it now, below 4 GiB, else null: the
@@ -445,7 +485,10 @@ export function createStore(state){
      */
     const accepted = (one, cached, beside = null)=>{
         const stood = one.region.summary === undefined ? null : one.region;
-        const before = stood === null ? null : REFUSALS.map(name=>counts[name]);
+        for (let i = 0; i < REFUSALS.length; i++)
+        {
+            refusedBefore[i] = counts[REFUSALS[i]];
+        }
         const taken = acceptedAs(one, cached, beside);
         if (taken !== null || stood === null)
         {
@@ -459,7 +502,7 @@ export function createStore(state){
             one.formedRegion = region;
         }
         one.region = region;
-        one.stamp = stamp(region.pages);
+        one.stamp = stampOf(region);
         Object.assign(one, precisionFlags(region, one.entryTop),
             { checked: checkedAt(region, one.entryTop) });
         if (region.hash === stood.hash)
@@ -469,13 +512,14 @@ export function createStore(state){
         }
         // Formed otherwise than its record says: judged again, and counted once.
         REFUSALS.forEach((name, at)=>{
-            counts[name] = /** @type {number[]} */ (before)[at];
+            counts[name] = refusedBefore[at];
         });
         return acceptedAs(one, cached, beside);
     };
     /** What `acceptedAs` counts a refusal under. */
     const REFUSALS = /** @type {const} */ (['missChanged', 'missBytes', 'missFormedOther',
         'missModes', 'missPrecision', 'missFloats', 'hitsFormedAgain']);
+    const refusedBefore = new Float64Array(REFUSALS.length);
     /**
      * The region a candidate's record stands for, taken without forming it where
      * the record says what publishing asks (`summary.js`) and the bytes are as it
@@ -492,25 +536,12 @@ export function createStore(state){
         {
             return null;
         }
-        const region = regionOfSummary(eip, record.shape.hash, summary, {
-            read, now: readsHere(), copy: copiesCode,
-            formable: formableFrom(eip),
-            form: ()=>{
-                counts.storedFormed++;
-                return formAt(eip, record.shape);
-            },
-        });
+        const { hash, stops, bases, targets } = record.shape;
+        const region = standing(eip, hash, summary, stops, bases, targets);
         if (region !== null)
         {
             counts.takenUnformed++;
-            if (record.shape.stops !== undefined)
-            {
-                region.stops = record.shape.stops;
-            }
-            if (record.shape.bases !== undefined)
-            {
-                region.bases = record.shape.bases;
-            }
+            region.stored = true;
         }
         return region;
     };
@@ -585,7 +616,7 @@ export function createStore(state){
         if (region !== one.region)
         {
             one.region = region;
-            one.stamp = stamp(region.pages);
+            one.stamp = stampOf(region);
         }
         one.wide = shape.wide === true;
         one.narrow = shape.narrow === true;
@@ -691,7 +722,7 @@ export function createStore(state){
             if (storedBlocks && length && typeof store.append === 'function'
                 && storedBlocks.size * 2 * StoredBlocks.BYTES < length)
             {
-                store.put(blocksKey(), storedBlocks.bytes().slice()).catch(()=>{});
+                store.put(blocksKey(), storedBlocks.bytes().slice())?.catch(()=>{});
             }
         }
         catch {
@@ -701,8 +732,16 @@ export function createStore(state){
     })();
     /** The blocks of a send, as they are gathered. */
     const blockRows = new WordPage();
-    /** The regions whose blocks are in the store's map already, sent by this runtime. */
-    const sentBlocks = new WeakSet();
+    const NOTHING_SENT = Promise.resolve();
+    /** The regions of a send, as they are gathered. @type {import('./state.js').RegionRecord[]} */
+    const unsent = [];
+    /** @param {import('./state.js').RegionRecord} record */
+    const noteUnsent = record=>{
+        if (!record.blocksSent)
+        {
+            unsent.push(record);
+        }
+    };
     /**
      * Appends to the store's map the blocks of the regions published since the last call,
      * those it does not name with the same region already (a region the store gave this
@@ -711,16 +750,17 @@ export function createStore(state){
      * @param {any} store
      */
     const sendBlocks = store=>{
+        unsent.length = 0;
+        regions.forEach(noteUnsent);
+        // Every few seconds for as long as a program runs, and most often there are none.
+        return unsent.length === 0 ? NOTHING_SENT : sendUnsent(store);
+    };
+    /** @param {any} store */
+    const sendUnsent = store=>{
         blockRows.next = 0;
-        /** @type {object[]} */
-        const sent = [];
-        for (const record of regions)
+        const sent = unsent.splice(0);
+        for (const record of sent)
         {
-            if (sentBlocks.has(record))
-            {
-                continue;
-            }
-            sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
             for (let i = 0; i < record.slots.length; i++)
             {
@@ -736,7 +776,7 @@ export function createStore(state){
         const marked = ()=>{
             for (const record of sent)
             {
-                sentBlocks.add(record);
+                record.blocksSent = true;
             }
         };
         if (blockRows.next === 0)
@@ -744,13 +784,14 @@ export function createStore(state){
             marked();
             return Promise.resolve();
         }
-        return store.append(blocksKey(), StoredBlocks.fromRows(blockRows).bytes())
+        // Rows in any order: they are sorted with the map as it is read.
+        return store.append(blocksKey(), blockRows.bytes.slice(0, blockRows.next * 4))
             .then(marked, ()=>{});
     };
     /**
      * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock
      * at the flush alone: what a timer put in a full cache, another body went for.
-     * ponytail: walks every published region each time (a WeakSet check apiece); a list of
+     * ponytail: walks every published region each time (a look apiece); a list of
      * the regions published since, if a run of hundreds of thousands shows it.
      * @param {any} store
      */
@@ -839,12 +880,12 @@ export function createStore(state){
         const key = moduleKey(namespace, batch.module, batch.digest);
         const { module, packed, framed } = batch;
         const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
-            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined).catch(()=>{});
-        rt.batchRooms.readUntil(module, put);
-        if (framed)
+            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined)?.catch(()=>{});
+        if (put !== undefined)
         {
+            rt.batchRooms.readUntil(module, put);
             // Often in another range than the module.
-            rt.batchRooms.readUntil(framed, put);
+            framed && rt.batchRooms.readUntil(framed, put);
         }
         return key;
     };
@@ -1179,14 +1220,20 @@ export function createStore(state){
         known.set(key, cached);
         return cached;
     };
-    /** @param {any} store @param {string} key */
+    /** The record under a key: at once where the store answers so.
+     * @param {any} store @param {string} key */
     const fetchCandidate = (store, key)=>{
-        if (!store.readCurrent)
+        const current = store.readCurrent ? store.readCurrent(key, candidate) : undefined;
+        if (current instanceof Promise)
         {
-            return store.get(key);
+            return fetchedLater(store, key, current);
         }
-        return Promise.resolve(store.readCurrent(key, candidate)).then(current=>
-            current === undefined || current === inline ? store.get(key) : current);
+        return current === undefined || current === inline ? store.get(key) : current;
+    };
+    /** @param {any} store @param {string} key @param {Promise<any>} reading */
+    const fetchedLater = async(store, key, reading)=>{
+        const current = await reading;
+        return current === undefined || current === inline ? store.get(key) : current;
     };
 
     /** A candidate's store key at the top it is entered at, or at any top.
@@ -1248,24 +1295,57 @@ export function createStore(state){
      */
     const askBefore = (step, store, from, answered)=>{
         const keys = keysFrom(step, from, step.asked ??= []);
-        if (keys === null)
+        const waiting = keys === null ? null : answeredNow(step, store, keys);
+        if (waiting === null)
         {
             return false;
         }
-        requestRecords(step, store, keys, answered);
+        requestRecords(step, store, waiting, answered);
         return true;
     };
-    /** @param {Forming} step @param {any} store @param {string[]} keys
+    /**
+     * Notes the records the store answers in this turn, as it does most: a miss told from the
+     * run's cache by this thread. The keys left, with what is under way for each, or null.
+     *
+     * @param {Forming} step @param {any} store @param {string[]} keys
+     * @returns {{ key: string, pending: Promise<any> }[] | null}
+     */
+    const answeredNow = (step, store, keys)=>{
+        /** @type {{ key: string, pending: Promise<any> }[] | null} */
+        let left = null;
+        for (let at = 0; at < keys.length; at++)
+        {
+            const key = keys[at];
+            let answer;
+            try
+            {
+                answer = fetchCandidate(store, key);
+            }
+            catch {
+                answer = null;
+            }
+            if (answer instanceof Promise)
+            {
+                (left ??= []).push({ key, pending: answer });
+            }
+            else
+            {
+                step.known?.set(key, answer ?? null);
+            }
+        }
+        return left;
+    };
+    /** @param {Forming} step @param {any} store
+     * @param {{ key: string, pending: Promise<any> }[]} asked
      * @param {() => void} answered */
-    const requestRecords = (step, store, keys, answered)=>{
+    const requestRecords = (step, store, asked, answered)=>{
         step.asking = true;
         counts.askedBefore++;
-        Promise.all(keys.map(key=>Promise.resolve().then(()=>fetchCandidate(store, key))
-            .catch(()=>null)))
+        Promise.all(asked.map(({ pending })=>pending.catch(()=>null)))
             .then(answers=>{
-                for (let at = 0; at < keys.length; at++)
+                for (let at = 0; at < asked.length; at++)
                 {
-                    step.known?.set(keys[at], answers[at] ?? null);
+                    step.known?.set(asked[at].key, answers[at] ?? null);
                 }
                 step.asking = false;
                 answered();
@@ -1416,7 +1496,7 @@ export function createStore(state){
         {
             return 'done';
         }
-        const keys = lookup.keys ??= formed.map(region=>regionKey(region));
+        const keys = lookup.keys ??= formed.map(regionKey);
         // A store across a link answers the batch's names in one wait - each
         // region's key and its own version's beside it (`storeKey`); any other
         // is asked a name at a time. A name answered before its region was
@@ -1608,6 +1688,7 @@ export function createStore(state){
         relinkedElsewhere,
         modulesElsewhere,
         formAt,
+        standing,
         formNew,
         formTogether,
         unrunHulls,

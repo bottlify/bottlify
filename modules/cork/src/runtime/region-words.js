@@ -10,7 +10,7 @@
  * how many of each, and the parts follow it in this order, so one is copied from the other.
  */
 
-import { laneText, mixBytes, mixLanes, mixWord, startLanes } from '../region.js';
+import { laneText, lanesAre, mixBytes, mixLanes, mixWord, startLanes } from '../region.js';
 
 /** The header's first places. BLOCKS: a start and an end each, in address order; PAGES: a
  * number and what it is to the region (`OWN`...); then what the hash is taken over besides
@@ -112,6 +112,20 @@ export function pagesBy(words, at, first, bit){
  * @param {number} first @returns {string}
  */
 export function hashOfWords(read, words, at, first){
+    mixWords(read, words, at, first);
+    return laneText(2) + laneText(0);
+}
+
+/** Whether that is this hash. @param {(address: number) => number} read
+ * @param {Uint32Array} words @param {number} at @param {number} first @param {string} hash */
+export function wordsHashTo(read, words, at, first, hash){
+    mixWords(read, words, at, first);
+    return lanesAre(hash);
+}
+
+/** The bytes, into the lanes. @param {(address: number) => number} read
+ * @param {Uint32Array} words @param {number} at @param {number} first */
+function mixWords(read, words, at, first){
     startLanes();
     let place = first;
     for (let i = 0; i < words[at + BLOCKS]; i++, place += WIDTHS[BLOCKS])
@@ -134,7 +148,6 @@ export function hashOfWords(read, words, at, first){
         mixLanes(0x48);
         mixBytes(read, words[place], words[place] + words[place + 1]);
     }
-    return laneText(2) + laneText(0);
 }
 
 /** Each piece of the region's code, `[start, end)`: its blocks, and the runtime helpers and

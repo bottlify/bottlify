@@ -122,7 +122,8 @@ export async function externalOf(batches, emit, jobsOf){
                     wasm += module.length;
                     const record = packRegion({ module, labels: [], cut: [], entryTop: 0,
                         instructions: 0 }, CACHE_VERSION, true);
-                    rooms.readUntil(module, store.put(`module/${moduleDigest(module)}`, record));
+                    rooms.readUntil(module, Promise.resolve(
+                        store.put(`module/${moduleDigest(module)}`, record)));
                     rooms.answered(ranges, jobsOf(batch), pieces);
                     await new Promise(resolve=>setImmediate(resolve));
                 }

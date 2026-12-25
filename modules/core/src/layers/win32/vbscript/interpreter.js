@@ -1124,7 +1124,10 @@ export class Interpreter
             this.release(array);
             if (array.fixed)
             {
-                array.items.fill(undefined);
+                for (let i = 0; i < array.items.length; i++)
+                {
+                    array.items[i] = undefined;
+                }
             }
             else
             {

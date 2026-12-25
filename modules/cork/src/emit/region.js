@@ -70,7 +70,7 @@ import {
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
 import { RegisterValues } from './register-values.js';
-import { KeptList } from '../kept-list.js';
+import { KeptList, emptyPlaces } from '../kept-list.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
@@ -129,8 +129,8 @@ const MATH_IMPORTS = Object.freeze([
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number | bigint} [range]  where the process's range lies, for regions whose last
  *     parameter carries it (`Width.range`) in place of ebx: a memory64's an i64
- * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  long
- *     mode's way in with no bigint made of a register (`buildHelpersModule`)
+ * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  the
+ *     way in with no object made of a register (`buildHelpersModule`)
  * @param {number} [index]  the function's place in the table it goes by, or -1
  * @returns {number} the exit code
  */
@@ -1886,7 +1886,7 @@ class CallSites {
 
     clear(){
         this.count = 0;
-        this.last.fill(undefined);
+        emptyPlaces(this.last);
     }
 }
 
@@ -2145,9 +2145,9 @@ class KeptLists {
         this.points.clear();
         this.exits.clear();
         this.ends.fill(null);
-        this.blockWrites.fill(undefined);
-        this.blockExposed.fill(undefined);
-        this.blockKill.fill(undefined);
+        emptyPlaces(this.blockWrites);
+        emptyPlaces(this.blockExposed);
+        emptyPlaces(this.blockKill);
         this.xmmLocals.clear();
         this.mmLocals.clear();
         this.xmmWritten.clear();
@@ -2194,6 +2194,14 @@ function readsAlone(instructions){
         }
     }
     return true;
+}
+
+/** How a load names guest memory, for the one asked for at once. */
+const IN_RAM = { guest: true, offset: 0 };
+/** @param {{ ramBase: number }} layout */
+function inRam(layout){
+    IN_RAM.offset = layout.ramBase;
+    return IN_RAM;
 }
 
 /** Emitters done with, for the next region's to be: one emits in another (`emitCopies`).
@@ -5314,7 +5322,9 @@ export class RegionEmitter extends Reused {
             {
                 b.i32const(TransferPath.back).i32const(this.region.entry).localGet(Local.eip);
                 this.x87.active ? b.localGet(Local.x87Top) : b.i32const(-1);
-                b.i32const(address).i64const(this.entryLabel(label)).call(this.context.check.hook);
+                // With the label its own top: a module may hold the region at several.
+                b.i32const(address).i64const(BigInt(this.entryLabel(label))
+                    | BigInt(this.entryTop) << 32n).call(this.context.check.hook);
             }
             b.i32const(label);
             for (let local = Local.budget; local < STATE_PARAMS; local++)
@@ -7924,8 +7934,7 @@ export class RegionEmitter extends Reused {
             const target = table.entries[entryOf[k]];
             armFixed(this, table.address + 4 * entryOf[k], 4);
             b.i32const(table.address + 4 * entryOf[k])
-                .load('i32', { guest: true, offset: this.layout.ramBase })
-                .i32const(target | 0).op(I32.eq);
+                .load('i32', inRam(this.layout)).i32const(target | 0).op(I32.eq);
             this.openIf('case');
             // The switch's jump, retired here.
             b.localGet(Local.budget).i32const(1).op(I32.sub).localSet(Local.budget);
