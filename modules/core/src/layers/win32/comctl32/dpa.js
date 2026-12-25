@@ -110,9 +110,9 @@ export function createDataStructureFunctions(host){
         return handler(args);
     };
     const processHeap = ()=>wholeAddress(kernel('GetProcessHeap', []));
-    const call = (/** @type {number} */ entry, /** @type {(number | bigint)[]} */ args)=>
-        /** @type {NonNullable<DataHost['call']>} */ (host.call)(wholeAddress(entry), args,
-            host.callerThread?.());
+    /** @param {unknown} thread @param {number} entry @param {(number | bigint)[]} args */
+    const call = (thread, entry, args)=>
+        /** @type {NonNullable<DataHost['call']>} */ (host.call)(wholeAddress(entry), args, thread);
 
     // The DPA in guest memory, read and written a field at a time.
     const count = (/** @type {number} */ dpa)=>get(dpa, DPA, 'COUNT');
@@ -223,14 +223,15 @@ export function createDataStructureFunctions(host){
      * The array sorted by the program's comparator, called with two items
      * and the program's word; equal items keep their order.
      *
-     * @param {number} dpa @param {number} compare @param {number} lParam
+     * @param {number} dpa @param {number} compare @param {number} lParam @param {unknown} [thread]
      */
-    const sort = async(dpa, compare, lParam)=>{
+    const sort = async(dpa, compare, lParam, thread = host.callerThread?.())=>{
         if (dpa === 0 || compare === 0)
         {
             return 0;
         }
-        writeItems(dpa, await stableSort(items(dpa), (a, b)=>call(compare, [a, b, lParam])));
+        writeItems(dpa, await stableSort(items(dpa),
+            (a, b)=>call(thread, compare, [a, b, lParam])));
         return 1;
     };
 
@@ -285,13 +286,14 @@ export function createDataStructureFunctions(host){
      * @param {number} callback @param {number} data
      */
     const enumerate = async(at, size, callback, data)=>{
+        const thread = host.callerThread?.();
         if (callback === 0)
         {
             return;
         }
         for (let index = 0; index < size(); index++)
         {
-            if (((await call(callback, [at(index), data])) | 0) === 0)
+            if (((await call(thread, callback, [at(index), data])) | 0) === 0)
             {
                 return;
             }
@@ -357,17 +359,18 @@ export function createDataStructureFunctions(host){
         },
     });
 
-    /** IStream::Read, Write or Seek on the program's stream. */
-    const stream = {
+    /** IStream::Read, Write or Seek on the program's stream. @param {unknown} thread */
+    const streamOf = thread=>({
         /** @param {number} stm @param {number} method @param {(number | bigint)[]} rest */
-        invoke: async(stm, method, rest)=>{
-            return (await call(guest.method(stm, method), [stm, ...rest])) | 0;
+        async invoke(stm, method, rest){
+            return (await call(thread, guest.method(stm, method), [stm, ...rest])) | 0;
         },
         /** @param {number} stm @param {number} origin @param {number} offset */
-        seek: async(stm, offset, origin, scratch = 0)=>
-            stream.invoke(stm, ISTREAM_SEEK,
-                [...pointerWidth(P).quadword(offset), origin, scratch]),
-    };
+        seek(stm, offset, origin, scratch = 0){
+            return this.invoke(stm, ISTREAM_SEEK,
+                [...pointerWidth(P).quadword(offset), origin, scratch]);
+        },
+    });
     /** A guest block the stream calls write into, from the process heap. */
     const scratch = (/** @type {number} */ bytes)=>wholeAddress(kernel('HeapAlloc', [processHeap(),
         HEAP_ZERO_MEMORY, bytes]));
@@ -516,6 +519,7 @@ export function createDataStructureFunctions(host){
                 + 'LPARAM lParam, UINT options)',
             handler: async(/** @type {number[]} */ [handle, find, start, compare, lParam,
                 options])=>{
+                const thread = host.callerThread?.();
                 const dpa = wholeAddress(handle);
                 if (dpa === 0 || wholeAddress(compare) === 0)
                 {
@@ -529,7 +533,8 @@ export function createDataStructureFunctions(host){
                     while (low <= high)
                     {
                         const middle = (low + high) >> 1;
-                        const order = (await call(compare, [find, values[middle], lParam])) | 0;
+                        const order = (await call(thread, compare,
+                            [find, values[middle], lParam])) | 0;
                         if (order === 0)
                         {
                             return middle;
@@ -547,7 +552,7 @@ export function createDataStructureFunctions(host){
                 }
                 for (let index = Math.max(0, start | 0); index < values.length; index++)
                 {
-                    if (((await call(compare, [find, values[index], lParam])) | 0) === 0)
+                    if (((await call(thread, compare, [find, values[index], lParam])) | 0) === 0)
                     {
                         return index;
                     }
@@ -570,6 +575,7 @@ export function createDataStructureFunctions(host){
                 + 'PFNDPACOMPARE pfnCompare, PFNDPAMERGE pfnMerge, LPARAM lParam)',
             handler: async(/** @type {number[]} */ [destHandle, sourceHandle, flags, compare,
                 merge, lParam])=>{
+                const thread = host.callerThread?.();
                 const dest = wholeAddress(destHandle);
                 const source = wholeAddress(sourceHandle);
                 if (dest === 0 || source === 0 || wholeAddress(compare) === 0
@@ -579,8 +585,8 @@ export function createDataStructureFunctions(host){
                 }
                 if (!(flags & DPAM_SORTED))
                 {
-                    await sort(dest, wholeAddress(compare), lParam);
-                    await sort(source, wholeAddress(compare), lParam);
+                    await sort(dest, wholeAddress(compare), lParam, thread);
+                    await sort(source, wholeAddress(compare), lParam, thread);
                 }
                 const deleting = (flags & (DPAM_INTERSECT | DPAM_NORMAL)) !== 0;
                 const inserting = (flags & (DPAM_UNION | DPAM_NORMAL)) !== 0;
@@ -590,11 +596,12 @@ export function createDataStructureFunctions(host){
                 while (d >= 0 || s >= 0)
                 {
                     const order = d < 0 ? -1 : s < 0 ? 1
-                        : (await call(wholeAddress(compare), [item(dest, d), from[s], lParam])) | 0;
+                        : (await call(thread, wholeAddress(compare),
+                            [item(dest, d), from[s], lParam])) | 0;
                     if (order === 0)
                     {
-                        const merged = wholeAddress(await call(wholeAddress(merge), [DPAMM_MERGE,
-                            item(dest, d), from[s], lParam]));
+                        const merged = wholeAddress(await call(thread, wholeAddress(merge),
+                            [DPAMM_MERGE, item(dest, d), from[s], lParam]));
                         if (merged === 0)
                         {
                             return 0;
@@ -609,7 +616,8 @@ export function createDataStructureFunctions(host){
                         if (deleting)
                         {
                             const removed = remove(dest, d);
-                            await call(wholeAddress(merge), [DPAMM_DELETE, removed, 0, lParam]);
+                            await call(thread, wholeAddress(merge),
+                                [DPAMM_DELETE, removed, 0, lParam]);
                         }
                         d--;
                     }
@@ -618,7 +626,7 @@ export function createDataStructureFunctions(host){
                         // Only in the source: it goes after the destination's item at d.
                         if (inserting)
                         {
-                            const added = wholeAddress(await call(wholeAddress(merge),
+                            const added = wholeAddress(await call(thread, wholeAddress(merge),
                                 [DPAMM_INSERT, from[s], 0, lParam]));
                             if (added === 0)
                             {
@@ -672,6 +680,8 @@ export function createDataStructureFunctions(host){
             sig: 'HRESULT DPA_SaveStream(HDPA hdpa, PFNDPASTREAM pfn, IStream *pstm, '
                 + 'void *pvInstData)',
             handler: async(/** @type {number[]} */ [handle, pfn, stm, data])=>{
+                const thread = host.callerThread?.();
+                const stream = streamOf(thread);
                 const dpa = wholeAddress(handle);
                 if (dpa === 0 || wholeAddress(pfn) === 0 || wholeAddress(stm) === 0)
                 {
@@ -704,7 +714,7 @@ export function createDataStructureFunctions(host){
                     {
                         put(info, INFO, 'iPos', saved);
                         put(info, INFO, 'pvItem', item(dpa, saved));
-                        result = (await call(wholeAddress(pfn), [info, stm, data])) | 0;
+                        result = (await call(thread, wholeAddress(pfn), [info, stm, data])) | 0;
                         if (result < 0)
                         {
                             break;
@@ -737,6 +747,8 @@ export function createDataStructureFunctions(host){
             sig: 'HRESULT DPA_LoadStream(HDPA *phdpa, PFNDPASTREAM pfn, IStream *pstm, '
                 + 'void *pvInstData)',
             handler: async(/** @type {number[]} */ [out, pfn, stm, data])=>{
+                const thread = host.callerThread?.();
+                const stream = streamOf(thread);
                 if (wholeAddress(out) === 0 || wholeAddress(pfn) === 0 || wholeAddress(stm) === 0)
                 {
                     return E_INVALIDARG;
@@ -777,7 +789,7 @@ export function createDataStructureFunctions(host){
                     {
                         put(info, INFO, 'iPos', loaded);
                         put(info, INFO, 'pvItem', 0);
-                        result = (await call(wholeAddress(pfn), [info, stm, data])) | 0;
+                        result = (await call(thread, wholeAddress(pfn), [info, stm, data])) | 0;
                         if (result < 0)
                         {
                             break;

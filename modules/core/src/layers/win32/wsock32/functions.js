@@ -57,6 +57,7 @@ import { struct } from '../../../system/layout.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { utf16z } from '../common/utf16.js';
 import { readToEnd } from '../common/stream-read.js';
+import { afterWait } from '../after-wait.js';
 
 export { HOSTNAME };
 
@@ -264,6 +265,8 @@ class PendingSend extends ByteRange {
 
 /**
  * @typedef {Object} WinsockHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest  its pointer size is the
  *           width of the hostent, servent, protoent, fd_set and WSABUF it lays and reads
  * @property {() => any} currentThread
@@ -335,6 +338,7 @@ const BASE_PROTOCOLS = Object.freeze([
  * @param {WinsockHost} host
  */
 export function createWinsockFunctions(host){
+    const andThen = afterWait(host);
     const { guest, registry, post, signalEvent, resetEvent } = host;
 
     /**
@@ -579,7 +583,7 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEWOULDBLOCK);
         }
-        return until(socket, attempt).then(settle);
+        return andThen(until(socket, attempt), settle);
     };
 
     /**
@@ -696,7 +700,7 @@ export function createWinsockFunctions(host){
         const first = sendPart(socket, bytes, 0, target);
         if (first.error === WSAEWOULDBLOCK)
         {
-            return sendRest(socket, bytes, 0).then(settle);
+            return andThen(sendRest(socket, bytes, 0), settle);
         }
         if (first.error || first.value === bytes.length)
         {
@@ -710,7 +714,7 @@ export function createWinsockFunctions(host){
             const outcome = sendPart(socket, bytes, sent);
             if (outcome.error === WSAEWOULDBLOCK)
             {
-                return sendRest(socket, bytes, sent).then(settle);
+                return andThen(sendRest(socket, bytes, sent), settle);
             }
             if (outcome.error)
             {
@@ -1114,7 +1118,7 @@ export function createWinsockFunctions(host){
             return outcome.error ? fail(outcome.error) : ok(0);
         };
         const outcome = registry.connect(socket, address);
-        return outcome instanceof Promise ? outcome.then(settle) : settle(outcome);
+        return andThen(outcome, settle);
     };
 
     /**
@@ -1395,7 +1399,8 @@ export function createWinsockFunctions(host){
         {
             return fail(WSAEWOULDBLOCK);
         }
-        return until(socket, attempt).then(outcome=>answer(deliver(outcome)));
+        return andThen(until(socket, attempt),
+            (/** @type {any} */ outcome)=>answer(deliver(outcome)));
     };
 
     /**
@@ -2068,7 +2073,7 @@ export function createWinsockFunctions(host){
                         return ok(0);
                     };
                     const address = host.extension(name);
-                    return address instanceof Promise ? address.then(answer) : answer(address);
+                    return andThen(address, answer);
                 }
                 if ((command >>> 0) === FIONBIO)
                 {
@@ -2670,7 +2675,7 @@ export function createWinsockFunctions(host){
                 {
                     return fail(WSA_IO_INCOMPLETE, 0);
                 }
-                return waiting.then(report);
+                return andThen(waiting, report);
             },
         },
 
@@ -2724,7 +2729,7 @@ export function createWinsockFunctions(host){
                 ? kernelFailure(WSA_WAIT_FAILED, WSA_INVALID_HANDLE) : result >>> 0);
             const result = kernel('WaitForMultipleObjectsEx')(
                 [total, events, waitAll, timeout, alertable]);
-            return result instanceof Promise ? result.then(settle) : settle(result);
+            return andThen(result, settle);
         }),
 
         /**
@@ -3419,11 +3424,11 @@ export function createWinsockFunctions(host){
                 const result = kernel('ReadFile')([file, at, want, count, 0]);
                 /** @param {number} succeeded */
                 const took = succeeded=>((succeeded | 0) === 0 ? -1 : guest.u32(count));
-                return result instanceof Promise ? result.then(took) : took(result);
+                return andThen(result, took);
             };
             const block = readToEnd(heap, read,
                 { chunk: TRANSMIT_CHUNK, limit: wanted === 0 ? Infinity : wanted });
-            return block instanceof Promise ? block.then(finish) : finish(block);
+            return andThen(block, finish);
         }),
     };
 
@@ -3627,7 +3632,7 @@ export function createWinsockFunctions(host){
                 result = result.finally(release);
                 if (!overlapped)
                 {
-                    return result.then(answer);
+                    return andThen(result, answer);
                 }
                 begin(overlapped, event);
                 inFlight.set(overlapped, result.then(made=>{

@@ -16,6 +16,7 @@ import { createMsvcr80Functions } from './msvcr80.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { cdecl } from './cdecl.js';
 import { PRINTERS_2013 } from './functions.js';
+import { asCaller } from '../after-wait.js';
 
 /** x86-64's CONTEXT.Rip. */
 const CONTEXT_RIP = 0xf8;
@@ -24,7 +25,7 @@ const CURRENT_PROCESS = 0xffffffff;
 
 /**
  * @typedef {import('./msvcr80.js').Msvcr80Host & Partial<import('./ucrt-math.js').UcrtMathHost>
- *     & { kernel32: () => Record<string, any> }} Msvcr120Host
+ *     & Parameters<typeof asCaller>[0] & { kernel32: () => Record<string, any> }} Msvcr120Host
  *     `fpu`: absent, nothing that answers a float or a double is added.
  */
 
@@ -44,6 +45,7 @@ export function createMsvcr120Functions(msvcrt, host){
      */
     const capturePrevious = async(crt, out)=>{
         const { RtlCaptureContext, RtlLookupFunctionEntry, RtlVirtualUnwind } = kernel32();
+        const as = asCaller(host);
         RtlCaptureContext.handler([out]);
         const scratch = Number(crt.malloc.handler([24]));
         if (scratch === 0)
@@ -51,13 +53,13 @@ export function createMsvcr120Functions(msvcrt, host){
             return 0;
         }
         const pc = [guest.u32(out + CONTEXT_RIP), guest.u32(out + CONTEXT_RIP + 4)];
-        const entry = Number(await RtlLookupFunctionEntry.handler([...pc, scratch, 0]));
+        const entry = Number(await as(()=>RtlLookupFunctionEntry.handler([...pc, scratch, 0])));
         if (entry !== 0)
         {
-            await RtlVirtualUnwind.handler([0, guest.u32(scratch), guest.u32(scratch + 4), ...pc,
-                entry, out, scratch + 8, scratch + 16, 0]);
+            await as(()=>RtlVirtualUnwind.handler([0, guest.u32(scratch), guest.u32(scratch + 4),
+                ...pc, entry, out, scratch + 8, scratch + 16, 0]));
         }
-        crt.free.handler([scratch]);
+        as(()=>crt.free.handler([scratch]));
         return 0;
     };
 

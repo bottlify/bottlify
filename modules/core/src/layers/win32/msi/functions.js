@@ -2618,6 +2618,7 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_PARAMETER;
             }
+            const thread = host.callerThread();
             if (remote)
             {
                 return (await remote.client.ask('doAction', name)) ?? ERROR_FUNCTION_FAILED;
@@ -2626,7 +2627,6 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_HANDLE;
             }
-            const thread = host.callerThread();
             const engine = engineFor(owner.session, thread);
             return asCallOf(engine, thread, ()=>doAction(engine, name));
         }),

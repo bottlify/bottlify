@@ -19,6 +19,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { folderByGuid } from '../common/known-folders.js';
 import { paired } from '../common/text.js';
+import { asCaller } from '../after-wait.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 /** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
@@ -112,6 +113,8 @@ const IID_IIMAGELIST2 = '{192B9D83-50FC-457B-90A0-2B82A8B5DAE1}';
 
 /**
  * @typedef {Object} ExtrasHost
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
@@ -347,10 +350,10 @@ export function createShellExtras(host, parts){
      *
      * @param {string} text
      */
-    const taskString = async text=>{
+    const taskString = async(text, as = asCaller(host))=>{
         const alloc = host.library?.('ole32.dll')?.CoTaskMemAlloc;
         const bytes = utf16z(text);
-        const at = alloc ? wholeAddress(await alloc.handler([bytes.length])) : 0;
+        const at = alloc ? wholeAddress(await as(()=>alloc.handler([bytes.length]))) : 0;
         if (at)
         {
             guest.setBytes(at, bytes);
