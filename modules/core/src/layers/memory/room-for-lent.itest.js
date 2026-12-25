@@ -32,7 +32,7 @@ const program = async()=>{
     const run = await createMemory({ memory: { hot: RAM, limit: 2 * RAM }, threads: 4 });
     /** @type {any} */
     const config = { memorySize: RAM, trapPort: 0x1234, entryVector: 0x7000, space: 2 ** 31,
-        initialStack: 0x300000 };
+        initialStack: 0x300000, cork: { sliceMs: Infinity } };
     await loadHostEngine({ ...config, engine, run });
     const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
         pageFile: testPageFile() });
@@ -171,11 +171,10 @@ test('with no room for the copies either the wait ends, and says what was in the
         try
         {
             lendAll(one, lender.reader, at=>lender.lend(at, F));
-            const began = performance.now();
             assert.throws(()=>host.readPhysical(AWAY, 1),
                 /frame 0x100 of the space was given no page: .*pinned/);
-            const took = performance.now() - began;
-            assert.ok(took < 10_000, `${took} ms`);
+            const { count, refused } = host.framesFigures().roomWaits;
+            assert.deepEqual([count, refused], [1, 1], 'one wait, and its end');
         }
         finally
         {
