@@ -533,7 +533,7 @@ function valuesOf(table){
 }
 
 /** The defaults, made once: a runtime takes a copy of them under its host's keys. */
-const DEFAULTS = valuesOf(SETTINGS);
+export const DEFAULTS = valuesOf(SETTINGS);
 
 /**
  * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm
