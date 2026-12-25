@@ -514,70 +514,47 @@ export class Body {
         return this;
     }
 
-    /**
-     * One look at the body and its buffer: JavaScriptCore puts this into hundreds of functions,
-     * and for each place that may leave one it keeps a value of every local there.
-     * @param {number} value
-     */
-    byte(value){
-        const { size, buffer } = this;
-        if (size === buffer.length)
-        {
-            return this.byteGrown(value);
-        }
-        buffer[size] = value;
-        this.size = size + 1;
-        return this;
-    }
-
     /** @param {number} value */
-    byteGrown(value){
-        this.grow(1);
+    byte(value){
+        if (this.size === this.buffer.length)
+        {
+            this.grow(1);
+        }
         this.buffer[this.size++] = value;
         return this;
     }
 
     /** Unsigned LEB128, 0 .. 2^32 - 1. @param {number} value */
     u32(value){
-        return value >>> 0 < 0x80 ? this.byte(value) : this.longU32(value);
-    }
-
-    /** `u32` of more than one byte. @param {number} value */
-    longU32(value){
-        this.reserve(leb128Length(value >>> 0));
-        const { buffer } = this;
-        let at = this.size;
+        if (this.size + 5 > this.buffer.length)
+        {
+            this.reserve(leb128Length(value >>> 0));
+        }
         let rest = value >>> 0;
         while (rest >= 0x80)
         {
-            buffer[at++] = rest & 0x7f | 0x80;
+            this.buffer[this.size++] = rest & 0x7f | 0x80;
             rest >>>= 7;
         }
-        buffer[at++] = rest;
-        this.size = at;
+        this.buffer[this.size++] = rest;
         return this;
     }
 
     /** Signed LEB128 of a 32-bit pattern. @param {number} value */
     s32(value){
-        const short = value | 0;
-        return short >= -0x40 && short < 0x40 ? this.byte(short & 0x7f) : this.longS32(short);
-    }
-
-    /** `s32` of more than one byte. @param {number} value */
-    longS32(value){
         this.reserve(5);
-        const { buffer } = this;
-        let at = this.size;
         let rest = value | 0;
-        while (rest < -0x40 || rest >= 0x40)
+        for (;;)
         {
-            buffer[at++] = rest & 0x7f | 0x80;
+            const byte = rest & 0x7f;
             rest >>= 7;
+            if ((rest === 0 && (byte & 0x40) === 0) || (rest === -1 && (byte & 0x40) !== 0))
+            {
+                this.buffer[this.size++] = byte;
+                return this;
+            }
+            this.buffer[this.size++] = byte | 0x80;
         }
-        buffer[at++] = rest & 0x7f;
-        this.size = at;
-        return this;
     }
 
     /**

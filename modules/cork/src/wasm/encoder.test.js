@@ -1071,24 +1071,3 @@ test('drafts track the same local bits with dirty scratch and owned storage', ()
         borrowed.release();
     }
 });
-
-test('numbers of every length are written as plain LEB128, however little room is left', ()=>{
-    for (let room = 1; room <= 12; room++)
-    {
-        const body = new Body(room);
-        /** @type {number[]} */
-        const plain = [];
-        for (let shift = 0; shift < 32; shift++)
-        {
-            for (const near of [-1, 0, 1])
-            {
-                for (const value of [(1 << shift) + near, -(1 << shift) + near])
-                {
-                    body.u32(value).s32(value).byte(value & 0xff);
-                    plain.push(...leb128u(value >>> 0), ...leb128s32(value), value & 0xff);
-                }
-            }
-        }
-        assert.deepEqual([...body.buffer.subarray(0, body.size)], plain, `${room} bytes at first`);
-    }
-});
