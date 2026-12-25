@@ -99,3 +99,63 @@ export function integerProgram(seed, length){
     });
     return Uint8Array.from([...bytes, ...next() < 0.4 ? [0xc3] : [], HALT]);
 }
+
+/** The port a program's calls to its host are written to. */
+export const HOST_PORT = 0xb077;
+
+/**
+ * A program that calls its host as one with an import table does: integer code between calls of
+ * stubs (`jmp [slot]`), of the slots themselves and of the host's port, each slot naming a
+ * function that ends in the port's write.
+ *
+ * @param {number} seed @param {number} base  where it is to lie
+ * @returns {Uint8Array}  whole pages, the slots on the last
+ */
+export function hostedProgram(seed, base){
+    const next = random(seed ^ 0x40577);
+    /** @param {number} n */
+    const below = n=>Math.floor(next() * n);
+    const FUNCTIONS = 4;
+    const slots = 0x2000;
+    const stubs = 0x1800, functions = 0x1900;
+    const code = new Uint8Array(0x3000).fill(HALT);
+    let at = 0;
+    /** @param {ArrayLike<number>} bytes */
+    const put = bytes=>{
+        code.set(bytes, at);
+        at += bytes.length;
+    };
+    const pieces = 2 + below(4);
+    for (let k = 0; k < pieces; k++)
+    {
+        const piece = integerProgram(below(2 ** 31), 1 + below(12)).slice(0, -1);
+        if (piece[piece.length - 1] === 0xc3)
+        {
+            piece[piece.length - 1] = 0x90;
+        }
+        put(piece);
+        const which = below(FUNCTIONS);
+        const way = below(5);
+        if (way < 2)
+        {
+            put([0xe8, ...dword(stubs + 8 * which - at - 5)]);
+        }
+        else if (way < 4)
+        {
+            put([0xff, 0x15, ...dword(base + slots + 4 * which)]);
+        }
+        else
+        {
+            put([...next() < 0.5 ? [0xba, ...dword(HOST_PORT)] : [], 0xef]);
+        }
+    }
+    put([0xc3]);
+    for (let k = 0; k < FUNCTIONS; k++)
+    {
+        code.set([0xff, 0x25, ...dword(base + slots + 4 * k)], stubs + 8 * k);
+        code.set([0xb8, ...dword(k), 0xba, ...dword(HOST_PORT), 0xef,
+            ...k % 2 ? [0xc2, 4 * k, 0] : [0xc3]], functions + 32 * k);
+        code.set(dword(base + functions + 32 * k), slots + 4 * k);
+    }
+    return code;
+}

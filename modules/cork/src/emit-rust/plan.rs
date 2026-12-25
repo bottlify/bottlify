@@ -92,7 +92,7 @@ impl Values {
                 return;
             }
             // What the planner has no word for may have done anything.
-            SAL | HLT => {
+            SAL | HLT | OUT => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
                 return;
             }
@@ -973,7 +973,7 @@ impl Planner<'_> {
                 }
                 let mut c = p;
                 while c >= 0 && c != from && !self.region.code(&self.region.blocks[c]).iter()
-                    .any(|one| matches!(one.op, CALL | HLT)) {
+                    .any(|one| matches!(one.op, CALL | HLT | OUT)) {
                     c = self.plan.inherit[c];
                 }
                 if c == from {

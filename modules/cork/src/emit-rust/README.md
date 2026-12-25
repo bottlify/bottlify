@@ -40,6 +40,7 @@ are committed: after a merge, build again rather than merge them.
 ## The gates
 
 - `emit-rust.itest.js`: whole modules, the corpus and seeded integer programs.
-- `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set.
+- `emit-rust-regions.itest.js`: batches as a translator emits them, under each option set;
+  `emit-rust-relinks.itest.js`: regions formed there again, with calls predicted and hosted.
 - `tools/checks/emit-digest.mjs --rust --check`: the kept digest with the Rust asked first, and
   what it left, by the reason. That count is the order of the work.

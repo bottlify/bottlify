@@ -44,6 +44,8 @@ pub enum Kind {
     Indirect,
     Ret,
     Hlt,
+    /// A write to a port, which may be the host's call.
+    Trap,
     /// Where forming stopped: the code goes on past it.
     Cut,
 }
@@ -139,7 +141,7 @@ impl Region {
                 .for_each(|&target| to(target)),
             Kind::Indirect if block.exit.table > 0 => self.targets(block).iter()
                 .for_each(|&target| to(target)),
-            Kind::Call => to(block.exit.next),
+            Kind::Call | Kind::Trap => to(block.exit.next),
             Kind::Indirect if block.exit.calls => to(block.exit.next),
             _ => {}
         }
@@ -307,6 +309,7 @@ impl Former {
         let target = one.ops[0].value;
         match one.op {
             HLT => self.set_exit(exit, Kind::Hlt, next, &[]),
+            OUT => self.set_exit(exit, Kind::Trap, next, &[]),
             JMP if rel => self.set_exit(exit, Kind::Jump, next, &[target]),
             JMP => self.set_exit(exit, Kind::Indirect, next, &[]),
             CALL if rel && target == next && !one.narrow => return false,
@@ -723,6 +726,7 @@ fn outside(one: &Ins) -> bool {
     match one.op {
         IMUL => one.n == 1,
         PUSH | POP => kind == MEM || one.narrow,
+        OUT => one.opcode != 0xef || one.ops[1].size != 4,
         CALL | JMP | RET | JCC => one.narrow || one.rep && one.op != RET,
         _ => false,
     }
@@ -891,9 +895,24 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             6 => Kind::Ret,
             7 => Kind::Hlt,
             8 => Kind::Cut,
+            9 => Kind::Trap,
             _ => return Err((Why::Forming, start)),
         };
         let after = next();
+        if told & STUB != 0 {
+            // The call as it is made: through the slot, at its own address and of its length.
+            let slot = next();
+            let bytes = [0xff, 0x15, slot as u8, (slot >> 8) as u8, (slot >> 16) as u8,
+                (slot >> 24) as u8];
+            let held = ins[ins.n - 1];
+            let through = decode(&mut |address| bytes[address.wrapping_sub(held.eip) as usize % 6],
+                held.eip);
+            let Decoded::One(through) = through else {
+                return Err((Why::Undecodable, held.eip));
+            };
+            let last = ins.n - 1;
+            ins[last] = Ins { length: held.length, stub: true, ..through };
+        }
         let held = next();
         let place = targets.n as u32;
         for _ in 0..held {
@@ -931,6 +950,7 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
 /// Beside an exit's kind: what the run was seen to do there.
 const PREDICTED: u32 = 0x100;
 const QUIET: u32 = 0x200;
+const STUB: u32 = 0x400;
 
 /// A callee that several calls share, given a copy of its own at a loop's call.
 struct Siting {

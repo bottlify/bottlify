@@ -83,6 +83,8 @@ pub struct Ins {
     /// The operand-size prefix.
     pub narrow: bool,
     pub lock: bool,
+    /// A call through the slot of a stub it was made to, whose jump runs with it.
+    pub stub: bool,
     /// Outside the slice for a prefix, a segment or an operand it has.
     pub odd: bool,
     pub r: u16,
@@ -388,6 +390,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         rep,
         narrow,
         lock,
+        stub: false,
         odd,
         r: row.r,
         w: row.w,

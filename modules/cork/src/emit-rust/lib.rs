@@ -36,8 +36,16 @@ mod tables;
 use arena::{Arena, T};
 use core::ptr::{addr_of, addr_of_mut};
 
+/// A fault of this emitter's own: JavaScript reads the line and the file's name.
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    if let Some(at) = info.location() {
+        let file = at.file();
+        unsafe {
+            (&mut *addr_of_mut!(OUT))[1..4].copy_from_slice(&[at.line(), file.as_ptr() as u32,
+                file.len() as u32]);
+        }
+    }
     core::arch::wasm32::unreachable()
 }
 

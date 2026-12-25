@@ -21,7 +21,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isMain } from '../../../tools/lib/common.mjs';
 import * as table from '../src/decode/table.js';
 import { QUICK_BYTES, RUNTIME_HELPERS } from '../src/helpers.js';
 
@@ -38,7 +39,7 @@ const RUSTC = '1.100.1';
 const LAYERS = {
     integer: ['add', 'or', 'adc', 'sbb', 'and', 'sub', 'xor', 'cmp', 'test', 'mov', 'movzx',
         'movsx', 'lea', 'inc', 'dec', 'not', 'neg', 'shl', 'sal', 'shr', 'sar', 'imul', 'push',
-        'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc'],
+        'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
 };
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */
@@ -364,7 +365,7 @@ function build(){
     }
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+if (isMain(import.meta.url))
 {
     build();
 }

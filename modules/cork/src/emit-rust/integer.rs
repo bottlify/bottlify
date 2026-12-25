@@ -56,6 +56,14 @@ impl Emitter<'_> {
         let (dst, src) = (&one.ops[0], &one.ops[1]);
         match one.op {
             NOP | JCC => {}
+            OUT => {
+                let edx = self.register(2);
+                self.b.get(edx).i32(0xffff).op(op::AND).i32(self.cfg.trap_port as i32).op(op::NE);
+                self.open_if(name::ANY, EMPTY);
+                self.exit_before(exit::UNTRANSLATED, 0);
+                self.close();
+                self.call_host();
+            }
             HLT => {
                 self.exit_at(one.next() as u64, exit::HALT, 0);
                 self.dead = true;
@@ -214,6 +222,9 @@ impl Emitter<'_> {
         }
         self.b.i32(one.next() as i32);
         self.push(4);
+        if one.stub {
+            self.block_retired += 1;
+        }
         if dst.kind == REL {
             if dst.value == one.next() {
                 return;
