@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { errorText } from '../../../system/error-text.js';
 import { createDeviceAnswers } from './internal/device-answers.js';
 import { textureBytes } from './ledger.js';
 import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
@@ -114,6 +115,10 @@ const TextureUsage = {
  */
 const OPAQUE_BLACK = { r: 0, g: 0, b: 0, a: 1 };
 
+/** What the report says of long passes while there was none. */
+const NOT_ASKED = 'not asked: no pass was so long';
+/** The most draws by index a pass with a stencil reference has where the browser forgets it. */
+const SHORT_PASS = 480;
 /** A group bound with no dynamic offsets. @type {number[]} */
 const NO_OFFSETS = /** @type {any} */ (Object.freeze([]));
 
@@ -168,6 +173,22 @@ export function createBackend(options){
     const computePipeline = descriptor=>answers.of(
         /** @type {any} */ (device).createComputePipelineAsync(descriptor),
         `the compute pipeline ${descriptor.label ?? ''}`);
+    /** The most draws by index of a pass with a stencil reference, till the device has shown
+     * that it keeps one through more: asked as the first such pass comes. */
+    let shortPass = options.shortPass ?? SHORT_PASS;
+    /** What it answered, for the report. */
+    let longPass = NOT_ASKED;
+    const askLongPass = ()=>{
+        longPass = 'not answered yet';
+        // Loaded here: most programs have no such pass.
+        void import('./internal/long-pass.js').then(({ keepsLongPass })=>
+            keepsLongPass(device, queue, answers)).then(answer=>{
+            longPass = answer;
+            shortPass = answer === 'kept' ? Infinity : shortPass;
+        }, e=>{
+            longPass = `not measured: ${errorText(e)}`;
+        });
+    };
     /** Every cache of GPU objects by state there is, for the report. @type {Set<ObjectCache<any, any>>} */
     const caches = new Set();
     /** Every owner's cuts, by which the caches they share turn. */
@@ -821,6 +842,16 @@ export function createBackend(options){
         depthStencilAttachment: undefined, occlusionQuerySet: undefined,
         timestampWrites: undefined };
 
+    /** What a pass begun again is given, written over each time: its blend colour and its time. */
+    const BLEND_AGAIN = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
+    const TIME_AGAIN = { querySet: /** @type {any} */ (null), endOfPassWriteIndex: 1 };
+    /** The depth attachment of a pass begun again: what the part before it left. */
+    const DEPTH_AGAIN = { view: /** @type {any} */ (null), depthReadOnly: false,
+        stencilReadOnly: false, depthLoadOp: /** @type {string | undefined} */ (undefined),
+        depthStoreOp: /** @type {string | undefined} */ (undefined),
+        stencilLoadOp: /** @type {string | undefined} */ (undefined),
+        stencilStoreOp: /** @type {string | undefined} */ (undefined) };
+
     /**
      * An open pass: what each slot and group holds now, so that the same set again is no
      * call into the browser. A class, its methods made once: as an object of closures, a
@@ -832,7 +863,7 @@ export function createBackend(options){
             this.raw = null;
             /** @type {any} */
             this.target = null;
-            /** @type {{ set: any, used: number } | null} */
+            /** @type {{ set: any, used: number, joined?: number[] } | null} */
             this.occlusion = null;
             /** @type {any} */
             this.viewportNow = null;
@@ -853,6 +884,16 @@ export function createBackend(options){
             this.groupsBound = [];
             /** @type {number[][]} */
             this.groupOffsets = [];
+            /** What it was begun in, for `beginAgain`. @type {any} */
+            this.encoder = null;
+            /** The draws by index since it was begun, or begun again. */
+            this.indexed = 0;
+            /** The occlusion query open, by its slot, -1 for none. */
+            this.query = -1;
+            this.reference = 0;
+            /** What the browser was given last: the viewport's six and the scissor's four. */
+            this.view = [0, 0, 0, 0, 0, 1];
+            this.clip = [0, 0, 0, 0];
         }
 
         /**
@@ -860,9 +901,14 @@ export function createBackend(options){
          * of what a pass made. Not to be kept past the next.
          *
          * @param {any} raw @param {any} target
-         * @param {{ set: any, used: number } | null} occlusion
+         * @param {{ set: any, used: number, joined?: number[] } | null} occlusion
+         * @param {any} encoder
          */
-        opened(raw, target, occlusion){
+        opened(raw, target, occlusion, encoder){
+            this.encoder = encoder;
+            this.indexed = 0;
+            this.query = -1;
+            this.reference = 0;
             this.raw = raw;
             this.target = target;
             this.occlusion = occlusion;
@@ -885,7 +931,110 @@ export function createBackend(options){
             const y0 = Math.min(Math.max(Math.floor(rect.y), 0), target.height);
             const x1 = Math.min(Math.max(Math.ceil(rect.x + rect.width), x0), target.width);
             const y1 = Math.min(Math.max(Math.ceil(rect.y + rect.height), y0), target.height);
+            const { clip } = this;
+            clip[0] = x0;
+            clip[1] = y0;
+            clip[2] = x1 - x0;
+            clip[3] = y1 - y0;
             this.raw.setScissorRect(x0, y0, x1 - x0, y1 - y0);
+        }
+
+        /**
+         * The pass ended and another begun over what it left, all state as it was: before a
+         * draw past the most that Safari keeps the stencil reference for (`long-pass.js`).
+         * Every setter of this class keeps what it sets for here: the gate in
+         * `long-pass.test.js` is red for one that does not.
+         */
+        beginAgain(){
+            const { query, occlusion } = this;
+            query >= 0 && this.raw.endOcclusionQuery();
+            this.raw.end();
+            const colours = PASS.colorAttachments;
+            for (let at = 0; at < colours.length; at++)
+            {
+                if (colours[at])
+                {
+                    colours[at].loadOp = 'load';
+                }
+            }
+            const depth = PASS.depthStencilAttachment;
+            if (depth)
+            {
+                DEPTH_AGAIN.view = depth.view;
+                DEPTH_AGAIN.depthReadOnly = depth.depthReadOnly ?? false;
+                DEPTH_AGAIN.stencilReadOnly = depth.stencilReadOnly ?? false;
+                DEPTH_AGAIN.depthLoadOp = depth.depthLoadOp && 'load';
+                DEPTH_AGAIN.depthStoreOp = depth.depthStoreOp;
+                DEPTH_AGAIN.stencilLoadOp = depth.stencilLoadOp && 'load';
+                DEPTH_AGAIN.stencilStoreOp = depth.stencilStoreOp;
+                PASS.depthStencilAttachment = DEPTH_AGAIN;
+            }
+            if (PASS.timestampWrites)
+            {
+                // Its time is from the first part's beginning to the last one's end.
+                TIME_AGAIN.querySet = PASS.timestampWrites.querySet;
+                TIME_AGAIN.endOfPassWriteIndex = PASS.timestampWrites.endOfPassWriteIndex;
+                PASS.timestampWrites = TIME_AGAIN;
+            }
+            const raw = this.raw = this.encoder.beginRenderPass(PASS);
+            profiler.count('passes');
+            profiler.count('passesBegunAgain');
+            this.indexed = 0;
+            const { view, clip } = this;
+            raw.setViewport(view[0], view[1], view[2], view[3], view[4], view[5]);
+            raw.setScissorRect(clip[0], clip[1], clip[2], clip[3]);
+            raw.setStencilReference(this.reference);
+            const blend = this.blendNow;
+            // No number: it was given none, and has the zeros a new pass has.
+            if (!Number.isNaN(blend[0]))
+            {
+                BLEND_AGAIN.r = blend[0];
+                BLEND_AGAIN.g = blend[1];
+                BLEND_AGAIN.b = blend[2];
+                BLEND_AGAIN.a = blend[3];
+                raw.setBlendConstant(BLEND_AGAIN);
+            }
+            this.pipeline && raw.setPipeline(this.pipeline);
+            for (let at = 0; at < this.groupsBound.length; at++)
+            {
+                const group = this.groupsBound[at];
+                const offsets = this.groupOffsets[at];
+                group && (offsets === NO_OFFSETS ? raw.setBindGroup(at, group)
+                    : raw.setBindGroup(at, group, offsets));
+            }
+            for (let at = 0; at < this.vertexBound.length; at++)
+            {
+                this.vertexBound[at]
+                    && raw.setVertexBuffer(at, this.vertexBound[at], this.vertexOffsets[at]);
+            }
+            this.indexBound
+                && raw.setIndexBuffer(this.indexBound, this.indexFormat, this.indexOffset);
+            if (query >= 0 && occlusion)
+            {
+                // Counted on in a slot of its own, and added to the first (`occlusionResults`).
+                (occlusion.joined ??= []).push(query, occlusion.used);
+                raw.beginOcclusionQuery(occlusion.used++);
+            }
+        }
+
+        /** A draw by index is next. */
+        counted(){
+            // A reference of 0 is what a pass begun anew has, so nothing is lost.
+            if (this.indexed >= shortPass && this.reference !== 0)
+            {
+                if (longPass === NOT_ASKED)
+                {
+                    askLongPass();
+                }
+                // Not where the pass throws away what its next part draws over: from here on
+                // it is stored. Nor in a query with no slot left to go on in.
+                if (!discards(PASS.depthStencilAttachment)
+                    && (this.query < 0 || (this.occlusion?.used ?? 0) < OCCLUSION_CAPACITY))
+                {
+                    this.beginAgain();
+                }
+            }
+            this.indexed++;
         }
 
         get viewport(){
@@ -915,8 +1064,14 @@ export function createBackend(options){
             // takes the frame's whole command buffer with it. Direct3D
             // takes a MaxZ past one and the depth buffer clamps what it
             // writes, which the range held to 0..1 writes too.
-            this.raw.setViewport(held.x, held.y, held.width, held.height,
-                Math.min(1, Math.max(0, held.minDepth)), Math.min(1, Math.max(0, held.maxDepth)));
+            const { view } = this;
+            view[0] = held.x;
+            view[1] = held.y;
+            view[2] = held.width;
+            view[3] = held.height;
+            view[4] = Math.min(1, Math.max(0, held.minDepth));
+            view[5] = Math.min(1, Math.max(0, held.maxDepth));
+            this.raw.setViewport(view[0], view[1], view[2], view[3], view[4], view[5]);
             this.scissor(held);
         }
 
@@ -933,6 +1088,7 @@ export function createBackend(options){
          * @param {number} reference
          */
         setStencilReference(reference){
+            this.reference = reference;
             this.raw.setStencilReference(reference);
         }
 
@@ -975,11 +1131,13 @@ export function createBackend(options){
                 return null;
             }
             const index = this.occlusion.used++;
+            this.query = index;
             this.raw.beginOcclusionQuery(index);
             return index;
         }
 
         endOcclusionQuery(){
+            this.query = -1;
             this.raw.endOcclusionQuery();
         }
 
@@ -1112,6 +1270,7 @@ export function createBackend(options){
          */
         drawIndexed(count, instances, first, baseVertex, firstInstance){
             profiler.countDraw();
+            this.counted();
             if (firstInstance !== undefined)
             {
                 this.raw.drawIndexed(count, instances, first, baseVertex, firstInstance);
@@ -1144,6 +1303,7 @@ export function createBackend(options){
             profiler.countDraw();
             if (indexed)
             {
+                this.counted();
                 this.raw.drawIndexedIndirect(buffer, offset);
             }
             else
@@ -1156,6 +1316,7 @@ export function createBackend(options){
             this.raw.end();
             // Bound to nothing, and good for no call; what it drew into may still be asked.
             this.raw = this.occlusion = this.pipeline = this.indexBound = null;
+            this.encoder = null;
             this.vertexBound.fill(null);
             this.groupsBound.fill(null);
             this.indexFormat = '';
@@ -1192,10 +1353,28 @@ export function createBackend(options){
         return passLabel;
     };
 
+    /** @param {any} depth */
+    const discards = depth=>depth?.depthStoreOp === 'discard'
+        || depth?.stencilStoreOp === 'discard';
+    /**
+     * A depth attachment nobody wants after the pass is stored all the same once passes are
+     * begun again: the next part draws over it.
+     *
+     * @param {any} depth
+     */
+    const storedDepth = depth=>{
+        if (longPass === NOT_ASKED || shortPass === Infinity || !discards(depth))
+        {
+            return depth;
+        }
+        return { ...depth, ...depth.depthStoreOp ? { depthStoreOp: 'store' } : {},
+            ...depth.stencilStoreOp ? { stencilStoreOp: 'store' } : {} };
+    };
+
     /**
      * @param {any} encoder
      * @param {any} descriptor
-     * @param {{ set: any, used: number } | null} [occlusion]  The frame's query
+     * @param {{ set: any, used: number, joined?: number[] } | null} [occlusion]  The frame's query
      *     set, for a pass opened with `occlusion: true`.
      * @param {ReturnType<ReturnType<typeof createGpuTimer>['frame']>} [timing]  The
      *     frame's pass timing, where the device stamps passes.
@@ -1220,13 +1399,13 @@ export function createBackend(options){
         // from the scene and a downsample from the picture.
         const timestampWrites = timing?.pass(passLabel, target.width, target.height);
         PASS.label = passLabel;
-        PASS.depthStencilAttachment = descriptor.depthStencilAttachment;
+        PASS.depthStencilAttachment = storedDepth(descriptor.depthStencilAttachment);
         PASS.occlusionQuerySet = occlusion ? occlusion.set : undefined;
         PASS.timestampWrites = timestampWrites ?? undefined;
         const raw = encoder.beginRenderPass(PASS);
         profiler.count('passes');
 
-        const pass = thePass.opened(raw, target, occlusion);
+        const pass = thePass.opened(raw, target, occlusion, encoder);
 
         // A successful target change resets both halves of the viewport to the
         // new target, so a small viewport left over from a downscale pass cannot
@@ -1318,7 +1497,7 @@ export function createBackend(options){
      * Its occlusion queries: one set, made by the first pass that counts, its slots handed out
      * in order across passes.
      *
-     * @type {{ set: any, used: number, readback: any } | null}
+     * @type {{ set: any, used: number, readback: any, joined?: number[] } | null}
      */
     let occlusion = null;
     /** Who asked what they counted, told the set at the end. @type {{ occlusion: any } | null} */
@@ -1540,8 +1719,15 @@ export function createBackend(options){
                     return [];
                 }
                 // Given back whatever becomes of the read: a lost device answers none.
-                return mappedRead(answers, readback.buffer, mapped=>[...new BigUint64Array(
-                    mapped.buffer, mapped.byteOffset, readback.count)].map(Number));
+                const counts = await mappedRead(answers, readback.buffer, mapped=>[
+                    ...new BigUint64Array(mapped.buffer, mapped.byteOffset, readback.count)]
+                    .map(Number));
+                const { joined = [] } = asked.occlusion;
+                for (let at = 0; at < joined.length; at += 2)
+                {
+                    counts[joined[at]] += counts[joined[at + 1]];
+                }
+                return counts;
             };
         },
 
@@ -2304,6 +2490,7 @@ export function createBackend(options){
                 cached: this.cached(),
                 bindGroups: cache.stats(),
                 gpuPasses: gpuTimer.stats(),
+                longPass,
                 uniforms: uniforms.stats(),
                 buffers: [...dynamicBuffers.keys()].map(buffer=>buffer.diagnostics()),
                 dynamic: dynamicHeld(),
