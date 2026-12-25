@@ -1088,25 +1088,29 @@ From `live-wasm.mjs sqlite32.exe -- --size 20: SQLite's speed test, 32-bit, made
 
 ### What does JavaScriptCore's interpreter hold of our wasm beside its bytes, by kind of instruction, and how many targets of a br_table say what its fallback does?
 
-[`translator/wasm-record.mjs`](translator/wasm-record.mjs): `node tools/translator/wasm-record.mjs [--bits 32|64] [--regions N] | PROGRAM.exe [ARGUMENT...] | MODULE.wasm...; bun tools/translator/wasm-record.mjs --calibrate [--bits 32|64] [--regions N]`
+[`translator/wasm-record.mjs`](translator/wasm-record.mjs): `node tools/translator/wasm-record.mjs [--engine safari|bun] [--bits 32|64] [--regions N] | PROGRAM.exe [ARGUMENT...] | MODULE.wasm... | SEED; bun tools/translator/wasm-record.mjs --calibrate [--bits 32|64] [--regions N]`
 
 ```
-541 modules, 2050 functions, 6150489 B of wasm: a record of 3893529 B, 0.63 a byte of wasm
-prices of JavaScriptCore of Bun 1.5.0 (webkit 98ba5155), Linux x64; what a function and a module hold besides is not measured
-  br              89743 at 13   1166659 B  30.0 %
-  if              81760 at  9    735840 B  18.9 %
-  block           62601 at  8    500808 B  12.9 %
-  target          39123 at 12    469476 B  12.1 %
-  call            13244 at 29    384076 B   9.9 %
-  loop             5570 at 67    373190 B   9.6 %
-  return_call      8524 at 26    221624 B   5.7 %
-  else             3313 at  8     26504 B   0.7 %
-  br_table         2386 at  4      9544 B   0.2 %
-  global            968 at  6      5808 B   0.1 %
+541 modules, 2050 functions, 6127128 B of wasm: a record of 5799802 B, 0.95 a byte of wasm
+prices of WebKitGTK 2.52.6, nearest to Safari (a loop's a guess); what a function and a module hold besides is not measured
+  br                  89743 at 13   1166659 B  20.1 %
+  access             212008 at  5   1060040 B  18.3 %
+  i32.const          148477 at  5    742385 B  12.8 %
+  if                  73977 at  9    665793 B  11.5 %
+  block               63464 at  8    507712 B   8.8 %
+  target              39123 at 12    469476 B   8.1 %
+  short i32.const    371255 at  1    371255 B   6.4 %
+  call                13244 at 27    357588 B   6.2 %
+  return_call          8524 at 27    230148 B   4.0 %
+  loop                 4707 at 27    127089 B   2.2 %
+  i64.const            6537 at  9     58833 B   1.0 %
+  else                 3313 at  8     26504 B   0.5 %
+  br_table             2386 at  4      9544 B   0.2 %
+  global                968 at  7      6776 B   0.1 %
   of the targets 5773 go where an index past the table does: 69276 B
 ```
 
-From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, CACHE_VERSION 279, node 24.24.0, Linux x64`. The engine makes the record as a module is compiled, for each function whether it runs or not, and holds it as long as the module. Prices are bytes an instruction, a br_table's 12 a target besides; an instruction not listed holds nothing there: constants, loads and stores among them, which an engine of another version may hold 5 to 9 bytes for. Compare the record of two trees, not a tree with a tab: a function and a module hold some more, which is not measured. `--calibrate` says what each kind holds on the Bun that runs it, a tenth of a megabyte either way: a loop came to 41 to 65 bytes more than a block, a target to 9 to 13, a constant to none; take it again when the engine is another.
+From `wasm-record.mjs, the first 40 regions of each 32-bit image of the stand, CACHE_VERSION 291, node 24.24.0, Linux x64`. The engine makes the record as a module is compiled, for each function whether it runs or not, and holds it as long as the module. Prices are bytes an instruction, a br_table's 12 a target besides; an instruction not listed holds nothing. They are the engine's version's: WebKitGTK 2.52.6 and a Mac's Safari 26.6.2 hold a constant, Bun 1.5.0 does not (`--engine bun`); the loop's price for Safari is a guess. Compare the record of two trees, not a tree with a tab: a function and a module hold some more, which is not measured. `--calibrate` says what each kind holds on the Bun that runs it, a tenth of a megabyte either way: a loop came to 41 to 65 bytes more than a block, a target to 9 to 13, a constant to none; take it again when the engine is another.
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 

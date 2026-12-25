@@ -9,13 +9,15 @@
  * function, made as a module is compiled, whether it runs or not.
  *
  *     node tools/translator/wasm-record.mjs [--bits 32|64] [--regions N]
- *     node tools/translator/wasm-record.mjs PROGRAM.exe [ARGUMENT...] | MODULE.wasm...
+ *     node tools/translator/wasm-record.mjs PROGRAM.exe [ARGUMENT...] | MODULE.wasm... | SEED
  *     bun tools/translator/wasm-record.mjs --calibrate [--bits 32|64] [--regions N]
  *
  * The first counts the first N regions of each image of the stand, as a process of one run has
- * them. The prices are measured, not read: `--calibrate`, run by a Bun, holds the same modules
- * on its engine with one kind of instruction made less in place. A function of one piece over and
- * over will not do for it: its buffers, kept as they grew, held up to half as much again.
+ * them; SEED is the translations a game left (`game.mjs --export-translations`), every module of
+ * them. `--engine bun` prices as Bun's engine holds: engines differ by their version.
+ * `--calibrate`, run by a Bun, measures what its own holds: the same modules with one kind of
+ * instruction made less in place. A function of one piece over and over will not do for it: its
+ * buffers, kept as they grew, held up to half as much again.
  */
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,15 +30,29 @@ import { Bytes, CODE, sectionsOf } from '../../modules/cork/src/runtime/module-b
 import { isMain } from '../lib/common.mjs';
 import { instructionsOf } from '../lib/wasm-code.mjs';
 
-/** The engine the prices are of. */
-export const ENGINE = 'JavaScriptCore of Bun 1.5.0 (webkit 98ba5155), Linux x64';
-/** Bytes an instruction, a target of a table by itself; one not named here holds nothing. */
-export const PRICES = Object.freeze({ block: 8, loop: 67, if: 9, else: 8, br: 13, br_table: 4,
-    target: 12, call: 29, return_call: 26, global: 6 });
+/** Bytes an instruction, a target of a table by itself, by engine; one not named holds nothing.
+ * Safari's are WebKitGTK's; a Mac's Safari 26.6.2 was asked of the constants alone, 6 bytes. The
+ * loop's of them is a guess, the middle of 20 to 34, and the `return_call`'s is a call's. */
+export const PRICES = Object.freeze({
+    safari: Object.freeze({ of: 'WebKitGTK 2.52.6, nearest to Safari (a loop\'s a guess)', block: 8, loop: 27,
+        if: 9, else: 8, br: 13, br_table: 4, target: 12, call: 27, return_call: 27, global: 7,
+        'i32.const': 5, 'short i32.const': 1, 'i64.const': 9, access: 5 }),
+    bun: Object.freeze({ of: 'JavaScriptCore of Bun 1.5.0 (webkit 98ba5155), Linux x64', block: 8,
+        loop: 67, if: 9, else: 8, br: 13, br_table: 4, target: 12, call: 29, return_call: 26,
+        global: 6, 'i32.const': 0, 'short i32.const': 0, 'i64.const': 0, access: 0 }),
+});
+/** @typedef {keyof typeof PRICES} Engine */
+const KINDS = Object.keys(PRICES.safari).filter(name=>name !== 'of');
 
 const NAMES = new Map([[0x02, 'block'], [0x03, 'loop'], [0x04, 'if'], [0x05, 'else'], [0x0c, 'br'],
     [0x0d, 'br'], [0x0e, 'br_table'], [0x10, 'call'], [0x11, 'call'], [0x12, 'return_call'],
-    [0x13, 'return_call'], [0x23, 'global'], [0x24, 'global']]);
+    [0x13, 'return_call'], [0x23, 'global'], [0x24, 'global'], [0x42, 'i64.const']]);
+
+/** The priced kind of an instruction, if it is of one.
+ * @param {import('../lib/wasm-code.mjs').Instruction} one */
+const kindOf = ({ op, at, end, kind })=>(op === 0x41
+    ? end - at > 2 ? 'i32.const' : 'short i32.const'
+    : NAMES.get(op) ?? (['loads', 'stores', 'atomic'].includes(kind) ? 'access' : undefined));
 
 /** @typedef {{ modules: number, functions: number, wasm: number, toFallback: number,
  *     counts: Record<string, number> }} Counted  `toFallback`: targets that go where an index
@@ -44,7 +60,7 @@ const NAMES = new Map([[0x02, 'block'], [0x03, 'loop'], [0x04, 'if'], [0x05, 'el
 
 /** @returns {Counted} */
 export const nothingCounted = ()=>({ modules: 0, functions: 0, wasm: 0, toFallback: 0,
-    counts: Object.fromEntries(Object.keys(PRICES).map(name=>[name, 0])) });
+    counts: Object.fromEntries(KINDS.map(name=>[name, 0])) });
 
 /** The bodies of a module's functions, in place. @param {Uint8Array} wasm */
 function* bodiesOf(wasm){
@@ -69,9 +85,10 @@ export function count(sum, wasm){
     for (const body of bodiesOf(wasm))
     {
         sum.functions++;
-        for (const { at, op } of instructionsOf(body))
+        for (const one of instructionsOf(body))
         {
-            const name = NAMES.get(op);
+            const { at } = one;
+            const name = kindOf(one);
             if (name === undefined)
             {
                 continue;
@@ -90,25 +107,26 @@ export function count(sum, wasm){
     return sum;
 }
 
-/** @param {Counted} sum  by name, the bytes held */
-export const priced = sum=>Object.fromEntries(Object.entries(PRICES).map(([name, price])=>
-    [name, price * sum.counts[name]]));
+/** By name, the bytes held. @param {Counted} sum @param {Engine} [engine]
+ * @returns {Record<string, number>} */
+export const priced = (sum, engine = 'safari')=>Object.fromEntries(KINDS.map(name=>
+    [name, /** @type {any} */ (PRICES[engine])[name] * sum.counts[name]]));
 
-/** @param {Counted} sum */
-export function tell(sum){
-    const held = priced(sum);
+/** @param {Counted} sum @param {Engine} [engine] */
+export function tell(sum, engine = 'safari'){
+    const held = priced(sum, engine);
+    const prices = /** @type {any} */ (PRICES[engine]);
     const all = Object.values(held).reduce((total, bytes)=>total + bytes, 0);
     const share = (/** @type {number} */ bytes)=>
         `${(100 * bytes / Math.max(1, all)).toFixed(1)} %`.padStart(8);
     return [`${sum.modules} modules, ${sum.functions} functions, ${sum.wasm} B of wasm: a record`
         + ` of ${all} B, ${(all / Math.max(1, sum.wasm)).toFixed(2)} a byte of wasm`,
-    `prices of ${ENGINE}; what a function and a module hold besides is not measured`,
-    ...Object.entries(held).sort((a, b)=>b[1] - a[1]).map(([name, bytes])=>`  ${
-        name.padEnd(12)}${String(sum.counts[name]).padStart(9)} at ${
-        String(PRICES[/** @type {keyof typeof PRICES} */ (name)]).padStart(2)}${
-        String(bytes).padStart(10)} B${share(bytes)}`),
+    `prices of ${prices.of}; what a function and a module hold besides is not measured`,
+    ...Object.entries(held).filter(([name])=>prices[name] > 0).sort((a, b)=>b[1] - a[1])
+        .map(([name, bytes])=>`  ${name.padEnd(16)}${String(sum.counts[name]).padStart(9)} at ${
+            String(prices[name]).padStart(2)}${String(bytes).padStart(10)} B${share(bytes)}`),
     `  of the targets ${sum.toFallback} go where an index past the table does: ${
-        PRICES.target * sum.toFallback} B`].join('\n');
+        prices.target * sum.toFallback} B`].join('\n');
 }
 
 /** A function's kind of instruction made one of as many bytes that holds nothing, or, of a loop, a
@@ -257,6 +275,24 @@ async function standModules(bits, regions){
         entry, ...RUN_OPTIONS[0], ...bits === 64 ? { bits, space: 2 ** 33 } : {} }).wasm);
 }
 
+/** Every module of the translations a run left, live or not. @param {Uint8Array} seed */
+export async function seedModules(seed){
+    const { unpackSeed } =
+        await import('../../modules/core/src/layers/cpu/internal/translation-store.js');
+    const { unpackRegion } = await import('../../modules/cork/src/runtime/cache.js');
+    const { unframe } = await import('../../modules/cork/src/runtime/record-frame.js');
+    const records = unpackSeed(seed);
+    if (records === null)
+    {
+        throw new Error('not measured: the translations are of another version of the store');
+    }
+    return [...records].flatMap(([, framed])=>{
+        const record = unframe(framed);
+        const { module } = (record && unpackRegion(record)) ?? {};
+        return module === undefined || module.length === 0 ? [] : [module.slice()];
+    });
+}
+
 /** @param {string} program @param {string[]} words */
 async function programModules(program, words){
     const { run } = await import('./live-wasm.mjs');
@@ -268,7 +304,12 @@ if (isMain(import.meta.url))
 {
     const { values, positionals } = parseArgs({ allowPositionals: true, options: {
         bits: { type: 'string', default: '32' }, regions: { type: 'string', default: '40' },
-        calibrate: { type: 'boolean', default: false }, held: { type: 'string' } } });
+        calibrate: { type: 'boolean', default: false }, held: { type: 'string' },
+        engine: { type: 'string', default: 'safari' } } });
+    if (!(values.engine in PRICES))
+    {
+        throw new Error(`wasm-record: no prices of ${values.engine}: ${Object.keys(PRICES)}`);
+    }
     if ((values.calibrate || values.held !== undefined) && !('Bun' in globalThis))
     {
         throw new Error('not measured: --calibrate is for a Bun, whose engine it measures');
@@ -280,7 +321,10 @@ if (isMain(import.meta.url))
     }
     const modules = positionals[0]?.endsWith('.exe')
         ? await programModules(positionals[0], positionals.slice(1))
-        : positionals.length > 0 ? positionals.map(file=>new Uint8Array(readFileSync(file)))
+        : positionals.length > 0 ? (await Promise.all(positionals.map(async file=>{
+            const bytes = new Uint8Array(readFileSync(file));
+            return bytes[0] === 0 && bytes[1] === 0x61 ? [bytes] : seedModules(bytes);
+        }))).flat()
             : await standModules(values.bits === '64' ? 64 : 32, Number(values.regions));
     if (values.calibrate)
     {
@@ -288,7 +332,8 @@ if (isMain(import.meta.url))
     }
     else
     {
-        console.log(tell(modules.reduce(count, nothingCounted())));
+        console.log(tell(modules.reduce(count, nothingCounted()),
+            /** @type {Engine} */ (values.engine)));
     }
     process.exit(0);
 }
