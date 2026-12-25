@@ -401,6 +401,10 @@ export async function openRunCache(opened = {}){
         },
         pages,
     });
+    /** @param {ReturnType<typeof serveChannel>} one */
+    const answerOne = one=>{
+        one.now();
+    };
     /**
      * The channels a worker that writes calls the keeper through, served here.
      *
@@ -411,10 +415,7 @@ export async function openRunCache(opened = {}){
     const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
-        for (const one of served)
-        {
-            one.now();
-        }
+        served.forEach(answerOne);
     };
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
@@ -1103,8 +1104,10 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  *
  * @param {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} joined
  * @param {import('@bottlify/cellar').Link} link
+ * @param {import('@bottlify/cellar').Pages} [pages]  the run's account, whose programs' frames are
+ *     asked for room that must be had
  */
-export function remoteCache(joined, link){
+export function remoteCache(joined, link, pages){
     const client = openKeeperClient(linkCarrier(link));
     /** @param {string} name */
     const prefixOf = name=>{
@@ -1116,7 +1119,7 @@ export function remoteCache(joined, link){
         return prefix;
     };
     return {
-        reader: createReader({ shared: joined.shared, keeper: client.keeper }),
+        reader: createReader({ shared: joined.shared, keeper: client.keeper, pages }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
         /**

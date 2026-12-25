@@ -31,14 +31,15 @@ const RIGHT = 0x77;
 const TAG = 0x51a60000;
 /** What a call of the thread's own may have pushed below where its loop stands. */
 const CALL_DEPTH = 0x200;
-/** Where a CONTEXT has its flags, EBX and ESP, the groups asked for, and its size. */
+/** Where a CONTEXT has its flags, EBX, ESP and EIP, the groups asked for, and its size. */
 const LAYOUT = {
-    32: { flags: 0, bx: 0xa4, sp: 0xc4, asked: 0x10007, size: 0x2cc },
-    64: { flags: 0x30, bx: 0x90, sp: 0x98, asked: 0x100003, size: 0x4d0 },
+    32: { flags: 0, bx: 0xa4, sp: 0xc4, ip: 0xb8, asked: 0x10007, size: 0x2cc },
+    64: { flags: 0x30, bx: 0x90, sp: 0x98, ip: 0xf8, asked: 0x100003, size: 0x4d0 },
 };
 
 /** What the program ends with where something was wrong: by who saw it, with the thread. */
-const WRONG = { read: 0x100, ran: 0x200, stack: 0x300, noApc: 0x400, answer: 0x500 };
+const WRONG = { read: 0x100, ran: 0x200, stack: 0x300, noApc: 0x400, answer: 0x500,
+    never: 0x600 };
 
 /** @param {32 | 64} bits */
 const program = bits=>{
@@ -51,7 +52,7 @@ const program = bits=>{
         imports: { 'KERNEL32.dll': ['CreateThread', 'Sleep', 'SleepEx', 'SuspendThread',
             'ResumeThread', 'GetThreadContext', 'SetThreadContext', 'QueueUserAPC',
             'TerminateThread', 'ExitThread', 'ExitProcess'] },
-        data: { ctx: new Array(layout.size).fill(0), bad: u32(RIGHT), apcs: u32(0),
+        data: { ctx: new Array(layout.size).fill(0), bad: u32(RIGHT), apcs: u32(0), own: u32(0),
             handle: new Array(8 * THREADS).fill(0), seen: new Array(8 * THREADS).fill(0),
             count: new Array(8 * THREADS).fill(0) },
         codeSize: 0x1800,
@@ -142,6 +143,12 @@ const program = bits=>{
                 call('SuspendThread', handle);
                 on([0xc7], 0, ctx + layout.flags, u32(layout.asked));
                 call('GetThreadContext', handle, to(ctx));
+                // Stopped in the system's code a thread shows the system's registers, as in
+                // Windows' own SleepEx: only in the program's are they the program's.
+                on([0x8b], 0, ctx + layout.ip); // eax = its EIP
+                put(0x2d, ...u32(code(0)), 0x3d, ...u32(image.codeSize)); // less the code's start
+                jump(ABOVE, `own${gone}${index}`);
+                on([0xff], 0, at('own')); // inc [own]
                 on([0x81], 7, ctx + layout.bx, u32(TAG + index));
                 jump(EQUAL, `own${gone}${index}`);
                 wrong(WRONG.read + index);
@@ -165,6 +172,10 @@ const program = bits=>{
         jump(ABOVE, 'over');
         wrong(WRONG.noApc);
         label('over');
+        on([0x81], 7, at('own'), u32(THREADS));
+        jump(ABOVE, 'met');
+        wrong(WRONG.never);
+        label('met');
         call('ExitProcess', of(at('bad')));
 
         for (const index of threads)
@@ -215,4 +226,16 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 .find(([, base])=>base === (code & 0xf00))?.[0]}, thread ${code & 0xff}`);
         });
     }
+}
+
+// Turns so short that threads are stopped at every place of the calls they make too.
+for (const quantum of [1, 3, 29])
+{
+    test(`threads stopped anywhere keep their registers, a turn of ${quantum}`,
+        { timeout: 120_000 }, async t=>{
+            const app = await createApp({ executable: program(32), cpu: { cores: 1 }, quantum });
+            t.after(()=>app.dispose());
+            const code = await app.run({ timeoutMs: 100_000 });
+            assert.equal(code, RIGHT, `0x${code.toString(16)}`);
+        });
 }
