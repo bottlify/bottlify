@@ -1149,6 +1149,8 @@ export function createCorkHost(config){
     }
     /** @type {((held: number) => void)[]} */
     const growListeners = [];
+    /** The memory's buffer as `fitRam` last looked. @type {ArrayBufferLike | null} */
+    let bufferSeen = null;
     /** The views over the RAM made, over as much as the memory holds now. */
     const viewRam = ()=>{
         const buffer = reaching(memory, ramFrom + held);
@@ -1170,10 +1172,21 @@ export function createCorkHost(config){
      *     buffer ends before it (`reaches`)
      */
     const fitRam = (end = 0)=>{
-        if (spaced)
+        if (!spaced)
+        {
+            return false;
+        }
+        if (end > 0)
         {
             reaches(memory, end);
         }
+        // A grown memory has another buffer. Its length is asked for only then: a number made
+        // at every ask, and every slice asks.
+        if (memory.buffer === bufferSeen)
+        {
+            return false;
+        }
+        bufferSeen = memory.buffer;
         const now = heldNow();
         if (now === held)
         {
@@ -3065,7 +3078,17 @@ export function createCorkHost(config){
     // The interpreter's count at the last in-slice feed: a feed waits for
     // FEED_MIN_STEPS interpreted instructions after it, so a loader that meets
     // a new start every few instructions does not translate on every one.
-    let retiredAtFeed = 0;
+    /**
+     * Numbers kept in cells because they are fractions or past 2^30: in a closure's variable,
+     * answered by a function or held over a call each would be an object made. What the
+     * interpreters had retired as code was last fed, and as it was last told
+     * (`takeInterpreted`).
+     */
+    const cells = new Float64Array(2);
+    const [FED_AT, TOLD_AT] = [0, 1];
+    /** The same of the slices under way, one inside another's trap: when each began and where. */
+    let sliceCells = new Float64Array(2 * 8);
+    let depth = -2;
     const FEED_MIN_STEPS = 2048;
     // A candidate was noted since that feed.
     let notedSinceFeed = false;
@@ -3160,11 +3183,22 @@ export function createCorkHost(config){
     let denied = false;
     /** How many frames of the run its memory reaches, as this host last told its code. */
     let topSeen = -1;
+    /** The first address past what the run's memory reaches, in a cell: past 2^30, and asked
+     * at every trap. */
+    const reachEnd = new Float64Array(1);
+    const noteReach = (/** @type {number} */ bytes)=>{
+        reachEnd[0] = engine.NULL_RANGE + engine.runReach(bytes);
+    };
+    if (spaceRun !== null)
+    {
+        noteReach(topWord === null ? spaceRun.bytes : 0);
+    }
     const followTop = ()=>{
         const top = topWord === null ? topSeen : Atomics.load(topWord, 0);
         if (top !== topSeen)
         {
             topSeen = top;
+            noteReach(top * 0x10000);
             runtime.runTop?.(top * 0x10000);
         }
     };
@@ -3217,15 +3251,12 @@ export function createCorkHost(config){
         return changed;
     };
 
-    /** How many bytes of the space's one run its memory reaches, as last seen. */
-    const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
-        .bytes : topSeen * 0x10000);
     /** Instructions interpreted while esp was a number off the run (`stackPastRun`). */
     let espAstray = 0;
     /** Whether esp lies in what the run's memory reaches, by the top last looked at. */
     const espInRun = ()=>(!long || blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) === 0)
-        && engine.runReaches(blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true),
-            runEnd());
+        && blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true) >= engine.NULL_RANGE
+        && blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true) < reachEnd[0];
     /**
      * What to do where esp lies off the space's one run, whose code makes plain accesses
      * through it: 0, nothing, it does not or they are tested by now. 2, they are from here on:
@@ -3775,6 +3806,23 @@ export function createCorkHost(config){
      * among them. */
     const interpretedSoFar = ()=>(interpreter?.retired ?? 0) + wasmRetired
         + (tierInstalled && wasmTier !== null ? wasmTier.entered() : 0);
+    /** Whether so much was interpreted since code was last fed that more is due. */
+    const feedLate = ()=>interpretedSoFar() - cells[FED_AT] >= FEED_MIN_STEPS;
+    const noteFed = ()=>{
+        cells[FED_AT] = interpretedSoFar();
+    };
+    const beginSlice = ()=>{
+        depth += 2;
+        if (depth === sliceCells.length)
+        {
+            const more = new Float64Array(2 * depth);
+            more.set(sliceCells);
+            sliceCells = more;
+        }
+        sliceCells[depth] = now();
+    };
+    /** Whether the slice under way had the wall time one may have. */
+    const sliceOver = ()=>now() - sliceCells[depth] >= sliceMs;
     // The JavaScript interpreter's stretch before the wasm tier (WASM_AFTER).
     // It is the process's, not the host's: the tier's start is paid once a
     // process, so every host adds what it runs to the tier's one account, and
@@ -3827,7 +3875,7 @@ export function createCorkHost(config){
         // spacing allows, here at a later start: a tight loop is noted for the
         // last time on its 128th turn, and with no frame to feed it -- a
         // loader's long stretch -- it ran interpreted to its end.
-        if (notedSinceFeed && interpretedSoFar() - retiredAtFeed >= FEED_MIN_STEPS)
+        if (notedSinceFeed && feedLate())
         {
             translateDue = true;
         }
@@ -4087,7 +4135,7 @@ export function createCorkHost(config){
                 tierRetired += ran;
                 wasmRetired += ran;
                 const at = eip();
-                if (notedSinceFeed && interpretedSoFar() - retiredAtFeed >= FEED_MIN_STEPS)
+                if (notedSinceFeed && feedLate())
                 {
                     translateDue = true;
                 }
@@ -4476,6 +4524,7 @@ export function createCorkHost(config){
         section?.endTurn();
         frames?.settle();
         section?.enter();
+        beginSlice();
         try
         {
             // Asked inside the section: a run left is left once no section entered before
@@ -4486,13 +4535,13 @@ export function createCorkHost(config){
         }
         finally
         {
+            depth -= 2;
             section?.leave();
         }
     };
     /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
     const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
-        const wallAt = now();
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -4524,7 +4573,7 @@ export function createCorkHost(config){
         }
         let remaining = maxInstructions;
         let ran = 0;
-        const startedAt = eip();
+        sliceCells[depth + 1] = eip();
         const trapsBefore = trapCrossings;
         // What the slice spent on the interpreter, for a slow slice's account of
         // itself: the instructions it took and the time they cost.
@@ -4546,7 +4595,7 @@ export function createCorkHost(config){
         let retried = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
-            if (retried && now() - wallAt >= sliceMs)
+            if (retried && sliceOver())
             {
                 break;
             }
@@ -4575,7 +4624,7 @@ export function createCorkHost(config){
                 // that never presents a frame still translates.
                 translateDue = false;
                 notedSinceFeed = false;
-                retiredAtFeed = interpretedSoFar();
+                noteFed();
                 const formAt = clock();
                 formPending();
                 formMs += clock() - formAt;
@@ -4670,7 +4719,7 @@ export function createCorkHost(config){
                     {
                         raiseTrap(wasmTier.exitValue());
                     }
-                    if (notedSinceFeed && interpretedSoFar() - retiredAtFeed >= FEED_MIN_STEPS)
+                    if (notedSinceFeed && feedLate())
                     {
                         translateDue = true;
                     }
@@ -4755,14 +4804,14 @@ export function createCorkHost(config){
                     break;
                 }
             }
-            if (now() - wallAt >= sliceMs)
+            if (sliceOver())
             {
                 break;
             }
         }
         fold();
         const slice = recent[slices++ % RECENT];
-        slice.at = startedAt;
+        slice.at = sliceCells[depth + 1];
         slice.end = eip();
         slice.retired = ran;
         slice.traps = trapCrossings - trapsBefore;
@@ -4776,7 +4825,8 @@ export function createCorkHost(config){
         }
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings)
         {
-            runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran, startedAt);
+            runtime.noteSlice?.(sliceAt, clock(), interpreted + tiered, ran,
+                sliceCells[depth + 1]);
         }
         totals[HOT] += ran;
         return ran;
@@ -6368,6 +6418,8 @@ export function createCorkHost(config){
             blockView.setUint16(inBlock.x87Status, state.status & ~0x3800, true);
         },
 
+        /** Folds the machine's word into the count before it can wrap (`instructionCount`). */
+        foldCount: fold,
         /** @returns {number} instructions retired since boot */
         instructionCount(){
             fold();
@@ -6416,6 +6468,14 @@ export function createCorkHost(config){
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.
         interpretedSteps: ()=>interpretedSoFar(),
+        /** The same since it was last taken: a small number, asked after every slice. */
+        takeInterpreted: ()=>{
+            const since = interpretedSoFar() - cells[TOLD_AT];
+            cells[TOLD_AT] += since;
+            return since;
+        },
+        /** Where the last slice began. */
+        sliceStart: ()=>(slices === 0 ? 0 : recent[(slices - 1) % RECENT].at),
         /** The instructions the interpreter tier in wasm retired, for a gate that judges it. */
         wasmRetired: ()=>wasmRetired,
         instructionStats: ()=>null,
@@ -6482,7 +6542,8 @@ export function createCorkHost(config){
             return;
         }
         // Keep the reading in the arithmetic that writes it to the clock.
-        if (!times || virtualClock || !Number.isFinite(times[MACHINE_MS]))
+        // Compared, not asked of `Number.isFinite`, which is handed a number made.
+        if (!times || virtualClock || !(times[MACHINE_MS] >= 0))
         {
             moved[1] = Math.round((originMs + now()) * 1000);
         }
@@ -6490,7 +6551,15 @@ export function createCorkHost(config){
         {
             moved[1] = Math.round(times[MACHINE_MS] * 1000);
         }
-        moved[0] = Math.round((times ? times[UPTIME_MS] : guestClock()) * 1000);
+        // Each where it is read: the one or the other is a number made.
+        if (times)
+        {
+            moved[0] = Math.round(times[UPTIME_MS] * 1000);
+        }
+        else
+        {
+            moved[0] = Math.round(guestClock() * 1000);
+        }
         shared?.publish(moved);
     };
     // The record a region left is folded into the flags word first, the same

@@ -3703,6 +3703,22 @@ test('a dword the host writes or reads is whole to a thread on the same memory',
     }
 });
 
+test('a slice run inside a trap\'s handler leaves the one around it its own start', ()=>{
+    const h = host();
+    // mov dx, 0x1234; out dx, eax; hlt - and beside it a hlt the handler runs a slice of.
+    load(h, 0x11000, [0x66, 0xba, 0x34, 0x12, 0xef, 0xf4]);
+    h.writePhysical(0x12000, Uint8Array.of(0x90, 0xf4));
+    h.onTrap(()=>{
+        const back = h.readReg32('eip');
+        h.writeReg32('eip', 0x12000);
+        h.runSlice(100);
+        h.writeReg32('eip', back);
+    });
+    h.runSlice(100);
+    assert.deepEqual(h.recentSlices().slice(-2).map((/** @type {string} */ one)=>
+        parseInt(one, 16)), [0x12000, 0x11000]);
+});
+
 test('interpretedSteps counts what the interpreters retired, not zero', ()=>{
     const h = host();
     // mov eax, 0; inc eax; inc eax; inc eax; hlt -- five instructions, new code, interpreted.
