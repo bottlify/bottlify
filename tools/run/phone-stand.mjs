@@ -13,11 +13,12 @@
  *     node tools/run/phone-stand.mjs QUEUE.json [--bundles bundles] [--port 8099] [--out DIR]
  *
  * The queue: `{ "runs": [{ "name": "...", "build": "DIR of core.js", "bundle": "doom3",
- * "args": "+map ...", "cork": {}, "app": {}, "address": "a=1&b=2", "seconds": 60, "times": 3,
- * "fresh": false }] }`: `cork` is the translator's settings, `app` createApp's own, `address` the
- * page's parameters, `seconds` how long after the level begins, `loadMost` (600) how long it has
- * to come to it, `fresh` the origin's storage
- * emptied first. A folder is from the queue's own.
+ * "args": "+map ...", "address": "cores=1&memory=512&translationStore=0", "cork": {}, "app": {},
+ * "seconds": 60, "loadMost": 600, "times": 3, "fresh": false }] }`. `address` is the player's
+ * page's (`play/modes.js`), a name not known refused; `cork` the translator's settings, `app`
+ * createApp's own, each over the address; `seconds` how long after the level begins, `loadMost`
+ * how long it has to come to it; `fresh` the origin's storage emptied first. A folder is from the
+ * queue's own.
  *
  * It listens on this machine only, as every server here: a phone needs https for shared memory, by
  * whatever passes it on. Each run is a file of lines in the folder, `runs.json` how each ended; a
@@ -31,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { REPO_ROOT, isMain, option } from '../lib/common.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
+import { settingsOf } from './play/modes.js';
 import { sumOf } from './phone-stand/ledger.js';
 
 const PAGE = fileURLToPath(new URL('./phone-stand/', import.meta.url));
@@ -44,8 +46,9 @@ const LEFT_MOST = 20;
  *     address?: string, seconds?: number, times?: number,
  *     loadMost?: number, fresh?: boolean }} Asked
  * @typedef {{ asked: number, time: number, end: string | null, last: any, ledger: any,
- *     hidden?: boolean }} Run  `end`: null while it is under way, `last`: its last line,
- *     `ledger`: the last it told
+ *     before?: any, read?: Record<string, number>, hidden?: boolean }} Run  `end`: null while it is
+ *     under way, `last`: its last line, `ledger`: the last it told, `before`: the one before that,
+ *     `read`: the files read between the two
  */
 
 /**
@@ -108,7 +111,10 @@ export function standQueue(asked, runs = []){
                 return false;
             }
             of.last = line;
-            of.ledger = line.ledger ?? of.ledger;
+            if (line.ledger)
+            {
+                Object.assign(of, { before: of.ledger, ledger: line.ledger, read: line.read });
+            }
             of.hidden = line.visible === undefined ? of.hidden : !line.visible;
             of.end = line.end ?? null;
             return true;
@@ -127,11 +133,29 @@ const describeLedger = ledger=>(ledger ? `told ${mb(sumOf(ledger))} MB: memory $
     mb(ledger.textures)}${'card staging' in ledger
     ? `, staging ${mb(ledger['card staging'])}` : ''}` : 'told nothing it holds');
 
+/** Files named of a run's last second. */
+const READ_NAMED = 3;
+/** What a run that fell did in the last second it told. @param {Run} run */
+function describeLastSecond({ before, ledger, read = {} }){
+    if (!before)
+    {
+        return '';
+    }
+    const more = (/** @type {string} */ name)=>(ledger[name] ?? 0) - (before[name] ?? 0);
+    const files = Object.entries(read).sort((a, b)=>b[1] - a[1]).slice(0, READ_NAMED)
+        .map(([path, bytes])=>`${path} ${(bytes / MB).toFixed(1)} MB`);
+    const grown = ((sumOf(ledger) - sumOf(before)) / MB).toFixed(1);
+    return `; its last second: ${files.length > 0 ? `read ${files.join(', ')}` : 'no file read'}, ${
+        more('regions')} regions more, ${more('modules')} modules, told ${grown} MB more`;
+}
+
 /** A run a line. @param {Asked[]} asked @param {Run[]} runs */
-export const describeRuns = (asked, runs)=>runs.map(({ asked: index, time, end, last, ledger })=>{
+export const describeRuns = (asked, runs)=>runs.map(run=>{
+    const { asked: index, time, end, last, ledger } = run;
     const why = last.why ? ` (${last.why.split('\n')[0].slice(0, 160)})` : '';
     return `${asked[index].name} ${time}: ${end ?? 'under way'}, ${last.stage} at ${
-        (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}`;
+        (last.t / 1000).toFixed(0)} s${why}; ${describeLedger(ledger)}${
+        end === 'fallen' ? describeLastSecond(run) : ''}`;
 }).join('\n');
 
 /** @param {string[]} argv */
@@ -147,8 +171,14 @@ async function main(argv){
     const out = resolve(option(argv, '--out', '')
         || `${from.replace(/\.json$/, '')}-runs`);
     const builds = asked.map(({ build })=>resolve(dirname(from), build));
-    for (const [index, { name, bundle }] of asked.entries())
+    for (const [index, { name, bundle, address = '', app = {} }] of asked.entries())
     {
+        // One not known is refused here, with nobody at the phone to see it.
+        settingsOf(new URLSearchParams(address));
+        if (app.cork)
+        {
+            throw new Error(`${name}: the translator's settings go into "cork", not "app"`);
+        }
         if (!existsSync(join(builds[index], 'core.js')))
         {
             throw new Error(`${name}: no core.js in ${builds[index]}`);

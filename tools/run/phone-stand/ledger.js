@@ -26,7 +26,9 @@ export function ledgerOf(diagnostics, length){
     /** @type {Record<string, unknown>} */
     const all = { committed: length, modules: cork?.modules, moduleBytes: cork?.moduleBytes,
         buffers: worker.deviceBytes?.buffers.bytes, textures: worker.deviceBytes?.textures.bytes,
-        handles: layer('kernel').handles?.open };
+        handles: layer('kernel').handles?.open, regions: cork?.regions,
+        // Translations found in the store rather than made: none with the store off.
+        fromStore: cork?.cacheHits };
     for (const [name, { used, kinds = {} } = {}] of /** @type {[string, any][]} */ (
         [['machine', account ?? undefined], ['tab', tab ?? undefined]]))
     {
@@ -44,6 +46,39 @@ export function ledgerOf(diagnostics, length){
     return /** @type {Record<string, number>} */ (Object.fromEntries(Object.entries(all)
         .filter(([, value])=>isNumber(value))));
 }
+
+/**
+ * The files read since the last answer, with their bytes: of the forty most read of the run, which
+ * is what the engine names.
+ * @param {any[]} diagnostics
+ * @param {Map<string, number>} before  the last answer's, made this one's
+ * @returns {Record<string, number>}
+ */
+export function readSince(diagnostics, before){
+    const files = diagnostics.find(one=>one.name === 'filesystem');
+    const { byPath = {} } = files?.metrics.handles ?? {};
+    /** @type {Record<string, number>} */
+    const read = {};
+    for (const [path, counts] of Object.entries(byPath))
+    {
+        const bytes = Number(/(\d+) bytes/.exec(counts)?.[1] ?? 0);
+        const more = bytes - (before.get(path) ?? 0);
+        before.set(path, bytes);
+        if (more > 0)
+        {
+            read[path] = more;
+        }
+    }
+    return read;
+}
+
+/**
+ * The textures by what the program asked and what the card was given, a line each; none of a
+ * build whose ledger does not say (it has to keep its diagnostics).
+ * @param {any[]} diagnostics @returns {string[] | undefined}
+ */
+export const formatsOf = diagnostics=>diagnostics.find(one=>one.name === 'graphics')?.metrics
+    .worker?.gpuMemory?.textureFormats;
 
 /** The bytes of a ledger taken together: the run's memory, its modules, the card's objects.
  * @param {Record<string, number>} ledger */

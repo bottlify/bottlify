@@ -10,7 +10,8 @@
  * a fall the browser opens the address again, and the server knows a run that had no end.
  */
 
-import { ledgerOf, sumOf } from './ledger.js';
+import { formatsOf, ledgerOf, readSince, sumOf } from './ledger.js';
+import { settingsOf } from '../play/modes.js';
 import { openingOf } from '../../lib/run-opening.mjs';
 import { openFrameClock } from '../../../modules/core/src/host/frame-clock.js';
 
@@ -19,6 +20,8 @@ const SECOND = 1000;
 const REST_S = 5;
 /** How long a second's line waits for the engine to say what it holds. */
 const ANSWER_MS = 300;
+/** Seconds between two tellings of the textures by format. */
+const FORMATS_S = 10;
 /** Different things gone wrong that are each said. */
 const WRONG_MOST = 20;
 const canvas = /** @type {HTMLCanvasElement} */ (document.getElementById('screen'));
@@ -101,6 +104,12 @@ async function light(){
 function follow(seen){
     /** @type {Record<string, number> | null} */
     let ledger = null;
+    /** The files read between the last two answers, and what each had been read by then. */
+    let read = {};
+    /** @type {Map<string, number>} */
+    const readBefore = new Map();
+    /** @type {string[] | undefined} */
+    let formats;
     let answeredAt = 0;
     let asking = false;
     const ask = async()=>{
@@ -113,7 +122,10 @@ function follow(seen){
         {
             // Asked for each time: the memory's buffer is another once it has grown.
             const { memory } = app.log.memory()?.journal.dictionary ?? {};
-            ledger = ledgerOf(await app.diagnostics(), memory?.buffer.byteLength ?? null);
+            const told = await app.diagnostics();
+            ledger = ledgerOf(told, memory?.buffer.byteLength ?? null);
+            read = readSince(told, readBefore);
+            formats = formatsOf(told);
             answeredAt = performance.now();
         }
         catch (e){
@@ -142,7 +154,8 @@ function follow(seen){
         }
         const age = ledger ? Math.round(performance.now() - answeredAt) : null;
         line({ second: seconds.length, frames: now.frames, files: now.files ?? null, ledger,
-            ledgerAge: age, wrong: [...wrong.values()].reduce((sum, one)=>sum + one, 0) });
+            ledgerAge: age, read, ...formats && seconds.length % FORMATS_S === 0
+                ? { formats } : {}, wrong: [...wrong.values()].reduce((sum, one)=>sum + one, 0) });
         show(`${document.title}\n${stage}, ${seconds.length} s, ${now.frames} frames\n${
             ledger ? `${(sumOf(ledger) / 1048576).toFixed(0)} MB told, ${age} ms ago` : ''}`);
     }, SECOND);
@@ -171,12 +184,15 @@ async function play(asked){
     const prefix = root ? root[1].replace(/\\+$/, '') : 'App';
     const imagePath = `C:\\${prefix ? `${prefix}\\` : ''}${manifest.entry}`;
     enter('app made');
+    const { cork, options } = settingsOf(new URLSearchParams(location.search));
+    const settings = { ...options, ...asked.app, cork: { config: { ...cork, ...asked.cork } } };
+    line({ settings });
     app = await createApp({ canvas, executable, transfer: [executable.buffer], imagePath,
         bundle: { url: `${base}/bundle.btl`, id: asked.bundle, prefix,
             indexSha256: manifest.bundle?.indexSha256 },
         storage: 'opfs', id: asked.bundle,
         ...asked.args ? { commandLine: `"${imagePath}" ${asked.args}` } : {},
-        ...asked.cork ? { cork: { config: asked.cork } } : {}, ...asked.app });
+        ...settings });
     app.on('message-box', (/** @type {any} */ box)=>app.answerMessageBox(box.id,
         box.defaultButton));
     app.on('loss', (/** @type {any} */ { api, detail })=>note(`${api}: ${detail}`));

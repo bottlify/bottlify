@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeRuns, standQueue } from './phone-stand.mjs';
-import { ledgerOf, sumOf } from './phone-stand/ledger.js';
+import { formatsOf, ledgerOf, readSince, sumOf } from './phone-stand/ledger.js';
 import { serveStatic } from '../lib/server.mjs';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,6 +52,33 @@ test('asked for the next with no end told, the run fell after its last line', ()
     assert.match(describeRuns(ASKED, queue.runs), /^plain 1: fallen, first frame at 42 s; told 400 MB: memory 300 /);
     // A line that was on its way as the tab fell changes nothing.
     assert.equal(queue.line(0, { t: 42000, stage: 'level' }), false);
+});
+
+test('a run that fell says what its last second did', ()=>{
+    const queue = standQueue(ASKED);
+    begin(queue);
+    const second = (/** @type {number} */ regions, /** @type {number} */ mib,
+        /** @type {Record<string, number>} */ read)=>queue.line(0, { t: 1000, stage: 'run',
+        ledger: { committed: mib * MB, regions, modules: 3 }, read });
+    second(100, 300, { 'a.pk4': 9 * MB });
+    second(140, 310, { 'b.pk4': 2 * MB, 'c.cfg': 1024 });
+    queue.next();
+    assert.match(describeRuns(ASKED, queue.runs), new RegExp('; its last second: read b.pk4 2.0 MB,'
+        + ' c.cfg 0.0 MB, 40 regions more, 0 modules, told 10.0 MB more$'));
+});
+
+test('files are told by what was read of them since, formats only where a build has them', ()=>{
+    const told = (/** @type {Record<string, string>} */ byPath)=>[{ name: 'filesystem',
+        metrics: { handles: { byPath } } }];
+    const before = new Map();
+    assert.deepEqual(readSince(told({ a: '1 opens, 10 bytes' }), before), { a: 10 });
+    assert.deepEqual(readSince(told({ a: '2 opens, 10 bytes', b: '1 opens, 5 bytes' }), before),
+        { b: 5 });
+    assert.deepEqual(readSince([], before), {});
+    assert.equal(formatsOf([{ name: 'graphics', metrics: { worker: { gpuMemory: null } } }]),
+        undefined);
+    assert.deepEqual(formatsOf([{ name: 'graphics', metrics: { worker: { gpuMemory: {
+        textureFormats: ['x > y: 1 1.0 MB'] } } } }]), ['x > y: 1 1.0 MB']);
 });
 
 test('a page asking twice before it begins a run has played none', ()=>{

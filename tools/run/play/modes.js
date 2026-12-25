@@ -66,3 +66,53 @@ export function hotBytesOf(mib){
         return [space, most * 1048576];
     }));
 }
+
+/** The parameters of a page's address that set a run, past those that name what is played. */
+const SETTINGS = ['mode', 'cores', 'executors', 'memory', 'cacheHot', 'cork', 'translationStore',
+    'drive', 'graphics', 'concurrency'];
+
+/**
+ * What a run is measured under, from a page's address: a named `mode`, and past it, each over the
+ * mode's own, `cores=3`, the program's threads on three executors at once (`cpu.cores`;
+ * `executors=3` reads the same); `memory=512`, its RAM in MiB; `cacheHot={"blocks":16}`, MiB of a
+ * space of the run's cache in memory at most; `cork={"checkReads":true}`, the translator's
+ * settings; `translationStore=0`, no translation kept or read; `drive=0`, host calls written as
+ * steps run through promises (`driveGuestCalls`); `graphics=canvas`, `pixels` or `off`, where
+ * frames are drawn and shown; `concurrency=2`, every process in a worker of its own.
+ *
+ * @param {URLSearchParams} query
+ * @param {string[]} [others]  the names the page reads itself; any other is refused, as a run
+ *     that did not have what it was asked for is told for one that had
+ * @returns {{ mode: Mode & { name: string }, cores?: number, cork: Record<string, unknown>,
+ *     options: Record<string, any> }}  `options`: createApp's, the translator's settings among them
+ */
+export function settingsOf(query, others = []){
+    const unknown = [...query.keys()].filter(name=>![...SETTINGS, ...others].includes(name));
+    if (unknown.length > 0)
+    {
+        throw new Error(`no setting "${unknown.join('", "')}"; there are: ${SETTINGS.join(', ')}`);
+    }
+    const mode = modeOf(query.get('mode'));
+    const number = (/** @type {string} */ name)=>{
+        const value = Number(query.get(name) ?? 0);
+        if (!(value >= 0))
+        {
+            throw new Error(`${name}=${query.get(name)} is no number`);
+        }
+        return value;
+    };
+    const cores = number('cores') || number('executors') || mode.cores;
+    const [memory, concurrency] = [number('memory'), number('concurrency')];
+    const [cacheHot, graphics] = [query.get('cacheHot'), query.get('graphics')];
+    const cork = { ...mode.cork, ...JSON.parse(query.get('cork') ?? '{}'),
+        ...query.get('translationStore') === '0' ? { store: null } : {} };
+    return { mode, cores, cork, options: {
+        ...cores ? { cpu: { cores } } : {},
+        ...memory ? { memorySize: memory * 1048576 } : {},
+        ...cacheHot ? { cache: { hotMost: hotBytesOf(JSON.parse(cacheHot)) } } : {},
+        ...Object.keys(cork).length > 0 ? { cork: { config: cork } } : {},
+        ...query.get('drive') === '0' ? { driveGuestCalls: false } : {},
+        ...concurrency ? { concurrency } : {},
+        ...graphics ? { device: { graphicsWorker: graphics === 'off' ? false : graphics } } : {},
+    } };
+}

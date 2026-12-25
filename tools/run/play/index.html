@@ -41,33 +41,12 @@
 <div id="status"></div>
 <script type="module">
 import { createApp, openSpeaker } from '/bottlify/core.js';
-import { MODES, hotBytesOf, modeOf } from '/modes.js';
+import { MODES, modeOf, settingsOf } from '/modes.js';
 
 const query = new URLSearchParams(location.search);
 const id = query.get('bottle');
-// What a run is measured under, from the address: a named mode, and past it
-// `cores=3` -- the program's threads on three executors at once (`cpu.cores`;
-// `executors=3` reads the same) -- and `cork={"checkReads":true}`, the
-// translator's settings (`EngineConfig`), each overriding the mode's own.
-const mode = modeOf(query.get('mode'));
-const cores = Number(query.get('cores') ?? query.get('executors') ?? 0) || mode.cores
-    || undefined;
-// `memory=512`: the program's RAM in MiB (`memorySize`), the engine's own default without it.
-const memorySize = Number(query.get('memory') ?? 0) * 1048576 || undefined;
-// `cacheHot={"blocks":16,"texels":8}`: MiB of a space of the run's cache in memory at most.
-const cacheHot = query.has('cacheHot') ? hotBytesOf(JSON.parse(query.get('cacheHot'))) : null;
-const corkConfig = query.has('cork')
-    ? { ...mode.cork, ...JSON.parse(query.get('cork')) } : mode.cork ?? null;
-// `drive=0`: host calls written as steps run through promises, a turn for each
-// guest call, rather than calling the guest in the slice they came in
-// (`driveGuestCalls`, on by default): a debugging switch, for an A/B of the
-// same run.
-const drive = query.get('drive') !== '0';
-// `graphics=canvas`, `pixels` or `off`: where frames are drawn and shown (`device.graphicsWorker`),
-// for a comparison of the ways.
-const graphics = query.get('graphics');
-// `concurrency=2` or `4`: every process in a worker of its own.
-const concurrency = Number(query.get('concurrency') ?? 0);
+// What the run is measured under, from the address.
+const { mode, cores, cork, options } = settingsOf(query, ['bottle']);
 
 /**
  * Reloads the page in mode `name`, the bottle kept and any override dropped;
@@ -80,7 +59,7 @@ window.bottlifyMode = name=>{
     {
         console.table(Object.fromEntries(Object.entries(MODES).map(([key, one])=>
             [key, { what: one.what, active: key === mode.name }])));
-        return { mode: mode.name, cores: cores ?? 'automatic', cork: corkConfig ?? {} };
+        return { mode: mode.name, cores: cores ?? 'automatic', cork };
     }
     modeOf(name);
     const next = new URLSearchParams(location.search);
@@ -102,7 +81,7 @@ for (const name of Object.keys(MODES))
     modes.append(button);
 }
 console.log(`bottlify: mode ${mode.name}, ${cores ?? 'automatic'} core(s), cork`
-    + ` ${JSON.stringify(corkConfig ?? {})}, drive ${drive ? 'on' : 'off'};`
+    + ` ${JSON.stringify(cork)}, drive ${options.driveGuestCalls === false ? 'off' : 'on'};`
     + ' bottlifyMode() lists the modes');
 const base = `/bundles/${encodeURIComponent(id ?? '')}`;
 const canvas = document.getElementById('screen');
@@ -145,13 +124,7 @@ async function play(){
         // Saves and settings are kept in this browser, per bottle.
         storage: 'opfs',
         id,
-        ...cores ? { cpu: { cores } } : {},
-        ...memorySize ? { memorySize } : {},
-        ...cacheHot ? { cache: { hotMost: cacheHot } } : {},
-        ...corkConfig ? { cork: { config: corkConfig } } : {},
-        ...drive ? {} : { driveGuestCalls: false },
-        ...concurrency ? { concurrency } : {},
-        ...graphics ? { device: { graphicsWorker: graphics === 'off' ? false : graphics } } : {},
+        ...options,
         ...running ? { audio: speaker.audioOptions() } : {},
     });
     running && speaker.connect(app);
