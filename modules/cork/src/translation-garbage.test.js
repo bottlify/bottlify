@@ -45,7 +45,7 @@ const EMITTED = 4 * BATCH;
  */
 const BOUNDS = {
     x87: { decode: 260, first: 51, form: 345, emit: 206, relink: 243, scout: 53 },
-    x64: { decode: 265, first: 60, form: 360, emit: 263, relink: 269, scout: 68 },
+    x64: { decode: 265, first: 56, form: 360, emit: 263, relink: 269, scout: 58 },
 };
 
 /**

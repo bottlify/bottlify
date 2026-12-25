@@ -23,7 +23,7 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
-import { decode, decodeScratch, isX87Opcode } from './decode/decoder.js';
+import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
 import { whole } from './whole.js';
 import { switchTable64 } from './region-switch64.js';
 import { translatesLong } from './emit/long-ops.js';
@@ -1330,12 +1330,12 @@ function preserves(code, start, first, second){
  * and the table has m + 1 entries.
  *
  * @param {(address: number) => number} read @param {Block} block
- * @param {Iterable<Block>} blocks
+ * @param {Block[]} blocks @param {Looks} looks
  * @param {number} [most]  entries a table may have
  * @returns {SwitchTable | null}
  */
-function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
-    const { instructions } = block;
+function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
+    const instructions = looks.records(block);
     const jump = instructions[instructions.length - 1];
     const operand = jump.operands[0];
     if (jump.op !== 'jmp' || operand.kind !== 'mem' || operand.size !== 4
@@ -1404,25 +1404,26 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
         {
             continue;
         }
-        const branch = guard.instructions[guard.instructions.length - 1];
+        const looked = looks.records(guard);
+        const branch = looked[looked.length - 1];
         const bounding = (branch.op === 'ja' || branch.op === 'jae') && next === block.start
             || (branch.op === 'jbe' || branch.op === 'jb') && targets[0] === block.start;
         if (!bounding)
         {
             continue;
         }
-        let at = guard.instructions.length - 2;
-        while (at >= 0 && guard.instructions[at].flagsWritten === 0)
+        let at = looked.length - 2;
+        while (at >= 0 && looked[at].flagsWritten === 0)
         {
             at--;
         }
-        const compare = guard.instructions[at];
+        const compare = looked[at];
         if (compare?.op !== 'cmp' || compare.operands[1].kind !== 'imm'
             || !sameOperand(compare.operands[0], tested))
         {
             continue;
         }
-        if (!preserves(guard.instructions, at + 1, held, tested.index))
+        if (!preserves(looked, at + 1, held, tested.index))
         {
             continue;
         }
@@ -1818,6 +1819,67 @@ const NO_NOTES = new Notes(NO_ROWS, NO_MARKS);
 /** @type {Unrecorded[]} */
 const idleBlocks = [];
 
+/** Whether a jump through `to` may read a table: not a fixed slot's, as an import's is.
+ * @param {import('./decode/decoder.js').Operand} to @param {boolean} wide */
+const mayIndex = (to, wide)=>(to.kind === 'mem' ? (to.index ?? -1) >= 0 : wide);
+
+/**
+ * The records a switch's table is found by, of blocks formed without them: the jump's block
+ * and one other at a time, decoded into two workspaces the next look takes again.
+ */
+class Looks {
+    own = new DecodeWorkspace();
+    others = new DecodeWorkspace();
+    /** @type {import('./decode/decoder.js').Instruction[]} */
+    ownRecords = [];
+    /** @type {import('./decode/decoder.js').Instruction[]} */
+    otherRecords = [];
+    /** @type {Block | null} */
+    jumping = null;
+    /** @type {Block | null} */
+    other = null;
+    /** @type {(address: number) => number} */
+    read = NOWHERE;
+    /** @type {{ bits: 32 | 64 } | undefined} */
+    mode = undefined;
+
+    /** @param {Block} jumping @param {(address: number) => number} read
+     * @param {{ bits: 32 | 64 } | undefined} mode */
+    start(jumping, read, mode){
+        this.jumping = this.other = null;
+        this.read = read;
+        this.mode = mode;
+        if (unrecorded(jumping))
+        {
+            this.jumping = jumping;
+            decodeBlock(jumping, read, mode, this.own, this.ownRecords);
+        }
+    }
+
+    /** @param {Block} block  good until the next one but the jump's */
+    records(block){
+        if (!unrecorded(block))
+        {
+            return block.instructions;
+        }
+        if (block === this.jumping)
+        {
+            return this.ownRecords;
+        }
+        if (block !== this.other)
+        {
+            this.other = block;
+            decodeBlock(block, this.read, this.mode, this.others, this.otherRecords);
+        }
+        return this.otherRecords;
+    }
+
+    release(){
+        this.jumping = this.other = null;
+        this.read = NOWHERE;
+    }
+}
+
 /** @param {Region} region  no further reader may use its blocks */
 export function releaseBlocks(region){
     if ('summary' in region)
@@ -1931,26 +1993,27 @@ export const keptRecords = block=>(block.notes === undefined ? block.instruction
 const NO_RECORDS = [];
 
 /**
- * A block's records decoded again from `read`, the kept ones where they stand.
+ * A block's records, decoded again: each its own, or a workspace's, good until its next block.
  * @param {Block} block @param {(address: number) => number} read
  * @param {{ bits: 32 | 64 } | undefined} mode
+ * @param {DecodeWorkspace} [workspace] @param {import('./decode/decoder.js').Instruction[]} [out]
  */
-function decodeBlock(block, read, mode){
+function decodeBlock(block, read, mode, workspace = undefined, out = []){
     const { kept } = block;
-    /** @type {import('./decode/decoder.js').Instruction[]} */
-    const out = [];
+    const count = instructionCount(block);
+    if (workspace !== undefined)
+    {
+        workspace.used = 0;
+    }
     let k = 0;
-    for (let i = 0; i < instructionCount(block); i++)
+    for (let i = 0; i < count; i++)
     {
         const start = startAt(block, i);
-        if (kept !== undefined && k < kept.length && kept[k].eip === start)
-        {
-            out.push(kept[k++]);
-            continue;
-        }
-        out.push(/** @type {import('./decode/decoder.js').Instruction} */ (
-            decode(read, start, mode)));
+        out[i] = kept !== undefined && k < kept.length && kept[k].eip === start ? kept[k++]
+            : /** @type {import('./decode/decoder.js').Instruction} */ (workspace === undefined
+                ? decode(read, start, mode) : workspace.decode(read, start, mode));
     }
+    out.length = count;
     return out;
 }
 
@@ -2703,10 +2766,10 @@ function newForming(){
         return 'expanded';
     };
 
+    const looks = new Looks();
     /**
-     * The switch table a block's jump goes through, or null: its records and its guards',
-     * decoded again where they have none. Apart from the loop, whose variables a closure
-     * there would put in a context made for every block.
+     * The switch table a block's jump goes through, or null. Apart from the loop, whose
+     * variables a closure there would put in a context made for every block.
      * @param {Block} block
      */
     const tableOf = block=>{
@@ -2714,11 +2777,10 @@ function newForming(){
         {
             block.instructions.length = written;
         }
-        const looked = notes ? recordedBlocks(blocks, source, mode) : blocks;
-        const jumping = looked[starts.rows[starts.find(block.start) + BLOCK] - 1];
-        return wide ? switchTable64(read, jumping, looked, switchEntries,
+        looks.start(block, source, mode);
+        return wide ? switchTable64(read, block, blocks, looks, switchEntries,
             told === undefined ? undefined : baseOf)
-            : switchTable(read, jumping, looked, switchEntries);
+            : switchTable(read, block, blocks, looks, switchEntries);
     };
 
     /** Block indices in address order let `containing` find a block without a second lookup. */
@@ -3254,8 +3316,8 @@ function newForming(){
                     continue;
                 }
                 block.exit = exit;
-                const table = exit.kind !== 'indirect' || decoded.op !== 'jmp' ? null
-                    : tableOf(block);
+                const table = exit.kind === 'indirect' && decoded.op === 'jmp'
+                    && mayIndex(decoded.operands[0], wide) ? tableOf(block) : null;
                 if (table !== null)
                 {
                     // The cases join the region in the table's order: a switch's
@@ -3415,6 +3477,7 @@ function newForming(){
     const release = ()=>{
         workspace = slots = undefined;
         source = NOWHERE;
+        looks.release();
         asked = ALWAYS;
         told = leaves = callTargets = translates = based = mode = undefined;
         touched = granted = NO_PAGES;
