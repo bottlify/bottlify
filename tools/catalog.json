@@ -324,9 +324,13 @@
    "category": "run",
    "browser": false,
    "question": "Do Wine's conformance tests pass in the engine?",
-   "command": "npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]",
+   "command": "npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser | --engine jsc|v8] [--baseline FILE]",
    "tests": [
     "tools/run/wine-tests.test.js"
+   ],
+   "parts": [
+    "tools/run/safari-name.preload.mjs",
+    "tools/run/safari-name.worker.mjs"
    ],
    "sample": "winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each\n  kernel32:sync                fail            executed 357048 failures     1   10.9 s",
    "source": "node tools/run/wine-tests.mjs kernel32:sync",

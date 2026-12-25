@@ -66,6 +66,11 @@
  *                         only here. The program is packed alone as the local
  *                         bundle wine-<dll>. One test at a time unless --jobs says
  *                         otherwise: each run is a browser of its own
+ *     --engine <e>        jsc: each test on JavaScriptCore, Safari's engine, in a child of
+ *                         Bun's (BUN, or on the PATH) named as Safari is; without it nothing
+ *                         is measured, and that is a failure. v8: the arm beside, node under
+ *                         the same name, or the bottle's size would differ and not the engine
+ *                         alone. The time a test has is 400 s unless --timeout says
  *     --graphics-config <json>  with --browser: the graphics layer's settings, as
  *                         game.mjs takes them (`{"driverRules":"current"}` judges
  *                         Direct3D 8 and 9 by today's drivers, as Wine's tests do)
@@ -84,7 +89,9 @@ import { parsePe, readImports, rvaToFileOffset }
 import { listResources, loadString }
     from '../../modules/core/src/layers/loader/internal/resources.js';
 import { newerLibrary } from '../../modules/core/src/layers/win32/kernel32/versions.js';
+import { runsJavaScriptCore } from '../../modules/core/src/layers/cpu/internal/gc-nudge.js';
 import { isMain } from '../lib/common.mjs';
+import { AS_SAFARI } from './webkit.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
 const LOCAL = new URL('to_install/wine-tests/', ROOT);
@@ -366,6 +373,7 @@ export function createTranscript(spins){
  * @property {string[]} divergences
  * @property {string[]} missing
  * @property {string[]} unresolved
+ * @property {number | null} [translated]  the share of its instructions run translated
  */
 
 /** The exit codes of a process the system refused to start (0xC0000135, 0xC0150002). */
@@ -463,6 +471,7 @@ export function classify(result, parsed){
  * @property {string[]} unimplemented
  * @property {string[]} divergences
  * @property {string[]} missing
+ * @property {number | null} translated  the share of its instructions run translated
  * @property {string} tail       the last lines the program printed
  * @property {string} [windows]  the Windows the machine was
  */
@@ -495,6 +504,7 @@ export function summarise(module, test, result, mainProcess = MAIN_PROCESS){
         unimplemented: result.unimplemented,
         divergences: result.divergences,
         missing: result.missing,
+        translated: result.translated ?? null,
         tail: result.output.split('\n').slice(-12).join('\n'),
     };
 }
@@ -662,6 +672,7 @@ async function runChild(exePath, test, settings){
     let error = null;
     try
     {
+        settings.engine && holdEngine(settings.engine, runsJavaScriptCore());
         app = await createApp({
             executable,
             imagePath,
@@ -674,8 +685,9 @@ async function runChild(exePath, test, settings){
             // the test's own closing count is told from a child's by it.
             processId: MAIN_PROCESS,
             cork: { config: { feed: 'slice', timings: true,
-                worker: true, workerUrl: new URL(
-                    'modules/cork/src/runtime/translator.worker.js', ROOT).href,
+                worker: true, workerUrl: new URL(settings.engine
+                    ? 'tools/run/safari-name.worker.mjs'
+                    : 'modules/cork/src/runtime/translator.worker.js', ROOT).href,
                 ...settings.corkConfig } },
             storage: null,
             ...settings.windows ? { windows: /** @type {any} */ (settings.windows) } : {},
@@ -716,6 +728,8 @@ async function runChild(exePath, test, settings){
         divergences: [...divergences],
         missing: [...missing],
         unresolved: app?.image?.unresolved ?? [],
+        translated: app?.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu')
+            ?.metrics?.cork?.translatedShare ?? null,
     });
     try
     {
@@ -728,10 +742,39 @@ async function runChild(exePath, test, settings){
 }
 
 /**
+ * How a child is started for `--engine`, node's own way without one.
+ * @param {'jsc' | 'v8' | undefined} engine
+ * @returns {{ execPath?: string, execArgv?: string[], env?: NodeJS.ProcessEnv }}
+ */
+export function onEngine(engine){
+    const preload = fileURLToPath(new URL('tools/run/safari-name.preload.mjs', ROOT));
+    return !engine ? {} : engine === 'v8' ? { execArgv: ['--import', pathToFileURL(preload).href] }
+        : { execPath: process.env.BUN ?? 'bun', execArgv: ['--preload', preload],
+            env: { ...process.env, ...AS_SAFARI } };
+}
+
+/**
+ * Refuses a child that is not on the engine asked for, or whose engine does not take it for
+ * Safari: it would answer for something else. @param {'jsc' | 'v8'} engine @param {boolean} safari
+ */
+export function holdEngine(engine, safari){
+    const on = 'bun' in process.versions ? 'jsc' : 'v8';
+    if (on !== engine || !safari)
+    {
+        throw new Error(`--engine ${engine}: not measured, this is ${on}${
+            safari ? '' : ' and not named as Safari'}`);
+    }
+}
+
+/** Whether translated code ran in any: on the interpreter alone an engine's own are not seen.
+ * @param {{ translated: number | null }[]} tests */
+export const translatedOn = tests=>tests.some(({ translated })=>(translated ?? 0) > 0.5);
+
+/**
  * Runs one test program in a child process and waits for its result.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object }} settings
+ * @param {{ timeout: number, corkConfig: object, engine?: 'jsc' | 'v8' }} settings
  * @returns {Promise<ChildResult>}
  */
 export function runInChild(exePath, test, settings){
@@ -739,7 +782,7 @@ export function runInChild(exePath, test, settings){
         const began = performance.now();
         const child = fork(fileURLToPath(import.meta.url),
             ['--child', exePath, test === '' ? '--' : test, JSON.stringify(settings)],
-            { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+            { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], ...onEngine(settings.engine) });
         let output = '';
         let stderr = '';
         /** @type {any} */
@@ -786,6 +829,7 @@ export function runInChild(exePath, test, settings){
                 divergences: done?.divergences ?? [],
                 missing: done?.missing ?? [],
                 unresolved: done?.unresolved ?? [],
+                translated: done?.translated ?? null,
             });
         });
     });
@@ -901,7 +945,7 @@ export function parseArgs(argv){
     };
     const flags = new Set(['--winetest', '--preset', '--timeout', '--jobs', '--failures', '--out',
         '--baseline', '--cork-config', '--winetest-url', '--gpu-adapter', '--graphics-config',
-        '--volume', '--windows', '--raw']);
+        '--volume', '--windows', '--raw', '--engine']);
     /** @type {string[]} */
     const specs = [];
     for (let i = 0; i < argv.length; i++)
@@ -916,13 +960,20 @@ export function parseArgs(argv){
         }
     }
     const build = argv.includes('--x64') ? WINETEST.x64 : WINETEST.i386;
+    const engine = value('--engine');
+    if (argv.includes('--engine') && !['jsc', 'v8'].includes(engine ?? '')
+        || engine && argv.includes('--browser'))
+    {
+        throw new Error('--engine is jsc or v8, and not with --browser, which has its own');
+    }
     return {
         build,
         winetest: value('--winetest', fileURLToPath(new URL(build.file, LOCAL))),
         fetch: argv.includes('--fetch'),
         winetestUrl: value('--winetest-url', build.url),
         preset: value('--preset'),
-        timeout: Number(value('--timeout', '120')),
+        engine: /** @type {'jsc' | 'v8' | undefined} */ (engine),
+        timeout: Number(value('--timeout', engine ? '400' : '120')),
         browser: argv.includes('--browser'),
         adapter: value('--gpu-adapter', 'swiftshader') ?? 'swiftshader',
         jobs: Number(value('--jobs', argv.includes('--browser') ? '1'
@@ -1309,7 +1360,7 @@ async function main(){
     const extracted = new URL(options.build.extracted, LOCAL);
     await mkdir(extracted, { recursive: true });
     const settings = { timeout: options.timeout, corkConfig: options.corkConfig,
-        volume: options.volume, windows: options.windows,
+        volume: options.volume, windows: options.windows, engine: options.engine,
         adapter: options.adapter, graphicsConfig: options.graphicsConfig };
     /** @type {Map<string, string>} module -> its bundle, for --browser */
     const bundles = new Map();
@@ -1400,6 +1451,11 @@ async function main(){
     await writeFile(new URL('report.md', out),
         markdown(report, { failures: options.failures, baseline }));
     console.log(`\nreport: ${fileURLToPath(new URL('report.md', out))}`);
+    if (options.engine && !translatedOn(report.tests))
+    {
+        console.error(`--engine ${options.engine}: NOT MEASURED, no test ran translated code`);
+        process.exitCode = 1;
+    }
     if (options.gate)
     {
         if (!baseline)
@@ -1409,7 +1465,7 @@ async function main(){
         const worse = regressions(report, baseline);
         console.log(worse.length === 0 ? 'gate: nothing got worse than the baseline'
             : `gate: ${worse.length} worse than the baseline\n${worse.join('\n')}`);
-        process.exitCode = worse.length === 0 ? 0 : 1;
+        process.exitCode = worse.length === 0 ? process.exitCode : 1;
     }
 }
 
