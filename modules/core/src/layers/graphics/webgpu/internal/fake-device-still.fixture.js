@@ -14,7 +14,7 @@
  * own (`PassRules`), kept where a real device refuses a frame.
  */
 
-import { bufferCopyRefusal, copyRefusal } from './copy-rules.fixture.js';
+import { bufferCopyRefusal, copyRefusal, mappedRefusal } from './copy-rules.fixture.js';
 
 /** @type {readonly any[]} */
 const NO_ENTRIES = Object.freeze([]);
@@ -334,7 +334,9 @@ class StillEncoder {
      * @param {number} size
      */
     copyBufferToBuffer(source, from, destination, to, size){
-        this.hold(bufferCopyRefusal(source, from, destination, to, size));
+        this.hold(bufferCopyRefusal(source, from, destination, to, size)
+            ?? mappedRefusal(source, 'copyBufferToBuffer')
+            ?? mappedRefusal(destination, 'copyBufferToBuffer'));
         this.name('copyBufferToBuffer', source, destination);
     }
 
@@ -360,8 +362,11 @@ class StillEncoder {
 
     /** @param {any} source @param {any} destination @param {any} size @param {string} what */
     copied(source, destination, size, what){
-        this.hold(copyRefusal(source, destination, size));
-        this.name(what, source.texture ?? source.buffer, destination.texture ?? destination.buffer);
+        const from = source.texture ?? source.buffer;
+        const to = destination.texture ?? destination.buffer;
+        this.hold(copyRefusal(source, destination, size) ?? mappedRefusal(from, what)
+            ?? mappedRefusal(to, what));
+        this.name(what, from, to);
     }
 
     finish(){

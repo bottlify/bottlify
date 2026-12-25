@@ -6,7 +6,9 @@
 
 import { toHalf } from '../../../../system/floats.js';
 import { noteBuffer, ownedBuffer } from '../../../../system/buffers.js';
-import { bufferCopyRefusal, copyRefusal, writeRefusal } from './copy-rules.fixture.js';
+import {
+    bufferCopyRefusal, copyRefusal, mappedRefusal, writeRefusal,
+} from './copy-rules.fixture.js';
 import { PassRules, createStillFrames, goneRefusal } from './fake-device-still.fixture.js';
 import { blockInfo } from './textures.js';
 
@@ -889,13 +891,17 @@ export function createFakeDevice(options = {}){
         /** What its copies name, asked at submit whether it is there and not mapped.
          * @type {[string, any][]} */
         encoder.named = [];
-        /** @param {string} what @param {any} from @param {any} to @param {string | null} why */
-        const copied = (what, from, to, why)=>{
+        /** The first thing the whole command buffer is refused for. @param {string | null} why */
+        const hold = why=>{
             if (why !== null && !encoder.invalid)
             {
                 encoder.invalid = true;
                 refuse(why);
             }
+        };
+        /** @param {string} what @param {any} from @param {any} to @param {string | null} why */
+        const copied = (what, from, to, why)=>{
+            hold(why ?? mappedRefusal(from, what) ?? mappedRefusal(to, what));
             encoder.named.push([what, from], [what, to]);
         };
         /** The render pass not ended yet: only its own commands may be encoded. @type {any} */
@@ -948,6 +954,10 @@ export function createFakeDevice(options = {}){
             pass.setBindGroup = (/** @type {number} */ index, /** @type {any} */ next,
                 /** @type {number[]} */ at = [])=>
             {
+                for (const { resource } of next?.descriptor?.entries ?? [])
+                {
+                    hold(mappedRefusal(resource?.buffer, 'a compute pass'));
+                }
                 groups[index] = next;
                 offsets = index === 0 ? [...at] : offsets;
                 group = groups[0] ?? next;

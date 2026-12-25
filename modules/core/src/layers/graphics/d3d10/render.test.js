@@ -1544,6 +1544,8 @@ test('a texture updated between two draws of a frame is written between them, an
         // blocks' one copy, which only a buffer can bring.
         const writes = h.gpu.of('copyBufferToTexture').length;
         update(3);
+        // Encoded with the next submit, once the buffer is unmapped.
+        await h.present();
         assert.equal(h.gpu.of('copyBufferToTexture').length, writes + (compressed ? 1 : 0));
     }
 });

@@ -219,6 +219,15 @@ export function bufferCopyRefusal(from, at, to, into, size){
             to.descriptor.size}` : null;
 }
 
+/**
+ * Stricter than WebGPU, which looks at a buffer as its commands are submitted: Safari refused
+ * whole submits whose copies were encoded out of a buffer mapped still.
+ *
+ * @param {any} one  a side of a command @param {string} what @returns {string | null}
+ */
+export const mappedRefusal = (one, what)=>(one?.mapped
+    ? `${what}: encoded over a buffer mapped still` : null);
+
 /** @param {any} buffer @param {number} at @param {number} bytes @returns {string | null} */
 export function writeRefusal(buffer, at, bytes){
     const { label, size, usage } = buffer.descriptor;

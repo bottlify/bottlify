@@ -107,7 +107,8 @@ test('buffers are copied and written by four bytes, inside themselves, where the
 test('a copy refused, or of a buffer mapped still, takes its whole submit with it', ()=>{
     for (const empty of [false, true])
     {
-        for (const fault of ['none', 'offset', 'mapped', 'destroyed'])
+        // `mapped` is over a buffer unmapped before the submit, which WebGPU allows.
+        for (const fault of ['none', 'offset', 'mapped', 'never unmapped', 'destroyed'])
         {
             const gpu = createFakeDevice({ quiet: empty, empty });
             const { device, queue } = gpu;
@@ -115,6 +116,8 @@ test('a copy refused, or of a buffer mapped still, takes its whole submit with i
             const [good, bad] = [0, 1].map(()=>device.createBuffer({ size: 1028, usage: 4,
                 mappedAtCreation: true }));
             new Uint8Array(good.getMappedRange()).fill(9);
+            good.unmap();
+            !/map/.test(fault) && bad.unmap();
             const encoders = [good, bad].map((from, k)=>{
                 const encoder = device.createCommandEncoder();
                 encoder.copyBufferToTexture({ buffer: from, bytesPerRow: 256,
@@ -122,8 +125,7 @@ test('a copy refused, or of a buffer mapped still, takes its whole submit with i
                 { width: 4, height: k === 0 ? 4 : 0 });
                 return encoder.finish();
             });
-            good.unmap();
-            fault !== 'mapped' && bad.unmap();
+            fault === 'mapped' && bad.unmap();
             fault === 'destroyed' && bad.destroy();
             queue.submit(encoders);
             assert.equal(gpu.errors.length > 0, fault !== 'none', `${empty} ${fault}`);
