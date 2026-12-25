@@ -1896,7 +1896,7 @@ impl<'a> Emitter<'a> {
             + most * (28 * self.deferred.n + 24 * self.region.blocks.len())
             + if self.x87.active { 1024 * (self.deferred.items().iter()
                 .filter(|(_, fix)| matches!(fix, Fix::X87 | Fix::Load { .. })).count()) } else { 0 };
-        self.b = Body::new(self.arena, room, marks);
+        self.b = main.follow(self.arena, room, marks);
         for k in 0..self.deferred.n {
             let (at, fix) = self.deferred[k];
             if let Fix::Exit(row) = fix {
