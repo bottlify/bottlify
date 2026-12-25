@@ -3689,6 +3689,8 @@ export function createRenderer(services){
     const passTargets = [];
     /** The factor it blends by. A frame's own would be copied as the frame first wrote it. */
     const passBlend = [0, 0, 0, 0];
+    /** The same as a pass takes it, written over: WebGPU reads it at the call. */
+    const BLEND = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
     /** The slices a clear is of. @type {any[]} */
     const CLEARED = [];
     /** Records a clear of one slice. @param {any} target @param {ArrayLike<number>} color */
@@ -8212,8 +8214,11 @@ export function createRenderer(services){
                     {
                         passBlend[channel] = blendFactor[channel];
                     }
-                    const [r, g, b, a] = passBlend;
-                    current.setBlendConstant({ r, g, b, a });
+                    BLEND.r = passBlend[0];
+                    BLEND.g = passBlend[1];
+                    BLEND.b = passBlend[2];
+                    BLEND.a = passBlend[3];
+                    current.setBlendConstant(BLEND);
                 }
                 for (let index = 0; index < pipeline.slots.length; index++)
                 {

@@ -11,8 +11,8 @@
  * 100 s" that was the slower in its load and in its level.
  */
 
-/** @typedef {{ at: number, frames: number, files: number }} Second  counted so far, at a time in
- *     ms: frames shown, and files opened */
+/** @typedef {{ at: number, frames: number, files?: number | null }} Second  counted so far, at a
+ *     time in ms: frames shown, and files opened, none from an engine that does not publish them */
 /** @typedef {{ at: number, by: string, before: number, after: number, seconds: number }}
  *     Opening  `at` ms; frames a second before it and after, over so many seconds after */
 
@@ -22,6 +22,9 @@ const PLAYS = 10;
 const LOADS = 0.001;
 /** The share of a stretch's seconds that may be otherwise: a file opened in play, a long frame. */
 const OTHERWISE = 0.2;
+
+/** Whether the engine said how many files were opened. @param {Second[]} seconds */
+const publishes = seconds=>typeof seconds.at(-1)?.files === 'number';
 
 /** Frames a second between two seconds. @param {Second} from @param {Second} to */
 const rate = (from, to)=>(to.at > from.at
@@ -44,11 +47,12 @@ export function openingOf(seconds, named = null){
     {
         from = seconds.findIndex(({ at })=>at >= named.at);
     }
-    else
+    else if (publishes(seconds))
     {
-        const opened = last.files - seconds[0].files;
+        const files = seconds.map(second=>second.files ?? 0);
+        const opened = files[files.length - 1] - files[0];
         const plays = seconds.map((now, n)=>n > 0
-            && now.files - seconds[n - 1].files <= opened * LOADS
+            && files[n] - files[n - 1] <= opened * LOADS
             && now.frames > seconds[n - 1].frames);
         // The longest run of seconds up to the end that is play all but for a few.
         let otherwise = 0;
@@ -77,6 +81,11 @@ export function describeOpening(seconds, opening){
     if (seconds.length < 2)
     {
         return 'when the program began to play: not measured';
+    }
+    if (opening === null && !publishes(seconds))
+    {
+        return 'when the program began to play: not measured: this engine does not publish the'
+            + ' files opened (filesystem\'s counters, "opened")';
     }
     return opening === null ? 'when the program began to play: NOT TOLD, it may not have: frames'
         + ' of this run are its load\'s too, and no speed of it'

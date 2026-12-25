@@ -9,6 +9,7 @@
  * talks to it through `createRemoteApp`.
  */
 
+import '../system/last-words.js';
 import { serveKeeper } from './keeper.js';
 
 serveKeeper(/** @type {any} */ (globalThis));

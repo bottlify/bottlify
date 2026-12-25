@@ -10,7 +10,9 @@ import { globSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import { listsByNumber } from './lists-by-number.mjs';
+import { random } from './guest-code/equivalence.mjs';
+import { listsByNumber, walkOf } from './lists-by-number.mjs';
+import { allocationPerCall } from '../../../tools/fixtures/allocation.mjs';
 
 /** What a body answers, a thrown error by its kind; what it did on the way under `log`. */
 const said = (/** @type {string} */ body)=>{
@@ -77,6 +79,10 @@ const BODIES = [
     'const l = [1, 2, 3]; for (const x of l){ l.pop(); log.push(x); }',
     'for (const x of [, 1]) log.push(x);',
     'for (const [k, { v }] of new Map([[1, { v: 2 }], [3, { v: 4 }]])) log.push(k, v);',
+    'const m = new Map([[1, [2]], [3, [4]]]);'
+        + ' for (const [k, [v]] of m.entries()) log.push(k, v);'
+        + ' for (const [v] of m.values()) log.push(v); for (const k of m.keys()) log.push(k);',
+    'for (const [k, v] of Object.entries({ a: 1, b: 2 })) log.push(k, v);',
     'const s = new Set([1, 2]); for (const x of s){ if (x < 6) s.add(x + 2); log.push(x); }',
     'for (const c of "a\u{1f600}b") log.push(c);',
     'for (const x of new Uint8Array([7, 8])) log.push(x);',
@@ -121,6 +127,100 @@ test('one read later is what it was as the call was made, awaited or not', async
     assert.deepEqual(now, was);
 });
 
+/**
+ * A pattern and what it is given, at random: holes, defaults, rests, patterns in it, and an
+ * object's; and lists short, with holes, written out, or of what is no array. Each default and
+ * each item notes that it was worked out, so that the order is compared too.
+ *
+ * @param {() => number} next
+ */
+function randomPlace(next){
+    /** @type {string[]} */
+    const names = [];
+    let notes = 0;
+    const noted = (/** @type {string} */ value)=>`note(${++notes}, ${value})`;
+    const name = ()=>{
+        names.push(`v${names.length}`);
+        return /** @type {string} */ (names.at(-1));
+    };
+    const value = ()=>['1', 'undefined', 'null', '0x90000000', '"s"', '[7, 8]', '"\u{1f600}b"',
+        '[, 5]'][next() % 8];
+    /** @param {number} depth @returns {string} */
+    const list = depth=>[()=>`[${Array.from({ length: next() % 5 }, ()=>(
+        next() % 7 === 0 ? '' : noted(depth > 0 && next() % 2 ? list(depth - 1) : value())))
+        .join(', ')}]`, ()=>`new Set([${value()}, 2])`, ()=>'new Map([[1, [2, 3]], [4, [5]]])',
+    ()=>'"\u{1f600}xy"', ()=>'new Uint8Array([9, 8, 7])', ()=>'x',
+    ()=>'new Map([[[1, 2], [3]], [[4], "ef"]]).entries()', ()=>'new Set([[1], [2, 3]]).values()',
+    ()=>'Object.entries({ a: 1, b: [2] })'][next() % 12 % 9]();
+    /** @param {number} depth @returns {string} */
+    const pattern = depth=>{
+        const items = Array.from({ length: next() % 4 }, ()=>{
+            const kind = next() % 8;
+            const one = kind === 0 ? '' : kind === 1 && depth > 0 ? `${pattern(depth - 1)} = [1, 2]`
+                : kind === 2 ? `{ length: ${name()} } = "abc"` : name();
+            return one !== '' && !one.includes('=') && next() % 3 === 0
+                ? `${one} = ${noted(value())}` : one;
+        });
+        const rest = next() % 4 === 0 ? [`...${name()}`] : [];
+        const open = items.at(-1) === '' && rest.length === 0 ? ',' : '';
+        return `[${[...items, ...rest].join(', ')}${open}]`;
+    };
+    const taken = pattern(2);
+    const answer = `[${names.join(', ')}]`;
+    const given = list(2);
+    return [`const ${taken} = ${given}; return ${answer};`,
+        `let ${taken} = ${given}, last = ${noted('4')}; return [last, ...${answer}];`,
+        `return ((${taken}, n = ${noted('3')})=>[n, ...${answer}])(${given});`,
+        `return (function(${taken}){ return ${answer}; })(${given});`,
+        `const out = [];`
+            + ` for (const ${taken} of [${given}, x]) { out.push(${answer}); } return out;`,
+        `const out = []; for (const ${taken} of [x, ${given}]) out.push(${answer}); return out;`,
+        `let ${['q', ...names].join(', ')}; ${taken} = ${given}; return ${answer};`,
+        `const out = []; for (const v of ${given}) { if (${noted('v')} === 2) continue;`
+            + ' if (v === null) break; out.push(v); } return out;',
+        `const out = [], l = [...${given}]; for (let v of l) { out.push(v); v = 1;`
+            + ' if (out.length < 9) l.push(out.length); else l.length = 0; } return out;',
+        `const out = []; for (const a of ${given}) for (const ${pattern(1)} of [a, x, "cd"])`
+            + ' out.push(a); return out;',
+        `let p = 1, q = 2, r = [3, 4]; [${['p', 'q', 'r[0]'].slice(next() % 3).join(', ')}] = ${
+            ['[q, p, r[1]]', '[r[1], q, p]', given][next() % 3]}; return [p, q, r];`][next() % 11];
+}
+
+test('at random too, and in the same order', ()=>{
+    /** What a place answers or throws, and what it noted. @param {string} code */
+    const outcome = code=>{
+        /** @type {number[]} */
+        const notes = [];
+        const note = (/** @type {number} */ id, /** @type {any} */ value)=>{
+            notes.push(id);
+            return value;
+        };
+        const run = new Function('x', 'note', code);
+        return [[1, [2, 3], 'ab'], []].map(x=>{
+            try
+            {
+                return { answer: run(x, note), notes: notes.splice(0) };
+            }
+            catch (e){
+                return { threw: /** @type {Error} */ (e).constructor.name, notes: notes.splice(0) };
+            }
+        });
+    };
+    const next = random(17);
+    let changed = 0;
+    let threw = 0;
+    for (let round = 0; round < 6000; round++)
+    {
+        const code = randomPlace(next);
+        const written = listsByNumber(code);
+        changed += written === code ? 0 : 1;
+        const before = outcome(code);
+        threw += before.some(one=>'threw' in one) ? 1 : 0;
+        assert.deepEqual(outcome(written), before, `${code}\n${written}`);
+    }
+    assert.ok(changed > 4000 && threw < 3000, `${changed} written anew, ${threw} throw`);
+});
+
 test('it makes nothing where the iterator made an object an element', ()=>{
     const work = `const list = [1, 2, 3, 4, 5]; let sum = 0;
         const three = ([a, b, c])=>{ sum += a + b + c; };
@@ -143,6 +243,22 @@ test('it makes nothing where the iterator made an object an element', ()=>{
     assert.ok(now < 8, `${now} bytes a call`);
 });
 
+test('a loop through a Map makes nothing once compiled, as in the source', async()=>{
+    const map = new Map(Array.from({ length: 8 }, (_, i)=>[i, { i }]));
+    const code = 'let sum = 0; for (const one of map.values()) sum += one.i;'
+        + ' for (const one of set) sum += one; return sum;';
+    const run = new Function('map', 'set', listsByNumber(code));
+    // Each loop of a bundle goes through its own kind of thing.
+    const others = new Function('map', 'set', listsByNumber(code.replaceAll('one', 'two')));
+    for (let i = 0; i < 2000; i++)
+    {
+        others({ values: ()=>[{ i: 1 }] }, [1, 2]);
+    }
+    const set = new Set([1, 2, 3]);
+    const { heap } = await allocationPerCall(()=>void run(map, set));
+    assert.ok(heap < 8, `${heap} bytes`);
+});
+
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SOURCES = globSync('{core,cork}/src/**/*.js', { cwd: ROOT })
     .filter(name=>!/test|fixture/.test(name));
@@ -151,7 +267,7 @@ const SOURCES = globSync('{core,cork}/src/**/*.js', { cwd: ROOT })
 const holds = (node, is)=>is(node)
     || (ts.forEachChild(node, child=>holds(child, is) || undefined) ?? false);
 
-test('no list of the tree goes through an iterator in a bundle, and all of it still parses', ()=>{
+test('no list of the tree goes by an iterator in a bundle, and all of it still parses', ()=>{
     let lists = 0;
     for (const file of SOURCES)
     {
@@ -170,6 +286,7 @@ test('no list of the tree goes through an iterator in a bundle, and all of it st
             ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name)
                 && node.initializer !== undefined
             || ts.isForOfStatement(node) && !node.awaitModifier
+                && walkOf(node.expression) === null
                 && ts.isVariableDeclarationList(node.initializer));
         assert.ok(!left, file);
     }

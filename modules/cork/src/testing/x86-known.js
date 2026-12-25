@@ -34,7 +34,7 @@ const FSTP1_EMPTY = 'FSTP1 (D9 D8+i) on an empty ST(0): the processor only pops'
 const EVERY_TIER = ['interpreter', 'wasm', 'translated'];
 
 /** @type {readonly KnownFailure[]} */
-const KNOWN_FAILURES = Object.freeze(/** @type {KnownFailure[]} */ ([
+export const KNOWN_FAILURES = Object.freeze(/** @type {KnownFailure[]} */ ([
     { index: 1983, code: 'c746c817adfc19db46c8dbe3d9d9', tiers: EVERY_TIER, reason: FSTP1_EMPTY },
     { index: 5867, code: 'ddddd9eed9f7d9d8c7843dc80000005488ee16c7843dcc000000ee1ea93bdfac3dc8'
         + '000000d9f7', tiers: EVERY_TIER, reason: FSTP1_EMPTY },
@@ -50,15 +50,17 @@ const KNOWN_FAILURES = Object.freeze(/** @type {KnownFailure[]} */ ([
  * @param {import('./x86-corpus.js').X86Case} one
  * @param {{ name: string }[]} divergences
  * @param {'interpreter' | 'wasm' | 'translated'} tier
+ * @param {readonly KnownFailure[]} [list]
  * @returns {'known' | 'stale' | 'judged'}
  */
-export function judged(one, divergences, tier){
-    const listed = KNOWN_FAILURES.find(known=>known.index === one.index);
+export function judged(one, divergences, tier, list = KNOWN_FAILURES){
+    const listed = list.find(known=>known.index === one.index);
     if (listed === undefined || !listed.tiers.includes(tier))
     {
         return 'judged';
     }
-    if (listed.code !== Buffer.from(one.code.subarray(0, -1)).toString('hex'))
+    if (listed.code !== [...one.code.subarray(0, -1)]
+        .map(byte=>byte.toString(16).padStart(2, '0')).join(''))
     {
         throw new Error(`known failure #${listed.index} names other bytes than the corpus's case`);
     }

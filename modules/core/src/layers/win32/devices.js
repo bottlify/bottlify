@@ -41,7 +41,12 @@ const MB = 1024 * 1024;
 /** @param {number} major @param {number} minor @returns {ShaderVersion} */
 const version = (major, minor)=>Object.freeze({ major, minor });
 
-/** @param {VideoCard} card @returns {VideoCard} */
+/**
+ * A card without its memory, which is the machine's to say (`ShownCard`).
+ * @typedef {Omit<VideoCard, 'memory'>} KnownCard
+ */
+
+/** @param {KnownCard} card @returns {KnownCard} */
 const known = card=>Object.freeze(card);
 
 /**
@@ -50,35 +55,35 @@ const known = card=>Object.freeze(card);
  * and asks the one it knows for that card's shaders. The ids are pci.ids'; the subsystem,
  * revision and driver are those of one machine's DxDiag report each (`roadmap/decisions.md`).
  *
- * @type {Readonly<Record<string, VideoCard>>}
+ * @type {Readonly<Record<string, KnownCard>>}
  */
 export const VIDEO_CARDS = Object.freeze({
     // GeForce4 Ti 4600.
     sm1: known({ driverFormats: [],
         vendorId: 0x10de, deviceId: 0x0250, subsystemId: 0x2890107d,
         revision: 0xa3, driverVersion: '6.14.10.6693', driverDate: [2004, 10, 29],
-        memory: 128 * MB, vertexShader: version(1, 1), pixelShader: version(1, 3),
+        vertexShader: version(1, 1), pixelShader: version(1, 3),
         rectangleBump: true }),
     // Radeon 9800 Pro.
     sm2: known({ driverFormats: [],
         vendorId: 0x1002, deviceId: 0x4e48, subsystemId: 0x00021002,
         revision: 0x00, driverVersion: '6.14.10.6546', driverDate: [2005, 5, 3],
-        memory: 128 * MB, vertexShader: version(2, 0), pixelShader: version(2, 0) }),
+        vertexShader: version(2, 0), pixelShader: version(2, 0) }),
     // GeForce 7800 GTX.
     sm3: known({ driverFormats: ['NULL'],
         vendorId: 0x10de, deviceId: 0x0091, subsystemId: 0x02c210de,
         revision: 0xa1, driverVersion: '6.14.10.8443', driverDate: [2006, 4, 5],
-        memory: 256 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
+        vertexShader: version(3, 0), pixelShader: version(3, 0) }),
     // GeForce 8800 GTX: model 4 under Direct3D 10, 3.0 under Direct3D 9.
     sm4: known({ driverFormats: ['INTZ', 'NULL'],
         vendorId: 0x10de, deviceId: 0x0191, subsystemId: 0x039c10de,
         revision: 0xa2, driverVersion: '7.15.11.65', driverDate: [2007, 2, 10],
-        memory: 768 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
+        vertexShader: version(3, 0), pixelShader: version(3, 0) }),
     // GeForce GTX 480: model 5 under Direct3D 11.
     sm5: known({ driverFormats: ['INTZ', 'NULL'],
         vendorId: 0x10de, deviceId: 0x06c0, subsystemId: 0x83491043,
         revision: 0xa3, driverVersion: '8.17.12.7061', driverDate: [2011, 4, 8],
-        memory: 1536 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
+        vertexShader: version(3, 0), pixelShader: version(3, 0) }),
 });
 
 /**
@@ -99,25 +104,25 @@ export const PCI_VENDOR_IDS = Object.freeze({
 
 /**
  * Which card a machine shows: one of `VIDEO_CARDS` by name, else the browser's, by WebGPU's word
- * for its vendor; `memory`, in megabytes where the bottle sets it, in place of the card's.
+ * for its vendor; `memory`, in megabytes, what the machine gives it (`graphics/choice.js`
+ * `shownCard`).
  *
  * @typedef {{ profile?: string, vendor?: string, memory?: number }} ShownCard
  */
 
 /**
- * That card's record. Of the browser's only the vendor is known; its memory is a DirectX 9 card's.
+ * That card's record. Of the browser's only the vendor is known. Where no machine says the memory,
+ * it is that of a bottle of 1 GiB.
  *
  * @param {ShownCard} [how]
  * @returns {VideoCard}
  */
-export function videoCard({ profile, vendor, memory } = {}){
+export function videoCard({ profile, vendor, memory = 256 } = {}){
     const card = VIDEO_CARDS[profile ?? ''] ?? known({
         vendorId: PCI_VENDOR_IDS[(vendor ?? '').toLowerCase()] ?? 0, deviceId: 0,
         subsystemId: 0, revision: 0, driverVersion: '1.0.0.0', driverDate: [2026, 1, 1],
-        memory: 256 * MB,
     });
-    return memory !== undefined && Number.isFinite(memory) && memory > 0
-        ? known({ ...card, memory: memory * MB }) : card;
+    return Object.freeze({ ...card, memory: memory * MB });
 }
 
 /** @param {number} value @param {number} digits */

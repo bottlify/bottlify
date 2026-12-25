@@ -13,6 +13,7 @@ import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { STORE_SPACE } from './internal/store-relay.js';
+import { LONG_ANSWER_WORDS, longAnswers } from './internal/long-answers.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
@@ -30,6 +31,7 @@ import {
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 import { readWaited } from '../../system/waited.js';
+import { hostFailure, isStackSpent } from '../../system/host-stack.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -546,6 +548,7 @@ export function createCpuModule(){
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
+             *          longAnswers: ReturnType<typeof longAnswers> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          afterTrap: (() => void) | null,
              *          awaited: (() => boolean) | null,
@@ -607,6 +610,7 @@ export function createCpuModule(){
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
+                longAnswers: null,
                 beforeTrap: null,
                 afterTrap: null,
                 // Whether another executor waits for this one's answer (`awaitedBy`).
@@ -863,6 +867,7 @@ export function createCpuModule(){
             if (settings.executors > 1)
             {
                 state.unbroken = unbrokenTable(placeWords(forLife, UNBROKEN_WORDS));
+                state.longAnswers = longAnswers(placeWords(forLife, LONG_ANSWER_WORDS));
             }
 
             /** @type {(id: number) => void} */
@@ -1316,6 +1321,7 @@ export function createCpuModule(){
                             ...(settings.executorWorker
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
+                            longAnswers: state.longAnswers?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -2032,6 +2038,9 @@ export function createCpuModule(){
                             + ' executor\'s alone');
                     }
                 },
+                /** What the executors waited long for this thread to answer, by its trap or
+                 * `Asked`; null where the process runs on this thread alone. */
+                longAnswers: ()=>state.longAnswers?.rows() ?? null,
                 /**
                  * Tells this executor's translator when another executor waits
                  * for this one's answer: it stops forming at the next region and
@@ -2119,39 +2128,11 @@ export function createCpuModule(){
                         const eip = machine.eip();
                         // The engine's own limit, not the program's: the wasm frames
                         // that held the registers are gone, so it cannot go on, but
-                        // it is reported as the loss it is, naming the setting.
-                        if (/call stack|too much recursion/i.test(e.message))
-                        {
-                            state.lastFault ??= hostFault({
-                                vector: 8,
-                                name: 'host stack exhausted',
-                                errorCode: 0,
-                                eip,
-                                detail: 'host stack exhausted at '
-                                    + `0x${eip.toString(16).padStart(8, '0')}`
-                                    + `: translated code's nested calls (callDepth) overran this`
-                                    + ` thread's native stack (${e.name}: ${e.message}); the`
-                                    + ` engine measures callDepth at start, a run may name`
-                                    + ` a lower one`,
-                            });
-                        }
-                        else
-                        {
-                            state.lastFault ??= hostFault({
-                                vector: 8,
-                                name: 'double fault',
-                                errorCode: 0,
-                                eip,
-                                detail: `double fault at 0x${eip.toString(16).padStart(8, '0')}`
-                                    // Memory refused, say: the error's own name and
-                                    // message go first (JavaScriptCore's stack carries
-                                    // no message).
-                                    + `: the host said: ${e.name}: ${e.message} at `
-                                    + String(/** @type {any} */ (e).stack ?? '')
-                                        .split('\n').filter(line=>!line.startsWith(e.name))
-                                        .slice(0, 8).join(' '),
-                            });
-                        }
+                        // it is reported as the loss it is, with whose it was.
+                        const name = isStackSpent(e) ? 'host stack exhausted' : 'double fault';
+                        state.lastFault ??= hostFault({ vector: 8, name, errorCode: 0, eip,
+                            detail: `${name} at 0x${eip.toString(16).padStart(8, '0')}: ${
+                                hostFailure(e)}` });
                         // Nothing more may run: the next slice would only walk
                         // into the same error.
                         machine.halt();
@@ -2424,14 +2405,13 @@ export function createCpuModule(){
                  */
                 setContextStack(context, low, high){
                     const { block, layout } = context;
-                    if (!(block instanceof Uint8Array) || state.engine === null)
+                    if (!(block instanceof Uint8Array))
                     {
                         return;
                     }
-                    state.engine.writeStackBounds?.(
+                    state.host?.nameStack?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinRange?.(low, high);
                 },
 
                 /**

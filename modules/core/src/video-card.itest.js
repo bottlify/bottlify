@@ -99,10 +99,10 @@ async function everyoneSays(options, wanted,
     }
 }
 
-/** @param {import('./layers/win32/devices.js').VideoCard} card */
+/** In a bottle of 1 GiB. @param {import('./layers/win32/devices.js').KnownCard} card */
 const wantedOf = card=>[[[card.vendorId, 4], [card.deviceId, 4], [card.subsystemId, 8],
     [card.revision, 2]].map(([value, digits])=>value.toString(16).padStart(digits, '0')).join(':'),
-card.driverVersion, String(card.memory / MB)];
+card.driverVersion, '256'];
 
 for (const [profile, card] of Object.entries(VIDEO_CARDS))
 {
@@ -122,7 +122,13 @@ for (const [vendor, id, nvapiSays] of /** @type {[string, string, string | null]
         });
 }
 
-test('a bottle\'s own memory stands above the card\'s, for every API',
+test('a quarter of the bottle\'s RAM is the card\'s memory, for every API',
+    { timeout: 200000 }, async()=>{
+        await everyoneSays({ gpuProfile: 'sm3', memorySize: 512 * MB },
+            [...wantedOf(VIDEO_CARDS.sm3).slice(0, 2), '128']);
+    });
+
+test('the memory a bottle names stands above that, for every API',
     { timeout: 200000 }, async()=>{
         await everyoneSays({ gpuProfile: 'sm3', graphics: { videoMemory: 512 } },
             [...wantedOf(VIDEO_CARDS.sm3).slice(0, 2), '512']);

@@ -1787,7 +1787,9 @@ compares the arithmetic flags at a divide error only. *2026-10-26.*
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
 engine's instruction is the processor's, which keeps the destination's NaN quietened, else the
-source's; only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
+source's - until the engine optimises: wasm leaves the choice open, and V8's optimised code may
+swap an addition's or a multiplication's operands and answer with the source's (`addsd`, `mulsd` of
+two NaNs, node 24, after some thousand calls; `x86-corpus.mjs` counts such answers apart); only an invalid operation's NaN (0/0, inf - inf, the root of a negative) is made the
 processor's default one, sign set, and only on a host whose own default NaN is positive, an arm64
 one. There a NaN operand's payload may come out as that host's rule chooses it. Modelling the
 processor's choice after every float operation cost the long-mode translator three vector
@@ -1884,8 +1886,10 @@ adds it, where looking each up was a quarter to a half of the table's cost: stac
 thread touches - tens of threads by 2 MiB, against the gigabytes the MMU exists to save - and the
 run is pinned (never compacted or paged out). The thread's state holds the run's committed bounds;
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
-a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
-title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+a larger stack, a fiber's or a program's own runs a variant of the region without it. Where no
+run is free for the whole reserve, the bounds are those of the row the stack's top lies in
+(2026-12-25: until then the whole was named as if it lay in one). Revisit if a title's threads
+make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
 **B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
 day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
@@ -2021,7 +2025,7 @@ whichever way the library is reached. *2026-10-11.*
 
 **The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
 (`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
-driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+driver's version and date, the shader versions - and DirectDraw, Direct3D 8 to 11,
 DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
 it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
@@ -2031,9 +2035,12 @@ Bottlify's everywhere, the driver's file too, whose version is the card's.
 The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
 machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
 (matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
-(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
-768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
-so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). A driver is the
+card's whatever Windows the bottle has, so an 8800 on XP names a Vista driver.
+The card's memory is a quarter of the bottle's RAM, whichever card it is, and not the board's own
+(the owner's word, 2026-12-25): a game sizes its textures by it, and here they lie in the tab, which
+the player chose the size of with the bottle. A bottle of 512 MiB so tells of 128 MB, where a game
+may start at a lower quality than its card would; `graphics.videoMemory` says another number.
 A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
 DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
 card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.

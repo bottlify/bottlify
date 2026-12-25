@@ -23,6 +23,7 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { D3DFMT, D3DPOOL, D3DRS as D3DRS9, D3DSWAPEFFECT, D3D_OK } from './constants.js';
 import { D3DSAMP } from './samplerstates.js';
 import { D3DFMT_INDEX, D3DPT, D3DRS, D3DTS, D3DTSS } from '../d3d8/constants.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { createDirect3D9 } from './device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
@@ -2739,3 +2740,54 @@ test('a shader\'s text made anew after the draws that followed is the one its mo
         assert.ok(shaderTexts.madeAnew >= again && shaderTexts.held < 5,
             JSON.stringify(shaderTexts));
     });
+
+test('draws of one state over more textures than a level has materials make nothing, each bound'
+    + ' its own, through a pixel shader and through the fixed stage', async()=>{
+    for (const fixed of [false, true])
+    {
+        const h = harness();
+        const { device, gpu } = h;
+        /** @type {{ shader?: any }} */
+        const shader = {};
+        assert.equal(device.CreateVertexShader(fixed ? TEXTURED_VERTEX_SHADER : VERTEX_SHADER,
+            shader), D3D_OK);
+        device.SetVertexShader(shader.shader);
+        if (!fixed)
+        {
+            assert.equal(device.CreatePixelShader(PIXEL_SHADER, shader), D3D_OK);
+            device.SetPixelShader(shader.shader);
+        }
+        const textures = Array.from({ length: 24 }, ()=>{
+            /** @type {{ texture?: any }} */
+            const made = {};
+            assert.equal(device.CreateTexture(2, 2, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made),
+                D3D_OK);
+            return made.texture;
+        });
+        const frame = async()=>{
+            device.BeginScene();
+            for (let draw = 0; draw < 96; draw++)
+            {
+                device.SetTexture(0, textures[draw % 24]);
+                device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1);
+            }
+            device.EndScene();
+            device.Present();
+            await device.idle();
+        };
+        await frame();
+        const views = gpu.of('setBindGroup').filter((/** @type {any} */ call)=>call.index === 2)
+            .map((/** @type {any} */ call)=>call.group.descriptor.entries);
+        assert.equal(views.length, 96);
+        assert.equal(new Set(views.map(entries=>entries[0].resource)).size, 24);
+        views.forEach((entries, draw)=>{
+            assert.equal(entries[0].resource, views[draw % 24][0].resource);
+            assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.binding), [0, 1]);
+        });
+        const named = ['boundBindings', 'bindingListOf', 'keptBindings', 'samplerEntriesOf',
+            'replayProgram', 'preparedThrough', ...fixed ? [] : ['samplerBindingsOf']];
+        assert.equal(await bytesMadeIn('/d3d8/render.js', frame, { named }), 0,
+            fixed ? 'the fixed stage' : 'a shader');
+        assert.deepEqual(gpu.errors, []);
+    }
+});

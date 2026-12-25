@@ -68,8 +68,12 @@ test('a heap counts what the last collection marked and what is new, by class', 
 test('16 KB that are no block have no machine', ()=>{
     assert.equal(machineOf(block({})), MACHINE);
     assert.equal(machineOf(new Uint32Array(PAGE)), null);
-    assert.equal(machineOf(block({ machine: MACHINE + 8 })), null, 'a machine begins a page');
+    assert.equal(machineOf(block({ machine: MACHINE + 8 })), null,
+        'a machine lies at sixteen bytes');
     assert.equal(machineOf(block({ cycle: 0 })), null);
+    assert.equal(machineOf(block({ cycle: 340 })), MACHINE, 'a heap collected often is one still');
+    // Under Malloc=1 the system's allocator places it: low, and at any sixteen bytes.
+    assert.equal(machineOf(block({ machine: 0x55d0c0a81010 })), 0x55d0c0a81010);
 });
 
 test('blocks go to their machines, with the pages of each that are there', ()=>{

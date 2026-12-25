@@ -625,6 +625,14 @@ clipboard. A file's size is its length, not what the disk holds: a bundle's `.bl
 long as the bundle unpacked, written only where blocks arrived, so the files can sum to many times
 what the estimate says. A file a running engine holds open may not answer and is counted as locked.
 
+## `../webkit-probe/simd-extmul.html`: has the browser's interpreter wasm's widening multiply
+
+One file, opened as it is. Three modules of a few instructions, each called once, and 5 is right in
+each: `i64x2.extmul_low_i32x4_u` of two constants, `i64x2.mul` of two loads, `extmul` of two loads.
+WebKitGTK 2.52.6 with `JSC_useWasmIPIntSIMD=1` throws "Unreachable code should not be executed" at
+the first and ends the page's process at the third, every time; without the switch all are right.
+A `pmuludq` of a program becomes one.
+
 ## Two rules the numbers depend on
 
 - A frame rate is counted on the canvas the person sees (the browser's

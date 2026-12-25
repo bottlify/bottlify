@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    KINDS,
     argBytesOf, declarationOf, isDeclared, kindOf, noRoomFor, noRoomOf, parametersOf, partsOf,
     pointersOf, resultKindOf, returnsPointer, shapeOf, slotsOf,
 } from './signature.js';
+import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
 
 test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
     const params = parametersOf('HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,'
@@ -151,3 +153,33 @@ test('what a function answers for want of memory is its result\'s type\'s to tel
             assert.equal(noRoomOf(untold), null, untold);
         }
     });
+
+test('a type reads the same unnamed, named and among others, however often it was read', ()=>{
+    /** What a signature says of its second parameter. @param {string} param */
+    const said = param=>{
+        const { argBytes, ...places } = declarationOf(`void F(int a, ${param})`);
+        return { argBytes, ...places };
+    };
+    for (const type of KINDS.keys())
+    {
+        const alone = said(type);
+        for (const again of [`${type} x`, `const ${type} x`, `${type} Named`, `${type} x`])
+        {
+            assert.deepEqual(said(again), alone, again);
+        }
+        assert.deepEqual(said(`${type} *x`).addresses, [1], `${type} *`);
+        assert.deepEqual(said(`${type} x[4]`).addresses, [1], `${type} []`);
+    }
+    // The word after these may be the type and not a name.
+    assert.deepEqual(said('unsigned char').dwords, { 1: 'u8' });
+    assert.deepEqual(said('unsigned n').dwords, { 1: 'u32' });
+    assert.notDeepEqual(said('struct in_addr').quadwords, said('struct sockaddr_x').structs);
+});
+
+test('a signature met first makes a few of what is kept of it', async()=>{
+    let made = 0;
+    const { heap } = await allocationPerCall(()=>{
+        declarationOf(`BOOL F${made++}(HWND hWnd, LPCWSTR lpText, DWORD dwFlags, void *out)`);
+    });
+    assert.ok(heap < 5000, `${heap} bytes`);
+});

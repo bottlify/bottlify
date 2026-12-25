@@ -187,6 +187,7 @@ const SILENT_MS = 60_000;
  *     config: Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory' | 'executor'>,
  *     workerUrl?: URL, open?: typeof openWorker, bell?: ReturnType<typeof createBell>,
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
+ *     longAnswers?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
  *         space: import('../../cache/module.js').CacheSpace } | null,
@@ -202,6 +203,7 @@ const SILENT_MS = 60_000;
  *     worker is opened (`openWorker`, one a test watches); config: the
  *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
+ *     longAnswers: the process's table of its long answers (`long-answers.js`);
  *     store: the run's translation store, which the executor's translator asks through here;
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
  *     space), where a record of the store the executor asks for is put once and read in place;
@@ -213,7 +215,8 @@ const SILENT_MS = 60_000;
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), open = openWorker,
-    bell = createBell(run), unbroken = undefined, store = null, cache = null, account,
+    bell = createBell(run), unbroken = undefined,
+    longAnswers = undefined, store = null, cache = null, account,
     storeFailed })
 {
     const room = host.makeRoomFor?.(index) ?? null;
@@ -551,7 +554,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
         const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
-                interpreter,
+                longAnswers, interpreter,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 records: sharedRecords(store, joined),
                 // Where its pages lie, and in a space its process's own range.
