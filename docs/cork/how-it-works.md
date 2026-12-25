@@ -106,10 +106,13 @@ so only the host's rows hold entries at those addresses. Each region record owns
 even when two tops use the same stored function. A relink installs the new function and
 moves the entries before releasing the old cell. A write that changes the code removes
 the entries, including any shortcut for an empty function, before the cell can be reused.
+A block of 8 KB of code has 1024 slots of its own, three pages, so the hash takes memory by the
+code a program met; a search that has looked at 16 slots goes on a block further each time, so a
+block with more entries than slots makes none long ([`entries.js`](../../modules/cork/src/runtime/entries.js)).
 
 For a diagnostic run, pass `--cork-config '{"checkTransfers":true}'` to the game runner.
 Each executor reports counts by path under `transfer checks` and the first eight disagreements
-under `transfer mismatch`. A linked call, its top-specific slow helper, a tail call, an empty
+under `transfer mismatch`. A linked call, a tail call, an empty
 return and a predicted callee all check before taking the shortcut. This can be slow.
 With the setting off the emitter adds no import or instructions. Checked translations have
 separate cache keys. For a count before and after a run, read the number from

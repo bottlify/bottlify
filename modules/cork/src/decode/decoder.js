@@ -772,7 +772,8 @@ function decodeAt(eip){
         operands[index] = operand;
     }
 
-    const length = cursor - eip;
+    // A small integer whatever the addresses are (`whole`).
+    const length = (cursor - eip) | 0;
     for (let index = 0; index < operands.length; index++)
     {
         const operand = operands[index];

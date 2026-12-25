@@ -22,7 +22,10 @@
  *     apt-get install -y --no-install-recommends webkit2gtk-driver libwebkitgtk-6.0-4 xvfb
  *     node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5]
  *         [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json]
- *         [--browser webkit|chrome]
+ *         [--browser webkit|chrome] [--stands S]
+ *
+ * `--stands S`: after S seconds with no frame each worker's wait in the kernel and its stack are
+ * told, by gdb: a hang says where by itself, and a long load too. 0, never.
  */
 
 import { spawn } from 'node:child_process';
@@ -34,7 +37,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import { REPO_ROOT, bundleDir, isMain, number, option } from '../lib/common.mjs';
 import { fakeGpuModule } from '../lib/fake-gpu.mjs';
+import { workersOf } from '../lib/webkit-threads.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
 import { diskScript, openDisk } from '../lib/webkit-disk.mjs';
+import { describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { ensureEntry } from './play.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -46,10 +52,12 @@ const BROWSERS = { webkit: '/usr/lib/x86_64-linux-gnu/webkitgtk-6.0/MiniBrowser'
  * WebKitGTK 2.52 compiles a function with a v128 local at its first call; Safari since 26.2
  * interprets it (WebKit 300666), so what is held for cold code is not one and the same.
  */
-const AS_SAFARI = { JSC_useWasmIPIntSIMD: '1' };
+export const AS_SAFARI = { JSC_useWasmIPIntSIMD: '1' };
 /** What Safari has on and this build off: the origin's own file system. */
 const FEATURES = ['StorageAPI', 'FileSystem', 'AccessHandle'];
 const MB = 1048576;
+/** Lines of stands told of a run: each look stops the page's process for a second. */
+const STOOD_MOST = 40;
 const PAGE = 4096;
 
 /**
@@ -81,7 +89,17 @@ async function start({ entry, imagePath, prefix, args, memory, executors, cork, 
             say({ ended: `failed: ${error?.message ?? error}` }));
         const { openFrameClock } = await import(/** @type {any} */ ('/src/host/frame-clock.js'));
         const range = await app.frameClock();
-        setInterval(()=>say({ frames: range ? openFrameClock(range).read(0, []) : 0 }), 1000);
+        const from = performance.now();
+        setInterval(async()=>{
+            const frames = range ? openFrameClock(range).read(0, []) : 0;
+            say({ frames });
+            const at = performance.now() - from;
+            const layers = await app.diagnostics();
+            const of = (/** @type {string} */ name)=>layers.find(
+                (/** @type {any} */ layer)=>layer.name === name)?.metrics;
+            say({ second: { at, frames, files: (of('filesystem')?.handles?.opened ?? 0)
+                + (of('cache')?.reader?.lookedUp ?? 0) } });
+        }, 1000);
         setTimeout(async()=>{
             const { metrics } = (await app.debug.tables()).find((/** @type {any} */ one)=>
                 one.name === 'cpu');
@@ -341,12 +359,13 @@ export function wordsOf(file){
  * One run.
  * @param {{ dist: string, entry: string, imagePath: string, prefix: string | null,
  *     args: string, memory: number | null, executors: number, cork: Record<string, unknown>,
- *     seconds: number, every: number, gc: boolean, browser?: Browser,
- *     atEnd?: (pid: number) => any }} how  `atEnd`: what else is read of the page's process, which
+ *     seconds: number, every: number, gc: boolean, browser?: Browser, stands?: number,
+ *     atEnd?: (pid: number) => any }} how  `stands`: seconds with no frame after which each
+ *     worker's place is told, 0 never; `atEnd`: what else is read of the page's process, which
  *     stands still meanwhile, after the last reading
  */
 export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit', atEnd,
-    ...program })
+    stands = 0, ...program })
 {
     const home = mkdtempSync(join(tmpdir(), 'webkit-'));
     const said = join(home, 'said');
@@ -365,10 +384,15 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
             ? `import '/sandbox/before.js';${code}` : code) });
     const page = await openPage(`http://127.0.0.1:${server.port}/sandbox/index.html`, home, gc,
         browser);
+    const machine = watchMachine();
     try
     {
         /** @type {{ s: number, rss: number, frames: number }[]} */
         const rows = [];
+        /** @type {string[]} */
+        const stood = [];
+        let shown = -1;
+        let moved = 0;
         let now = page.read();
         while (now.s < seconds)
         {
@@ -381,15 +405,27 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
                 throw new Error(`the program was not at work at ${now.s} s: ${ended
                     ?? `no page; ${page.log.slice(-3).join(' | ')}`}`);
             }
-            rows.push({ s: now.s, rss: now.rss,
-                frames: words.findLast(one=>one.frames !== undefined)?.frames ?? 0 });
+            const frames = words.findLast(one=>one.frames !== undefined)?.frames ?? 0;
+            if (frames !== shown)
+            {
+                shown = frames;
+                moved = now.s;
+            }
+            else if (stands > 0 && stood.length < STOOD_MOST && now.s - moved >= stands)
+            {
+                stood.push(`NO FRAME FOR ${now.s - moved} S, at ${now.s} s, ${frames} before:`,
+                    ...browser === 'webkit' ? workersOf(now.pid).map(line=>`  ${line}`)
+                        : ['  its threads are not looked at in this browser (game.mjs does)']);
+                moved = now.s;
+            }
+            rows.push({ s: now.s, rss: now.rss, frames });
         }
         process.kill(now.pid, 'SIGSTOP');
         /** @type {{ bottle: ReturnType<typeof bottleOf>, atEnd: any }} */
-        let stood;
+        let still;
         try
         {
-            stood = { bottle: bottleOf(now.pid), atEnd: await atEnd?.(now.pid) };
+            still = { bottle: bottleOf(now.pid), atEnd: await atEnd?.(now.pid) };
         }
         finally
         {
@@ -403,7 +439,9 @@ export async function runInBrowser({ dist, seconds, every, gc, browser = 'webkit
         return { agent: words.find(one=>one.started)?.started ?? '', rows,
             wasm: words.find(one=>one.wasm)?.wasm ?? null,
             losses: words.filter(one=>one.loss).map(one=>one.loss),
-            regions: now.regions, ...stood, disk: disk?.used ?? null, log: page.log };
+            seconds: words.filter(one=>one.second).map(one=>one.second),
+            regions: now.regions, ...still, stood, disk: disk?.used ?? null, log: page.log,
+            machine: await machine.end() };
     }
     finally
     {
@@ -451,7 +489,7 @@ if (isMain(import.meta.url))
     args: option(argv, '--args', '') ?? '', memory, executors: number(argv, '--executors', 1),
     cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
     seconds: number(argv, '--seconds', 180), every: number(argv, '--every', 5),
-    gc: argv.includes('--gc') }).catch(e=>fail(e.message));
+    stands: number(argv, '--stands', 0), gc: argv.includes('--gc') }).catch(e=>fail(e.message));
     if (argv.includes('--json'))
     {
         console.log(JSON.stringify(run));
@@ -460,11 +498,14 @@ if (isMain(import.meta.url))
     {
         const mb = (/** @type {number} */ bytes)=>Math.round(bytes / MB);
         console.log(run.agent);
+        console.log(describeMachine(run.machine));
+        run.stood.forEach((/** @type {string} */ line)=>console.log(line));
         for (const { s, rss, frames } of run.rows)
         {
             console.log(`${String(s).padStart(5)} s ${String(mb(rss)).padStart(6)} MB, frame ${
                 frames}`);
         }
+        console.log(describeOpening(run.seconds, openingOf(run.seconds)));
         const { regions: r } = run;
         console.log(`at the end, MB: machine code ${mb(r.code)}, files ${mb(r.files)}; unnamed, by`
             + ` the size of the mapping: over 256 MB (the bottle) ${mb(r.over256)}, 16 to 256 ${
