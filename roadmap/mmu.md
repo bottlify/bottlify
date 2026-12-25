@@ -175,7 +175,8 @@ What step 2 does without the contract above, and must not:
 4. **The stack's window.** The thread's state holds its stack's bounds (`stackLo`, `stackHi`): the
    kernel writes them when it makes a thread (`cpu.setContextStack`; a harness running an image
    alone gives the host's `stack` option), and they name a run that is readable, writable and of
-   one delta (B13) - so the check is the bounds alone, one unsigned compare. The emitter knows
+   one delta (B13) - so the check is the bounds alone, one unsigned compare. Of a stack whose
+   frames came apart they name the row its top lies in (the host's `nameStack`). The emitter knows
    esp's offset from the last proof where the code moves it by constants (`stackWindow`; an
    instruction it does not model keeps esp unless it writes it). A proof is the region's entry,
    the point after an instruction that moves esp anywhere (`mov esp, ebp`, `leave`), the return

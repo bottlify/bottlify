@@ -70,7 +70,6 @@
   "inGuest"
  ],
  "modules/core/src/layers/audio/dsound/seam.js": [
-  "(anonymous)",
   "CreateInstance",
   "CreateSoundBuffer",
   "DuplicateSoundBuffer",
@@ -1999,9 +1998,6 @@
  "modules/cork/src/runtime/first-asked.js": [
   "(anonymous)",
   "bytesOf"
- ],
- "modules/cork/src/runtime/first-batch.js": [
-  "known"
  ],
  "modules/cork/src/runtime/first-form.js": [
   "formFirst"

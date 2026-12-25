@@ -1272,6 +1272,15 @@
    ]
   },
   {
+   "path": "tools/gates/last-words-gate.mjs",
+   "category": "gates",
+   "browser": true,
+   "question": "Does each worker of the build that dies say why, with its stack, to the thread that made it?",
+   "command": "node tools/gates/last-words-gate.mjs [--browser chrome | webkit]",
+   "tests": [],
+   "kind": "gate"
+  },
+  {
    "path": "tools/gates/player-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2792,6 +2801,17 @@
    "parts": [
     "tools/lib/blank.html",
     "tools/lib/job-limit.ps1"
+   ]
+  },
+  {
+   "path": "tools/lib/shipped-script.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A source of ours as a shipped bundle has it, for a harness that runs the sources",
+   "command": "",
+   "tests": [
+    "tools/lib/shipped-script.test.js"
    ]
   },
   {

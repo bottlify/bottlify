@@ -806,6 +806,7 @@ test('GDI drawing binds a memory context to the bytes of its bitmap in guest mem
         contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
     }));
     const gdi = api.gdiDrawing();
+    assert.equal(api.gdiDrawing(), gdi, 'one, not made at each call');
     const bitmap = { width: 4, height: 2, bitCount: 32, bits: 0x100, topDown: true };
     const surface = gdi.surfaceFor({ kind: 'memory' }, bitmap);
     assert.ok(surface);
