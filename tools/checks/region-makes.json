@@ -1,7 +1,7 @@
 {
  "32": {
   "regions": 207,
-  "made": 13570,
+  "made": 13568,
   "by": {
    "decode/decoder.js decodeAt": 658,
    "decode/decoder.js imm": 19,
@@ -68,7 +68,6 @@
    "runtime/live-bytes.js observedBytes": 172,
    "runtime/live-bytes.js read": 44,
    "runtime/summary.js summarise": 207,
-   "wasm/encoder.js bufferOf": 2,
    "wasm/encoder.js encode": 88,
    "wasm/encoder.js place": 1
   },
@@ -88,7 +87,7 @@
  },
  "64": {
   "regions": 199,
-  "made": 11600,
+  "made": 11598,
   "by": {
    "decode/decoder.js decodeAt": 351,
    "decode/decoder.js imm": 7,
@@ -156,7 +155,6 @@
    "runtime/live-bytes.js observedBytes": 159,
    "runtime/live-bytes.js read": 36,
    "runtime/summary.js summarise": 199,
-   "wasm/encoder.js bufferOf": 2,
    "wasm/encoder.js encode": 72,
    "wasm/encoder.js place": 1
   },

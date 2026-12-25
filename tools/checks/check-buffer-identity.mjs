@@ -57,8 +57,6 @@ const ALLOWED = Object.fromEntries([
         'two views cut from one'],
     ['modules/cork/src/testing/frames.js',
         'a view kept for one buffer, made again for another'],
-    ['modules/cork/src/wasm/encoder.js',
-        'two views cut from one'],
 ].map(([file, why])=>[file, { places: 1, why }]));
 
 /** The lines of `code` that compare two buffers, from 1. @param {string} code */

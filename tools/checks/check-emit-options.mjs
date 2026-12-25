@@ -7,8 +7,9 @@
 /**
  * Fails when a setting the cork runtime hands its emitter (`emitOptions` in
  * runtime/translators.js) does not reach the emitted code: every one must be read by
- * `emitBatch` (emit-built.js), and every one `emitBatch` gives `prepareModule`
- * must be in the key its emitted functions are cached under (`contextKey`).
+ * `emitBatch` (`emitJobs`, `emitJob` and `moduleOf`, emit-built.js), and every one given to
+ * `prepareModule` (`moduleOf`) must be in the key its emitted functions are cached under
+ * (`contextKey`, `toldOf`).
  *
  * `checkReads` was set by the runtime and dropped in `emitBatch`, so a read of
  * a page the program had closed read zeros in every translated region however
@@ -99,15 +100,17 @@ const functionText = name=>{
     }
     return built.slice(start, end);
 };
-const batch = functionText('function emitJobs(');
-const prepared = keysOf(body(batch, 'prepareModule(m, layout, features, options.memory ?? {}, {'));
-const keyed = functionText('function contextKey(');
+const batch = functionText('function emitJobs(') + functionText('function emitJob(');
+// What `prepareModule` is given is written field by field, over one object taken again.
+const module = body(built, '\n    moduleOf(options, count, leaveOut){');
+const prepared = new Set([...module.matchAll(/^ {8}module\.(\w+) = /gm)].map(([, key])=>key));
+const keyed = functionText('function contextKey(') + functionText('function toldOf(');
 
 /** @type {string[]} */
 const problems = [];
 for (const key of given)
 {
-    if (!new RegExp(`\\boptions\\.${key}\\b`).test(batch) && !prepared.has(key))
+    if (!new RegExp(`\\boptions\\.${key}\\b`).test(batch + module))
     {
         problems.push(`emitOptions.${key} is never read by emitBatch`);
     }
