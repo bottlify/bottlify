@@ -40,8 +40,9 @@ const CAUSES = ['closed', 'no memory', 'put out', 'held', 'code', 'slice'];
 
 /**
  * @typedef {{ op: string, repne: boolean, low: boolean, name: string, code: number[],
- *     cause: string, side: 'from' | 'to', down: boolean, size: number, count: number, from: number, to: number, edge: number, seed: number,
- *     budget: number, segment: boolean }} Case
+ *     cause: string, side: 'from' | 'to', down: boolean, size: number, count: number,
+ *     from: number, to: number, edge: number, seed: number, budget: number,
+ *     segment: boolean }} Case
  */
 
 /** @param {number} seed @param {32 | 64} bits @returns {Case} */
@@ -73,12 +74,14 @@ function caseOf(seed, bits){
      * @param {number} edge @param {number} off */
     const start = (edge, off)=>(down ? edge + before - size + off : edge - before + off);
     const slip = [0, 0, 1, 8, 100][pick(5)];
-    return { op, repne: prefix === 0xf2, low, cause, side, down, size, count, segment, seed, budget: 1 + pick(6),
+    return { op, repne: prefix === 0xf2, low, cause, side, down, size, count, segment, seed,
+        budget: 1 + pick(6),
         from: start(fromBase, side === 'from' ? 0 : slip),
         to: start(toBase, side === 'to' ? 0 : slip),
         edge: (side === 'from' ? fromBase : toBase) - (down ? PAGE : 0),
         // inc ebx first: over the run no region begins with what may leave at once.
-        code: [0xff, 0xc3, ...short ? [0x67] : [], ...segment ? [0x64] : [], ...size === 2 ? [0x66] : [],
+        code: [0xff, 0xc3, ...short ? [0x67] : [], ...segment ? [0x64] : [],
+            ...size === 2 ? [0x66] : [],
             prefix, ...size === 8 ? [0x48] : [], OPS[op] + (size === 1 ? 0 : 1)],
         name: `${down ? 'std ' : ''}${segment ? 'fs ' : ''}${short ? 'short ' : ''}${
             prefix === 0xf2 ? 'repne' : 'rep'} ${op}${size}, ${cause} ${side}, ${count}` };
