@@ -765,6 +765,10 @@ export function createForming(state){
         set runtimeApi(value){ runtimeApi = value; },
         holding,
         creditNow,
+        /** Nothing runs on this thread meanwhile: forming has all of it (`holdMs`). */
+        refillCredit(){
+            credit[0] = settings.holdMs;
+        },
         sendNext,
         get resumeWanted(){ return resumeWanted; },
         set resumeWanted(value){ resumeWanted = value; },

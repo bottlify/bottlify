@@ -684,11 +684,18 @@ export function createCorkRuntime(env){
             {
                 return true;
             }
+            if (coveredIn(coveredOut, eip, top))
+            {
+                // Formed, and here once its batch is published.
+                rt.refillCredit();
+                return null;
+            }
             if (!settings.translate || barrenHas(eip, top) || !translatable(eip)
-                || closedIn.has(eip) || coveredIn(coveredOut, eip, top))
+                || closedIn.has(eip))
             {
                 return false;
             }
+            rt.refillCredit();
             this.noteHot(eip, top, 256);
             return null;
         },
