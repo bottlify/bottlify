@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { heldTranslator } from '../testing/held-translator.fixture.js';
 import { machine, piece } from '../testing/seeded-pieces.js';
+import { random } from '../testing/sequences.js';
 
 const COUNT = 24;
 /** @param {number} i */
@@ -176,4 +177,73 @@ test('they go in parts of the thread\'s share as any work here does', async()=>{
     {
         await m.runtime.flush();
     }
+});
+
+test('one whose bytes are not the record\'s waits for a translator that is loading', async()=>{
+    const { store } = await stored(ALL);
+    const m = program(store, { worker: true, translators: 0 }, ALL);
+    const translator = heldTranslator();
+    m.runtime.attachTranslator?.(translator.adapter);
+    try
+    {
+        ALL.forEach(i=>m.runtime.noteHot(startOf(i), 0, 2));
+        await goOn(m, 40);
+        assert.deepEqual(entered(m), [], 'none emitted on the engine\'s thread');
+        translator.ready();
+        for (let turns = 0; turns < 60 && translator.held.length === 0; turns++)
+        {
+            await goOn(m, 1);
+        }
+        assert.ok(translator.held.length > 0, 'it has them once it is there');
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
+test('none is published of bytes written while it was on its way', async()=>{
+    const { store } = await stored(ALL);
+    const next = random(0x57a1e);
+    const pick = (/** @type {number} */ of)=>Math.floor(next() * of);
+    let wrote = 0;
+    let taken = 0;
+    for (let round = 0; round < 12; round++)
+    {
+        const { m } = await busy(store, [], { holdMs: [0.001, 0.02, 4][round % 3] });
+        /** Those whose code is not the store's now. @type {Set<number>} */
+        const others = new Set();
+        try
+        {
+            ALL.forEach(i=>m.runtime.noteHot(startOf(i), 0, 2));
+            for (let turns = 0; turns < 120; turns++)
+            {
+                if (pick(3) === 0)
+                {
+                    const i = pick(COUNT);
+                    const seed = pick(3) === 0 ? 3 : 5 + pick(3);
+                    const { code } = piece(i, 20, seed);
+                    m.write(startOf(i), code);
+                    // Told of, or not where no page of it is marked yet: as a store there is.
+                    if (m.runtime.entryOf(startOf(i)) >= 0 || pick(4) > 0)
+                    {
+                        m.runtime.codeWritten(startOf(i), code.length);
+                    }
+                    seed === 3 ? others.delete(i) : others.add(i);
+                    m.runtime.noteHot(startOf(i), 0, 2);
+                    wrote++;
+                }
+                await goOn(m, 1);
+                // Its translator answers nothing: what is entered is the store's.
+                assert.deepEqual(entered(m).filter(i=>others.has(i)), [],
+                    `round ${round}, turn ${turns}`);
+            }
+            taken += /** @type {any} */ (m.runtime.diagnostics()).takenBeside;
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    }
+    assert.ok(wrote > 300 && taken > 100, `${wrote} written, ${taken} taken`);
 });
