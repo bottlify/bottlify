@@ -3496,10 +3496,12 @@ frame rates are in doubt: the Mac has 8 GB, and that evening Safari's graphics p
 with no program open, 12.3 of 13.3 GB of swap were in use and 1.5 to 2.0 GB of the tab were swapped
 out. The 350 MB stand. To be measured again after a restart of Safari, before this is kept for
 speed. *2026-12-24.* Of any size since 2026-12-25, not under 640 MiB alone: Call of Duty 4 in 1 GiB
-(WebKitGTK 2.52.6, one run each) took its tab from 1,398 to 3,796 MB in seven minutes in one run and
-stood near 1,930 by the table, at 7.6 and 6.0 frames a second. With places the cache's second range
-lies at the far end, and the memory grew from 112 to 993 MiB at once with 16 MiB of bodies in it
-(node, a count).
+(WebKitGTK 2.52.6, one run an arm, the tab in its seventh minute) held 3,796 MB in one run and near
+1,950, at rest, by the table (both 898f24f18; 7.6 and 6.0 frames a second); on a later build 3,717
+in one run grown as used, and 3,166 with the memory made whole at once. The three in one run grew by
+some 300 MB a minute to the end, one heap not collected after the 150th second. With places the
+cache's next range lies at the far end: the memory went from 536 to 997 MB in one step in the 20th
+second, every page of it written.
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in

@@ -264,6 +264,21 @@ test('a queued frame takes no address and replaces the previous picture in a bur
     assert.equal(draws, 1, 'the surface still owns its address');
 });
 
+test('rows and targets on two buffers of a memory by turns make no view a row', async()=>{
+    // As a run's memory that grew has them.
+    const buffers = [new SharedArrayBuffer(4096), new SharedArrayBuffer(8192)];
+    const rows = buffers.map(buffer=>new Uint8Array(buffer, 0, 64));
+    const outs = buffers.map(buffer=>new Uint8Array(buffer, 1024, 128));
+    for (const bitCount of [16, 32])
+    {
+        const made = await bytesPerCall(()=>{
+            expandRow(rows[0], 16, bitCount, null, outs[1]);
+            expandRow(rows[1], 16, bitCount, null, outs[0]);
+        });
+        assert.ok(made < 4, `${made} bytes two rows of ${bitCount} bits`);
+    }
+});
+
 test('a burst keeps only the last surface and the machine it belongs to', async()=>{
     const presenter = createPresenter({ scratches: testScratch, schedule: ()=>{} });
     const child = presenter.attach({ backend: ()=>assert.fail(),
