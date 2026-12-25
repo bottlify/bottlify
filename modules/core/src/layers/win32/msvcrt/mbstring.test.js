@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWideFunctions, createMultiByteFunctions } from './mbstring.js';
+import {
+    createMultiByteFunctions, createWideClassificationFunctions, createWideFunctions,
+} from './mbstring.js';
 import { createMsvcrtFunctions } from './functions.js';
 import { fakeMemory } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
@@ -852,4 +854,27 @@ test('at 64 bits past 4 GiB: the functions answered on the host take and answer 
     assert.equal(await longCall(multi._mbsrev, [text]), BigInt(text));
     assert.equal(guest.cstr(text, 8), 'dcba');
     assert.equal(await longCall(multi._mbslwr_s, [text, 8]), 0n);
+});
+
+test('iswblank knows the tab and the wide blanks, wctype names a class by iswctype\'s bits', ()=>{
+    const memory = fakeMemory();
+    const table = /** @type {Record<string, any>} */ ({ ...createWideFunctions(memory),
+        ...createWideClassificationFunctions() });
+    // Wine's ucrtbase misc.c, test_isblank.
+    const blanks = Array.from({ length: 0x10000 }, (_, unit)=>unit)
+        .filter(unit=>table.iswblank.handler([unit]) !== 0);
+    assert.deepEqual(blanks, [9, 0x20, 0x3000, 0xfeff]);
+    const classOf = (/** @type {string} */ name)=>{
+        memory.writeMemory(0x40, new TextEncoder().encode(`${name}\0`));
+        return table.wctype.handler([0x40]);
+    };
+    for (const name of ['alpha', 'digit', 'space', 'xdigit', 'punct', 'cntrl', 'print', 'graph'])
+    {
+        for (const unit of [...'aF09 ._'].map(each=>each.charCodeAt(0)).concat(9, 0x3b1))
+        {
+            assert.equal(table.is_wctype.handler([unit, classOf(name)]) !== 0,
+                table[`isw${name}`].handler([unit]) !== 0, `${name} of ${unit}`);
+        }
+    }
+    assert.equal(classOf('nothing'), 0);
 });

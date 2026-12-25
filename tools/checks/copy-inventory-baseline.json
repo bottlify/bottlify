@@ -1435,6 +1435,9 @@
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 3
   },
+  "src/layers/win32/msvcrt/console.js": {
+   "guest -> host, string": 2
+  },
   "src/layers/win32/msvcrt/convert.js": {
    "guest -> host, string": 10,
    "host -> guest (writeMemory)": 2
@@ -1478,6 +1481,9 @@
   "src/layers/win32/msvcrt/known-routines.js": {
    "block into a JS array ([...])": 1
   },
+  "src/layers/win32/msvcrt/locale-objects.js": {
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/win32/msvcrt/locale.js": {
    "host -> guest (writeMemory)": 1
   },
@@ -1491,7 +1497,7 @@
   },
   "src/layers/win32/msvcrt/mbstring.js": {
    "block copied (.slice)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 11,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/msvcp60-streams.js": {
@@ -1522,7 +1528,7 @@
    "block into block (.set)": 2
   },
   "src/layers/win32/msvcrt/process.js": {
-   "guest -> host, string": 1
+   "guest -> host, string": 2
   },
   "src/layers/win32/msvcrt/scan.js": {
    "guest -> host, string": 6,
@@ -1534,7 +1540,7 @@
   "src/layers/win32/msvcrt/stdio.js": {
    "block into block (.set)": 1,
    "guest -> host, string": 3,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/msvcrt/strings.js": {
    "block copied (new TypedArray)": 1,
@@ -1550,9 +1556,6 @@
   },
   "src/layers/win32/msvcrt/time.js": {
    "guest -> host, string": 4
-  },
-  "src/layers/win32/msvcrt/ucrt-math.js": {
-   "guest -> host, string": 1
   },
   "src/layers/win32/msvcrt/ucrtbase.js": {
    "guest -> host, string": 1
@@ -1831,6 +1834,9 @@
    "guest -> host (readMemory)": 1,
    "guest read use": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/riched/format-structures.js": {
+   "guest -> host, string": 1
   },
   "src/layers/win32/riched/richedit.js": {
    "guest -> host, string": 3

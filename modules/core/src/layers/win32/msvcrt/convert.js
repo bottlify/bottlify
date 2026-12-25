@@ -353,9 +353,13 @@ export const STANDARD_NUMBERS = Symbol('standard numbers');
 export const longLongReadings = crt=>({
     strtoll: crt._strtoi64,
     strtoull: crt._strtoui64,
+    strtoimax: crt._strtoi64,
+    strtoumax: crt._strtoui64,
+    atoll: crt._atoi64,
     llabs: crt._abs64,
     imaxabs: crt._abs64,
-    ...crt._wcstoi64 ? { wcstoll: crt._wcstoi64, wcstoull: crt._wcstoui64 } : {},
+    ...crt._wcstoi64 ? { wcstoll: crt._wcstoi64, wcstoull: crt._wcstoui64,
+        wcstoimax: crt._wcstoi64, wcstoumax: crt._wcstoui64, _wtoll: crt._wtoi64 } : {},
 });
 
 /**

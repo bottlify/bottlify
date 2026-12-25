@@ -3644,3 +3644,14 @@ with the second process, and a run of one is the same threads and modules at 1, 
 peak in Chrome, by turns, three runs and two: 784, 792 and 816 MiB at 1, 772 and 784 at 2. What it
 gives up: beside a child the first program shares its thread with what the child asks of the run's
 system, as with 1. A process is not moved once it runs. *2026-12-25.*
+
+**A364. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
+thread that has ended answer ERROR_GEN_FAILURE for its debug registers alone too, as for the
+rest. Chosen by likeness: no test of Wine's says what Windows does there. *2026-12-25.*
+
+**A363. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
+characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
+answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still
+draws all its text in its one font, from the left. What an RTF stream says of formats is read past.
+Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
+controls share. *2026-12-25.*
