@@ -74,6 +74,9 @@ const REGIONS_ENGINE_URL = `data:text/javascript,${encodeURIComponent(`
         };
         return runtime;
     }`)}`;
+/** Cork's translators, in workers of their own. */
+const TRANSLATOR = new URL('../../../../../cork/src/runtime/translator.worker.js',
+    import.meta.url).href;
 const MEMORY = 4 << 20;
 const CODE = 0x20000;
 const DATA = 0x30000;
@@ -843,7 +846,7 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
 });
 
 test('an executor that took the code its thread ran lately interprets next to none of it, its reads'
-    + ' of the store a few at a time', { timeout: 120_000 }, async()=>{
+    + ' of the store a few at a time', { timeout: 120_000 }, async t=>{
     const FUNCTIONS = 2000;
     const TABLE = 0x40000;
     const FIRST = 0x50000;
@@ -862,9 +865,12 @@ test('an executor that took the code its thread ran lately interprets next to no
             records.set(key, bytes);
         },
     };
-    const config = { ...CONFIG, executors: 2, cork: { ...CONFIG.cork, bundleId: 'test' } };
+    // As a game runs: what the store had is compiled off the thread and published in a later turn.
+    const config = { ...CONFIG, executors: 2, cork: { ...CONFIG.cork, bundleId: 'test',
+        holdMs: 2, worker: true, workerUrl: TRANSLATOR } };
     const process = createCorkHost({ ...config, cork: { ...config.cork, store }, engine });
     handle(process);
+    t.after(()=>process.release());
     // Each function: mov ecx, 20; L: add eax, ecx; dec ecx; jnz L; ret. Called by a table, over
     // and over: A: xor esi, esi; B: call [TABLE + esi*4]; inc esi; cmp esi, n; jb B; dec edi;
     // jnz A; hlt.
@@ -881,7 +887,7 @@ test('an executor that took the code its thread ran lately interprets next to no
     process.writeReg32('esp', 0x300000);
     process.writeReg32('edi', 0x7fffffff);
     process.writeReg32('eip', CODE);
-    const regionsOf = (/** @type {any} */ host)=>host.cork().diagnostics().regions;
+    const regionsOf = (/** @type {any} */ host)=>host.cork().figures().regions;
     for (let turn = 0; turn < 4000 && regionsOf(process) < FUNCTIONS; turn++)
     {
         process.runSlice(200_000);
@@ -907,7 +913,7 @@ test('an executor that took the code its thread ran lately interprets next to no
                 Object.assign(reads, { most: 0, all: 0 });
                 const told = await remote.warm(list, 60_000);
                 assert.equal(told.listed, list.length / 2);
-                assert.ok(told.taken >= told.listed * 0.9, JSON.stringify(told));
+                assert.ok(told.taken >= told.listed * 0.95, JSON.stringify(told));
                 assert.ok(reads.all > 0 && reads.most <= 48, `${reads.most} reads at once, ${
                     reads.all} in all`);
             }
