@@ -6869,20 +6869,32 @@ export function createGpuRenderer(services){
         return Math.ceil(length / step) * step;
     };
     let keptSpareBytes = 0;
-    /** @param {number} size */
+    /**
+     * The spare nearest to `size` from above, half as much again at most: lists whose lengths
+     * move every frame would else leave each other's waiting, and a new one made beside them.
+     *
+     * @param {number} size
+     */
     const spareKept = size=>{
+        let best = -1;
         for (let index = keptSpares.length - 1; index >= 0; index--)
         {
-            const buffer = keptSpares[index];
-            if (buffer.size === size)
+            const held = keptSpares[index].size;
+            if (held >= size && held <= size * 1.5
+                && (best < 0 || held < keptSpares[best].size))
             {
-                keptSpares[index] = keptSpares[keptSpares.length - 1];
-                keptSpares.pop();
-                keptSpareBytes -= size;
-                return buffer;
+                best = index;
             }
         }
-        return null;
+        if (best < 0)
+        {
+            return null;
+        }
+        const buffer = keptSpares[best];
+        keptSpares[best] = keptSpares[keptSpares.length - 1];
+        keptSpares.pop();
+        keptSpareBytes -= buffer.size;
+        return buffer;
     };
     /** @param {import('./kept-ranges.js').KeptRange} entry */
     const letGoOfKept = entry=>{
@@ -6899,9 +6911,11 @@ export function createGpuRenderer(services){
     };
     /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
     const releaseSpares = ()=>{
+        // By their places: an iterator would make an object for each.
         let stay = 0;
-        for (const buffer of keptSpares)
+        for (let index = 0; index < keptSpares.length; index++)
         {
+            const buffer = keptSpares[index];
             if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
             {
                 keptSpares[stay++] = buffer;

@@ -14,6 +14,7 @@ import { d3d7FramesProgram, ddrawFramesProgram } from '../fixtures/ddraw-frames-
 import { d3d11FramesProgram } from '../fixtures/d3d11-frames-program.mjs';
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
+import { d3d9SceneProgram } from '../fixtures/d3d9-scene-program.mjs';
 import { LOAD_CALLS, loadRoundsProgram } from '../fixtures/load-rounds-program.mjs';
 import { FILE_CALLS, fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
 import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
@@ -95,6 +96,9 @@ export const ENDLESS = {
     // No list has these two yet: the translator leaves their ring routines "held" for seconds,
     // for as long as the machine is busy (`forcedSteps`), so a run is in one of two states.
     'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true },
+    // A game's level: draws by many shaders, each with textures and samplers of its own.
+    'd3d9-scene': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
+        materials: 4 }), graphics: true, settle: 9000 },
     'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
         high: true }), graphics: true },
 };

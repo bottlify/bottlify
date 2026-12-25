@@ -6815,7 +6815,7 @@ export function createRenderer(services){
                 return;
             }
             buffer ? updateBuffer(resource, box, lies, from)
-                : updateTexture(resource, subresource, box, lies, from, rowPitch, depthPitch);
+                : updateTexture(resource, subresource, box, spanOf(data), 0, rowPitch, depthPitch);
         },
 
         /**

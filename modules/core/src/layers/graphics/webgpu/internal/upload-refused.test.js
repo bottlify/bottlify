@@ -45,7 +45,8 @@ function rig(){
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{} });
     const texture = (label = 'one', format = 'rgba8unorm', usage = USAGE)=>
-        backend.createTexture({ label, size: { width: SIDE, height: SIDE }, usage, format });
+        backend.createTexture({ label, mipLevelCount: 2, usage, format,
+            size: { width: SIDE, height: SIDE } });
     /** @param {any} into @param {number} fill @param {any} [part] */
     const upload = (into, fill, { x = 0, y = 0, width = SIDE, height = SIDE, ...rest } = {})=>
         backend.uploadTexture({ texture: into, format: into.format, mipLevel: 0, width, height,

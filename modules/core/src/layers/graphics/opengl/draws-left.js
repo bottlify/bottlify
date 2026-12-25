@@ -29,20 +29,29 @@ const DRAWS = Object.keys(GL_COMMANDS.COMMANDS).filter(name=>
 export const isDraw = (/** @type {string} */ name)=>DRAWS.includes(name);
 
 /**
- * Words are read signed: past 2 GB one is a number V8 makes an object of.
+ * The context's block as its ring's reader has it in place: read by its address, an address past
+ * 2 GB is a number V8 makes an object of at every call it is handed to.
  *
+ * @typedef {{ words: Int32Array | Uint32Array, at: number }} BlockWords
+ */
+
+/**
  * @param {import('../d3d8/commands.js').CommandEntry} entry @param {readonly number[]} args
- * @param {{ i32: (address: number) => number }} guest
- * @param {number} block  the context's; zero with no ring
+ * @param {BlockWords | null} block  null with no ring
  * @returns {number}  a place in `REASONS`
  */
-function reasonOf(entry, args, guest, block){
-    if (block === 0 || guest.i32(block + SHADOW.COMMANDS) === 0)
+function reasonOf(entry, args, block){
+    if (block === null)
     {
         return NO_RING;
     }
-    const arrays = guest.i32(block + GL_BLOCK.ARRAYS);
-    if ((arrays & guest.i32(block + GL_BLOCK.CLIENT_ARRAYS)) !== 0)
+    const { words, at } = block;
+    if (words[at + (SHADOW.COMMANDS >> 2)] === 0)
+    {
+        return NO_RING;
+    }
+    const arrays = words[at + (GL_BLOCK.ARRAYS >> 2)];
+    if ((arrays & words[at + (GL_BLOCK.CLIENT_ARRAYS >> 2)]) !== 0)
     {
         return CLIENT_ARRAY;
     }
@@ -54,7 +63,7 @@ function reasonOf(entry, args, guest, block){
         {
             return NO_VERTICES;
         }
-        if (guest.i32(block + GL_BLOCK.ELEMENT_BUFFER) === 0)
+        if (words[at + (GL_BLOCK.ELEMENT_BUFFER >> 2)] === 0)
         {
             const width = indexBytes(args[type]);
             const named = args[count] | 0;
@@ -70,17 +79,14 @@ function reasonOf(entry, args, guest, block){
         }
     }
     const record = COMMAND.ARGS + 4 * entry.args + (bytes + 3 & ~3);
-    const room = guest.i32(block + SHADOW.COMMAND_BYTES) - guest.i32(block + SHADOW.COMMAND_HEAD)
+    const room = words[at + (SHADOW.COMMAND_BYTES >> 2)] - words[at + (SHADOW.COMMAND_HEAD >> 2)]
         | 0;
     return record > room ? FULL : UNKNOWN;
 }
 
-/**
- * @param {string} name @param {readonly number[]} args
- * @param {{ i32: (address: number) => number }} guest @param {number} block
- */
-export const whyLeft = (name, args, guest, block)=>
-    REASONS[reasonOf(GL_COMMANDS.COMMANDS[name], args, guest, block)];
+/** @param {string} name @param {readonly number[]} args @param {BlockWords | null} block */
+export const whyLeft = (name, args, block)=>
+    REASONS[reasonOf(GL_COMMANDS.COMMANDS[name], args, block)];
 
 /** Counts them, by the call and the reason, with how many vertices or indices they had. */
 export function createDrawsLeft(){
@@ -91,15 +97,14 @@ export function createDrawsLeft(){
          * What counts the draws of one call.
          *
          * @param {string} name
-         * @returns {(args: readonly number[], guest: { i32: (address: number) => number },
-         *     block: number) => void}
+         * @returns {(args: readonly number[], block: BlockWords | null) => void}
          */
         counter(name){
             const entry = GL_COMMANDS.COMMANDS[name];
             const from = DRAWS.indexOf(name) * REASONS.length;
             const count = entry.elements?.count ?? 2;
-            return (args, guest, block)=>{
-                const at = from + reasonOf(entry, args, guest, block);
+            return (args, block)=>{
+                const at = from + reasonOf(entry, args, block);
                 calls[at]++;
                 elements[at] += Math.max(0, args[count] | 0);
             };

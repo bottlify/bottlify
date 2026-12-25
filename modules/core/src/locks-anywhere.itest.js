@@ -23,7 +23,7 @@ for (const [name, checks, cores] of CASES)
 {
     test(`two threads lock at any address: ${name}, executors ${cores}`,
         { timeout: 60_000 }, async t=>{
-            const app = await createApp({ cpu: { cores }, exitNotice: false,
+            const app = await createApp({ windows: 'auto', cpu: { cores }, exitNotice: false,
                 executable: new Uint8Array(await readFile(
                     new URL(`../test/fixtures/${name}.exe`, import.meta.url))) });
             t.after(()=>app.dispose());

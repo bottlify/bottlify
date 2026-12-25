@@ -43,7 +43,7 @@ const FRESH = { bytes: length=>new Uint8Array(length), release: ()=>{}, shown: (
 function run(seed, staging){
     const next = random(seed);
     const gpu = createFakeDevice();
-    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue,
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
         capacity: 1024 << next(3), staging });
     /** @type {string[]} */
     const seen = [];
@@ -120,7 +120,8 @@ test('a ring and the pages a burst left are let go of once the frames shown need
         const gpu = createFakeDevice();
         const cache = await testCache({ budget: 1 << 24, segmentBytes: 1 << 22 });
         const rooms = createScratches(cache.space('scratch').hold);
-        const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: LEAST,
+        const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, usage: 0x48,
+            capacity: LEAST,
             staging: rooms.scratch('uniforms'), nextPage: ()=>rooms.scratch('uniforms') });
         /** @type {{ recording: any, slot: any, wrote: Float32Array, until: number }[]} */
         let recorded = [];

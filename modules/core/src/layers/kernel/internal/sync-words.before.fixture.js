@@ -337,8 +337,8 @@ export function createMutexWords(memory, threadById){
 // semaphore-words.js
 
 export const SEMAPHORE_WORD = Object.freeze({
-    HOST: 0x80000000,
-    COUNT: 0x7fffffff,
+    HOST: 0x1,
+    COUNT_SHIFT: 1,
     SIZE: 8,
 });
 
@@ -378,14 +378,15 @@ export function createSemaphoreWords(memory){
         semaphore.hostKeeps = true;
         kept.add(semaphore);
         given.delete(semaphore);
-        semaphore.heldCount = was & SEMAPHORE_WORD.COUNT;
+        semaphore.heldCount = was >>> SEMAPHORE_WORD.COUNT_SHIFT;
         counts.taken++;
     };
 
     /** @param {any} semaphore */
     const publish = semaphore=>{
         memory.compareExchangeU32(semaphore.word, memory.readU32(semaphore.word),
-            (SEMAPHORE_WORD.HOST | semaphore.heldCount) >>> 0);
+            (SEMAPHORE_WORD.HOST
+                | semaphore.heldCount << SEMAPHORE_WORD.COUNT_SHIFT) >>> 0);
     };
 
     /** @param {any} semaphore */
@@ -395,7 +396,7 @@ export function createSemaphoreWords(memory){
             return;
         }
         memory.compareExchangeU32(semaphore.word, memory.readU32(semaphore.word),
-            semaphore.heldCount);
+            (semaphore.heldCount << SEMAPHORE_WORD.COUNT_SHIFT) >>> 0);
         semaphore.hostKeeps = false;
         kept.delete(semaphore);
         given.add(semaphore);

@@ -870,12 +870,13 @@ export function serveGraphics(scope, deps){
      * @param {number | undefined} source  the process it draws for
      * @param {number | undefined} frameLatency  the frames its presents may leave the GPU
      *     drawing; absent, Direct3D's default
-     * @param {Family} group @param {number} id
+     * @param {Family} group
+     * @param {number} id  the root's of its process, by which roots that share are told
      * @param {number[]} places  where its rings lie in the run's memory, given back as it
      *     ends; none for rings of their own (a tool's, a test's)
      */
-    const root = async(api, options, rings, given, lending, source, frameLatency, group, id,
-        places)=>
+    const root = async(api, options, rings, given, lending, source, frameLatency, group,
+        id, places)=>
     {
         // A played device reads the program's memory where it lies, never a copy of it.
         if (!driven && (!lending || !given))

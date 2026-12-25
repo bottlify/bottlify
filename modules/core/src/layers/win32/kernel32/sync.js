@@ -26,6 +26,7 @@ import {
     CONTEXT64, CONTEXT_BYTES, RSP_INDEX, createOwnContext, longGroupsOver, namedRegisters,
     writeLongGroups, writeNamedRegisters,
 } from './own-context.js';
+import { afterWait } from '../after-wait.js';
 import { wholeAddress } from '../common/pointers.js';
 import { partsOf } from '../../../system/signature.js';
 import { guestExport } from '../msvcrt/guest-code.js';
@@ -133,6 +134,8 @@ const FILETIME_EPOCH_MS = 11644473600000;
  *           A dword swapped only if it holds `expected`, indivisible against the
  *           guest's threads on the process's other executors; answers what it held.
  * @property {() => any} currentThread
+ * @property {() => any} [callerThread]  With `answering`, the bridge's: `afterWait`'s.
+ * @property {<T>(thread: any, work: () => T) => T} [answering]
  * @property {(thread?: any) => any} park        Stops a thread; returns the parked token.
  * @property {(thread: any) => { eip: number, esp: number, registers: any } | null} [goesOnAt]
  *           Where a thread in a call the host has not answered yet goes on once it has.
@@ -186,6 +189,7 @@ export const WAIT_WITH_INPUT = Symbol('wait with input');
  */
 export function createSyncFunctions(host){
     const { guest } = host;
+    const andThen = afterWait(host);
     const { kernel } = host;
     const processors = host.processors;
     /** The processors' idle time as last told, in milliseconds (`GetSystemTimes`). */
@@ -333,6 +337,23 @@ export function createSyncFunctions(host){
             name: 'standard stream' });
         return standing;
     };
+
+    /**
+     * What a call does to another thread once that runs nowhere. It may have ended on the way
+     * there, by what its executor raised last: refused then, as one that had ended before.
+     *
+     * @param {any} thread @param {() => number} act
+     * @returns {number | Promise<number>}
+     */
+    const onceStopped = (thread, act)=>andThen(
+        kernel.settleThread(thread) === false ? kernel.settledThread(thread) : null, ()=>{
+            if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
+            {
+                host.setLastError?.(ERROR_GEN_FAILURE);
+                return 0;
+            }
+            return act();
+        });
 
     /**
      * The registers a switched-away thread's saved state holds, in either
@@ -1265,11 +1286,7 @@ export function createSyncFunctions(host){
                 // parked: answered from where it was last placed, the registers
                 // name a stack the thread is still writing, which a collector
                 // that walks a suspended thread's stack reads as its frames.
-                if (!mine && kernel.settleThread(thread) === false)
-                {
-                    return kernel.settledThread(thread).then(answer);
-                }
-                return answer();
+                return mine ? answer() : onceStopped(thread, answer);
             },
         },
 
@@ -1334,6 +1351,11 @@ export function createSyncFunctions(host){
                         wholeAddress(context));
                     return 1;
                 }
+                if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
+                {
+                    host.setLastError?.(ERROR_GEN_FAILURE);
+                    return 0;
+                }
                 // The debug registers are the thread's to keep, its own
                 // included (`debug-registers.js`); a record that names nothing
                 // else is done once they are kept.
@@ -1343,11 +1365,6 @@ export function createSyncFunctions(host){
                     setDebugRegisters(thread, /** @type {any} */ (debugGroupOf(guest, at)),
                         host.divergence, 'SetThreadContext');
                     return 1;
-                }
-                if (kernel.ThreadState && thread.state === kernel.ThreadState.TERMINATED)
-                {
-                    host.setLastError?.(ERROR_GEN_FAILURE);
-                    return 0;
                 }
                 if (thread === host.currentThread())
                 {
@@ -1362,11 +1379,7 @@ export function createSyncFunctions(host){
                     }
                     return 1;
                 };
-                if (kernel.settleThread(thread) === false)
-                {
-                    return kernel.settledThread(thread).then(apply);
-                }
-                return apply();
+                return onceStopped(thread, apply);
             },
         },
 

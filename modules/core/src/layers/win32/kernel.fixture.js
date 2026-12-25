@@ -13,6 +13,7 @@ import { createProcessors } from './kernel32/processor.js';
  * one and every thread settled at once does.
  */
 export const kernelLayerAnswers = Object.freeze({
+    answerCrossingsBy: ()=>{},
     processors: ()=>1,
     processorOf: ()=>0,
     threads: ()=>[],
