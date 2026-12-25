@@ -1640,8 +1640,11 @@ async function holdHost(code, cork){
     assert.ok(h.back(0x20000000, 0x20010000));
     let faulted = false;
     let waited = false;
+    /** The first touch of a guard page, whose guard goes with it. @type {(() => void) | null} */
+    let touched = null;
     h.onFault(()=>{
         faulted = true;
+        touched?.();
         return true;
     });
     // The hold is not let go of: the store ends as one into a closed page.
@@ -1650,6 +1653,10 @@ async function holdHost(code, cork){
         return false;
     });
     return { h,
+        /** @param {(() => void) | null} handler */
+        onTouch(handler){
+            touched = handler;
+        },
         /** What came of a store. @param {number} address @param {number} value */
         stores(address, value){
             faulted = waited = false;
@@ -3882,17 +3889,19 @@ for (const [name, cork] of /** @type {[string, object][]} */ ([
     test(`a program that closes and opens a page meanwhile it is held finds its own word kept, by`
         + ` ${name}`, async()=>{
         // mov [ebx], eax; hlt
-        const { h, stores } = await holdHost([0x89, 0x03, 0xf4], cork);
+        const { h, stores, onTouch } = await holdHost([0x89, 0x03, 0xf4], cork);
         // A page of the run's homes and one past them.
         for (const [seed, page] of [0x401000, 0x20001000].entries())
         {
             const pick = picks(seed + 1);
             const model = { held: false, closed: false };
+            let guarded = 0;
             let waits = 0;
             for (let step = 0; step < 400; step++)
             {
                 const told = `step ${step}, 0x${page.toString(16)}`;
-                const what = pick(5);
+                const what = pick(6);
+                onTouch(null);
                 if (what === 0)
                 {
                     assert.equal(h.holdPages(page, 0x1000, true), model.held || !model.closed,
@@ -3909,14 +3918,25 @@ for (const [name, cork] of /** @type {[string, object][]} */ ([
                     h.pageAccess(page, 0x1000, what === 2);
                     model.closed = what === 3;
                 }
+                else if (what === 4)
+                {
+                    // PAGE_GUARD: closed until its first touch, which opens it (`GUARD_PAGES`).
+                    h.pageAccess(page, 0x1000, false);
+                    model.closed = true;
+                    onTouch(()=>{
+                        h.pageAccess(page, 0x1000, true);
+                        guarded += model.held ? 1 : 0;
+                    });
+                }
                 assert.equal(h.pagesHeld(page, 0x1000), model.held, told);
                 const { waited, faulted, made } = stores(page + 0x10, step);
                 assert.deepEqual({ waited, faulted, made }, { waited: model.held,
                     faulted: model.held || model.closed, made: !model.held && !model.closed },
                 told);
                 waits += waited ? 1 : 0;
+                model.closed &&= what !== 4;
             }
-            assert.ok(waits > 50, `${waits} met the hold`);
+            assert.ok(waits > 50 && guarded > 10, `${waits} met the hold, ${guarded} a guard too`);
         }
     });
 }
