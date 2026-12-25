@@ -3762,6 +3762,19 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
         ? GUEST_SPACE : 0;
 }
 
+/** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live
+ * in its level, and the index and the segments' rounding take as much again. */
+const CACHE_FLOOR = 4 << 20;
+
+/**
+ * The bytes of a bottle of `hot` no program is given, the cache's: none where there is no disk
+ * for what the program is given past its RAM, as they would be taken from its limit.
+ *
+ * @param {number} hot @param {boolean} disk
+ */
+export const cacheFloorOf = (hot, disk)=>(disk
+    ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3784,7 +3797,8 @@ export async function runMemoryOf(options){
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
+        threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
