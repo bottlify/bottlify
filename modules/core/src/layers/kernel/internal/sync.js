@@ -67,6 +67,24 @@ export const SyncKind = {
 
 /** Canonical order for the five kinds in a wait statistic. */
 const WAIT_KINDS = Object.values(SyncKind).sort();
+/** What a set of these kinds is counted as, by the bits of its kinds.
+ * @type {{ any: string[], all: string[] }} */
+const SET_LABELS = { any: [], all: [] };
+
+/**
+ * An answer to a wait on a set, one for each place and result: a program that waits every frame
+ * is answered with no pair made.
+ *
+ * @param {number} index @param {number} result
+ * @returns {{ readonly index: number, readonly result: number }}
+ */
+function answerAt(index, result){
+    const at = result === WaitResult.OBJECT_0 ? 2 * index
+        : result === WaitResult.ABANDONED ? 2 * index + 1 : -1;
+    return at < 0 ? { index, result } : ANSWERS[at] ??= Object.freeze({ index, result });
+}
+/** @type {{ readonly index: number, readonly result: number }[]} */
+const ANSWERS = [];
 
 /**
  * The run's named objects as a process across a link reaches them: the
@@ -189,13 +207,17 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             quiet--;
         }
     };
-    /** @param {string} how @param {any[]} set */
+    /** @param {'any' | 'all'} how @param {any[]} set */
     const setKind = (how, set)=>{
         let kinds = 0;
         for (const one of set)
         {
             kinds |= 1 << WAIT_KINDS.indexOf(one.kind);
         }
+        return SET_LABELS[how][kinds] ??= kindsLabel(how, kinds);
+    };
+    /** @param {string} how @param {number} kinds */
+    const kindsLabel = (how, kinds)=>{
         let label = how + ':';
         while (kinds)
         {
@@ -468,6 +490,27 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         thread.waitSet = null;
     };
 
+    /** The set a thread waits on from now, in the thread's own record of it.
+     * @param {any} thread @param {any[]} objects_ @param {boolean} all */
+    const setWaitedOn = (thread, objects_, all)=>{
+        const set = thread.ownSet ??= { objects: objects_, all };
+        set.objects = objects_;
+        set.all = all;
+        thread.waitSet = set;
+    };
+
+    /** Whether one of them is another process's. @param {any[]} set */
+    const hasRemote = set=>{
+        for (let at = 0; at < set.length; at++)
+        {
+            if (set[at].remote)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
     /** @param {any[]} set @param {any} thread */
     const allReady = (set, thread)=>{
         for (let i = 0; i < set.length; i++)
@@ -548,6 +591,28 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
         (thread.scheduler ?? scheduler).wake(thread);
     };
 
+    /**
+     * What a thread's wait on a set is said to be, made once for a set it waits on again.
+     *
+     * @param {any} thread @param {'any' | 'all'} how @param {any[]} objects_
+     * @returns {string}
+     */
+    const labelOfSet = (thread, how, objects_)=>{
+        const said = thread.saidSet ??= { how, objects: [], label: '' };
+        let same = said.how === how && said.objects.length === objects_.length;
+        for (let at = 0; same && at < objects_.length; at++)
+        {
+            same = said.objects[at] === objects_[at];
+        }
+        if (!same)
+        {
+            said.how = how;
+            said.objects = objects_.slice();
+            said.label = `${how} of ${describeSet(objects_)}`;
+        }
+        return said.label;
+    };
+
     /** @param {any[]} objects_ */
     const describeSet = objects_=>{
         let result = '';
@@ -566,7 +631,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
      * @param {any[]} set
      */
     const refuseRemoteSet = set=>{
-        if (remote && set.some(object=>object.remote))
+        if (remote && hasRemote(set))
         {
             throw new Error('a wait on a set of objects one of which is another process\'s,'
                 + ' across a link, is not carried yet');
@@ -1051,7 +1116,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
                 const result = api.poll(objects_[i], thread);
                 if (result !== null)
                 {
-                    return { index: i, result };
+                    return answerAt(i, result);
                 }
             }
             return null;
@@ -1075,7 +1140,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
             countWait(setKind('all', objects_), ready ? 'taken' : 'blocked');
             if (!ready)
             {
-                thread.waitSet = { objects: objects_, all: true };
+                setWaitedOn(thread, objects_, true);
                 for (const object of objects_)
                 {
                     if (!object.waiters.includes(thread))
@@ -1085,7 +1150,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
                 }
                 // Named rather than counted: "all of 2 objects" is the one thing
                 // a report of a stalled thread cannot be read without.
-                scheduler.block(thread, `all of ${describeSet(objects_)}`, timed);
+                scheduler.block(thread, labelOfSet(thread, 'all', objects_), timed);
                 return null;
             }
 
@@ -1110,11 +1175,11 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
          * @returns {{ index: number, result: number } | null}
          */
         waitAny(objects_, thread, timed){
-            if (remote && objects_.some(object=>object.remote))
+            if (remote && hasRemote(objects_))
             {
                 const ready = api.pollAny(objects_, thread);
                 countWait(setKind('any', objects_), ready ? 'taken' : 'blocked');
-                return ready ?? waitAcross(objects_, thread, `any of ${describeSet(objects_)}`,
+                return ready ?? waitAcross(objects_, thread, labelOfSet(thread, 'any', objects_),
                     timed);
             }
             for (let i = 0; i < objects_.length; i++)
@@ -1124,19 +1189,19 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
                 if (isSignalled(object) || mine)
                 {
                     countWait(setKind('any', objects_), 'taken');
-                    return { index: i, result: /** @type {number} */ (takeOfSet(object, thread)) };
+                    return answerAt(i, /** @type {number} */ (takeOfSet(object, thread)));
                 }
             }
             countWait(setKind('any', objects_), 'blocked');
             // Kept on the thread, because the answer to a wait on a set is the
             // index of the object that came -- and by the time one does, the
             // call that named the set has long since returned.
-            thread.waitSet = { objects: objects_, all: false };
+            setWaitedOn(thread, objects_, false);
             for (const object of objects_)
             {
                 object.waiters.push(thread);
             }
-            scheduler.block(thread, `any of ${describeSet(objects_)}`, timed);
+            scheduler.block(thread, labelOfSet(thread, 'any', objects_), timed);
             return null;
         },
 

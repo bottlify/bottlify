@@ -108,7 +108,8 @@ export function frameCallsProgram({ only } = {}){
         w.keep('heap');
         for (const [name, made, args] of /** @type {const} */ ([
             ['event', 'CreateEventA', [0, 0, 0, 0]], ['manual', 'CreateEventA', [0, 1, 0, 0]],
-            ['semaphore', 'CreateSemaphoreA', [0, 0, 9, 0]], ['mutex', 'CreateMutexA', [0, 0, 0]],
+            ['semaphore', 'CreateSemaphoreA', [0, 0, 0x7fffffff, 0]],
+            ['mutex', 'CreateMutexA', [0, 0, 0]],
             ['slot', 'TlsAlloc', []], ['library', 'GetModuleHandleA', [at('user')]]]))
         {
             w.call(made, [...args]);

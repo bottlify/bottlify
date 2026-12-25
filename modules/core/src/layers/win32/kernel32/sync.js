@@ -7,6 +7,7 @@
 import { linkedAt } from '../../../system/x86.js';
 import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
+import { createTimed } from './due-time.js';
 import { createSlimSync } from './slimsync.js';
 import { createSListFunctions } from './slist.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
@@ -77,7 +78,6 @@ const CS_FORCE_DEBUG_INFO = 0x10000000;
 const CS_UNLOCKED = -1;
 
 /** Waits with this timeout never give up. */
-const INFINITE = 0xffffffff;
 
 /** What a wait returns. WAIT_OBJECT_0 and WAIT_ABANDONED_0 are bases, not values. */
 const WAIT_OBJECT_0 = 0x00000000;
@@ -700,6 +700,7 @@ export function createSyncFunctions(host){
         guest.set32(address + cs.SpinCount, spinCount);
     };
 
+    const deadline = createTimed(()=>kernel.timeNow());
     /**
      * Resolve the caller's array in place. User32 can wait for one more
      * object after the handles, without giving it a guest handle.
@@ -713,8 +714,11 @@ export function createSyncFunctions(host){
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return WAIT_FAILED;
         }
-        /** @type {any[]} */
-        const objects = [];
+        const thread = host.currentThread();
+        // A thread's own list, as it waits for one set at a time; not where it stands in a wait
+        // already, the call answered for it by another.
+        const objects = !thread || thread.waitSet ? [] : thread.asked ??= [];
+        objects.length = 0;
         const array = wholeAddress(handles);
         let remote = false;
         for (let at = 0; at < total; at++)
@@ -772,8 +776,6 @@ export function createSyncFunctions(host){
             }
         }
 
-        const thread = host.currentThread();
-
         // Zero is a poll: it asks whether the set is ready now and
         // never blocks, so a program checking is not stopped by the
         // question.
@@ -814,9 +816,7 @@ export function createSyncFunctions(host){
         // that waits a second for a worker and is told immediately that
         // the second elapsed never gives the worker a turn, so the loop
         // it is in cannot terminate however long it runs.
-        const timed = wait === INFINITE
-            ? undefined
-            : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT };
+        const timed = deadline(wait);
 
         if (waitAll)
         {

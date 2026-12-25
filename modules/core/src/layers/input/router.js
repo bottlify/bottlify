@@ -272,6 +272,8 @@ export function createInputRouter(
     /** @type {Set<string>} */
     const pressed = new Set();
     const cursor = { x: 0, y: 0 };
+    /** Where the cursor was last said to be, made again only once it has moved. */
+    let told = /** @type {Readonly<{ x: number, y: number }>} */ (Object.freeze({ x: 0, y: 0 }));
     /** Who is told where the cursor is at every move. @type {((x: number, y: number) => void)[]} */
     const cursorListeners = [];
     /** Every move of the cursor goes through here. @param {number} x @param {number} y */
@@ -904,9 +906,10 @@ export function createInputRouter(
          *
          * A copy, because the array is written into guest memory and then
          * keeps changing here.
+         *
+         * @param {Uint8Array} [state]  the caller's 256 bytes, to be filled again
          */
-        keyboardState(){
-            const state = new Uint8Array(256);
+        keyboardState(state = new Uint8Array(256)){
             for (let index = 0; index < 256; index++)
             {
                 state[index] = (keys[index] ? 0x80 : 0) | toggles[index];
@@ -915,7 +918,8 @@ export function createInputRouter(
         },
 
         /** Where the cursor is, in client coordinates. */
-        cursor: ()=>({ x: cursor.x, y: cursor.y }),
+        cursor: ()=>(told.x === cursor.x && told.y === cursor.y ? told
+            : told = Object.freeze({ x: cursor.x, y: cursor.y })),
         /**
          * Tells `listener` where the cursor is, now and at every move.
          *

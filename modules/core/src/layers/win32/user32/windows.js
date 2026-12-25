@@ -75,8 +75,8 @@ import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
-    addressParams, addressed, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn,
-    pointerWidth, wholeAddress, wideOf,
+    addressParams, addressed, forwarded, halvesOf, lowDword, messageAddress, messageOf, paramsOf,
+    passedOn, pointerWidth, wholeAddress, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from '../after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -1059,7 +1059,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           the last call, as GetAsyncKeyState reports it: the high bit held,
  *           the low bit pressed since the previous read, which the read
  *           clears. Absent means nothing is pressed.
- * @property {() => Uint8Array | null} [keyboardState]
+ * @property {(into?: Uint8Array) => Uint8Array | null} [keyboardState]
  *           256 bytes, one per virtual key, as GetKeyboardState fills its
  *           caller's array: the high bit down and the low bit the toggle for
  *           CapsLock, NumLock and ScrollLock. Absent means no keyboard, and
@@ -6592,13 +6592,40 @@ export function createWindowFunctions(host){
      *
      * @param {any} entry @param {any} filter @param {any} thread @returns {any}
      */
-    const offered = (entry, filter, thread)=>
-        andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
-            ? andThen(askCursor(entry, thread), ()=>andThen(
+    const offered = (entry, filter, thread)=>{
+        const keep = mouseActivate(entry, thread);
+        const cursor = !promised(keep) && keep ? askCursor(entry, thread) : undefined;
+        if (promised(keep) || promised(cursor))
+        {
+            return offeredLater(keep, cursor, entry, filter, thread);
+        }
+        if (!keep)
+        {
+            return takeThrough(filter, thread);
+        }
+        const refused = askInputHooks(asClick(entry, true), HC_ACTION, thread);
+        return promised(refused) ? refusedLater(refused, entry, filter, thread)
+            : (refused | 0) !== 0 ? takeThrough(filter, thread) : entry;
+    };
+
+    /**
+     * `offered` where the mouse's activation or the cursor's question waits.
+     *
+     * @param {any} keep @param {any} cursor @param {any} entry @param {any} filter
+     * @param {any} thread @returns {any}
+     */
+    const offeredLater = (keep, cursor, entry, filter, thread)=>
+        andThen(keep, (/** @type {boolean} */ kept)=>(kept
+            ? andThen(cursor ?? askCursor(entry, thread), ()=>andThen(
                 askInputHooks(asClick(entry, true), HC_ACTION, thread),
                 (/** @type {number} */ refused)=>((refused | 0) !== 0
                     ? takeThrough(filter, thread) : entry)))
             : takeThrough(filter, thread)));
+
+    /** Where a hook's answer waits. @param {Promise<number>} answer @param {any} entry
+     * @param {any} filter @param {any} thread @returns {any} */
+    const refusedLater = (answer, entry, filter, thread)=>andThen(answer, refused=>(
+        (refused | 0) !== 0 ? takeThrough(filter, thread) : entry));
 
     /**
      * `takeThrough` once the waiting messages are placed.
@@ -8419,7 +8446,9 @@ export function createWindowFunctions(host){
      */
     const postTo = (args, unicode)=>{
         const [hwnd, message] = args;
-        const { wParam, lParam, wide } = messageOf(args, 2, 3);
+        const wParam = lowDword(args[2]);
+        const lParam = lowDword(args[3]);
+        const wide = wideOf(args, 2, 3);
         const target = wholeAddress(hwnd);
         if (target === HWND_BROADCAST)
         {
@@ -8448,9 +8477,8 @@ export function createWindowFunctions(host){
         }
         // No window is a message for the poster's own thread, as
         // PostThreadMessage to itself would post it.
-        host.queue.post({ hwnd: target, message, wParam, lParam, ...unicode ? { unicode } : {},
-            ...wide ? { wide } : {},
-            ...target === 0 ? { thread: threadIdOf(host.callerThread?.()) } : {} });
+        host.queue.post({ hwnd: target, message, wParam, lParam, unicode, wide,
+            thread: target === 0 ? threadIdOf(host.callerThread?.()) : undefined });
         return 1;
     };
 
@@ -8777,6 +8805,61 @@ export function createWindowFunctions(host){
         writeMessage(guest, out, retrieved(taken, unicode), L);
         const answer = showGotMessage(out, remove, thread);
         return promised(answer) ? afterHooks(answer, 1) : 1;
+    };
+
+    /** What kernel32 is asked of MsgWaitForMultipleObjects's handles, one list for all: it is
+     * read before the wait begins. */
+    const ofObjects = [0, 0, 0, 0];
+
+    /** @param {number[]} args  MsgWaitForMultipleObjects's @param {number} milliseconds */
+    const askObjects = (args, milliseconds)=>{
+        if ((args[0] >>> 0) === 0)
+        {
+            return WAIT_TIMEOUT;
+        }
+        ofObjects[0] = args[0] >>> 0;
+        ofObjects[1] = args[1];
+        ofObjects[2] = args[2];
+        ofObjects[3] = milliseconds;
+        return host.waitForObjects ? host.waitForObjects(ofObjects) : WAIT_FAILED;
+    };
+
+    /**
+     * What MsgWaitForMultipleObjects answers now, or null while it goes on.
+     *
+     * @param {number[]} args @param {number | null} waiter
+     * @returns {any}
+     */
+    const messageOrObject = (args, waiter)=>{
+        const total = args[0] >>> 0;
+        const input = ((args[5] ? host.queue.waiting(waiter) : host.queue.news(waiter))
+            & wholeAddress(args[4])) !== 0;
+        if (args[2] !== 0 && total > 0)
+        {
+            const all = input ? askObjects(args, 0) : WAIT_TIMEOUT;
+            return all === WAIT_TIMEOUT ? null : all;
+        }
+        const polled = askObjects(args, 0);
+        return polled !== WAIT_TIMEOUT ? polled : input ? WAIT_OBJECT_0 + total : null;
+    };
+
+    /** The same asked every turn until it answers or its time is out.
+     * @param {number[]} args @param {number | null} waiter @param {number} wait */
+    const waitForMessage = async(args, waiter, wait)=>{
+        const deadline = wait === INFINITE ? null : fromNow(wait);
+        for (;;)
+        {
+            if (deadline !== null && (host.now?.() ?? 0) >= deadline)
+            {
+                return WAIT_TIMEOUT;
+            }
+            await host.idle();
+            const answer = messageOrObject(args, waiter);
+            if (answer !== null)
+            {
+                return answer;
+            }
+        }
     };
 
     /**
@@ -10092,44 +10175,13 @@ export function createWindowFunctions(host){
                 + 'BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)',
             noRoom: -1,
             /** @param {number[]} args */
-            handler: ([count, handles, waitAll, timeout, wakeMask, inputAvailable, alertable])=>{
+            handler: args=>{
+                const [count, handles, waitAll, timeout, , , alertable] = args;
                 const total = count >>> 0;
                 const wait = wholeAddress(timeout);
-                const mask = wholeAddress(wakeMask);
                 const waiter = threadIdOf(host.callerThread?.());
                 hasQueue(host.callerThread?.());
-                const input = ()=>((inputAvailable
-                    ? host.queue.waiting(waiter) : host.queue.news(waiter)) & mask) !== 0;
-                /** @param {number} milliseconds */
-                const askHandles = milliseconds=>{
-                    if (total === 0)
-                    {
-                        return WAIT_TIMEOUT;
-                    }
-                    return host.waitForObjects
-                        ? host.waitForObjects([total, handles, waitAll, milliseconds])
-                        : WAIT_FAILED;
-                };
-                /** @returns {any} what the wait answers now, or null while it goes on */
-                const settle = ()=>{
-                    if (waitAll !== 0 && total > 0)
-                    {
-                        if (!input())
-                        {
-                            return null;
-                        }
-                        const all = askHandles(0);
-                        return all === WAIT_TIMEOUT ? null : all;
-                    }
-                    const polled = askHandles(0);
-                    if (polled !== WAIT_TIMEOUT)
-                    {
-                        return polled;
-                    }
-                    return input() ? WAIT_OBJECT_0 + total : null;
-                };
-
-                const settled = settle();
+                const settled = messageOrObject(args, waiter);
                 if (settled !== null)
                 {
                     return settled;
@@ -10150,30 +10202,15 @@ export function createWindowFunctions(host){
                         let slot = kernelWaits.get(waiter);
                         if (!slot)
                         {
-                            slot = { mask };
+                            slot = { mask: 0 };
                             kernelWaits.set(waiter, slot);
                         }
-                        slot.mask = mask;
+                        slot.mask = wholeAddress(args[4]);
                         return host.waitForObjectsOrInput([total, handles, wait], waiter, slot);
                     }
-                    return askHandles(wait);
+                    return askObjects(args, wait);
                 }
-                const deadline = wait === INFINITE ? null : fromNow(wait);
-                return (async()=>{
-                    for (;;)
-                    {
-                        if (deadline !== null && (host.now?.() ?? 0) >= deadline)
-                        {
-                            return WAIT_TIMEOUT;
-                        }
-                        await host.idle();
-                        const answer = settle();
-                        if (answer !== null)
-                        {
-                            return answer;
-                        }
-                    }
-                })();
+                return waitForMessage(args, waiter, wait);
             },
         },
 
@@ -10216,7 +10253,12 @@ export function createWindowFunctions(host){
         TranslateMessage: {
             sig: 'BOOL TranslateMessage(const MSG *lpMsg)',
             /** @param {number[]} args */
-            handler: ([msg])=>translate(readMessage(guest, msg, L)),
+            handler: ([msg])=>{
+                // Most messages are no key's: those are told by their number, none read.
+                const at = wholeAddress(msg);
+                return KEY_MESSAGES.has(guest.u32(at + L.MSG.message))
+                    ? translate(readMessage(guest, msg, L)) : 0;
+            },
         },
 
         /**

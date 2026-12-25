@@ -602,32 +602,47 @@ export function createMessageQueue(options = {}){
      * longer than its timer would find the queue full of stale ticks and never
      * reach anything else.
      *
-     * Each is found by its name (`timerKey`) and by its due time, kept in
+     * Each is found by its name (`timerNamed`) and by its due time, kept in
      * `timerDeadlines` under its `slot`.
      *
-     * @typedef {{ key: string, slot: number, hwnd: number, id: number, whole?: bigint,
+     * @typedef {{ slot: number, hwnd: number, id: number, whole?: bigint,
      *     elapse: number, proc: number, thread: any }} Timer
-     * @type {Map<string, Timer>}
      */
-    const timers = new Map();
     const timerDeadlines = createDeadlines();
     /** @type {(Timer | undefined)[]} */
     const timerBySlot = [];
 
+    /** Those set now. @returns {Timer[]} */
+    const timersSet = ()=>/** @type {Timer[]} */ (timerBySlot.filter(Boolean));
+
     /** A timer gone. @param {Timer} timer */
     const dropTimer = timer=>{
-        timers.delete(timer.key);
         timerDeadlines.release(timer.slot);
         timerBySlot[timer.slot] = undefined;
     };
 
     /**
-     * A timer's name: its window and its id, the id whole - two ids of a
-     * 64-bit program that differ past the dword are two timers.
+     * The timer of a window and an id, the id whole - two ids of a 64-bit
+     * program that differ past the dword are two timers. Looked for among
+     * them all: a program has a few.
      *
      * @param {number} hwnd @param {number | bigint} id
      */
-    const timerKey = (hwnd, id)=>`${hwnd >>> 0}:${typeof id === 'bigint' ? id : id >>> 0}`;
+    const timerNamed = (hwnd, id)=>{
+        const whole = typeof id === 'bigint' && id >= 2n ** 32n ? id : undefined;
+        const low = typeof id === 'bigint' ? Number(id & 0xffffffffn) : id >>> 0;
+        for (let slot = 0; slot < timerBySlot.length; slot++)
+        {
+            const timer = timerBySlot[slot];
+            if (timer !== undefined && timer.id === low && timer.hwnd === (hwnd >>> 0)
+                && (timer.whole !== undefined && timer.whole >= 2n ** 32n ? timer.whole
+                    : undefined) === whole)
+            {
+                return timer;
+            }
+        }
+        return undefined;
+    };
 
     /**
      * What a tick carries beside its dwords: an id or a TIMERPROC past 4 GiB.
@@ -658,7 +673,7 @@ export function createMessageQueue(options = {}){
                 pending.splice(at, 1);
             }
         }
-        for (const timer of timers.values())
+        for (const timer of timersSet())
         {
             if (threadIdOf(timer.thread) === id)
             {
@@ -1514,17 +1529,15 @@ export function createMessageQueue(options = {}){
             // period continuously, and a program that asks for zero means "as
             // often as you can".
             const period = Math.max(10, elapse >>> 0);
-            const key = timerKey(hwnd, id);
-            const was = timers.get(key);
+            const was = timerNamed(hwnd, id);
             /** @type {Timer} */
-            const timer = {
-                key, slot: was ? was.slot : timerDeadlines.claim(),
-                hwnd: hwnd >>> 0, id: Number(BigInt(id) & 0xffffffffn), elapse: period,
-                proc: wholeAddress(proc),
-                ...typeof id === 'bigint' ? { whole: id } : {},
-                thread: (hwnd >>> 0) === 0 ? currentThread() : null,
-            };
-            timers.set(key, timer);
+            const timer = was ?? { slot: timerDeadlines.claim(), hwnd: hwnd >>> 0,
+                id: typeof id === 'bigint' ? Number(id & 0xffffffffn) : id >>> 0,
+                elapse: 0, proc: 0, ...typeof id === 'bigint' ? { whole: id } : {},
+                thread: null };
+            timer.elapse = period;
+            timer.proc = wholeAddress(proc);
+            timer.thread = timer.hwnd === 0 ? currentThread() : null;
             stir(null);
             timerBySlot[timer.slot] = timer;
             // Set again, it keeps its place among the timers due with it.
@@ -1545,7 +1558,7 @@ export function createMessageQueue(options = {}){
          * @param {number} hwnd @param {number | bigint} id
          */
         hasTimer(hwnd, id){
-            const timer = timers.get(timerKey(hwnd, id));
+            const timer = timerNamed(hwnd, id);
             return timer !== undefined && deliverable(timer, running());
         },
 
@@ -1558,13 +1571,13 @@ export function createMessageQueue(options = {}){
          * @param {number} hwnd @param {number | bigint} id @param {number} proc
          */
         isTimerProc(hwnd, id, proc){
-            const timer = timers.get(timerKey(hwnd, id));
+            const timer = timerNamed(hwnd, id);
             return timer !== undefined && timer.proc !== 0 && timer.proc === wholeAddress(proc);
         },
 
         /** @param {number} hwnd @param {number | bigint} id */
         killTimer(hwnd, id){
-            const timer = timers.get(timerKey(hwnd, id));
+            const timer = timerNamed(hwnd, id);
             if (timer)
             {
                 dropTimer(timer);
@@ -1574,7 +1587,7 @@ export function createMessageQueue(options = {}){
 
         /** Every timer belonging to a window that has gone. @param {number} hwnd */
         killTimersFor(hwnd){
-            for (const timer of timers.values())
+            for (const timer of timersSet())
             {
                 if (timer.hwnd === (hwnd >>> 0))
                 {
@@ -1850,7 +1863,7 @@ export function createMessageQueue(options = {}){
          * Whether a queue just found empty stays so until it is stirred: a
          * timer, or a message asked for later, comes due with the clock alone.
          */
-        restful: ()=>timers.size === 0 && later.size === 0,
+        restful: ()=>timerDeadlines.soonest() === Infinity && later.size === 0,
 
         /** Counts a look the host answered. @param {keyof typeof looksHere} how */
         looked(how){
@@ -1931,13 +1944,13 @@ export function createMessageQueue(options = {}){
                 .slice(0, 12)
                 .map(([message, count])=>[`0x${message.toString(16)}`, count])),
             timerDue: timerDeadlines.size() > 0 ? timerDeadlines.soonest() : null,
-            timers: timers.size,
+            timers: timersSet().length,
             hotKeys: hotKeys.size,
             // What each armed timer actually asked for, and when it is next
             // due. A machine that spends two fifths of every frame waiting for
             // a timer is waiting for one of these, and until now a report could
             // not say which or how often it wanted to fire.
-            timerIntervals: [...timers.values()].map(timer=>timer.elapse),
+            timerIntervals: timersSet().map(timer=>timer.elapse),
             timerTicks,
             timerLateTicks,
             averageTimerLateMs: timerLateTicks === 0
