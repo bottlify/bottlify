@@ -30,6 +30,7 @@ test('the sharing is a range of the run\'s memory, empty though the range held s
         testRun.give(at);
         const again = createSharingMemory(testRun);
         assert.equal(again.byteOffset, at, 'the same range, placed again');
+        assert.ok(again.byteLength < 65536, `${again.byteLength} bytes, whatever is open`);
         assert.equal(openSharedSharing(again, testRun.identity).isOpen('c::a'), false);
         testRun.give(at);
     });
@@ -47,7 +48,10 @@ const random = seed=>{
 
 /** Keys as the filesystem makes them, and two past what a slot holds whole. */
 const KEYS = ['c::data\\pak0.pk4', 'c::data\\pak1.pk4', 'c:', 'c:a', 'd::save\\game.sav',
-    `c::${'deep\\'.repeat(70)}one.txt`, `c::${'deep\\'.repeat(70)}two.txt`, 'c::Ā中.txt'];
+    `c::${'deep\\'.repeat(70)}one.txt`, `c::${'deep\\'.repeat(70)}two.txt`, 'c::Ā中.txt',
+    // One unit apart at every place, and by its high byte alone.
+    ...Array.from({ length: 24 }, (_, i)=>`c::${'a'.repeat(i)}b${'a'.repeat(23 - i)}`),
+    'c::š.txt', 'c::a.txt', 'c::ša', 'c::aš'];
 
 /** @param {() => any} run */
 const outcome = run=>{
