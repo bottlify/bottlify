@@ -869,6 +869,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         async warm(list, mostMs){
             const until = performance.now() + mostMs;
             const told = { listed: list.length / 2, taken: 0, refused: 0 };
+            // Code is made by the state of the processor it is to run on, its stack's bounds and
+            // its x87 precision: the thread's that runs now, as if it stood there already.
+            theirBlock.set(host.block());
             /** Those asked for, and how often each was. @type {{ at: number, asks: number }[]} */
             let out = [];
             for (let next = 0; performance.now() < until;)
