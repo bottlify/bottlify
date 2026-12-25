@@ -244,30 +244,37 @@ export function commandWord(all, index){
 const withinOf = records=>(records instanceof GuestSpan && records.within !== null
     && (records.within.byteOffset + records.place) % 4 === 0 ? records.within : null);
 
-/** @typedef {{ all: CommandWords, first: number }} RunWords */
+/**
+ * Where among its words the run last asked of `runWords` begins: read at once. A number alone:
+ * the words kept here would hold the memory of a program that has gone.
+ */
+export const RUN_AT = { first: 0 };
 
 /**
- * A run's words, and where among them its first is: the two are asked together, since each is
+ * A run's words, and where among them its first is (`RUN_AT`): one answer for both, since each is
  * right by the other alone. Their buffer's one view where they lie aligned in it, else the
- * walker's own (`near`), from 0: a view made per run was most of what a played run made. The
- * answer is made anew: one kept here would hold the memory of a program that has gone.
+ * walker's own (`near`), from 0: a view made per run was most of what a played run made.
  *
- * @param {ByteSource} records @param {SpanWords} near @returns {RunWords}
+ * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
  */
 export function runWords(records, near){
     const within = withinOf(records);
+    RUN_AT.first = 0;
     if (within !== null)
     {
-        return { all: wordsOf(within.buffer),
-            first: (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4 };
+        RUN_AT.first = (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
+        return wordsOf(within.buffer);
     }
     if (records instanceof GuestSpan)
     {
-        return { all: near.of(records), first: 0 };
+        return near.of(records);
     }
-    return (records.byteOffset & 3) === 0
-        ? { all: wordsOf(records.buffer), first: records.byteOffset / 4 }
-        : { all: commandWords(records), first: 0 };
+    if ((records.byteOffset & 3) !== 0)
+    {
+        return commandWords(records);
+    }
+    RUN_AT.first = records.byteOffset / 4;
+    return wordsOf(records.buffer);
 }
 
 /**
@@ -359,7 +366,8 @@ export function commandSet(slots, table){
      * @returns {any[]}
      */
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
-        const { all, first: base } = runWords(records, WALKED);
+        const all = runWords(records, WALKED);
+        const base = RUN_AT.first;
         const last = base + (records.byteLength >>> 2);
         let count = 0;
         let at = base;
@@ -408,7 +416,8 @@ export function commandSet(slots, table){
      * @returns {readonly number[]}
      */
     const tokensApplied = records=>{
-        const { all, first: base } = runWords(records, WALKED);
+        const all = runWords(records, WALKED);
+        const base = RUN_AT.first;
         const last = base + (records.byteLength >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
