@@ -20,7 +20,7 @@ import { hashRegion } from '../region.js';
 import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
-import { hashOfSummary, sourcesOf as readBySummary } from './summary.js';
+import { hashOfSources, sourcesOf as readBySummary } from './summary.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -225,12 +225,20 @@ export function createCodeWrites(state){
         }
         return false;
     };
-    /** Whether a region formed and not published reads otherwise now: by what forming read where
-     * that was kept, else by its hash. @param {import('./summary.js').SummedRegion} region */
-    const regionWritten = region=>(region.sources !== undefined
-        ? sourcesChanged(region.sources, 0, 0x100000000)
-        : (region.summary !== undefined ? hashOfSummary(readsHere(), region.summary)
-            : hashRegion(read, region)) !== region.hash);
+    /** Whether a region formed and not published reads otherwise now: by all forming read, kept
+     * or hashed, else by the hash of its code.
+     * @param {import('./summary.js').SummedRegion} region */
+    const regionWritten = region=>{
+        if (region.sources !== undefined)
+        {
+            return sourcesChanged(region.sources, 0, 0x100000000);
+        }
+        if (region.summary !== undefined && region.looked !== undefined)
+        {
+            return hashOfSources(readsHere(), region.summary) !== region.looked;
+        }
+        return hashRegion(read, region) !== region.hash;
+    };
     /** What forming read of a region, as it is now, for its record to keep.
      * @param {import('./summary.js').SummedRegion} region */
     const sourcesNow = region=>region.sources ?? (region.summary === undefined ? undefined

@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { formRegion } from '../region.js';
+import { formRegion, hashRegion } from '../region.js';
 import { piece, random } from '../testing/seeded-pieces.js';
 import { createCodeWrites } from './code-writes.js';
 import { FRAME_CHECK } from '@bottlify/cellar';
@@ -124,13 +124,60 @@ test('a look at a stored region copies none of its code', async()=>{
     assert.ok(bare + 150 < copied, `${bare} bytes a look, ${copied} with its code copied`);
 });
 
-test('a stamp moves when any of its pages is written, and no write takes it back', ()=>{
-    const { base } = based(1);
+/** `createCodeWrites` with nothing running. @param {ReturnType<typeof based>['base']} base */
+function writesOver(base){
     const none = new Set();
-    const writes = createCodeWrites({ ...base, byPage: new Map(), counts: { invalidations: 0,
+    return createCodeWrites({ ...base, byPage: new Map(), counts: { invalidations: 0,
         queueDrops: 0 }, candidates: { forget: ()=>0 }, watched: ()=>true, unpublish(){},
     bringsIn: none, readsFaulted: none, stackCodeSeen: none, stackPages: none,
     untestedFrom: new Map() });
+}
+
+test('a region in flight is written when any byte forming looked at is, past its blocks too', ()=>{
+    for (const executors of [1, 2])
+    {
+        const { base, ram } = based(executors);
+        const next = random(17);
+        ram.fill(0xf4);
+        // mov ecx, 9; L: call F; dec ecx; jnz L; hlt. F: a callee that loops, so none formed in.
+        ram.set([0xb9, 9, 0, 0, 0, 0xe8, 0xf6, 0, 0, 0, 0x49, 0x75, 0xf8, 0xf4], CODE);
+        ram.set([0xba, 3, 0, 0, 0, 0x4a, 0x75, 0xfd, 0x83, 0xc0, 1, 0xc3], CODE + 0x100);
+        const { full, summary } = recordOf(base.read);
+        const writes = writesOver(base);
+        const region = /** @type {import('./summary.js').SummedRegion} */ (regionOfSummary(CODE,
+            full.hash, summary, { read: base.read, now: base.readsHere(), copy: base.copiesCode,
+                formable: ()=>true, form: ()=>full }));
+        assert.equal(writes.regionWritten(region), false);
+        let past = 0;
+        const looked = new Set();
+        for (const { start, bytes } of sourcesOf(summary, base.bytesAt))
+        {
+            for (let at = start; at < start + bytes.length; at++)
+            {
+                looked.add(at);
+                const change = 1 + Math.floor(next() * 255);
+                ram[at] ^= change;
+                assert.equal(writes.regionWritten(region), true, `at 0x${at.toString(16)}`);
+                past += Number(hashRegion(base.read, full) === full.hash);
+                ram[at] ^= change;
+            }
+        }
+        // The hash of its code alone says nothing of these.
+        assert.ok(past > 0, 'nothing was read past its blocks');
+        for (let i = 0; i < 200; i++)
+        {
+            const at = CODE + Math.floor(next() * 0x300);
+            const was = ram[at];
+            ram[at] ^= 0x5a;
+            assert.equal(writes.regionWritten(region), looked.has(at), `at 0x${at.toString(16)}`);
+            ram[at] = was;
+        }
+    }
+});
+
+test('a stamp moves when any of its pages is written, and no write takes it back', ()=>{
+    const { base } = based(1);
+    const writes = writesOver(base);
     const next = random(3);
     const pages = [2, 3, 7, 9];
     let last = writes.stamp(pages);

@@ -29,7 +29,8 @@
  */
 
 import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount,
-    keptRecords, onlyRecordOf, readOf, slotsOf } from '../region.js';
+    keptRecords, laneText, mixBytes, onlyRecordOf, readOf, slotsOf, startLanes }
+    from '../region.js';
 import { trackRegion } from '../emit/x87.js';
 import { PageSet } from '../page-set.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
@@ -55,9 +56,10 @@ const X87 = 1, STACK = 2, OUTSIDE = 4;
 
 /**
  * A region that answers from its summary, and forms itself when asked for its blocks; or one
- * formed, with the summary last made of it (`made`) and the top that was for.
+ * formed, with the summary last made of it (`made`) and the top that was for. `looked`: the hash
+ * of all forming it read (`hashOfSources`).
  * @typedef {import('../region.js').Region & { summary?: RegionSummary, made?: RegionSummary,
- *     madeTop?: number }} SummedRegion
+ *     madeTop?: number, looked?: string }} SummedRegion
  */
 
 /** Whether a region holds x87 code: what makes it a variant of its entry's top.
@@ -447,17 +449,18 @@ const NONE_REFUSED = new Map();
 class StandingRegion {
     /**
      * @param {number} entry @param {string} hash @param {RegionSummary} summary
-     * @param {{ sources?: { start: number, bytes: Uint8Array }[],
+     * @param {{ sources?: { start: number, bytes: Uint8Array }[], looked?: string,
      *     read: (address: number) => number,
-     *     form: () => import('../region.js').Region }} from  `sources`: none where its bytes
-     *     are told from others by its hash
+     *     form: () => import('../region.js').Region }} from  `sources`: none where
+     *     `looked`, the hash of all of them, tells them from others
      */
-    constructor(entry, hash, summary, { sources, read, form }){
+    constructor(entry, hash, summary, { sources, looked, read, form }){
         this.read = sources === undefined ? read : undefined;
         this.entry = entry;
         this.hash = hash;
         this.summary = summary;
         this.sources = sources;
+        this.looked = looked;
         /** @type {number[] | undefined} */
         this.stops = undefined;
         /** @type {[number, number][] | undefined} */
@@ -548,12 +551,32 @@ export function regionOfSummary(entry, hash, summary, from){
     }
     const sources = copy === undefined ? undefined : sourcesOf(summary, copy);
     return hashOfSummary(sources === undefined ? now : readOf(sources, read), summary) === hash
-        ? new StandingRegion(entry, hash, summary, { sources, read, form }) : null;
+        ? new StandingRegion(entry, hash, summary, { sources, read, form,
+            looked: sources === undefined ? hashOfSources(now, summary) : undefined }) : null;
 }
 
 /** The hash of the bytes a summary's region was formed of, as they are now.
  * @param {(address: number) => number} read @param {RegionSummary} summary */
 export const hashOfSummary = (read, summary)=>hashOfWords(read, summary, 0, HEADER);
+
+/**
+ * The hash of all forming read, as it is now: past a region's blocks too, by which it chose what
+ * they are - a callee that is no leaf, where a table ends. What no other thread writes is told
+ * by it, with nothing copied.
+ *
+ * @param {(address: number) => number} read @param {RegionSummary} summary @returns {string}
+ */
+export function hashOfSources(read, summary){
+    const from = placeOf(summary, SOURCES);
+    startLanes();
+    for (let i = 0; i < summary[SOURCES]; i++)
+    {
+        const at = from + PAST[0] * i;
+        const start = summary[at] + (summary[at + 1] | 0) * 2 ** 32;
+        mixBytes(read, start, start + summary[at + 2]);
+    }
+    return laneText(2) + laneText(0);
+}
 
 /**
  * What forming read of the guest, as it is now: kept of a region whose page is written, for the
