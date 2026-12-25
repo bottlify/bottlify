@@ -243,7 +243,8 @@ export function describeMade({ minutes, again, wasm }){
         `wasm of minute ${minute}: made ${mib(one.made)} MiB, dead ${mib(one.dead)}`),
     ...Object.entries(wasm.deaths).sort(([, a], [, b])=>b.bytes - a.bytes).map(([why, one])=>
         `died, ${why}: ${one.regions} regions, ${mib(one.bytes)} MiB; never entered ${
-            one.never}, ${mib(one.neverBytes)} MiB`)];
+            one.never}, ${mib(one.neverBytes)} MiB; not asked for ${
+            mib(one.alongBytes)}; moved before ${mib(one.againBytes)}`)];
 }
 
 /**

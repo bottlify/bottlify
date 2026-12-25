@@ -35,7 +35,8 @@ const TOLD = 12, REMEMBERED = 1 << 16;
  *     | 'cold'} Death
  */
 
-/** @typedef {{ held?: { bytes: number, functions: number }, entry: number }} Placed */
+/** @typedef {{ held?: { bytes: number, functions: number }, entry: number,
+ *     linked?: boolean }} Placed  `linked`: a relink or a merge moved it before */
 
 /** @typedef {{ entry: number, entryTop: number, hash: string, form: string, copying?: boolean,
  *     calls?: boolean, again: boolean, returned: boolean, guest: number, stored: boolean }} Made */
@@ -65,8 +66,9 @@ export function createMadeLog(nowMs, ran = ()=>true){
     const bytes = { made: 0, dead: 0 };
     /** @type {Map<number, { made: number, dead: number }>} */
     const bytesByMinute = new Map();
-    /** @type {Record<string, { regions: number, bytes: number, never: number,
-     *     neverBytes: number }>} */
+    /** `along`: of regions the program had not asked for; `again`: of those moved before.
+     * @type {Record<string, { regions: number, bytes: number, never: number,
+     *     neverBytes: number, alongBytes: number, againBytes: number }>} */
     const deaths = {};
     /** @param {'made' | 'dead'} what @param {number} size */
     const weigh = (what, size)=>{
@@ -130,11 +132,14 @@ export function createMadeLog(nowMs, ran = ()=>true){
             }
             const part = partOf(record);
             const never = !ran(record.entry);
-            const one = deaths[why] ??= { regions: 0, bytes: 0, never: 0, neverBytes: 0 };
+            const one = deaths[why] ??= { regions: 0, bytes: 0, never: 0, neverBytes: 0,
+                alongBytes: 0, againBytes: 0 };
             one.regions++;
             one.bytes += part;
             one.never += never ? 1 : 0;
             one.neverBytes += never ? part : 0;
+            one.alongBytes += askedFor.has(record.entry) ? 0 : part;
+            one.againBytes += record.linked === true ? part : 0;
             weigh('dead', part);
         },
         /** @param {number} entry @param {number} guest */

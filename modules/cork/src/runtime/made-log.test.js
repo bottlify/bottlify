@@ -81,12 +81,15 @@ test('the wasm made is told by minute and what died by why; one in no module wei
     log.placed({ held, entry: 0x2000 });
     log.died({ entry: 0x3000 }, 'moved');
     now = 61_000;
-    log.died({ held, entry: 0x1000 }, 'moved');
+    log.asked(0x2000);
+    log.died({ held, entry: 0x1000, linked: true }, 'moved');
     log.died({ held, entry: 0x2000 }, 'written');
     assert.deepEqual(log.report().wasm, { made: 200, dead: 200,
         minutes: { 0: { made: 200, dead: 0 }, 1: { made: 0, dead: 200 } },
-        deaths: { moved: { regions: 1, bytes: 100, never: 0, neverBytes: 0 },
-            written: { regions: 1, bytes: 100, never: 1, neverBytes: 100 } } });
+        deaths: { moved: { regions: 1, bytes: 100, never: 0, neverBytes: 0, alongBytes: 100,
+            againBytes: 100 },
+        written: { regions: 1, bytes: 100, never: 1, neverBytes: 100, alongBytes: 0,
+            againBytes: 0 } } });
 });
 
 test('a runtime tells what its regions died of, and made less dead is what it holds', async()=>{
