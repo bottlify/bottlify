@@ -393,7 +393,9 @@ class Batch {
             refused: refused.size === 0 ? NO_REFUSED : [...refused] };
         /** @type {import('./emit-built.js').RelinkJob} */
         const emitted = { entry, entryTop, hash, copies: job.copies === true,
-            formable: formable.toArray(), ...compiledAs(job, x87) };
+            formable: formable.toArray(), checked: x87 && job.checked === true,
+            frameFallback: job.frameFallback, ownWindows: job.ownWindows,
+            precision: x87 ? job.precision : undefined, floats: x87 ? job.floats : undefined };
         if (given !== undefined)
         {
             first.stops = emitted.stops = given;
