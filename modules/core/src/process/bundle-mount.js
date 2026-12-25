@@ -1607,15 +1607,23 @@ async function mountOneBundle(deps){
         const reaching = withWindow(absent, bundle, has, window)
             .filter(block=>!device || asked.has(block.index)
                 || bundle.block(block.index).codec !== Codec.STORED);
-        ahead += reaching.length - absent.length;
         // A read waits for its own blocks, not for what comes with them. Over a line
         // they lead one request with what follows them; what its window has before
         // them is another. A file on this device costs no round trip: they alone are
         // asked for, and the rest comes in behind.
         const lead = untimed ? 0 : spec.local === true ? Infinity : absent[0]?.offset ?? 0;
         const free = reaching.filter(block=>!inFlight.has(block.index));
-        const first = free.filter(block=>asked.has(block.index) || block.offset > lead);
-        const behind = free.filter(block=>!first.includes(block));
+        // Each block has its room before its bytes come, past what the blocks here are held to
+        // (`BLOCKS_HOT`): what a read wants always goes, what comes with it as far as the
+        // blocks on their way leave of `MAX_AHEAD_BYTES`.
+        let spare = MAX_AHEAD_BYTES - bundle.blockSize * (inFlight.size
+            + free.filter(block=>asked.has(block.index)).length);
+        const fits = ()=>(spare -= bundle.blockSize) >= 0;
+        const first = free.filter(block=>asked.has(block.index) || block.offset > lead && fits());
+        const behind = free.filter(block=>!asked.has(block.index) && block.offset <= lead
+            && fits());
+        ahead += first.length + behind.length
+            - free.filter(block=>asked.has(block.index)).length;
         for (const index of asked)
         {
             waitedOn.add(index);
