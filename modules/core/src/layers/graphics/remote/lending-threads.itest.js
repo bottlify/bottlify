@@ -92,7 +92,7 @@ test('lends made, claimed and played on two threads are each lent when their cal
                 batch = [];
             }
         };
-        const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        const lender = createLender({ lending, run, ramAt: ram.byteOffset,
             ramBytes: SIZE, lost: detail=>void (error ??= detail), beforeWait: send });
         let seed = 12345;
         const next = (/** @type {number} */ n)=>{
