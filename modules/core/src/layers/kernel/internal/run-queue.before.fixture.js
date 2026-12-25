@@ -76,9 +76,10 @@ export function createWalkedQueue(rowOf, had){
             moveTo(thread, at);
         },
         hadMore(){},
-        mostHad: (thread, level)=>live().filter(other=>other !== thread
-            && absolutePriority(other.priority) >= level)
-            .reduce((most, other)=>Math.max(most, rowOf(other)[had]), 0),
+        hadMost: (thread, level)=>live().filter(other=>other !== thread
+            && absolutePriority(other.priority) >= level && rowOf(other)[had] > 0)
+            .reduce((most, other)=>(most !== null && rowOf(most)[had] >= rowOf(other)[had]
+                ? most : other), /** @type {any} */ (null)),
         continuesLate: ()=>live().some(thread=>thread.hostContinues && thread.awaitingHost),
         naming: index=>live().filter(({ affinityMask: mask })=>mask !== undefined
             && (mask >>> index & 1) === 1).length,

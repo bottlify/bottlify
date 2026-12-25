@@ -668,7 +668,7 @@ test('alert ends an alertable wait with the answer given, and leaves any other a
     assert.equal(kernel.alert(thread, 0xc0), true);
     assert.equal(thread.state, 'ready');
     assert.equal(thread.waitResult, 0xc0, 'what the wait answers');
-    assert.deepEqual(event.waiters, [], 'and it is no longer queued on the event');
+    assert.deepEqual(event.waiters.list(), [], 'and it is no longer queued on the event');
     assert.equal(kernel.alert(thread, 0xc0), false, 'a thread not waiting is left alone');
 });
 
@@ -717,7 +717,7 @@ test('a wait satisfied while its thread was suspended ends when the thread is re
     assert.equal(kernel.resumeThread(thread), 1);
     assert.equal(thread.state, 'ready');
     assert.equal(thread.waitResult, 1, 'with the index of the object that came');
-    assert.deepEqual(quiet.waiters, [], 'and out of the queue of the one that did not');
+    assert.deepEqual(quiet.waiters.list(), [], 'and out of the queue of the one that did not');
 });
 
 test('a resumed thread whose last wait was answered is not handed its old objects', async()=>{
@@ -853,7 +853,7 @@ test('a thread ended while it waits leaves the queue, and a live waiter gets the
     assert.equal(kernel.wait(event, dying), null);
     assert.equal(kernel.wait(event, living), null);
     kernel.exitThread(dying, 0);
-    assert.deepEqual(event.waiters, [living], 'the ended thread is no longer queued');
+    assert.deepEqual(event.waiters.list(), [living], 'the ended thread is no longer queued');
     kernel.setEvent(event);
     assert.equal(living.state, 'ready', 'an auto-reset signal reaches the live one');
 });
@@ -1296,7 +1296,7 @@ test('a thread that has ended begins no wait: it takes nothing, queues nowhere, 
             wait(thread);
             assert.equal(thread.state, 'terminated', `${what}: not brought back`);
             assert.equal(mutex.owner, null, `${what}: nothing taken`);
-            assert.deepEqual([event, other, mutex].flatMap(one=>one.waiters), [],
+            assert.deepEqual([event, other, mutex].flatMap(one=>one.waiters.list()), [],
                 `${what}: queued nowhere`);
         }
         const ready = kernel.createEvent({ signalled: true });

@@ -134,7 +134,7 @@ test('a process across the link that ends leaves no wait behind, and abandons th
             scheduler: { wake(){} } };
         assert.equal(here.wait(object, local), null, 'a thread here waits on it');
         dispose();
-        assert.deepEqual(event.waiters, [], 'the ended process waits on nothing');
+        assert.deepEqual(event.waiters.list(), [], 'the ended process waits on nothing');
         assert.equal(object.owner, local, 'its mutex went to the next waiter');
         assert.equal(/** @type {any} */ (local).waitResult, 0x80, 'told it was abandoned');
     });
@@ -172,7 +172,7 @@ test('a wait for any of a set with another process\'s event in it ends with whic
         one.objects.set(one.id);
         assert.deepEqual(one.woken, [one.thread], 'the other process\'s set woke it');
         assert.equal(/** @type {any} */ (one.thread).waitResult, 1, 'with that object\'s index');
-        assert.deepEqual(one.local.waiters, [], 'and it waits here on nothing');
+        assert.deepEqual(one.local.waiters.list(), [], 'and it waits here on nothing');
 
         const two = farProcess();
         assert.equal(two.far.waitAny([two.local, two.standIn], two.thread), null);
@@ -473,10 +473,10 @@ test('cancelled and completed wait records leave a live link before the names cl
     const mutex = /** @type {any} */ (objects.create('mutex', 'held', { owner: 3 }));
     const records = (()=>{
         assert.equal(objects.wait(4, 1, event.id), null);
-        const cancelled = new WeakRef(entryOf(table, 'ready').object.waiters[0]);
+        const cancelled = new WeakRef(entryOf(table, 'ready').object.waiters.items[0]);
         assert.equal(objects.cancel(1), null);
         assert.equal(objects.wait(5, 2, event.id), null);
-        const woken = new WeakRef(entryOf(table, 'ready').object.waiters[0]);
+        const woken = new WeakRef(entryOf(table, 'ready').object.waiters.items[0]);
         objects.set(event.id);
         const released = new WeakRef(entryOf(table, 'held').object.owner);
         assert.equal(objects.releaseMutex(mutex.id, 3), true);
@@ -502,11 +502,11 @@ test('mixed wait slots keep their indices on wake and drop every token on timeou
     objects.set(b.id);
     assert.equal(thread.waitResult, 2);
     assert.equal(thread.queuedOn, null);
-    assert.equal(local.waiters.length, 0);
+    assert.equal(local.waiters.count, 0);
     assert.equal(child.sync.waitAny(set, thread), null);
     child.expire(thread);
     assert.equal(thread.queuedOn, null);
-    assert.equal(local.waiters.length, 0);
+    assert.equal(local.waiters.count, 0);
     objects.set(a.id);
     objects.set(b.id);
     assert.equal(child.woken.length, 1);
@@ -752,7 +752,7 @@ test('a machine leaving a shared link withdraws all waits before abandoning owne
     gone.unwake();
     objects.set(id);
     assert.deepEqual(gone.woken, []);
-    assert.deepEqual(local.waiters, []);
+    assert.deepEqual(local.waiters.list(), []);
     assert.equal(live.sync.poll(event, peer), 0, 'neither dead wait took the pulse');
     assert.deepEqual(live.woken, [peer]);
     assert.equal(peer.waitResult, 0x80);
@@ -873,7 +873,7 @@ test('a link gone holds neither its rings nor the objects it signalled', async()
         const token = objects.lend();
         objects.wait(1, token, event.id);
         assert.equal(resultOf(token), null);
-        const waiter = new WeakRef(object.waiters[0]);
+        const waiter = new WeakRef(object.waiters.items[0]);
         objects.set(event.id);
         dispose();
         assert.throws(()=>objects.close(event.id), /has gone/);
@@ -1235,23 +1235,22 @@ test('cancelling the final linked wait releases a closed local object and its wo
     assert.equal(forgotten, 1);
 });
 
-test('one link ending leaves the other waiters in order without splicing out arrays', ()=>{
+test('one link ending leaves the other waiters in order', ()=>{
     const table = new RunNames(run);
     const a = service(table);
     const b = service(table);
     const first = /** @type {any} */ (a.objects.create('event', 'Queue', {}));
     const second = /** @type {any} */ (b.objects.peek('event', 'Queue'));
     b.objects.reference(second.id);
-    const queue = entryOf(table, 'Queue').object.waiters;
-    queue.splice = ()=>assert.fail('splice allocates the removed waiters');
     for (let token = 1; token <= 4; token++)
     {
         a.objects.wait(token, token, first.id);
         b.objects.wait(token, token, second.id);
     }
+    const queue = entryOf(table, 'Queue').object.waiters;
     b.objects.cancel(3);
     a.dispose();
-    assert.equal(queue.length, 3);
+    assert.equal(queue.count, 3);
     for (let i = 0; i < 3; i++)
     {
         b.objects.set(second.id);

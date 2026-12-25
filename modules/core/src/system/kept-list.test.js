@@ -30,15 +30,16 @@ test('a kept list holds what an array does, whatever is put in and taken out', (
         }
         else if (what < 9 && at < like.length)
         {
-            list.remove(like[at]);
+            assert.ok(list.has(like[at]) && list.remove(like[at]));
+            assert.ok(!list.has(like[at]));
             like.splice(at, 1);
         }
         else
         {
             assert.equal(list.pop(), like.pop());
         }
-        list.remove(-1);
-        assert.deepEqual(list.items.slice(0, list.count), like);
+        assert.equal(list.remove(-1), false);
+        assert.deepEqual(list.list(), like);
         assert.ok(list.items.slice(list.count).every(left=>left === null), 'none held past it');
     }
     list.clear();

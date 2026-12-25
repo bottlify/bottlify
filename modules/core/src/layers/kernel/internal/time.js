@@ -216,22 +216,22 @@ export function createClock({
          * a real sound device for far more audio than it can drain.
          *
          * @param {number} targetMs  Guest time the machine is waiting for.
-         * @returns {number} how far the clock actually moved
+         * @returns {boolean} whether the clock moved
          */
         skipTo(targetMs){
             const at = now();
-            const limit = Math.min(targetMs, at - startedAt);
-            const jump = Math.max(0, limit - ms[UPTIME_MS]);
-            if (jump === 0)
+            const passed = at - startedAt;
+            const jump = (targetMs < passed ? targetMs : passed) - ms[UPTIME_MS];
+            if (!(jump > 0))
             {
                 overtaken++;
-                return 0;
+                return false;
             }
             ms[UPTIME_MS] += jump;
             ms[MACHINE_MS] = now === machineNow ? at : NaN;
             tell();
             ms[SKIPPED] += jump;
-            return jump;
+            return true;
         },
 
         /** Our code is about to run; the guest is not executing from here. */

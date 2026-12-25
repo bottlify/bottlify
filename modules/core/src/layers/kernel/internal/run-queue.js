@@ -406,11 +406,13 @@ export function createRunQueue(rowOf, had){
             }
         },
         /**
-         * The most a live thread of a priority or above, other than `thread`, has had.
+         * The live thread of a priority or above, other than `thread`, that has had the most;
+         * null where there is none that had any.
          * @param {any} thread @param {number} level
          */
-        mostHad(thread, level){
+        hadMost(thread, level){
             let ms = 0;
+            let found = null;
             for (let at = level; at < LEVELS; at++)
             {
                 const by = most[at] === thread ? second[at] : most[at];
@@ -418,9 +420,10 @@ export function createRunQueue(rowOf, had){
                 if (its !== null && its[had] > ms)
                 {
                     ms = its[had];
+                    found = by;
                 }
             }
-            return ms;
+            return found;
         },
         /** Whether a thread's host call, still to answer, owes it the processor. */
         continuesLate(){

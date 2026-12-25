@@ -43,7 +43,20 @@ export class KeptList {
         this.items[at] = item;
     }
 
-    /** Takes `item` out, those past it closing up. @param {T} item */
+    /** @param {T} item */
+    has(item){
+        for (let at = 0; at < this.count; at++)
+        {
+            if (this.items[at] === item)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Takes `item` out, those past it closing up. @param {T} item @returns {boolean} whether
+     *     it was in */
     remove(item){
         let at = 0;
         while (at < this.count && this.items[at] !== item)
@@ -52,13 +65,19 @@ export class KeptList {
         }
         if (at === this.count)
         {
-            return;
+            return false;
         }
         for (; at < this.count - 1; at++)
         {
             this.items[at] = this.items[at + 1];
         }
         this.pop();
+        return true;
+    }
+
+    /** All of them as an array, for a report. @returns {T[]} */
+    list(){
+        return this.items.slice(0, this.count);
     }
 
     clear(){

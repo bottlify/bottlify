@@ -137,7 +137,7 @@ function besideComputing(how){
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;
-            return skipped;
+            return skipped > 0;
         } });
     const computing = Array.from({ length: equals + idle }, ()=>[Infinity, 0]);
     for (const [at, [work, wait]] of [...waiters, ...computing,

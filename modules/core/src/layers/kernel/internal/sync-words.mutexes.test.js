@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MUTEX_WORD, createSyncWords } from './sync-words.js';
-import { SyncKind, createSyncObjects } from './sync.js';
+import { NOBODY, SyncKind, createSyncObjects, enqueue } from './sync.js';
 
 const BASE = 0x1000;
 
@@ -37,7 +37,7 @@ function machine(){
         id=>threads.find(thread=>thread.id === id) ?? null);
     /** A mutex as the kernel makes one. */
     const make = (/** @type {any} */ extra = {})=>{
-        const mutex = { kind: 'mutex', owner: null, recursion: 0, abandoned: false, waiters: [],
+        const mutex = { kind: 'mutex', owner: null, recursion: 0, abandoned: false, waiters: NOBODY,
             ...extra };
         mutexes.made(mutex);
         return /** @type {any} */ (mutex);
@@ -65,10 +65,10 @@ test('the host reads what the guest left and keeps the word until nobody waits',
     assert.equal(mutex.recursion, 2);
     assert.ok(hostKeeps(words, BASE), 'the host keeps it now');
     // Another thread waits; the host hands it over on the release.
-    mutex.waiters.push(threads[1]);
+    enqueue(mutex, threads[1]);
     mutexes.settle();
     assert.ok(hostKeeps(words, BASE), 'kept while one waits');
-    mutex.waiters.length = 0;
+    mutex.waiters.clear();
     mutex.owner = threads[1];
     mutex.recursion = 1;
     mutexes.settle();

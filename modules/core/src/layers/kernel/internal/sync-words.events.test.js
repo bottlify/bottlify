@@ -11,7 +11,7 @@ import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js
 import { EVENT_WORD, createSyncWords } from './sync-words.js';
 import { EVENT_TAG, HANDLE_WORD, createHandleWords } from './handle-words.js';
 import { createHandleTable } from './handles.js';
-import { SyncKind, createSyncObjects } from './sync.js';
+import { NOBODY, SyncKind, createSyncObjects } from './sync.js';
 
 const BASE = 0x1000;
 const TABLE = 0x10000;
@@ -80,7 +80,7 @@ test('the host reads what the guest left, keeps the word while a thread is queue
     assert.equal(sync.wait(event, thread, undefined), null, 'blocked');
     assert.ok(hostKeeps(words, BASE), 'kept while one waits');
     sync.setEvent(event);
-    assert.equal(event.waiters.length, 0, 'released');
+    assert.equal(event.waiters.count, 0, 'released');
     assert.equal(words.get(BASE), EVENT_WORD.SIGNALLED | EVENT_WORD.MANUAL,
         'back to the guest, signalled');
     assert.deepEqual(events.diagnostics().event, { words: 1, slots: 4, hostKeeps: 0,
@@ -99,7 +99,7 @@ test('while the host keeps the word it writes there whether the event is signall
     assert.equal(sync.waitAll([event, other], thread, undefined), null, 'blocked');
     assert.equal(words.get(BASE), EVENT_WORD.HOST, 'the host keeps it, clear');
     sync.setEvent(event);
-    assert.equal(event.waiters.length, 1, 'still queued');
+    assert.equal(event.waiters.count, 1, 'still queued');
     assert.equal(words.get(BASE), EVENT_WORD.HOST | EVENT_WORD.SIGNALLED, 'signalled, the host\'s');
     sync.resetEvent(event);
     assert.equal(words.get(BASE), EVENT_WORD.HOST, 'clear again');
@@ -122,7 +122,8 @@ test('an event another process holds has no word, nor one past the room', ()=>{
     assert.equal(first.word, BASE);
     assert.equal(second.word, undefined, 'past the room');
     assert.equal(second.signalled, true, 'its state the host\'s, as before');
-    const standIn = { kind: 'event', manualReset: false, signalled: false, waiters: [], remote: 7 };
+    const standIn = { kind: 'event', manualReset: false, signalled: false, waiters: NOBODY,
+        remote: 7 };
     events.made(standIn);
     assert.equal(/** @type {any} */ (standIn).word, undefined);
 });
