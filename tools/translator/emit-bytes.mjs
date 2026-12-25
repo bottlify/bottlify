@@ -183,8 +183,21 @@ if (exe !== '')
     const app = await createApp({ memorySize: 2 ** 30, executable: readFileSync(exe),
         commandLine: `program.exe ${option('--args', '')}`, exitNotice: false,
         cork: { config: { clock: 'virtual', worker: false } } });
-    const code = await app.run();
-    add(app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu').metrics.cork);
+    // Looked at as it runs: a translator that has ended says no more what its regions held.
+    /** @type {any} */
+    let seen = null;
+    const looks = setInterval(()=>{
+        const { cork } = app.debug.tables().find((/** @type {any} */ layer)=>
+            layer.name === 'cpu')?.metrics ?? {};
+        seen = cork?.overlap ? cork : seen;
+    }, 1000);
+    const code = await app.run({ timeoutMs: 3.6e6, maxTurns: Number.MAX_SAFE_INTEGER });
+    clearInterval(looks);
+    if (seen === null)
+    {
+        throw new Error(`not measured: ${exe} ended with ${code} before it was looked at`);
+    }
+    add(seen);
     console.log(`${exe.split('/').pop()} ended with ${code}`);
 }
 for (const file of files)
