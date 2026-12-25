@@ -33,10 +33,9 @@ const doubles = new Array(VIEWS / 4);
  * @typedef {(offset: number) => void} Give
  * @typedef {{ memory: WebAssembly.Memory,
  *     place: (bytes: number, options?: { wait?: boolean }) => number,
- *     give: (at: number) => void,
+ *     give: (at: number) => void, identity?: { fenced: ()=>boolean },
  *     pages: Pick<import('@bottlify/cellar').Pages,
- *         'free' | 'takeRun' | 'give' | 'demand' | 'run'>,
- *     identity?: { fenced: ()=>boolean } }} WorkspaceRun
+ *         'free' | 'takeRun' | 'give' | 'demand' | 'run'> }} WorkspaceRun
  */
 
 /** @type {ArrayBufferLike | null} */
