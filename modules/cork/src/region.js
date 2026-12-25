@@ -23,8 +23,9 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
-import { decode, decodeScratch, isX87Opcode } from './decode/decoder.js';
+import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
 import { whole } from './whole.js';
+import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
 import { translatesLong } from './emit/long-ops.js';
 import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
@@ -102,6 +103,7 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  *     before?: number }} SwitchTable
  */
 
+/** @typedef {Pick<ReadonlySet<number>, 'has' | 'size'> & Iterable<number>} Pages */
 /**
  * @typedef {Object} Region
  * @property {number} entry
@@ -109,10 +111,10 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  *                                       is not guaranteed -- find it by `entry`
  * @property {number[]} entries          every block start
  * @property {number} bytes
- * @property {Set<number>} pages         4 KiB pages the code and its switch tables span
- * @property {Set<number>} [reads]       every page forming read, `pages` among them: what a
+ * @property {Pages} pages               4 KiB pages the code and its switch tables span
+ * @property {Pages} [reads]             every page forming read, `pages` among them: what a
  *                                       worker forms the region again from
- * @property {Set<number>} [formable]    every page forming was told it may form code on: the
+ * @property {Pages} [formable]          every page forming was told it may form code on: the
  *                                       ones a worker forming it again may, and no others
  * @property {SwitchTable[]} [tables]    the switch tables its jumps go through, read as data
  * @property {string} hash               of the decoded bytes, for the cache
@@ -120,6 +122,10 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  *                                       it read them: its blocks, and what it looked at past
  *                                       them -- a callee, a jump's target, a table
  *                                       (`sourcesOf`)
+ * @property {(address: number) => number} [read]  of one read before the next is formed
+ *                                       (`once`), in place of `sources`: what it was formed by
+ * @property {{ words: Int32Array, count: number }} [spans]  and the bytes it read, each run's
+ *                                       start and length
  * @property {Map<string, number>} refused   opcode -> times a refusal cut a block
  * @property {[number, number][]} [bases]  the switch table bases forming took from `baseOf`,
  *                                       by register, which forming it again is told
@@ -447,8 +453,9 @@ const NO_TARGETS = [];
  *
  * @param {(start: number) => Block | undefined} blockAt  the region's block at an address
  * @param {number} start
+ * @param {(block: Block) => import('./decode/decoder.js').Instruction} [recordOf]  its one record
  */
-export function emptyCode(blockAt, start){
+export function emptyCode(blockAt, start, recordOf = block=>block.instructions[0]){
     let at = start;
     for (let jumps = 0; jumps < 4; jumps++)
     {
@@ -457,7 +464,7 @@ export function emptyCode(blockAt, start){
         {
             return 0;
         }
-        const [instruction] = block.instructions;
+        const instruction = recordOf(block);
         if (instruction.prefixes.operand)
         {
             return 0;
@@ -535,6 +542,18 @@ export function inlineReturns(region, index){
  * @type {unknown[]}
  */
 const RETURNS_KEPT = [null, [], null, null, [], null];
+
+/** An array of blocks given to another region (`Lent`): with its blocks used again as well, what
+ * was kept of the last one would answer for it. @param {readonly Block[]} blocks */
+function forgetReturns(blocks){
+    for (let k = 0; k < RETURNS_KEPT.length; k += 3)
+    {
+        if (RETURNS_KEPT[k] === blocks)
+        {
+            RETURNS_KEPT[k] = null;
+        }
+    }
+}
 
 /** Whether an array holds the blocks it held. @param {readonly Block[]} blocks @param {Block[]} held */
 function sameBlocks(blocks, held){
@@ -1330,12 +1349,12 @@ function preserves(code, start, first, second){
  * and the table has m + 1 entries.
  *
  * @param {(address: number) => number} read @param {Block} block
- * @param {Iterable<Block>} blocks
+ * @param {Block[]} blocks @param {Looks} looks
  * @param {number} [most]  entries a table may have
  * @returns {SwitchTable | null}
  */
-function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
-    const { instructions } = block;
+function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
+    const instructions = looks.records(block);
     const jump = instructions[instructions.length - 1];
     const operand = jump.operands[0];
     if (jump.op !== 'jmp' || operand.kind !== 'mem' || operand.size !== 4
@@ -1404,25 +1423,26 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
         {
             continue;
         }
-        const branch = guard.instructions[guard.instructions.length - 1];
+        const looked = looks.records(guard);
+        const branch = looked[looked.length - 1];
         const bounding = (branch.op === 'ja' || branch.op === 'jae') && next === block.start
             || (branch.op === 'jbe' || branch.op === 'jb') && targets[0] === block.start;
         if (!bounding)
         {
             continue;
         }
-        let at = guard.instructions.length - 2;
-        while (at >= 0 && guard.instructions[at].flagsWritten === 0)
+        let at = looked.length - 2;
+        while (at >= 0 && looked[at].flagsWritten === 0)
         {
             at--;
         }
-        const compare = guard.instructions[at];
+        const compare = looked[at];
         if (compare?.op !== 'cmp' || compare.operands[1].kind !== 'imm'
             || !sameOperand(compare.operands[0], tested))
         {
             continue;
         }
-        if (!preserves(guard.instructions, at + 1, held, tested.index))
+        if (!preserves(looked, at + 1, held, tested.index))
         {
             continue;
         }
@@ -1454,8 +1474,7 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
  *         reads: number[], asked: number[] }> }} FormShared
  */
 
-/** @type {Set<number>} */
-const NO_PAGES = new Set();
+const NO_PAGES = new PageSet();
 /** @type {{ callTargets?: Map<number, number[]>, stops?: number[],
  *     baseOf?: (reg: number) => number | null }} */
 const NO_FORMATION = Object.freeze({});
@@ -1479,6 +1498,20 @@ const highOf = address=>(address >>> 0 === address ? 0 : Math.floor(address / 2 
 
 /** The address of two words. @param {number} high @param {number} low */
 const addressOf = (high, low)=>(high === 0 ? low >>> 0 : high * 2 ** 32 + (low >>> 0));
+
+/** Takes an item out where it is one, with no list of what went, as `splice` answers.
+ * @param {number[]} list @param {number} at */
+function dropAt(list, at){
+    if (at < 0)
+    {
+        return;
+    }
+    for (let i = at + 1; i < list.length; i++)
+    {
+        list[i - 1] = list[i];
+    }
+    list.length--;
+}
 
 class Starts {
     rows = NO_ROWS;
@@ -1507,6 +1540,11 @@ class Starts {
             }
         }
         return 0;
+    }
+
+    /** Where the flags of the block at an address are. @param {number} address */
+    flagsOf(address){
+        return this.find(address) + FLAGS;
     }
 
     /** @param {number} address */
@@ -1621,6 +1659,65 @@ const WORKER_BLOCKS = new WeakMap();
 
 /** A `read` and a `translatable` no forming was given. */
 const NOWHERE = ()=>0;
+/**
+ * What a region read before the next is formed (`once`) is made in: the next one's too.
+ */
+class Lent {
+    pages = new PageSet();
+    touched = new PageSet();
+    granted = new PageSet();
+    /** @type {number[]} */
+    entries = [];
+    /** @type {Block[]} */
+    blocks = [];
+    spans = { words: new Int32Array(64), count: 0 };
+    starts = new Int32Array(512);
+    marks = new Uint16Array(512);
+
+    /** @param {Int32Array} words @param {number} count */
+    keepSpans(words, count){
+        if (count > this.spans.words.length)
+        {
+            this.spans.words = new Int32Array(2 * count);
+        }
+        for (let i = 0; i < count; i++)
+        {
+            this.spans.words[i] = words[i];
+        }
+        this.spans.count = count;
+        return this.spans;
+    }
+
+    /** @param {Notes} notes */
+    keepNotes(notes){
+        if (notes.count > this.starts.length)
+        {
+            this.starts = new Int32Array(2 * notes.count);
+            this.marks = new Uint16Array(2 * notes.count);
+        }
+        for (let i = 0; i < notes.count; i++)
+        {
+            this.starts[i] = notes.starts[i];
+            this.marks[i] = notes.marks[i];
+        }
+        notes.starts = this.starts;
+        notes.marks = this.marks;
+    }
+}
+
+/** Whether a cap cut a block where a stop now is. @param {Block[]} blocks
+ * @param {number[] | undefined} stops */
+function cutAtStop(blocks, stops){
+    for (let i = 0; i < blocks.length; i++)
+    {
+        if (blocks[i].exit.kind === 'cut' && stops?.includes(blocks[i].end))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /** What a region a worker borrows keeps past its code: nothing. */
 const NOTHING_KEPT = { entries: NO_TARGETS, pages: NO_PAGES };
 /** @type {Map<string, number>} */
@@ -1667,6 +1764,12 @@ export function formationOf(region, targets){
     };
 }
 
+/** The bases forming is told, by register. @param {[number, number][]} bases */
+export function basesBy(bases){
+    const known = new Map(bases);
+    return (/** @type {number} */ reg)=>known.get(reg) ?? null;
+}
+
 /**
  * What a region was formed with that its bytes do not say, as `formRegion` takes it: by
  * indirect call the callees formed in (`targets`), the code left out (`stops`), the switch
@@ -1683,11 +1786,10 @@ export function formedWith({ targets, stops, bases, ran }){
     {
         return NO_FORMATION;
     }
-    const known = bases === undefined ? null : new Map(bases);
     return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
         ...stops === undefined ? {} : { stops },
         ...ran === undefined ? {} : { ran },
-        ...known === null ? {} : { baseOf: (/** @type {number} */ reg)=>known.get(reg) ?? null } };
+        ...bases === undefined ? {} : { baseOf: basesBy(bases) } };
 }
 
 /** @returns {FormShared} */
@@ -1818,6 +1920,75 @@ const NO_NOTES = new Notes(NO_ROWS, NO_MARKS);
 /** @type {Unrecorded[]} */
 const idleBlocks = [];
 
+/** Whether a jump through `to` may read a table: not a fixed slot's, as an import's is.
+ * @param {import('./decode/decoder.js').Operand} to @param {boolean} wide */
+const mayIndex = (to, wide)=>(to.kind === 'mem' ? (to.index ?? -1) >= 0 : wide);
+
+/**
+ * The records a switch's table is found by, of blocks formed without them: the jump's block
+ * and one other at a time, decoded into two workspaces the next look takes again.
+ */
+class Looks {
+    own = new DecodeWorkspace();
+    others = new DecodeWorkspace();
+    /** @type {import('./decode/decoder.js').Instruction[]} */
+    ownRecords = [];
+    /** @type {import('./decode/decoder.js').Instruction[]} */
+    otherRecords = [];
+    /** @type {Block | null} */
+    jumping = null;
+    /** @type {Block | null} */
+    other = null;
+    /** @type {(address: number) => number} */
+    read = NOWHERE;
+    /** @type {{ bits: 32 | 64 } | undefined} */
+    mode = undefined;
+
+    /** @param {Block} jumping @param {(address: number) => number} read
+     * @param {{ bits: 32 | 64 } | undefined} mode */
+    start(jumping, read, mode){
+        this.jumping = this.other = null;
+        this.read = read;
+        this.mode = mode;
+        if (unrecorded(jumping))
+        {
+            this.jumping = jumping;
+            decodeBlock(jumping, read, mode, this.own, this.ownRecords);
+        }
+    }
+
+    /** @param {Block} block  good until the next one but the jump's */
+    records(block){
+        if (!unrecorded(block))
+        {
+            return block.instructions;
+        }
+        if (block === this.jumping)
+        {
+            return this.ownRecords;
+        }
+        if (block !== this.other)
+        {
+            this.other = block;
+            decodeBlock(block, this.read, this.mode, this.others, this.otherRecords);
+        }
+        return this.otherRecords;
+    }
+
+    release(){
+        this.jumping = this.other = null;
+        this.read = NOWHERE;
+    }
+}
+
+/** The record of a region's block of one instruction, good until the next one is asked for.
+ * @param {Region} region @param {Block} block */
+export function onlyRecordOf(region, block){
+    return !unrecorded(block) ? block.instructions[0] : block.kept?.[0]
+        ?? /** @type {import('./decode/decoder.js').Instruction} */ (
+            decodeScratch(readerOf(region), startAt(block, 0), region.mode));
+}
+
 /** @param {Region} region  no further reader may use its blocks */
 export function releaseBlocks(region){
     if ('summary' in region)
@@ -1931,26 +2102,27 @@ export const keptRecords = block=>(block.notes === undefined ? block.instruction
 const NO_RECORDS = [];
 
 /**
- * A block's records decoded again from `read`, the kept ones where they stand.
+ * A block's records, decoded again: each its own, or a workspace's, good until its next block.
  * @param {Block} block @param {(address: number) => number} read
  * @param {{ bits: 32 | 64 } | undefined} mode
+ * @param {DecodeWorkspace} [workspace] @param {import('./decode/decoder.js').Instruction[]} [out]
  */
-function decodeBlock(block, read, mode){
+function decodeBlock(block, read, mode, workspace = undefined, out = []){
     const { kept } = block;
-    /** @type {import('./decode/decoder.js').Instruction[]} */
-    const out = [];
+    const count = instructionCount(block);
+    if (workspace !== undefined)
+    {
+        workspace.used = 0;
+    }
     let k = 0;
-    for (let i = 0; i < instructionCount(block); i++)
+    for (let i = 0; i < count; i++)
     {
         const start = startAt(block, i);
-        if (kept !== undefined && k < kept.length && kept[k].eip === start)
-        {
-            out.push(kept[k++]);
-            continue;
-        }
-        out.push(/** @type {import('./decode/decoder.js').Instruction} */ (
-            decode(read, start, mode)));
+        out[i] = kept !== undefined && k < kept.length && kept[k].eip === start ? kept[k++]
+            : /** @type {import('./decode/decoder.js').Instruction} */ (workspace === undefined
+                ? decode(read, start, mode) : workspace.decode(read, start, mode));
     }
+    out.length = count;
     return out;
 }
 
@@ -2004,13 +2176,9 @@ function readOf(sources){
     };
 }
 
-/**
- * A block's records, decoded again from the bytes its region read where it was formed
- * without them.
- * @param {Region} region @param {Block} block
- */
-export const recordsOf = (region, block)=>(unrecorded(block)
-    ? decodeBlock(block, readOf(region.sources ?? []), region.mode) : block.instructions);
+/** What a region was formed by, or the bytes kept of it.
+ * @param {Pick<Region, 'read' | 'sources'>} region */
+const readerOf = region=>region.read ?? readOf(region.sources ?? []);
 
 /**
  * A region with other blocks. Its fields by name: one standing on its record answers them by
@@ -2023,7 +2191,7 @@ export function withBlocks(region, blocks){
         pages: region.pages, reads: region.reads, formable: region.formable,
         tables: region.tables, hash: region.hash, sources: region.sources,
         refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode,
-        full: region.full, moved: region.moved };
+        full: region.full, moved: region.moved, read: region.read, spans: region.spans };
 }
 
 /**
@@ -2034,7 +2202,7 @@ export function withBlocks(region, blocks){
  */
 export function recorded(region){
     return region.blocks.some(unrecorded)
-        ? withBlocks(region, recordedBlocks(region.blocks, readOf(region.sources ?? []),
+        ? withBlocks(region, recordedBlocks(region.blocks, readerOf(region),
             region.mode))
         : region;
 }
@@ -2042,7 +2210,7 @@ export function recorded(region){
 /**
  * A pending publication can release its blocks. Replay the original sources
  * for a retry, refusing a different hash if the code changed during forming.
- * @param {Region | Pick<Region, 'sources' | 'entry' | 'formable' | 'pages' | 'hash'
+ * @param {Region | Pick<Region, 'read' | 'sources' | 'entry' | 'formable' | 'pages' | 'hash'
  *     | 'stops' | 'bases'>} region
  * @param {Parameters<typeof formRegion>[2]} form
  * @param {[number, number[]][]} [targets]  the callees it was formed with (`formationOf`)
@@ -2054,7 +2222,7 @@ export function withRecords(region, form, targets){
         return region;
     }
     const formable = region.formable ?? region.pages;
-    const again = formRegion(readOf(region.sources ?? []), region.entry, { ...form,
+    const again = formRegion(readerOf(region), region.entry, { ...form,
         records: true, translatable: address=>formable.has(address >>> 12),
         ...formedWith(formationOf(region, targets)) });
     return again.hash === region.hash ? again : null;
@@ -2072,7 +2240,7 @@ export function withRecords(region, form, targets){
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
  *     baseOf?: (reg: number) => number | null, stops?: number[],
- *     ran?: (address: number) => boolean, records?: boolean,
+ *     ran?: (address: number) => boolean, records?: boolean, once?: boolean,
  *     workspace?: import('./decode/decoder.js').DecodeWorkspace }}
  *     [options]
  *     leafCalls: a small leaf callee is formed into its caller (see `isLeaf`), of
@@ -2150,15 +2318,6 @@ export function formRegion(read, entry, options = {}){
 /** The formings no region holds. @type {ReturnType<typeof newForming>[]} */
 const IDLE = [];
 
-/** Each page of `[start, end)`, once each: no set operation a byte.
- * @param {Set<number>} pages @param {number} start @param {number} end */
-function addPages(pages, start, end){
-    const last = end > start ? (end - 1) >>> 12 : -1;
-    for (let page = start >>> 12; page <= last; page++)
-    {
-        pages.add(page);
-    }
-}
 
 /** Keep the callbacks between walks, releasing their tables even if a reader throws. */
 function newForming(){
@@ -2204,15 +2363,17 @@ function newForming(){
     // through, a callee looked at for a leaf or a runtime helper -- so a worker forms the
     // region again from copies of all of them (`reads`); only the pages its code is made
     // of (`pages`) drop it when written.
-    /** @type {Set<number>} */
     let touched = NO_PAGES;
     let lastTouched = -1;
     // The pages `translatable` answered yes for: a worker forming the region
     // again answers the same for them and no for the rest, or its region
     // differs -- a callee looked into here and not there, a prediction made
     // here and not there -- and the batch's copy of it is refused as changed.
-    /** @type {Set<number>} */
     let granted = NO_PAGES;
+    /** Where a region read `once` is made, and that room while one is. @type {Lent | null} */
+    let ownLent = null;
+    /** @type {Lent | null} */
+    let lent = null;
     /** What the leaf test being made reads and asks, for the regions that take its
      * answer from `shared`; null outside one.
      * @type {{ reads: number[], asked: number[] } | null} */
@@ -2390,19 +2551,18 @@ function newForming(){
         const { ends } = scratch;
         ends.length = 0;
         const { rows } = starts;
-        const rowOf = (/** @type {Block} */ block)=>starts.find(block.start) + FLAGS;
         const own = blockAt(first);
         if (own === undefined)
         {
             return false;
         }
-        rows[rowOf(own)] |= OWN;
+        rows[starts.flagsOf(first)] |= OWN;
         for (let grown = true; grown;)
         {
             grown = false;
             for (let k = 0; k < blocks.length; k++)
             {
-                const row = rowOf(blocks[k]);
+                const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | SEEN)) !== OWN)
                 {
                     continue;
@@ -2430,7 +2590,7 @@ function newForming(){
             grown = false;
             for (let k = 0; k < blocks.length; k++)
             {
-                const row = rowOf(blocks[k]);
+                const row = starts.flagsOf(blocks[k].start);
                 if ((rows[row] & (OWN | BACK)) !== OWN)
                 {
                     continue;
@@ -2446,7 +2606,7 @@ function newForming(){
                 grown ||= back;
             }
         }
-        if ((rows[rowOf(own)] & BACK) === 0)
+        if ((rows[starts.flagsOf(first)] & BACK) === 0)
         {
             return false;
         }
@@ -2459,7 +2619,8 @@ function newForming(){
         }
         for (let k = 0; k < blocks.length; k++)
         {
-            if ((rows[rowOf(blocks[k])] & (OWN | BACK)) === OWN && ran(blocks[k].start))
+            if ((rows[starts.flagsOf(blocks[k].start)] & (OWN | BACK)) === OWN
+                && ran(blocks[k].start))
             {
                 return false;
             }
@@ -2467,7 +2628,7 @@ function newForming(){
         let leaving = 0;
         for (let k = 0; k < blocks.length; k++)
         {
-            const row = rowOf(blocks[k]);
+            const row = starts.flagsOf(blocks[k].start);
             if ((rows[row] & OWN) === 0 || blocks[k].exit.table !== undefined)
             {
                 continue;
@@ -2490,15 +2651,14 @@ function newForming(){
         inPredicted = false;
         for (let k = 0; k < blocks.length; k++)
         {
-            if ((rows[rowOf(blocks[k])] & LEAVES) === 0)
+            if ((rows[starts.flagsOf(blocks[k].start)] & LEAVES) === 0)
             {
                 continue;
             }
             const ways = waysOn(blocks[k], WAY);
             for (let i = 0; i < ways.length; i++)
             {
-                const at = waiting.indexOf(ways[i]);
-                at >= 0 && waiting.splice(at, 1);
+                dropAt(waiting, waiting.indexOf(ways[i]));
             }
             follow(blocks[k].exit);
         }
@@ -2581,7 +2741,7 @@ function newForming(){
                 noteRead(start, end - start);
                 if (workspace === undefined)
                 {
-                    addPages(touched, start, end);
+                    touched.addSpan(start, end);
                 }
             }
             for (let k = 0; k < questions.length; k++)
@@ -2703,10 +2863,10 @@ function newForming(){
         return 'expanded';
     };
 
+    const looks = new Looks();
     /**
-     * The switch table a block's jump goes through, or null: its records and its guards',
-     * decoded again where they have none. Apart from the loop, whose variables a closure
-     * there would put in a context made for every block.
+     * The switch table a block's jump goes through, or null. Apart from the loop, whose
+     * variables a closure there would put in a context made for every block.
      * @param {Block} block
      */
     const tableOf = block=>{
@@ -2714,11 +2874,10 @@ function newForming(){
         {
             block.instructions.length = written;
         }
-        const looked = notes ? recordedBlocks(blocks, source, mode) : blocks;
-        const jumping = looked[starts.rows[starts.find(block.start) + BLOCK] - 1];
-        return wide ? switchTable64(read, jumping, looked, switchEntries,
+        looks.start(block, source, mode);
+        return wide ? switchTable64(read, block, blocks, looks, switchEntries,
             told === undefined ? undefined : baseOf)
-            : switchTable(read, jumping, looked, switchEntries);
+            : switchTable(read, block, blocks, looks, switchEntries);
     };
 
     /** Block indices in address order let `containing` find a block without a second lookup. */
@@ -2911,21 +3070,22 @@ function newForming(){
      * @param {SwitchTable[]} tables
      */
     const keptOf = (ordered, usedHelpers, tables)=>{
-        /** @type {Set<number>} */
-        const pages = new Set();
+        const pages = lent === null ? new PageSet() : lent.pages;
+        pages.clear();
         /** @type {number[]} */
-        const entries = new Array(ordered.length);
+        const entries = lent === null ? new Array(ordered.length) : lent.entries;
+        entries.length = ordered.length;
         for (let i = 0; i < ordered.length; i++)
         {
             entries[i] = ordered[i].start;
-            addPages(pages, ordered[i].start, ordered[i].end);
+            pages.addSpan(ordered[i].start, ordered[i].end);
         }
         // A runtime helper a call was formed as decides the code as its bytes do:
         // they are the region's, so a write to them drops it.
         for (let i = 0; i < usedHelpers.length; i++)
         {
             const { address, length } = usedHelpers[i];
-            addPages(pages, address, address + length);
+            pages.addSpan(address, address + length);
         }
         // A table's entries decide the region's blocks: they are hashed with the
         // code, and their pages are the region's, so a region is formed again --
@@ -2933,11 +3093,11 @@ function newForming(){
         for (let i = 0; i < tables.length; i++)
         {
             const { address, entries: cases, entrySize = 4 } = tables[i];
-            addPages(pages, address, address + cases.length * entrySize);
+            pages.addSpan(address, address + cases.length * entrySize);
         }
-        for (const page of pages)
+        for (let i = 0; i < pages.size; i++)
         {
-            touched.add(page);
+            touched.add(pages.at(i));
         }
         return { entries, pages };
     };
@@ -2954,7 +3114,7 @@ function newForming(){
         ownRoom,
         switchEntries: entriesFollowed = SWITCH_ENTRIES, mode: decoding,
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
-        stops, ran: hasRun, records: recording = true, workspace: borrowed } = {})=>
+        stops, ran: hasRun, records: recording = true, workspace: borrowed, once = false } = {})=>
     {
         const entry = whole(asks);
         source = given;
@@ -3000,9 +3160,16 @@ function newForming(){
         leastRoom.bytes = maxBytes;
         first = entry;
         falls = false;
-        touched = borrowed ? NO_PAGES : new Set();
+        lent = once ? ownLent ??= new Lent() : null;
+        touched = borrowed ? NO_PAGES : lent === null ? new PageSet() : lent.touched;
         lastTouched = -1;
-        granted = borrowed ? NO_PAGES : new Set();
+        granted = borrowed ? NO_PAGES : lent === null ? new PageSet() : lent.granted;
+        if (lent !== null)
+        {
+            touched.clear();
+            granted.clear();
+            forgetReturns(lent.blocks);
+        }
         noting = null;
         spanCount = 0;
         notes = records ? null : new Notes(scratch.starts, scratch.marks);
@@ -3059,7 +3226,7 @@ function newForming(){
                 const at = waiting.indexOf(start);
                 if (falls && at >= 0)
                 {
-                    waiting.splice(at, 1);
+                    dropAt(waiting, at);
                     late = true;
                 }
                 else if (!falls && (!open || cased) && !ran(start))
@@ -3254,8 +3421,8 @@ function newForming(){
                     continue;
                 }
                 block.exit = exit;
-                const table = exit.kind !== 'indirect' || decoded.op !== 'jmp' ? null
-                    : tableOf(block);
+                const table = exit.kind === 'indirect' && decoded.op === 'jmp'
+                    && mayIndex(decoded.operands[0], wide) ? tableOf(block) : null;
                 if (table !== null)
                 {
                     // The cases join the region in the table's order: a switch's
@@ -3349,12 +3516,17 @@ function newForming(){
 
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */
-        const ordered = new Array(sortedCount);
+        const ordered = lent === null ? new Array(sortedCount) : lent.blocks;
+        ordered.length = sortedCount;
         for (let i = 0; i < sortedCount; i++)
         {
             ordered[i] = blocks[scratch.sorted[i]];
         }
-        if (notes !== null)
+        if (notes !== null && lent !== null)
+        {
+            lent.keepNotes(notes);
+        }
+        else if (notes !== null)
         {
             // The next region may overwrite both scratch columns.
             notes.starts = scratch.starts.slice(0, notes.count);
@@ -3390,34 +3562,52 @@ function newForming(){
         const stopsKept = waiting.length + shut.length === 0 ? stopped
             : unionOf(stopped ?? NO_TARGETS, waiting, shut);
         const kept = borrowed ? NOTHING_KEPT : keptOf(ordered, usedHelpers, tables);
-        return {
-            entry,
-            blocks: ordered,
-            entries: kept.entries,
-            bytes,
-            pages: kept.pages,
-            reads: touched,
-            formable: granted,
-            tables,
-            hash,
-            sources: sourcesOf(),
-            refused: refused ?? NO_REFUSED,
-            ...stopsKept ? { stops: stopsKept } : {},
-            ...capped || blocks.length >= BLOCK_LIMIT ? { full: true } : {},
-            ...late && pastCaps() || (capped || blocks.length >= BLOCK_LIMIT)
-                && blocks.some(({ exit, end })=>exit.kind === 'cut' && stopsKept?.includes(end))
-                ? { moved: true } : {},
-            ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
-            ...records || mode === undefined ? {} : { mode },
-        };
+        /** @type {Region} */
+        const region = { entry, blocks: ordered, entries: kept.entries, bytes, pages: kept.pages,
+            reads: touched, formable: granted, tables, hash, sources: undefined,
+            refused: refused ?? NO_REFUSED };
+        if (lent === null)
+        {
+            region.sources = sourcesOf();
+        }
+        else
+        {
+            spanCount = mergeSpans(scratch.spans, spanCount);
+            region.spans = lent.keepSpans(scratch.spans, spanCount);
+            region.read = source;
+        }
+        if (stopsKept !== undefined)
+        {
+            region.stops = stopsKept;
+        }
+        const full = capped || blocks.length >= BLOCK_LIMIT;
+        if (full)
+        {
+            region.full = true;
+        }
+        if (late && pastCaps() || full && cutAtStop(ordered, stopsKept))
+        {
+            region.moved = true;
+        }
+        if (based !== undefined)
+        {
+            region.bases = [...based].sort((a, b)=>a[0] - b[0]);
+        }
+        if (!records && mode !== undefined)
+        {
+            region.mode = mode;
+        }
+        return region;
     };
 
     const release = ()=>{
         workspace = slots = undefined;
         source = NOWHERE;
+        looks.release();
         asked = ALWAYS;
         told = leaves = callTargets = translates = based = mode = undefined;
         touched = granted = NO_PAGES;
+        lent = null;
         notes = noting = null;
         blocks.length = 0;
         starts.rows = NO_ROWS;
@@ -3449,29 +3639,33 @@ function unionOf(a, b, c){
     }
     /** @type {number[]} */
     const all = [];
-    for (const list of [a, b, c])
-    {
-        for (let k = 0; k < list.length; k++)
-        {
-            // From the end: the lists come in order for the most part.
-            let at = all.length;
-            while (at > 0 && all[at - 1] > list[k])
-            {
-                at--;
-            }
-            if (at > 0 && all[at - 1] === list[k])
-            {
-                continue;
-            }
-            all.push(list[k]);
-            for (let i = all.length - 1; i > at; i--)
-            {
-                all[i] = all[i - 1];
-            }
-            all[at] = list[k];
-        }
-    }
+    uniteInto(all, a);
+    uniteInto(all, b);
+    uniteInto(all, c);
     return all;
+}
+
+/** @param {number[]} all  in order, each once @param {number[]} list */
+function uniteInto(all, list){
+    for (let k = 0; k < list.length; k++)
+    {
+        // From the end: the lists come in order for the most part.
+        let at = all.length;
+        while (at > 0 && all[at - 1] > list[k])
+        {
+            at--;
+        }
+        if (at > 0 && all[at - 1] === list[k])
+        {
+            continue;
+        }
+        all.push(list[k]);
+        for (let i = all.length - 1; i > at; i--)
+        {
+            all[i] = all[i - 1];
+        }
+        all[at] = list[k];
+    }
 }
 
 /**

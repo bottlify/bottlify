@@ -19,6 +19,11 @@
  *   not by what was inlined; they fail past a quarter over the listed and 100 bytes, in each
  *   of four runs. JavaScriptCore boxes none.
  *
+ * Node sees less than a browser makes: Chrome's V8 keeps an integer without an object in 31 bits,
+ * node's in 32. An address, a counter or a hash from 2^30 up is a number made in Chrome wherever
+ * it is passed to a function not inlined, kept in a field or handed to `Atomics.store`, and none
+ * here: a site is judged by a game's own run too (`run/thread-heaps.mjs`).
+ *
  * How often the engine's loop waits in a step is the machine's, and which part of a wait makes
  * its garbage is how it was woken: its sites are held as one sum, to twice the listed, and that
  * and the numbers of a thread's turns by as many waits as a step has more than the listed, each

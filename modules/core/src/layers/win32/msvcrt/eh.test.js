@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { stepsThroughPromises } from '../../../system/steps.js';
 import {
     createCxxExceptions, EH_EXCEPTION_NUMBER, EH_FRAME, EH_MAGIC, UNIVERSAL_EH,
 } from './eh.js';
@@ -83,6 +84,8 @@ function machine(options = {}){
         },
         /** @param {Record<string, number>} target @param {{ below?: number }} [how] */
         continueAt: (target, how)=>({ continueAt: target, below: how?.below }),
+        /** @param {import('../../../system/steps.js').Steps} steps */
+        run: steps=>stepsThroughPromises(steps, host.callGuest),
         currentThread: ()=>THREAD,
         /** @param {any} what */
         raise: what=>{
@@ -90,7 +93,8 @@ function machine(options = {}){
             return new Promise(()=>{});
         },
         /** @param {number} frame @param {number} address @param {any} how */
-        unwind: async(frame, address, how)=>{
+        // eslint-disable-next-line require-yield -- a stand-in that calls no guest
+        unwindSteps: function*(frame, address, how){
             unwinds.push({ frame, address, how });
             return { unwound: true };
         },

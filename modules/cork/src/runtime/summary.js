@@ -29,8 +29,9 @@
  */
 
 import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount,
-    keptRecords, recordsOf, slotsOf } from '../region.js';
+    keptRecords, onlyRecordOf, slotsOf } from '../region.js';
 import { trackRegion } from '../emit/x87.js';
+import { PageSet } from '../page-set.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
     hashOfWords, pagesBy, partAt, tableAt } from './region-words.js';
 
@@ -167,9 +168,31 @@ export function summaryOf(region, entryTop){
     return region.made;
 }
 
+/** @type {never[]} */
+const NONE = [];
+const NO_SPANS = { words: new Int32Array(0), count: 0 };
+
+/** With no iterator, an object a step, for a region formed here.
+ * @param {import('../region.js').Region['pages']} pages @param {(at: number) => void} each */
+function eachPage(pages, each){
+    if (!(pages instanceof PageSet))
+    {
+        for (const at of pages)
+        {
+            each(at);
+        }
+        return;
+    }
+    for (let i = 0; i < pages.size; i++)
+    {
+        each(pages.at(i));
+    }
+}
+
 /** @param {import('../region.js').Region} region @param {number} entryTop */
 function summarise(region, entryTop){
-    const { blocks, pages: own, tables = [], sources = [] } = region;
+    const { blocks, pages: own, tables = NONE, sources = NONE,
+        spans = NO_SPANS } = region;
     const { reads = own, formable = own } = region;
     next = 0;
     for (let i = 0; i < HEADER; i++)
@@ -191,24 +214,11 @@ function summarise(region, entryTop){
     page[BLOCKS] = blocks.length;
     let from = next;
     // The formable first, in their own order, as a region formed again is told them.
-    for (const at of formable)
-    {
-        put(at << PAGE_BITS | FORMABLE | (own.has(at) ? OWN : 0) | (reads.has(at) ? READ : 0));
-    }
-    for (const at of reads)
-    {
-        if (!formable.has(at))
-        {
-            put(at << PAGE_BITS | READ | (own.has(at) ? OWN : 0));
-        }
-    }
-    for (const at of own)
-    {
-        if (!reads.has(at) && !formable.has(at))
-        {
-            put(at << PAGE_BITS | OWN);
-        }
-    }
+    eachPage(formable, at=>put(at << PAGE_BITS | FORMABLE | (own.has(at) ? OWN : 0)
+        | (reads.has(at) ? READ : 0)));
+    eachPage(reads, at=>!formable.has(at)
+        && put(at << PAGE_BITS | READ | (own.has(at) ? OWN : 0)));
+    eachPage(own, at=>!reads.has(at) && !formable.has(at) && put(at << PAGE_BITS | OWN));
     counted(PAGES, from, WIDTHS[PAGES]);
     from = next;
     // As `hashPlan` names them: a prediction's callees, and 0 for a quiet call.
@@ -249,6 +259,10 @@ function summarise(region, entryTop){
     for (let i = 0; i < sources.length; i++)
     {
         putTable(sources[i].start, sources[i].bytes.length);
+    }
+    for (let i = 0; i < spans.count; i += 2)
+    {
+        putTable(spans.words[i] >>> 0, spans.words[i + 1]);
     }
     counted(SOURCES, from, PAST[0]);
     from = next;
@@ -295,19 +309,18 @@ function putCalls({ blocks }, entryTop, tracking){
  * @param {import('../region.js').Region} region */
 function putEmpties(region){
     const { blocks } = region;
-    /** Only a block of one instruction is looked into: decoded again, formed without records.
-     * @param {number} at */
-    const blockAt = at=>{
-        const block = blockFrom(blocks, at);
-        return block === undefined || instructionCount(block) !== 1 ? block
-            : { ...block, instructions: recordsOf(region, block) };
-    };
+    /** @param {number} at */
+    const blockAt = at=>blockFrom(blocks, at);
+    // Decoded again, where formed without records.
+    const recordOf = (/** @type {import('../region.js').Block} */ block)=>
+        onlyRecordOf(region, block);
     for (let i = 0; i < blocks.length; i++)
     {
         const { start, exit } = blocks[i];
         // What does nothing is a return alone, or a jump alone to one.
         const code = instructionCount(blocks[i]) === 1
-            && (exit.kind === 'ret' || exit.kind === 'jump') ? emptyCode(blockAt, start) : 0;
+            && (exit.kind === 'ret' || exit.kind === 'jump')
+            ? emptyCode(blockAt, start, recordOf) : 0;
         if (code !== 0)
         {
             put(start);

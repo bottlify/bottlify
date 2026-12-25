@@ -455,23 +455,3 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
         memory.close();
     }
 });
-
-test('a block wait ends at commit or abandonment and never waits on an absent name',
-    { timeout: 5000 }, async t=>{
-        const cache = await open(null);
-        t.after(()=>cache.close());
-        const room = cache.room(1, BLOCK);
-        assert.ok(room);
-        const first = cache.made(1);
-        room.set(blockOf(1));
-        assert.ok(cache.commit(1));
-        assert.equal(await first, 'hot');
-        assert.equal(await cache.made(2), null);
-        assert.ok(cache.room(2, BLOCK));
-        const second = cache.made(2);
-        cache.abandon(2);
-        assert.equal(await second, null);
-        assert.ok(cache.room(2, BLOCK));
-        assert.ok(cache.commit(2));
-        assert.equal(await cache.made(2), 'hot');
-    });

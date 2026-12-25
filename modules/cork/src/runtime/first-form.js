@@ -38,13 +38,14 @@ import { stopsOf } from './translated-once.js';
  *     code that never ran, of code others hold
  */
 export function formFirst({ form, seen, running, known = null, note }, entryTop, seam){
-    const asked = form({ ...seam === undefined ? {} : { stops: [seam] },
-        ...seen === null ? {} : { ran: seen } }, true);
+    const asked = form({ stops: seam === undefined ? undefined : [seam], ran: seen ?? undefined },
+        true);
     const { bases, stops } = asked;
     // Not what its record would form again: formed as that says.
+    asked.moved === true && releaseBlocks(asked);
     const reachable = asked.moved === true ? form({ stops, bases }, false) : asked;
     const unrun = seen === null || stops === undefined ? []
-        : stops.filter(address=>address !== seam);
+        : seam === undefined ? stops : stops.filter(address=>address !== seam);
     note?.(reachable, unrun);
     const held = running === null ? []
         : stopsOf(reachable, entryTop, running.holderAt, running.holds, running.switchOnce,
@@ -55,9 +56,8 @@ export function formFirst({ form, seen, running, known = null, note }, entryTop,
     }
     // A stop can break a loop or leave room under the caps for another path: judged on the
     // blocks forming took, and the region formed again without them.
-    const region = form({ stops: [...held, ...stops ?? []], bases }, false);
     releaseBlocks(reachable);
-    return { region, unrun, held };
+    return { region: form({ stops: [...held, ...stops ?? []], bases }, false), unrun, held };
 }
 
 /**

@@ -61,8 +61,9 @@
   then. `NtQueryInformationProcess` on a child's handle is answered by the child; once it has
   ended, its id, parent and exit status remain and its PEB address does not. `SetThreadContext` replaces
   another thread's registers where it next runs, after the wait it may be in, as Windows does at its
-  return to user mode; the calling thread's own and the x87 state of a 32-bit context are not
-  replaced. `NtUnmapViewOfSection` on a child's handle unmaps the view there, named by any address
+  return to user mode; of the calling thread it goes on at once with the groups the record names, as
+  `NtContinue` does. Its segment registers are read and not replaced, and an enabled hardware
+  breakpoint is kept and not raised. `NtUnmapViewOfSection` on a child's handle unmaps the view there, named by any address
   inside it. Not yet: `OpenThread` of a child's thread the parent was not told of, mapping a view
   into a child (`NtMapViewOfSection` on its handle is refused, said once), and unmapping a child's
   image. Any process of the

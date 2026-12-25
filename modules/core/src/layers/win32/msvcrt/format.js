@@ -859,19 +859,6 @@ export function wideSlots(values){
     return Object.assign(values, { slotWords: /** @type {2} */ (2) });
 }
 
-/**
- * The variadic arguments of a call the bridge made, past its `fixed` ones: a 64-bit caller's
- * with the upper half of each slot, which lies beside them (`args.high`).
- *
- * @param {number[] & { high?: number[] }} args @param {number} fixed
- * @returns {number[]}
- */
-export const variadicSlots = (args, fixed)=>{
-    const { high } = args;
-    const passed = args.slice(fixed);
-    return high ? wideSlots(passed.flatMap((low, at)=>[low, high[fixed + at]])) : passed;
-};
-
 /** @param {number[]} values @returns {number} the dwords one argument takes, at least */
 export const slotWordsOf = values=>(/** @type {{ slotWords?: number }} */ (values).slotWords ?? 1);
 

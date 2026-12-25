@@ -471,7 +471,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     /** @type {ReturnType<typeof formShared> | undefined} */
     let lastShared;
     /** @type {Parameters<typeof formRegion>[2]} */
-    const forming = { ...form, workspace,
+    const forming = { ...form, workspace, once: true,
         // The pages the region was formed over are the translatable ones: a page
         // it was refused at is not among them.
         translatable(address){

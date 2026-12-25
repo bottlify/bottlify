@@ -4395,6 +4395,28 @@ async function threeSites(reformWait, blocks = 0){
         prediction: ()=>/** @type {any} */ (m.runtime.diagnostics()) };
 }
 
+test('a call with nothing to give is looked at no more, till a region comes there', async()=>{
+    // More blocks than a region is formed again for to have a call quiet: nothing changes by it.
+    const { m, reading, callee, sites: [a], prediction } = await threeSites(2 ** 16, 20);
+    for (let i = 0; i < 12; i++)
+    {
+        await reading(a, callee(0));
+    }
+    const { due } = prediction().prediction;
+    for (let i = 0; i < 40; i++)
+    {
+        await reading(a, callee(0));
+    }
+    assert.equal(prediction().prediction.due, due, 'the same samples give nothing again');
+    m.runtime.noteHot(callee(5));
+    for (let i = 0; i < 8 && m.runtime.entryOf(callee(5)) < 0; i++)
+    {
+        await m.runtime.translatePending();
+    }
+    await reading(a, callee(0));
+    assert.equal(prediction().prediction.due, due + 1, 'a new region on the page wakes it');
+});
+
 test('a call site keeps its own budget of forming again: other sites of its region spending'
     + ' theirs leave it free to take a callee seen late', async()=>{
     if (!probeFeatures().tailCalls)

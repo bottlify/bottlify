@@ -679,10 +679,10 @@ export function createScanFunctions(host){
      * @param {boolean} [floats]
      */
     const scanf = (sig, fixed, inputOf, formatOf = narrowAt, wide = false, secure = false,
-        standard = false, floats = true)=>variadic(sig, args=>{
-        let taken = fixed;
+        standard = false, floats = true)=>variadic(sig, (args, rest)=>{
+        let taken = 0;
         const assigned = runScan(inputOf(args), formatOf(args[fixed - 1]),
-            ()=>args[taken++] ?? 0, store,
+            ()=>rest.pointer(taken++), store,
             { wide, secure, standard, floats, pointerBytes: guest.pointerSize });
         // msvcrt's wide scan answers no input with nothing assigned, not
         // with EOF, as the later runtimes do.
