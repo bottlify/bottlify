@@ -368,6 +368,12 @@ export function createPublish(state, onPublished){
             if (listHas(words, at, CUT, words[i + 1]) && !listHas(words, at, CLOSED, words[i]))
             {
                 entries.noteStart(words[i]);
+                if (words[i] === eip)
+                {
+                    // Its own start, an instruction left to the interpreter: made again it would
+                    // be cut again, and it was at every feed, a module each time.
+                    barrenAdd(eip, top, 'its first block cut');
+                }
             }
         }
         for (let i = closed; i < closedEnd; i++)

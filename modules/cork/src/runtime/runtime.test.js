@@ -1078,6 +1078,27 @@ test('an address a region formed nothing at is not queued again until its page m
     assert.equal(await m.runtime.translatePending(), 1, 'the page moved: tried again');
 });
 
+test('a loop that begins with an instruction left to the interpreter is made once, not at each ask',
+    async()=>{
+        const m = machine();
+        // L: fxsave [ebx]; dec ecx; jnz L; hlt: the first block has no entry, the second has.
+        m.write(CODE, [0x0f, 0xae, 0x03, 0x49, 0x75, 0xfa, 0xf4]);
+        for (let i = 0; i < 8; i++)
+        {
+            m.runtime.noteHot(CODE, 0, 64);
+            await m.runtime.translatePending();
+        }
+        const { modules, regions, barren } = /** @type {any} */ (m.runtime.diagnostics());
+        assert.deepEqual({ modules, regions, barren }, { modules: 1, regions: 1, barren: 1 });
+        assert.ok(m.runtime.entryOf(CODE) < 0 && m.runtime.entryOf(CODE + 3) >= 0);
+        // Written, it is asked for again.
+        m.write(CODE, [0x90, 0x90, 0x90]);
+        m.runtime.codeWritten(CODE, 3);
+        m.runtime.noteHot(CODE, 0, 64);
+        await m.runtime.translatePending();
+        assert.ok(m.runtime.entryOf(CODE) >= 0);
+    });
+
 test('a candidate is barren on its own block, not on the lowest one the region holds',
     async()=>{
         const m = machine();
