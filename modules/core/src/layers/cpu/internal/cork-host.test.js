@@ -1053,6 +1053,40 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
     assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
 });
 
+// A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
+// another's, it comes elsewhere, where no hold is had: it was closed for the reader all the same
+// and opened by nobody, and the program's next store there was an access violation.
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: a page that comes away from its home for a reader is open to the program`
+        + ' after', async()=>{
+        const run = await createMemory({ memory: { hot: 2 ** 29, window: 2 ** 31 } });
+        const h = spaceHost({ run, memorySize: 2 ** 29,
+            ...bits === 64 ? { bits, space: 2 ** 33 } : {} });
+        const [code, data] = [0x50000, 0x1000000];
+        assert.equal(h.back(code, code + 0x10000), true);
+        // mov edi, DATA; mov dword [edi], 0x1234; hlt
+        h.writePhysical(code, Uint8Array.of(0xbf, 0, 0, 0, 1, 0xc7, 0x07, 0x34, 0x12, 0, 0, 0xf4));
+        const { pages } = /** @type {any} */ (run);
+        const home = pages.takeHome(pages.homesAt + data / 0x10000);
+        assert.ok(home !== null, 'its home is another\'s');
+        pages.placed(home.page);
+        assert.equal(h.back(data, data + 0x20000), true);
+        assert.ok(h.frames().discard(data, 0x20000) > 0);
+        h.frames().settle();
+        const held = h.holdPages(data, 0x20000, true);
+        h.holdPages(data, 0x20000, false);
+        assert.equal(held, false, 'no hold is had there: the range is lent another way');
+        h.writeReg32('eip', code);
+        h.runSlice(1000);
+        assert.equal(h.fault(), null);
+        assert.deepEqual([...h.readPhysical(data, 2)], [0x34, 0x12]);
+        // The frame beside it, at its home, was let go of with it: no page of either stays pinned.
+        assert.equal(h.frames().release(data, 0x1000), false);
+        assert.equal(h.frames().release(data + 0x10000, 0x1000), false);
+    });
+}
+
 // A program's write to a clean page is its own only once it made the page writable
 // (VirtualProtect, `own`): before, the page is the file's, filled again as it was.
 test('a program\'s write to a source\'s frame survives its going out once the frame is owned',
