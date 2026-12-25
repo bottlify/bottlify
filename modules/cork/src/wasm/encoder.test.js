@@ -334,7 +334,8 @@ test('a branch marked unlikely is named in the branch-hint section, at its offse
         b.localGet(0).unlikely().if(EMPTY).i32const(7).localSet(1).end().localGet(1);
         const out = m.layout(b).span(b, at).i32const(0).drop();
         m.finishLayout(b, out);
-        const fn = m.function(type, [ValType.i32], out, { exportAs: 'f', hints: out.hints });
+        const fn = m.function(type, [ValType.i32], out, { exportAs: 'f' });
+        assert.throws(()=>m.function(type, [], new Body(), { hints: [0] }), /its own hints/);
         const body = m.bodyOf(fn).slice();
         const bytes = m.toBytes();
         const module = new WebAssembly.Module(bytes);
@@ -903,7 +904,7 @@ function batchModule(seed, regions){
             }
         }
         const index = m.function(type, [ValType.i32, ValType.i32, ValType.i64], out,
-            { hints: out.hints, ...(at === undefined ? {} : { at }) });
+            at === undefined ? {} : { at });
         m.exportFunction(`r${r}`, index);
         m.nameFunction(index, `r${r.toString(16).padStart(8, '0')}`);
     }
@@ -1015,20 +1016,20 @@ function randomModule(seed, prepared = false){
         // Raw bytes: the layout never reads a body, and a big one spans the bodies' buffers.
         const length = next(10) === 0 ? 100_000 + next(300_000) : next(3000);
         const b = new Body(1 << next(12));
-        /** @type {number[]} */
-        const hints = [];
         for (let i = 0; i < length; i++)
         {
             if (next(500) === 0)
             {
-                hints.push(b.length);
+                b.hint(b.length);
             }
             b.byte(next(256));
         }
         const locals = Array.from({ length: next(12) }, ()=>[ValType.i32, ValType.i64][next(2)]);
         const at = next(5) === 0 && reserved.length > 0 ? reserved.pop() : undefined;
-        const index = m.function(typeIndex, locals, next(2) === 0 ? b : b.toBytes(),
-            { hints, ...(next(3) === 0 ? { exportAs: `e${k}` } : {}),
+        const { hints } = b;
+        const whole = next(2) === 0;
+        const index = m.function(typeIndex, locals, whole ? b : b.toBytes(),
+            { ...(whole ? {} : { hints }), ...(next(3) === 0 ? { exportAs: `e${k}` } : {}),
                 ...(at === undefined ? {} : { at }) });
         if (next(2) === 0)
         {
@@ -1076,8 +1077,7 @@ test('a layout keeps its bytes through chunk growth and other functions until en
         {
             m.finishLayout(source, out);
         }
-        m.function(type, [], layout ? out : source, { at: first, hints: layout
-            ? out.hints : source.hints, exportAs: 'first' });
+        m.function(type, [], layout ? out : source, { at: first, exportAs: 'first' });
         const saved = m.bodyOf(first).slice();
         for (let i = 0; i < 12; i++)
         {

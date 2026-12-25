@@ -1085,8 +1085,8 @@ test('copies using the region plan match copies planned afresh at both widths', 
                 const m = new ModuleBuilder();
                 const index = emit(prepareModule(m, layout, features, {},
                     { hash: true, resume: true }));
-                const { locals, hints } = m.functions[index - m.importedFunctions];
-                return { locals, body: [...m.bodyOf(index)], hints };
+                const { locals } = m.functions[index - m.importedFunctions];
+                return { locals, body: [...m.bodyOf(index)], hints: m.hintsOf(index) };
             };
             const shared = functionOf(context=>emitRegion(context, region,
                 { entryTop: 0, checked: false }).copiesIndex);
@@ -1334,7 +1334,7 @@ test('a call made as a wasm call leaves its rare ways out unhinted', ()=>{
         const m = new ModuleBuilder();
         const index = emitRegion(prepareModule(m, layout, features, {},
             { hash: true, callReturn }), region, { entryTop: 0, checked: false }).functionIndex;
-        const { hints } = m.functions[index - m.importedFunctions];
+        const hints = m.hintsOf(index);
         const body = m.bodyOf(index);
         assert.ok(hints.every(at=>body[at] === 0x04 || body[at] === 0x0d), 'every hint an if');
         return hints.length;
