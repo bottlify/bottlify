@@ -32,6 +32,8 @@ const words = new Array(VIEWS);
 const bytes8 = new Array(VIEWS / 4);
 /** @type {(Float64Array | undefined)[]} */
 const doubles = new Array(VIEWS / 4);
+/** @type {(Uint16Array | undefined)[]} */
+const halves = new Array(VIEWS / 4);
 
 /**
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
@@ -351,6 +353,7 @@ function dropViews(){
     words.fill(undefined);
     bytes8.fill(undefined);
     doubles.fill(undefined);
+    halves.fill(undefined);
 }
 
 /** Where a kept view of `length` elements at `at` lies among `kept` (a power of two): mixed, as
@@ -497,18 +500,17 @@ export class LastingWords {
     }
 }
 
-/** @param {number} length @returns {Uint32Array} */
-export function u32Table(length){
-    const at = take(length * 4);
-    const view = new Uint32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
-    return view;
-}
-
 /** @param {number} length @returns {Uint16Array} */
 export function u16Table(length){
     const at = take(length * 2);
-    return new Uint16Array(/** @type {ArrayBufferLike} */ (buffer), at, length).fill(0);
+    const slot = slotOf(at, length, halves.length);
+    let view = halves[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    {
+        view = new Uint16Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+        halves[slot] = view;
+    }
+    return view.fill(0);
 }
 
 /** @param {number} length @returns {Uint8Array} */

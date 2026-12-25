@@ -346,7 +346,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         | (e.context.watchWrites ? PageFlag.WATCH : 0);
     pageIndex(e, 0, whole);
     loadFlags(e, table, size > 1 ? 'i32_16u' : 'i32_8u')
-        .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 | 0 : bits).op(I32.and);
+        .localTee(Local.pflags).i32const(size > 1 ? Math.imul(bits, 0x01010101) : bits).op(I32.and);
     if (window)
     {
         beyond(e);
@@ -3271,11 +3271,13 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const lo = plan.low(id);
         plan.moved(id);
         const start = lo - PASSED[OF_BASE] - PASSED[OF_INDEX] * scale;
-        const own = e.width.bits === 64 ? start : start >>> 0;
-        if (e.frames === null && readsAlone && base < 0 && index < 0
-            && own >= NULL_RANGE && e.reaches(own + width))
+        if (e.frames === null && readsAlone && base < 0 && index < 0)
         {
-            continue;
+            const own = e.width.bits === 64 ? start : start >>> 0;
+            if (own >= NULL_RANGE && e.reaches(own + width))
+            {
+                continue;
+            }
         }
         if (e.width.bits === 64)
         {
@@ -3397,7 +3399,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const bits = e.context.shut | (stores ? STORE_FLAGS : 0);
         pageIndex(e, 0, true);
         loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
-            .i32const(bits * 0x01010101 | 0).op(I32.and);
+            .i32const(Math.imul(bits, 0x01010101)).op(I32.and);
         if (e.width.bits === 64)
         {
             b.op(I32.or);
