@@ -218,11 +218,15 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, formedOther: 0,
+        formedApart: 0, formedOther: 0, absorbed: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
+        // By the maps of the images' functions (`by-function.js`): the starts formed first; the
+        // hot blocks a map does not know, those at another x87 top, and those whose start has
+        // not run; the stops given regions, and to how many.
+        byFunction: { starts: 0, unknown: 0, otherTop: 0, notRun: 0, stops: 0, stopped: 0 },
         unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
@@ -267,13 +271,17 @@ export function createDiagnostics(state){
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
         relinks: 0, relinked: 0, adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
-        relinkBytes: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
+        relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
+        merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
         // emitted again (`BuiltBatch.how`).
         /** @type {Record<string, number>} */ relinkHow: {},
         // The relinks held back for records on the run's disk: the chunks, their records not
         // there and still out when each went, and how long it was held.
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
+        relinkTook: { modules: 0, regions: 0, bytes: 0, idleRegions: 0, idleModules: 0,
+            idleBytes: 0 },
+        relinkWave: { from: 0, most: 0, after: 0, regions: 0, modules: 0, mixed: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -636,8 +644,20 @@ export function createDiagnostics(state){
             relinkBytes: counts.relinkBytes,
             relinkHow: { ...counts.relinkHow },
             relinkWaits: { ...counts.relinkWaits },
+            // The old modules every relink took regions of, those regions and their wasm bytes;
+            // and what a move gains no speed for: regions not entered lately, and the modules
+            // with none that was.
+            relinkTook: { ...counts.relinkTook },
+            // The relink whose modules grew the most over what was held as it began: the bytes
+            // held then, at the most with old and new side by side, and once it was over; and
+            // the old modules its regions left, those with hot and cold both among them.
+            relinkWave: counts.relinks > 0 ? { ...counts.relinkWave } : null,
             // Where batches' bytes were made (`batch-rooms.js`).
             batchRooms: rt.batchRooms.figures(),
+            // Regions no entry ever reached, let go as a relink began.
+            unrunLetGo: counts.unrunLetGo,
+            // Gathered modules built again without their dead functions (`lightenStep`).
+            lightened: { ...counts.lightened },
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
             merged: counts.merged,
@@ -811,6 +831,8 @@ export function createDiagnostics(state){
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
+            // Regions that gave way to a larger one with all of their entries.
+            absorbed: counts.absorbed,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.
@@ -818,6 +840,7 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
+            byFunction: { ...counts.byFunction },
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
@@ -840,8 +863,11 @@ export function createDiagnostics(state){
             worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
+            imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
+            // Batches back and not yet published, regions whose large function is compiled now.
+            publishing: rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,
@@ -894,7 +920,8 @@ export function createDiagnostics(state){
                 heldDigests: heldDigests(rt.heldModules.values(), rt.keyOfInstance,
                     record=>rt.facts.spans(record.facts)) } : {},
             ...spanned ? { ...heldWeight(rt.heldModules.values(),
-                record=>rt.facts.spans(record.facts)), entered: rt.entered.report() } : {},
+                record=>rt.facts.spans(record.facts)),
+            entered: rt.entered.report(rt.madeLog?.causeOf) } : {},
             batchModulesHeld: rt.batchInstances.live(),
             sharedHeld: rt.sharedModules?.stats() ?? null,
             // Regions taken as a runtime sharing the store formed them, and
@@ -925,8 +952,12 @@ export function createDiagnostics(state){
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && table ? { entryLooks: entries.looks() } : {},
+            ...rt.madeLog ? { madeLog: rt.madeLog.report() } : {},
             ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
-                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance) } : {},
+                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
+                    fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),
+                    ageOf: ({ entry })=>rt.entered.ageOf(entry) }) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
             new Map((blocks || []).map(([start, count])=>[start, count])),

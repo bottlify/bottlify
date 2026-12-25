@@ -430,7 +430,8 @@ export function createForming(state){
         const batchSize = settings.batchRegions;
         const wanted = Math.min(ceiling, queue.size < 2 * batchSize
             ? queue.size : Math.max(batchSize, queue.size >> 2));
-        forming = { batch: hottest(wanted), next: 0, formed: [], covered: new Set(), ceiling,
+        forming = { batch: rt.withStarts(hottest(wanted), settings.maxBatchRegions),
+            next: 0, formed: [], covered: new Set(), ceiling,
             takenAt: performance.now(),
             forTranslator: freeTranslator() !== null || holding() && loading,
             firsts: rt.asksFirst() ? [] : null };
@@ -498,6 +499,7 @@ export function createForming(state){
             dropKey(key);
             // A block of a region the store holds: that region is formed, which the
             // store answers, and has an entry here once published.
+            const candidate = key;
             const owner = storedOwner(eip, key % 16, true);
             if (owner >= 0)
             {
@@ -516,9 +518,10 @@ export function createForming(state){
             // interpreter met before its caller's region came back -- would
             // be formed again as a region of its own.
             if (coveredIn(covered, eip, entryTop) || coveredIn(coveredOut, eip, entryTop)
-                || closedIn.has(eip) || entries.entryOf(eip, entryTop) >= 0)
+                || closedIn.has(eip) || owner < 0 && entries.entryOf(eip, entryTop) >= 0)
             {
                 inFlight.delete(key);
+                owner >= 0 && rt.notSent(candidate);
                 continue;
             }
             // One the store holds is formed as its record says (`recordBefore`).
@@ -588,11 +591,13 @@ export function createForming(state){
             // headed there rather than at the function's start.
             const asked = batch.length;
             eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
-                // A callee that never ran is no more than a stop's code (`first-form.js`).
+                // A callee that never ran is no more than a stop's code (`first-form.js`), and
+                // one held for another top is asked for at this once met here often enough.
                 if (batch.length < ceiling && (seen === null || seen(callee))
-                    && entries.entryOf(callee, top) < 0 && translatable(callee)
-                    && bringsIn(eip, callee)
-                    && !batch.some(([queued])=>queued === keyOf(callee, top)))
+                    && !rt.unrun.has(callee)
+                    && entries.entryOf(callee, top) < 0 && entries.heldAtSomeTop(callee) < 0
+                    && translatable(callee) && bringsIn(eip, callee)
+                    && !batch.some(([, queued])=>queued === callee))
                 {
                     batch.push([keyOf(callee, top), callee]);
                     if (profiling)

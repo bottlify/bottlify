@@ -235,6 +235,16 @@ static u32 hotMask;
 static u32 hotThreshold;
 static u8 *hash;
 static u32 hashShift;
+/* The entry hash's slot of an address: `slotOf` in runtime/entries.js. */
+static inline u32 slotOf(u32 eip)
+{
+    return (((eip >> 13) * 0x9e3779b1u) >> hashShift & ~1023u) | (eip * 0x9e3779b1u) >> 22;
+}
+/* And the one looked at next, after so many: `nextSlot` there. */
+static inline u32 nextSlot(u32 slot, u32 looks)
+{
+    return (slot + (looks < 16 ? 1 : 1025)) & ((1u << (32 - hashShift)) - 1);
+}
 static u32 trapPort;
 static u32 *starts;
 static u32 *startAt;
@@ -789,12 +799,6 @@ static inline double byPrecision(double v, u32 control)
     return f.d;
 }
 
-/* A NaN made from operands that were none carries the sign the processor's has. */
-static inline double hostNaN(double v, double a, double c)
-{
-    return isNaN(v) && !isNaN(a) && !isNaN(c) ? fromBits(bitsOf(v) | SIGN64) : v;
-}
-
 /* fprem (nearest 0) and fprem1 of a finite a by a nonzero c that is not a NaN:
  * the exact remainder, and in *bits C2 for a partial reduction or else the
  * quotient's low three bits in C0, C3 and C1 -- the model's `remainder` and
@@ -868,20 +872,28 @@ static double remainderOf(double a, double c, u32 nearest, u32 *bits)
     return __builtin_copysign((double)ma * pow2(k) * pow2(e - k), a);
 }
 
-/* The host's log2 and log1p of a negative NaN are signalling NaNs, which the call
- * back from JavaScript quiets on some engines: quieted here whatever the engine. */
-static inline double quietNaN(double v) { return isNaN(v) ? fromBits(bitsOf(v) | 1ull << 51) : v; }
-
-/* Two NaN operands give the x87's choice, as the model's twoNaN: a quiet one over
+/* The NaN operand's NaN, and of two the x87's choice, as the model's nanOf: a quiet one over
  * a signalling one, then the larger significand, then the positive, quieted. */
-static inline double twoNaN(double v, double a, double c)
+static inline double nanOf(double a, double c)
 {
-    if (!isNaN(a) || !isNaN(c)) return v;
+    if (!isNaN(a) || !isNaN(c)) return fromBits(bitsOf(isNaN(a) ? a : c) | 1ull << 51);
     u64 ba = bitsOf(a), bc = bitsOf(c), fa = ba & 0xfffffffffffffull, fc = bc & 0xfffffffffffffull, pick;
     if (signalling(a) != signalling(c)) pick = signalling(a) ? bc : ba;
     else if (fa != fc) pick = fa > fc ? ba : bc;
     else pick = (ba >> 63) ? bc : ba;
     return fromBits(pick | 1ull << 51);
+}
+
+/* An operation's result, given its operands (one twice where it has one). Where it is a NaN:
+ * the NaN operand's, by its bits, for a call into the host carries none of them
+ * (`nan-bits.js`), a signalling one raising IE; or the indefinite and IE where neither is one,
+ * the invalid operation's (the model's answerNaN). */
+static inline double answer(double r, double a, double c, u32 *status)
+{
+    if (!isNaN(r)) return r;
+    u32 operand = isNaN(a) || isNaN(c);
+    if (precise && (!operand || signalling(a) || signalling(c))) *status |= S_IE;
+    return operand ? nanOf(a, c) : fromBits(INDEFINITE_BITS);
 }
 
 /* Rounding by the control word's RC, nearest ties to even as the model computes it. */
@@ -1031,13 +1043,10 @@ static inline double arith(u32 kind, double a0, double c0, u32 t1, u32 control, 
     case 4: case 5: r = a - c; break;
     default: r = a / c; break;
     }
-    r = twoNaN(hostNaN(byPrecision(r, control), a0, c0), a0, c0);
     if (t1) return fromBits(INDEFINITE_BITS);
-    if (!precise) return r;
-    if (kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf()) *status |= S_ZE;
-    /* A NaN made of operands that were not, or a register that held a signalling one. */
-    if (isNaN(r) && ((!isNaN(a0) && !isNaN(c0)) || signalling(a0) || signalling(c0))) *status |= S_IE;
-    return r;
+    if (precise && kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf())
+        *status |= S_ZE;
+    return answer(byPrecision(r, control), a0, c0, status);
 }
 
 static inline double loadF32(ga at, u32 *status)
@@ -1544,40 +1553,31 @@ static u32 x87(const u8 *p)
         }
         case 0xf0:
         {
-            double v = hostExpm1(ST(0) * fromBits(0x3fe62e42fefa39efull));
-            SET_ST(0, OR_INDEFINITE(v, GUARD(1, 0)));
+            double v = ST(0);
+            t1 = GUARD(1, 0);
+            v = answer(hostExpm1(v * fromBits(0x3fe62e42fefa39efull)), v, v, &status);
+            SET_ST(0, OR_INDEFINITE(v, t1));
             break;
         }
         case 0xf1: case 0xf9:
         {
-            double r;
+            double x = ST(0), y = ST(1);
             t1 = GUARD(3, 0);
-            if (modrm == 0xf1)
-            {
-                if (precise && ST(0) == 0 && __builtin_fabs(ST(1)) < __builtin_inf() && ST(1) != 0
-                    && !t1) status |= S_ZE;
-                if (precise && ST(0) < 0) status |= S_IE;
-                /* A negative argument's logarithm is the indefinite, not the host's NaN,
-                 * and a NaN's is itself: the host's logarithm keeps no NaN's bits. */
-                double log = isNaN(ST(0)) ? ST(0)
-                    : ST(0) < 0 ? fromBits(INDEFINITE_BITS) : quietNaN(hostLog2(ST(0)));
-                r = twoNaN(ST(1) * log, ST(1), log);
-            }
-            else
-            {
-                if (precise && ST(0) < -1) status |= S_IE;
-                double log = isNaN(ST(0)) ? ST(0) : ST(0) < -1 ? fromBits(INDEFINITE_BITS)
-                    : quietNaN(hostLog1p(ST(0))) / fromBits(0x3fe62e42fefa39efull);
-                r = twoNaN(ST(1) * log, ST(1), log);
-            }
-            SET_ST(1, OR_INDEFINITE(r, t1));
+            if (precise && modrm == 0xf1 && x == 0 && __builtin_fabs(y) < __builtin_inf() && y != 0
+                && !t1) status |= S_ZE;
+            /* Out of the logarithm's domain the host's is a NaN of no operand's: invalid. */
+            double log = modrm == 0xf1 ? hostLog2(x) : hostLog1p(x) / fromBits(0x3fe62e42fefa39efull);
+            y = answer(y * log, y, x, &status);
+            SET_ST(1, OR_INDEFINITE(y, t1));
             POP_ST();
             break;
         }
         case 0xf3:
         {
-            double r = hostAtan2(ST(1), ST(0));
-            SET_ST(1, OR_INDEFINITE(r, GUARD(3, 0)));
+            double x = ST(0), y = ST(1);
+            t1 = GUARD(3, 0);
+            y = answer(hostAtan2(y, x), y, x, &status);
+            SET_ST(1, OR_INDEFINITE(y, t1));
             POP_ST();
             break;
         }
@@ -1602,10 +1602,12 @@ static u32 x87(const u8 *p)
                 }
                 else SET_ST(0, modrm == 0xfe ? hostSin(v) : hostCos(v));
             }
-            else if (isNaN(v) || t1)
+            else if (!(__builtin_fabs(v) < __builtin_inf()) || t1)
             {
-                SET_ST(0, fromBits(INDEFINITE_BITS));
-                if (pushes) PUSH_ST(fromBits(INDEFINITE_BITS));
+                /* A NaN itself; of an infinity there is none, and that is invalid. */
+                v = OR_INDEFINITE(answer(v - v, v, v, &status), t1);
+                SET_ST(0, v);
+                if (pushes) PUSH_ST(v);
             }
             else status |= S_C2;
             break;
@@ -1617,8 +1619,9 @@ static u32 x87(const u8 *p)
             /* An infinity is its own significand with an exponent of +inf, a NaN both. */
             if (isNaN(v) || __builtin_fabs(v) == __builtin_inf())
             {
-                SET_ST(0, OR_INDEFINITE(isNaN(v) ? original : __builtin_inf(), t1));
-                PUSH_ST(OR_INDEFINITE(original, t1));
+                original = t1 ? fromBits(INDEFINITE_BITS) : answer(v, v, v, &status);
+                SET_ST(0, isNaN(original) ? original : __builtin_inf());
+                PUSH_ST(original);
                 break;
             }
             if (v == 0)
@@ -1651,18 +1654,10 @@ static u32 x87(const u8 *p)
             double a = ST(0), c = ST(1);
             if (isNaN(a) || isNaN(c) || __builtin_fabs(a) == __builtin_inf() || c == 0 || t1)
             {
-                /* No reduction: C1 and C2 cleared, C0 and C3 as they were. A NaN operand
-                 * goes on quiet (of two, the x87's choice), raising IE only if it
-                 * signals; anything else is the indefinite and IE. */
+                /* No reduction, and no number: C1 and C2 cleared, C0 and C3 as they were. */
                 status &= ~(S_C1 | S_C2);
-                if (!t1 && (isNaN(a) || isNaN(c)))
-                {
-                    if (precise && (signalling(a) || signalling(c))) status |= S_IE;
-                    SET_ST(0, twoNaN(quietNaN(isNaN(a) ? a : c), a, c));
-                    break;
-                }
-                if (precise) status |= S_IE;
-                SET_ST(0, fromBits(INDEFINITE_BITS));
+                a = answer(fromBits(INDEFINITE_BITS), a, c, &status);
+                SET_ST(0, OR_INDEFINITE(a, t1));
                 break;
             }
             u32 bits;
@@ -1682,27 +1677,36 @@ static u32 x87(const u8 *p)
         {
             t1 = GUARD(1, 0);
             double a = ST(0);
-            if (precise && a < 0 && !t1) status |= S_IE;
-            SET_ST(0, OR_INDEFINITE(byPrecision(hostNaN(__builtin_sqrt(a), a, a), control), t1));
+            a = answer(byPrecision(__builtin_sqrt(a), control), a, a, &status);
+            SET_ST(0, OR_INDEFINITE(a, t1));
             break;
         }
         case 0xfc:
         {
-            double v = roundBy(ST(0), control);
-            SET_ST(0, OR_INDEFINITE(v, GUARD(1, 0)));
+            double v = ST(0);
+            t1 = GUARD(1, 0);
+            v = answer(roundBy(v, control), v, v, &status);
+            SET_ST(0, OR_INDEFINITE(v, t1));
             break;
         }
         case 0xfd:
         {
             t1 = GUARD(3, 0);
-            double count = __builtin_trunc(ST(1)), v = ST(0);
-            count = isNaN(count) ? 0 : clampF(count, -2100, 2100);
-            for (u32 pass = 0; pass < 2; pass++)
+            double power = ST(1), v = ST(0);
+            if (__builtin_fabs(power) < __builtin_inf())
             {
-                double k = clampF(count, -1022, 1023);
-                v *= pow2((i32)k);
-                count -= k;
+                double count = clampF(__builtin_trunc(power), -2100, 2100);
+                for (u32 pass = 0; pass < 2; pass++)
+                {
+                    double k = clampF(count, -1022, 1023);
+                    v *= pow2((i32)k);
+                    count -= k;
+                }
             }
+            /* By an infinity or by zero, as 2 to the power is: 0 and an infinity the other way
+             * are invalid. */
+            else v *= power < 0 ? 0 : power;
+            v = answer(v, ST(0), power, &status);
             SET_ST(0, OR_INDEFINITE(v, t1));
             break;
         }
@@ -1894,7 +1898,8 @@ done:
  * or the negative indefinite, and a memory operand read or written whole
  * before anything lands. The MMX forms are the integer ones on the low
  * quadword of an x87 register's slot, as the model reads `f80bits` (`mmx`
- * below); maskmovq and maskmovdqu are left to the JavaScript tier.
+ * below); maskmovq, maskmovdqu and SSSE3's MMX forms are left to the JavaScript
+ * tier.
  */
 typedef union { u8 b[16]; u16 h[8]; u32 w[4]; u64 q[2]; i16 sh[8]; i32 sw[4]; } V128;
 
@@ -2134,6 +2139,191 @@ static u32 packedInt(u32 op2, V128 *d, const V128 *s)
     }
     *d = r;
     return 1;
+}
+
+/* The 66 0F 38 forms threeByte38 has, by opcode: 00-0b, 10, 14, 15, 1c-1e; 28, 29, 2b, 37-3f; 40, 41. */
+static const u32 THREE_BYTE_38[3] = { 0x70310fffu, 0xff800b00u, 0x00000003u };
+
+/* pabs of a signed element: the least one's stays as it is. */
+static inline u32 magnitude(i32 v) { return v < 0 ? 0 - (u32)v : (u32)v; }
+
+/* SSSE3, SSE4.1 and SSE4.2 on two 16-byte operands (0F 38), into d. */
+static void threeByte38(u32 op3, V128 *d, const V128 *s)
+{
+    V128 r = *d;
+    const V128 *both[2] = { d, s };
+    switch (op3)
+    {
+    case 0x00: for (u32 i = 0; i < 16; i++) r.b[i] = s->b[i] & 0x80 ? 0 : d->b[s->b[i] & 15]; break;
+    case 0x01: case 0x03: case 0x05: case 0x07:
+        /* phaddw, phaddsw, phsubw, phsubsw */
+        for (u32 i = 0; i < 8; i++)
+        {
+            const i16 *pair = both[i >> 2]->sh + (i & 3) * 2;
+            i32 v = op3 < 0x05 ? pair[0] + pair[1] : pair[0] - pair[1];
+            r.h[i] = (u16)((op3 & 3) == 3 ? saturate(v, -32768, 32767) : v);
+        }
+        break;
+    case 0x02: case 0x06:
+        /* phaddd, phsubd */
+        for (u32 i = 0; i < 4; i++)
+        {
+            const u32 *pair = both[i >> 1]->w + (i & 1) * 2;
+            r.w[i] = op3 == 0x02 ? pair[0] + pair[1] : pair[0] - pair[1];
+        }
+        break;
+    case 0x04:
+        /* pmaddubsw */
+        for (u32 i = 0; i < 8; i++)
+            r.h[i] = (u16)saturate(d->b[i * 2] * (i8)s->b[i * 2] + d->b[i * 2 + 1] * (i8)s->b[i * 2 + 1], -32768, 32767);
+        break;
+    case 0x08: for (u32 i = 0; i < 16; i++) r.b[i] = (i8)s->b[i] < 0 ? (u8)(0 - d->b[i]) : s->b[i] ? d->b[i] : 0; break;
+    case 0x09: for (u32 i = 0; i < 8; i++) r.h[i] = s->sh[i] < 0 ? (u16)(0 - d->h[i]) : s->h[i] ? d->h[i] : 0; break;
+    case 0x0a: for (u32 i = 0; i < 4; i++) r.w[i] = s->sw[i] < 0 ? 0 - d->w[i] : s->w[i] ? d->w[i] : 0; break;
+    case 0x0b: for (u32 i = 0; i < 8; i++) r.h[i] = (u16)(((d->sh[i] * s->sh[i] >> 14) + 1) >> 1); break;
+    case 0x10: case 0x14: case 0x15:
+    {
+        /* pblendvb, blendvps, blendvpd: by the top bits of xmm0's elements */
+        V128 mask;
+        u32 element = op3 == 0x10 ? 1 : op3 == 0x14 ? 4 : 8;
+        getXmm(&mask, 0);
+        for (u32 i = 0; i < 16; i++) if (mask.b[i | (element - 1)] & 0x80) r.b[i] = s->b[i];
+        break;
+    }
+    case 0x1c: for (u32 i = 0; i < 16; i++) r.b[i] = (u8)magnitude((i8)s->b[i]); break;
+    case 0x1d: for (u32 i = 0; i < 8; i++) r.h[i] = (u16)magnitude(s->sh[i]); break;
+    case 0x1e: for (u32 i = 0; i < 4; i++) r.w[i] = magnitude(s->sw[i]); break;
+    case 0x28: for (u32 i = 0; i < 2; i++) r.q[i] = (u64)((i64)d->sw[i * 2] * s->sw[i * 2]); break;
+    case 0x29: for (u32 i = 0; i < 2; i++) r.q[i] = d->q[i] == s->q[i] ? ~0ull : 0; break;
+    case 0x2b:
+        /* packusdw */
+        for (u32 i = 0; i < 8; i++) r.h[i] = (u16)saturate(both[i >> 2]->sw[i & 3], 0, 65535);
+        break;
+    case 0x37: for (u32 i = 0; i < 2; i++) r.q[i] = (i64)d->q[i] > (i64)s->q[i] ? ~0ull : 0; break;
+    case 0x38: for (u32 i = 0; i < 16; i++) r.b[i] = (i8)d->b[i] < (i8)s->b[i] ? d->b[i] : s->b[i]; break;
+    case 0x39: for (u32 i = 0; i < 4; i++) r.w[i] = d->sw[i] < s->sw[i] ? d->w[i] : s->w[i]; break;
+    case 0x3a: for (u32 i = 0; i < 8; i++) r.h[i] = d->h[i] < s->h[i] ? d->h[i] : s->h[i]; break;
+    case 0x3b: for (u32 i = 0; i < 4; i++) r.w[i] = d->w[i] < s->w[i] ? d->w[i] : s->w[i]; break;
+    case 0x3c: for (u32 i = 0; i < 16; i++) r.b[i] = (i8)d->b[i] > (i8)s->b[i] ? d->b[i] : s->b[i]; break;
+    case 0x3d: for (u32 i = 0; i < 4; i++) r.w[i] = d->sw[i] > s->sw[i] ? d->w[i] : s->w[i]; break;
+    case 0x3e: for (u32 i = 0; i < 8; i++) r.h[i] = d->h[i] > s->h[i] ? d->h[i] : s->h[i]; break;
+    case 0x3f: for (u32 i = 0; i < 4; i++) r.w[i] = d->w[i] > s->w[i] ? d->w[i] : s->w[i]; break;
+    case 0x40: for (u32 i = 0; i < 4; i++) r.w[i] = d->w[i] * s->w[i]; break;
+    case 0x41:
+    {
+        /* phminposuw: the least word and where it first is */
+        u32 at = 0;
+        for (u32 i = 1; i < 8; i++) if (s->h[i] < s->h[at]) at = i;
+        r.q[1] = 0;
+        r.q[0] = s->h[at] | (u64)at << 16;
+        break;
+    }
+    }
+    *d = r;
+}
+
+/* pmovsx and pmovzx: the low elements of s widened, sx below 0x30. */
+static void widened(u32 op3, V128 *d, const V128 *s, u32 from, u32 to)
+{
+    u32 sign = op3 < 0x30;
+    for (u32 i = 0; i < 16 / to; i++)
+    {
+        u64 v = from == 1 ? (sign ? (u64)(i64)(i8)s->b[i] : s->b[i])
+            : from == 2 ? (sign ? (u64)(i64)s->sh[i] : s->h[i]) : (sign ? (u64)(i64)s->sw[i] : s->w[i]);
+        if (to == 2) d->h[i] = (u16)v;
+        else if (to == 4) d->w[i] = (u32)v;
+        else d->q[i] = v;
+    }
+}
+
+/* A lane rounded to an integer value by the immediate's mode, or MXCSR's where its bit 2 is
+ * set; a zero keeps the sign of what it was rounded from. */
+static inline double roundedBy(double v, u32 imm)
+{
+    if (isNaN(v)) return v;
+    u32 mode = imm & 3;
+    double r = imm & 4 ? byMxcsr(v) : mode == 1 ? __builtin_floor(v) : mode == 2 ? __builtin_ceil(v)
+        : mode == 3 ? __builtin_trunc(v) : roundNearest(v);
+    return r == 0 ? __builtin_copysign(0.0, v) : r;
+}
+
+/* dpps, dppd: the products the immediate's high bits choose, summed in pairs in the processor's
+ * order, which two NaNs show, into the lanes its low bits choose. */
+static void dotProduct(u32 isDouble, V128 *d, const V128 *s, u32 imm)
+{
+    V128 p, sums;
+    p.q[0] = p.q[1] = 0;
+    if (isDouble)
+    {
+        for (u32 i = 0; i < 2; i++)
+            if (imm >> (4 + i) & 1) p.q[i] = lane64(fromBits(d->q[i]) * fromBits(s->q[i]), d->q[i], s->q[i], 2);
+        for (u32 i = 0; i < 2; i++)
+            d->q[i] = imm >> i & 1 ? lane64(fromBits(p.q[i]) + fromBits(p.q[i ^ 1]), p.q[i], p.q[i ^ 1], 2) : 0;
+        return;
+    }
+    for (u32 i = 0; i < 4; i++)
+        if (imm >> (4 + i) & 1) p.w[i] = lane32(widen(d->w[i]) * widen(s->w[i]), d->w[i], s->w[i], 2);
+    for (u32 i = 0; i < 4; i++) sums.w[i] = lane32(widen(p.w[i ^ 1]) + widen(p.w[i]), p.w[i ^ 1], p.w[i], 2);
+    for (u32 i = 0; i < 4; i++)
+        d->w[i] = imm >> i & 1 ? lane32(widen(sums.w[i]) + widen(sums.w[i ^ 2]), sums.w[i], sums.w[i ^ 2], 2) : 0;
+}
+
+/* An element of a string compare's operand, by the immediate's format. */
+static inline i32 stringElement(const V128 *v, u32 i, u32 imm)
+{
+    return imm & 1 ? (imm & 2 ? v->sh[i] : v->h[i]) : (imm & 2 ? (i8)v->b[i] : v->b[i]);
+}
+
+/* How many elements are valid: up to a zero one, or a register's magnitude. */
+static u32 stringLength(const V128 *v, u32 imm, u32 count, u32 given, i32 length)
+{
+    if (given)
+    {
+        u32 n = magnitude(length);
+        return n < count ? n : count;
+    }
+    u32 i = 0;
+    while (i < count && stringElement(v, i, imm) != 0) i++;
+    return i;
+}
+
+/* pcmpestri and the rest, as ir-simd.js's stringCompare: IntRes2, the flags in xFlags. */
+static u32 stringCompare(const V128 *a, const V128 *b, u32 imm, u32 given, i32 lengthA, i32 lengthB)
+{
+    u32 count = imm & 1 ? 8 : 16, all = (1u << count) - 1, how = (imm >> 2) & 3, result = 0;
+    u32 la = stringLength(a, imm, count, given, lengthA), lb = stringLength(b, imm, count, given, lengthB);
+    for (u32 j = 0; j < count; j++)
+    {
+        u32 bit = 0;
+        i32 y = stringElement(b, j, imm);
+        if (how == 0)
+        {
+            /* equal any */
+            if (j < lb) for (u32 i = 0; i < la; i++) bit |= stringElement(a, i, imm) == y;
+        }
+        else if (how == 1)
+        {
+            /* ranges: a pair's ends */
+            if (j < lb)
+                for (u32 i = 0; i + 1 < la; i += 2)
+                    bit |= y >= stringElement(a, i, imm) && y <= stringElement(a, i + 1, imm);
+        }
+        else if (how == 2)
+            bit = j >= la || j >= lb ? j >= la && j >= lb : stringElement(a, j, imm) == y;
+        else
+        {
+            /* equal ordered: a from here on in b, as far as the operand goes */
+            bit = 1;
+            for (u32 i = 0; i < la && i + j < count; i++)
+                bit &= i + j < lb && stringElement(a, i, imm) == stringElement(b, i + j, imm);
+        }
+        result |= bit << j;
+    }
+    u32 polarity = (imm >> 4) & 3;
+    if (polarity == 1) result = ~result & all;
+    else if (polarity == 3) result = (result ^ ((1u << lb) - 1)) & all;
+    xFlags = (result ? CF : 0) | (lb < count ? ZF : 0) | (la < count ? SF : 0) | (result & 1 ? OF : 0);
+    return result;
 }
 
 /* psrl/psra/psll of every element by `amount` (already capped at 64 as the model caps it):
@@ -2379,7 +2569,9 @@ static u32 sse(const u8 *p)
         xLen = len + 1;
         return X_DONE;
     }
-    u32 op2 = p[len++], modrm = p[len], mem = modrm < 0xc0, reg = (modrm >> 3) & 7;
+    u32 op2 = p[len++], op3 = 0;
+    if (op2 == 0x38 || op2 == 0x3a) op3 = p[len++];
+    u32 modrm = p[len], mem = modrm < 0xc0, reg = (modrm >> 3) & 7;
     ga ea = 0;
     u32 rm = modrm & 7;
 #ifdef LONG
@@ -2389,8 +2581,10 @@ static u32 sse(const u8 *p)
     if (!mem) rm |= (xRex & 1) << 3;
     /* The forms with an immediate past the addressing bytes, which a
      * RIP-relative address is counted from the end of. */
-    u32 extra = op2 == 0x70 || op2 == 0xc2 || op2 == 0xc4 || op2 == 0xc5 || op2 == 0xc6;
-    u32 unaligned = ((op2 == 0x10 || op2 == 0x11) && key <= 1) || ((op2 == 0x6f || op2 == 0x7f) && key == 2)
+    u32 extra = op2 == 0x70 || op2 == 0xc2 || op2 == 0xc4 || op2 == 0xc5 || op2 == 0xc6
+        || op2 == 0x3a;
+    /* The string compares (0F 3A 60-63) read theirs wherever it lies too. */
+    u32 unaligned = (op2 == 0x3a && (op3 & 0xfc) == 0x60) || ((op2 == 0x10 || op2 == 0x11) && key <= 1) || ((op2 == 0x6f || op2 == 0x7f) && key == 2)
         || (op2 == 0xf0 && key == 3);
 #endif
     if (mem) ea = MEMORY_OPERAND(p, &len, seg, extra);
@@ -2458,6 +2652,206 @@ static u32 sse(const u8 *p)
     }
     switch (op2)
     {
+    case 0x0d: case 0x18:
+        /* prefetch, prefetchw; prefetchnta, prefetcht0 to 2: a hint of memory */
+        if (!mem || key != 0 || reg > (op2 == 0x0d ? 1 : 3)) code = X_LEAVE;
+        break;
+    case 0x38:
+        if (key != 1) { code = X_LEAVE; break; }
+        if ((op3 & 0xe8) == 0x20 && (op3 & 7) < 6)
+        {
+            /* pmovsx, pmovzx: no more of memory read than is widened */
+            u32 kind = op3 & 7, from = kind < 3 ? 1 : kind < 5 ? 2 : 4;
+            u32 to = kind == 0 ? 2 : kind == 1 || kind == 3 ? 4 : 8;
+            LOAD_W(b, 16 / to * from);
+            widened(op3, &a, &b, from, to);
+            setXmm(reg, &a);
+            break;
+        }
+        if (op3 == 0x2a)
+        {
+            /* movntdqa */
+            if (!mem) { code = X_LEAVE; break; }
+            LOAD_M(b, 16);
+            setXmm(reg, &b);
+            break;
+        }
+        if (op3 != 0x17 && (op3 >= 0x60 || !((THREE_BYTE_38[op3 >> 5] >> (op3 & 31)) & 1))) { code = X_LEAVE; break; }
+        getXmm(&a, reg);
+        LOAD_W(b, 16);
+        if (op3 == 0x17)
+        {
+            /* ptest */
+            xFlags = (((a.q[0] & b.q[0]) | (a.q[1] & b.q[1])) == 0 ? ZF : 0)
+                | (((~a.q[0] & b.q[0]) | (~a.q[1] & b.q[1])) == 0 ? CF : 0);
+            code = X_FLAGS;
+            break;
+        }
+        threeByte38(op3, &a, &b);
+        setXmm(reg, &a);
+        break;
+    case 0x3a:
+        if (key != 1) { code = X_LEAVE; break; }
+        len += 1;
+        switch (op3)
+        {
+        case 0x08: case 0x09: case 0x0a: case 0x0b:
+        {
+            /* roundps, roundpd, roundss, roundsd */
+            u32 isDouble = op3 & 1, lanes = op3 >= 0x0a ? 1 : isDouble ? 2 : 4;
+            getXmm(&a, reg);
+            LOAD_W(b, op3 < 0x0a ? 16 : isDouble ? 8 : 4);
+            for (u32 i = 0; i < lanes; i++)
+            {
+                if (isDouble) a.q[i] = lane64(roundedBy(fromBits(b.q[i]), imm), b.q[i], 0, 1);
+                else a.w[i] = lane32(roundedBy(widen(b.w[i]), imm), b.w[i], 0, 1);
+            }
+            setXmm(reg, &a);
+            break;
+        }
+        case 0x0c: case 0x0d: case 0x0e:
+        {
+            /* blendps, blendpd, pblendw */
+            u32 element = op3 == 0x0c ? 4 : op3 == 0x0d ? 8 : 2;
+            getXmm(&a, reg);
+            LOAD_W(b, 16);
+            for (u32 i = 0; i < 16; i++) if (imm >> (i / element) & 1) a.b[i] = b.b[i];
+            setXmm(reg, &a);
+            break;
+        }
+        case 0x0f:
+        {
+            /* palignr: the destination above the source, shifted right by the immediate's bytes */
+            V128 r;
+            getXmm(&a, reg);
+            LOAD_W(b, 16);
+            for (u32 i = 0; i < 16; i++)
+            {
+                u32 at = i + imm;
+                r.b[i] = at < 16 ? b.b[at] : at < 32 ? a.b[at - 16] : 0;
+            }
+            setXmm(reg, &r);
+            break;
+        }
+        case 0x14: case 0x15: case 0x16: case 0x17:
+        {
+            /* pextrb, pextrw, pextrd, extractps: a register whole, zero-extended */
+            getXmm(&a, reg);
+#ifdef LONG
+            if (op3 == 0x16 && (xRex & 8))
+            {
+                /* pextrq */
+                u64 v = a.q[imm & 1];
+                if (mem) { X_WRITE(ea, 8); setGuest64(ea, v); }
+                else regs[rm] = v;
+                break;
+            }
+#endif
+            u32 size = op3 == 0x14 ? 1 : op3 == 0x15 ? 2 : 4;
+            u32 v = size == 1 ? a.b[imm & 15] : size == 2 ? a.h[imm & 7] : a.w[imm & 3];
+            if (!mem) { regs[rm] = v; break; }
+            X_WRITE(ea, size);
+            if (size == 1) setGuest8(ea, (u8)v);
+            else if (size == 2) setGuest16(ea, (u16)v);
+            else setGuest32(ea, v);
+            break;
+        }
+        case 0x20: case 0x22:
+        {
+            /* pinsrb, pinsrd */
+            u32 size = op3 == 0x20 ? 1 : 4;
+#ifdef LONG
+            if (op3 == 0x22 && (xRex & 8))
+            {
+                /* pinsrq */
+                u64 q;
+                if (mem) { X_READ(ea, 8); q = guest64(ea); }
+                else q = regs[rm];
+                getXmm(&a, reg);
+                a.q[imm & 1] = q;
+                setXmm(reg, &a);
+                break;
+            }
+#endif
+            u32 v;
+            if (mem) { X_READ(ea, size); v = size == 1 ? guest8(ea) : guest32(ea); }
+            else v = (u32)regs[rm];
+            getXmm(&a, reg);
+            if (size == 1) a.b[imm & 15] = (u8)v;
+            else a.w[imm & 3] = v;
+            setXmm(reg, &a);
+            break;
+        }
+        case 0x21:
+        {
+            /* insertps: a register source's dword by bits 7:6, memory's only one */
+            getXmm(&a, reg);
+            LOAD_W(b, 4);
+            a.w[(imm >> 4) & 3] = b.w[mem ? 0 : imm >> 6];
+            for (u32 i = 0; i < 4; i++) if (imm >> i & 1) a.w[i] = 0;
+            setXmm(reg, &a);
+            break;
+        }
+        case 0x40: case 0x41:
+            getXmm(&a, reg);
+            LOAD_W(b, 16);
+            dotProduct(op3 == 0x41, &a, &b, imm);
+            setXmm(reg, &a);
+            break;
+        case 0x42:
+        {
+            /* mpsadbw */
+            V128 r;
+            u32 from = imm & 4, block = (imm & 3) * 4;
+            getXmm(&a, reg);
+            LOAD_W(b, 16);
+            for (u32 i = 0; i < 8; i++)
+            {
+                u32 sum = 0;
+                for (u32 j = 0; j < 4; j++) sum += magnitude((i32)a.b[from + i + j] - b.b[block + j]);
+                r.h[i] = (u16)sum;
+            }
+            setXmm(reg, &r);
+            break;
+        }
+        case 0x60: case 0x61: case 0x62: case 0x63:
+        {
+            /* pcmpestrm, pcmpestri, pcmpistrm, pcmpistri: REX.W's whole lengths are the
+             * JavaScript tier's */
+            u32 given = op3 < 0x62, count = imm & 1 ? 8 : 16;
+#ifdef LONG
+            if (given && (xRex & 8)) { code = X_LEAVE; break; }
+#endif
+            getXmm(&a, reg);
+            LOAD_W(b, 16);
+            u32 result = stringCompare(&a, &b, imm, given, (i32)regs[0], (i32)regs[2]);
+            if (op3 & 1)
+                regs[1] = result == 0 ? count : imm & 0x40 ? 31 - (u32)__builtin_clz(result) : (u32)__builtin_ctz(result);
+            else
+            {
+                /* the bits, or a mask of the elements */
+                a.q[0] = imm & 0x40 ? 0 : result;
+                a.q[1] = 0;
+                if (imm & 0x40)
+                    for (u32 i = 0; i < 16; i++) a.b[i] = result >> (count == 8 ? i >> 1 : i) & 1 ? 0xff : 0;
+                setXmm(0, &a);
+            }
+            code = X_FLAGS;
+            break;
+        }
+        default:
+            code = X_LEAVE;
+        }
+        break;
+    case 0xc3:
+        /* movnti */
+        if (!mem || key != 0) { code = X_LEAVE; break; }
+#ifdef LONG
+        if (xRex & 8) { X_WRITE(ea, 8); setGuest64(ea, regs[reg]); break; }
+#endif
+        X_WRITE(ea, 4);
+        setGuest32(ea, (u32)regs[reg]);
+        break;
     case 0x10: case 0x11:
         if (key <= 1)
         {
@@ -2839,6 +3233,7 @@ static u32 sse(const u8 *p)
             break;
         }
         if (reg == 2) { X_READ(ea, 4); *mxcsrAt = guest32(ea); }
+        else if (reg == 7 && key == 0) break; /* clflush */
         else if (reg == 3) { X_WRITE(ea, 4); setGuest32(ea, *mxcsrAt); }
         else code = X_LEAVE;
         break;
@@ -4238,7 +4633,7 @@ static u32 runInteger(u32 budget)
                     code = W_HOT;
                     goto done;
                 }
-                u32 slot = (to * 0x9e3779b1u) >> hashShift;
+                u32 slot = slotOf(to), looks = 0;
                 u8 *table = HASH_OF(target);
                 for (;;)
                 {
@@ -4249,7 +4644,7 @@ static u32 runInteger(u32 budget)
                         code = W_ENTRY;
                         goto done;
                     }
-                    slot = (slot + 1) & ((1u << (32 - hashShift)) - 1);
+                    slot = nextSlot(slot, ++looks);
                 }
             }
         }
@@ -5341,7 +5736,7 @@ static u32 runInteger(u32 budget)
                 code = W_HOT;
                 goto done;
             }
-            u32 slot = (target * 0x9e3779b1u) >> hashShift;
+            u32 slot = slotOf(target), looks = 0;
             for (;;)
             {
                 u32 key = *(u32 *)(hash + slot * 12);
@@ -5353,7 +5748,7 @@ static u32 runInteger(u32 budget)
                     code = W_ENTRY;
                     goto done;
                 }
-                slot = (slot + 1) & ((1u << (32 - hashShift)) - 1);
+                slot = nextSlot(slot, ++looks);
             }
         }
         else

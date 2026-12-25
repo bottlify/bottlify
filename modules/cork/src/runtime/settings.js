@@ -19,7 +19,7 @@
  */
 
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
-import { CallStack } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
@@ -69,6 +69,9 @@ export const SETTINGS = {
         value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
         doc: 'Where the process\'s record of code shared between its executors lies, and which'
             + ' executor this runtime is, when other executors share its page flags.' },
+    engine: { kind: 'host', value: undefined, shown: 'none',
+        doc: 'The browser\'s wasm engine by name, where a default is its own:'
+            + ' `\'JavaScriptCore\'` has regions of 32 blocks at most.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -246,6 +249,23 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
+    // Regions by the functions a scan of the image found (`by-function.js`); with either, an
+    // image whose code runs hot is scanned (`image-scans.js`).
+    functionStarts: { kind: 'debug', value: false,
+        doc: '`true` forms a function from its start once code inside it runs hot, where a scan'
+            + ' of the program\'s image knows the function.' },
+    functionStops: { kind: 'debug', value: false,
+        doc: '`true` stops a region at a block of its function that another region holds, on no'
+            + ' loop of the function, where a scan of the program\'s image knows it.' },
+    // A tail of 132 bytes others held was entered from its function at each of a hot loop's
+    // calls: twice the transfers for 20 KB of wasm (`entities`, roadmap/trade-offs.md).
+    functionStopBytes: { kind: 'debug', value: 0,
+        doc: 'Bytes of code a region leaves to others by `functionStops` at least; less, and it'
+            + ' stops at none of those blocks.' },
+    // A bytecode interpreter's loop was formed again for each case and each return into one.
+    switchOnce: { kind: 'debug', value: true,
+        doc: '`false` forms the loop round a switch again at each way into it, though little of'
+            + ' it fits a region.' },
     // What no store holds formed where it is emitted (`first-batch.js`).
     formsApart: { kind: 'debug', value: true,
         doc: '`false` forms every new region on the engine\'s thread, rather than on the'
@@ -274,10 +294,7 @@ export const SETTINGS = {
             + ' the transfer.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
-    // run (`linkedCall` in emit/integer.js).
-    linkedCalls: { kind: 'debug', value: true,
-        doc: '`false` sends every direct call through the transfer rather than calling the'
-            + ' function its first hash slot holds.' },
+    // run (`addGuestCall` in emit/calls.js).
     // Far Cry in Chromium ran 4-6% more instructions a second with it, cold
     // and warm, once the regions it forms again were formed under the credit
     // (`holdMs`); formed in one call they had frozen frames, and with
@@ -325,6 +342,9 @@ export const SETTINGS = {
     regionRows: { kind: 'debug', value: false,
         doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
+    madeLog: { kind: 'debug', value: false,
+        doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
+            + ' was, and the addresses met most often under each reason (`made-log.js`).' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -424,6 +444,12 @@ export const SETTINGS = {
         doc: 'Bytes a callee\'s conditional branch may reach and still be followed; a farther'
             + ' one is a way out to cold code, not part of the callee (0: every branch'
             + ' followed).' },
+    // Short at first: a call's first callees are the few seen by then, and until the rest came
+    // in a loop of virtual calls ran at half its speed.
+    reformWait: { kind: 'test', value: 2 ** 16, shown: '2^16',
+        doc: 'Translated instructions from a region\'s first forming again for its calls to the'
+            + ' next, four times as many from each to the one after; its calls due meanwhile are'
+            + ' formed in together (0: each as it is due).' },
     // `PREDICT_AFTER` in relink.js.
     predictAfter: { kind: 'test', value: 48,
         doc: 'Samples of an indirect call before its callees are looked at.' },
@@ -444,11 +470,21 @@ export const SETTINGS = {
     relinkQuiet: { kind: 'test', value: 2 ** 30, shown: '2^30',
         doc: 'Instructions of translated code since the last batch module before the running'
             + ' regions are gathered.' },
+    // A region formed again, or that gave way to a larger one, leaves its function in the module,
+    // and its machine code with it: some 15 % of what a run held.
+    deadShare: { kind: 'test', value: 0.25,
+        doc: 'The share of a gathered module\'s functions no region has any more from which on its'
+            + ' other regions are gathered anew without them, the program quiet (0: never).' },
     relinkRegions: { kind: 'test', value: 512, doc: 'Regions in each gathered module.' },
     // A module is held or let go whole (`cacheBytes`), and one hot region in a
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
+    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
+    // never came, moved from module to module by each relink.
+    relinkUnrun: { kind: 'test', value: false,
+        doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
+            + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
         doc: 'A stored region is taken by its record\'s summary, without forming it'
             + ' (`summary.js`); false: formed as its record says, then compared.' },
@@ -457,6 +493,8 @@ export const SETTINGS = {
     mergeAfter: { kind: 'test', value: 1 << 16,
         doc: 'Transfers between two modules before they are merged on the translation worker'
             + ' (0: never).' },
+    absorb: { kind: 'test', value: true,
+        doc: 'A region with every entry of a running one takes them, and that one goes.' },
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',
@@ -497,12 +535,22 @@ function valuesOf(table){
 /** The defaults, made once: a runtime takes a copy of them under its host's keys. */
 const DEFAULTS = valuesOf(SETTINGS);
 
+/**
+ * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm
+ * function whole, some 7 bytes of the tab a byte of it once it runs, so code that never runs
+ * weighs on it as code that does: Doom 3 in WebKitGTK, regions of 32 blocks against 128, two runs
+ * by turns, the tab at frame 1000 1533 and 1497 MB against 1901 and 1799, frames in 240 s 2808
+ * and 2480 against 1513 and 1261.
+ * @type {Record<string, { maxRegionBlocks?: number }>}
+ */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 32 } };
+
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
     // The native stack this thread has, measured when the run names no depth: a
     // nested call past it is a RangeError, not the guest's fault.
     // A replacement for memcpy would hide the store's instruction.
-    return { ...DEFAULTS, ...config,
+    return { ...DEFAULTS, ...BY_ENGINE[config.engine ?? ''], ...config,
         ...(config.watchWrites?.length ? { helpers: false, looseStacks: false } : {}),
         callDepth: config.callDepth ?? measuredCallDepth() };
 }
