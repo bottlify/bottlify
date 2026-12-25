@@ -392,6 +392,7 @@ export function createPalettes(holds){
  * @property {boolean} depthPlain      and as offscreen plain surfaces.
  * @property {number} [videoMemory]  Bytes GetAvailableTextureMem reports: the card's
  *           memory as the graphics layer gives every API.
+ * @property {boolean} [astcTextures]  Whether it keeps them as ASTC's, having no BC
  * @property {boolean} [compressedTextures]  Whether an upload keeps DXT blocks as BC
  *           on the GPU (true) or decodes them to `bgra8unorm` (false); every DXT
  *           format is creatable either way.
@@ -428,6 +429,7 @@ export const DEFAULT_CAPS = Object.freeze({
     // D24X8 and D24S8, the era's hardware ones. Not a cube map.
     depthTexture2d: true,
     compressedTextures: false,
+    astcTextures: false,
     depthCube: false,
     depthPlain: false,
     // Model 3, which the translator turns into a pipeline whole: predication,
@@ -1325,6 +1327,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             storeCount: services.storeCount,
             verifyDynamic: services.verifyDynamic === true,
             compressedTextures: caps.compressedTextures,
+            astcTextures: caps.astcTextures,
             keepConstantBlocks: services.keepConstantBlocks,
             keepSampled: services.keepSampled,
             keepStates: services.keepStates,
