@@ -87,6 +87,8 @@ pub struct Ins {
     pub lock: bool,
     /// A call through the slot of a stub it was made to, whose jump runs with it.
     pub stub: bool,
+    /// It has an mm register, or is `emms`.
+    pub mmx: bool,
     /// Outside the slice for a prefix, a segment or an operand it has.
     pub odd: bool,
     pub r: u16,
@@ -290,6 +292,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
     let sized = |code: u8| [0, 1, 2, operand_size, 4, 8, 16, 0][(code & 7) as usize];
     let mut ops = [NONE; 3];
     let mut memory = false;
+    let mut mmx = text == 0x177;
     let mut main = 0;
     let mut odd = near || repne;
     for k in 0..row.n as usize {
@@ -302,6 +305,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
                     if class == 2 {
                         return Decoded::Refused;
                     }
+                    mmx |= class != 1 && form & 8 != 0;
                     if class == 1 { register(m & 7, size) } else { Operand { kind: OTHER, ..NONE } }
                 } else if class == 0xc {
                     return Decoded::Refused;
@@ -369,6 +373,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         };
         let one = Operand { fs: fs && one.kind == MEM, ..one };
         memory |= one.kind == MEM;
+        mmx |= form == 0xa7;
         odd |= matches!(one.kind, OTHER | SEG);
         if k == 0 && one.kind != SEG {
             main = one.size;
@@ -403,6 +408,7 @@ pub fn decode<R: FnMut(u32) -> u8>(read: &mut R, eip: u32) -> Decoded {
         narrow,
         lock,
         stub: false,
+        mmx,
         odd,
         r: row.r,
         w: row.w,

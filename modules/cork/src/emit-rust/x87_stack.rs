@@ -54,8 +54,8 @@ enum Moves {
 
 fn moves_of(one: &Ins) -> Moves {
     if !is_x87(one) {
-        // No MMX instruction and no `emms` is in the slice.
-        return Moves::Top(0);
+        // An MMX one puts the stack in its own state, as the processor does: the top at zero.
+        return if one.mmx { Moves::Reset } else { Moves::Top(0) };
     }
     match one.op {
         FBLD => Moves::Stop,
