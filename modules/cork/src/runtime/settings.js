@@ -540,8 +540,8 @@ const DEFAULTS = valuesOf(SETTINGS);
 /**
  * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
  * some 7 bytes of the tab a byte of it once it runs, holds what a better compile replaced till
- * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each 30 s.
- * So regions are short, and no relink has their functions compiled anew. Doom 3, WebKitGTK 2.52.6,
+ * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each
+ * 30 s. So regions are short, and no relink has their functions compiled anew. Doom 3, WebKitGTK 2.52.6,
  * 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames alike;
  * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
  * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
