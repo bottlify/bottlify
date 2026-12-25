@@ -597,7 +597,10 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  not copied to be kept: the surface it was drawn into is that picture until the backend says it is
+  about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
+  is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another

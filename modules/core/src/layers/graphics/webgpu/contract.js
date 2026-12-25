@@ -144,6 +144,10 @@
  * @property {GpuDeviceLike} device
  * @property {GpuQueueLike} queue
  * @property {(frame: PresentedFrame)=>void} presentTo
+ * @property {{ wrote: (texture: any) => void, submitting: (presents: boolean) => void,
+ *     overwriting: (texture?: any) => void }} [onScreen]  told of a texture a frame writes into,
+ *     of its submit, and of a texture about to be written or destroyed at once (undefined: any):
+ *     the screen shows a surface presented where it lies
  * @property {()=>number} [now]            clock for the frame profiler
  * @property {number} [frameHistory]       how many frame records to keep
  * @property {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} [run]
