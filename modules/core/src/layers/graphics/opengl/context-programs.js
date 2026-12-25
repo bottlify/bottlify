@@ -33,6 +33,7 @@
  * save them under those bits.
  */
 
+import { wordsOf } from '../internal/buffer-words.js';
 import { Mark } from '../internal/mark.js';
 import { ArrayRecord, unpackWord } from './arrays.js';
 import { GL } from './constants.js';
@@ -58,6 +59,30 @@ const ATTRIB_TYPES = new Set([
     GL.BYTE, GL.UNSIGNED_BYTE, GL.SHORT, GL.UNSIGNED_SHORT, GL.INT, GL.UNSIGNED_INT, GL.FLOAT,
     GL.DOUBLE, GL.INT_2_10_10_10_REV, GL.UNSIGNED_INT_2_10_10_10_REV, GL.FIXED, GL.HALF_FLOAT,
 ]);
+
+/** A parameter as it is written, and its words. */
+const GIVEN = new Float32Array(4);
+const GIVEN_WORDS = new Uint32Array(GIVEN.buffer);
+
+/**
+ * Writes a parameter's four values, copied, for a caller fills them again. By their bits: as
+ * numbers a minus zero is a zero, and no NaN is itself.
+ *
+ * @param {Float32Array} file @param {number} at @param {ArrayLike<number>} values
+ * @returns {boolean} whether it held others
+ */
+function putParameter(file, at, values){
+    GIVEN.set(values);
+    const words = wordsOf(file.buffer);
+    const first = (file.byteOffset >>> 2) + at;
+    let moved = false;
+    for (let k = 0; k < 4; k++)
+    {
+        moved ||= words[first + k] !== GIVEN_WORDS[k];
+        words[first + k] = GIVEN_WORDS[k];
+    }
+    return moved;
+}
 
 /** The types glVertexAttribIPointer takes: the integers (OpenGL 3.0 section 2.8). */
 /** @type {Set<number>} */
@@ -416,19 +441,10 @@ export function installProgramCalls(context, kernel){
             if (enter('glProgramEnvParameter4fARB', target, index, values)
                 && checkIndex(index, file) && file)
             {
-                // `values` is already exactly four wide, whether it came from
-                // the four immediate words or the reused vector scratch: the
-                // set below is the copy out of it the scratch's reuse relies on.
-                const at = index * 4;
-                // A program sets its whole parameter file before most draws
-                // whether or not a light's own values moved since the last
-                // one; the version below is what tells the uniform cache in
-                // gpu.js the two apart, so it must move only on an actual
-                // change, never on a call that repeats what is already there.
-                if (file[at] !== values[0] || file[at + 1] !== values[1]
-                    || file[at + 2] !== values[2] || file[at + 3] !== values[3])
+                // The version is what tells the uniform cache in gpu.js a file that moved from
+                // one written over with what it held, as a program does before most draws.
+                if (putParameter(file, index * 4, values))
                 {
-                    file.set(values, at);
                     envVersions.set(target, (envVersions.get(target) ?? 0) + 1);
                 }
             }
@@ -444,14 +460,9 @@ export function installProgramCalls(context, kernel){
             if (enter('glProgramLocalParameter4fARB', target, index, values)
                 && checkIndex(index, program?.local))
             {
-                // `values` is already exactly four wide; see the env
-                // parameter setter above for why the copy is no longer sliced.
                 const object = /** @type {import('./objects.js').ProgramObject} */ (program);
-                const at = index * 4;
-                if (object.local[at] !== values[0] || object.local[at + 1] !== values[1]
-                    || object.local[at + 2] !== values[2] || object.local[at + 3] !== values[3])
+                if (putParameter(object.local, index * 4, values))
                 {
-                    object.local.set(values, at);
                     object.localVersion++;
                 }
             }
