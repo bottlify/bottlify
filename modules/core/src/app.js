@@ -63,7 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { paysForLength } from './layers/cpu/internal/gc-nudge.js';
+import { paysForGrowth } from './layers/cpu/internal/gc-nudge.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -3746,16 +3746,9 @@ const HOMES_AT = 128 << 20;
  * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
  * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
  *
- * None where the engine pays for a memory's length: the highest address a program has sets it, 256
- * MiB for one that holds 27 (`roadmap/decisions.md` A340).
- *
- * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
+ * @param {number} hot
  */
-export function flatBytesOf(hot, byLength = paysForLength()){
-    if (byLength)
-    {
-        return 0;
-    }
+export function flatBytesOf(hot){
     const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
     return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
@@ -3773,6 +3766,9 @@ const RUN_THREADS = 256;
  * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
  * the disk has room for, or RAM alone when there is no disk.
  *
+ * Where an engine pays for growth (`paysForGrowth`) it is made at the bottle's whole length, never
+ * grown to it (`wholeBottle`).
+ *
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
@@ -3781,10 +3777,9 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    // Asked for by name, it is had on any engine: a run that measures it there.
-    const asked = options.cork?.config?.flatSpace;
-    const window = asked === false ? 0 : flatBytesOf(hot, asked === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
+    const whole = options.cork?.config?.wholeBottle ?? paysForGrowth();
+    const run = await createMemory({ memory: { hot, window, whole }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;

@@ -38,7 +38,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
-import { paysForLength, releasedCode, runsV8 } from './gc-nudge.js';
+import { paysForGrowth, releasedCode, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
@@ -49,7 +49,7 @@ import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../..
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
- * growing a memory makes its pages the tab's at once (`paysForLength`), by what
+ * growing a memory makes its pages the tab's at once (`paysForGrowth`), by what
  * the guest was given elsewhere, as Windows counts a process's commit and not
  * its address space.
  *
@@ -57,7 +57,7 @@ import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../..
  * @returns {boolean} whether by length
  */
 export function guestByLength(asked){
-    return asked === 'length' || (asked === undefined && paysForLength());
+    return asked === 'length' || (asked === undefined && paysForGrowth());
 }
 
 /** The account rounds the outstanding amount of each charge as a whole.

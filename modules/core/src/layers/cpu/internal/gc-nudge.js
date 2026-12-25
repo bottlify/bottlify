@@ -22,14 +22,13 @@ export function runsJavaScriptCore(agent = globalThis.navigator?.userAgent ?? ''
 }
 
 /**
- * Whether the engine pays for a WebAssembly memory's whole length, written or not: JavaScriptCore
- * makes every page a memory grew by resident, and beside one made long at once it keeps some 400
- * MB more garbage (`roadmap/negative-results.md`, `wholeBottle`); V8 pays for a page as it is
- * written. The one place that says so, for whoever chooses by it.
+ * Whether the engine makes every page a WebAssembly memory grew by resident, written or not, as
+ * JavaScriptCore does (Safari 26.6.2: 984 MB for one grown to 1 GiB, 22 for one made so long);
+ * V8 pays for a page as it is written. The one place that says so, for whoever chooses by it.
  *
  * @param {string} [agent]
  */
-export const paysForLength = agent=>runsJavaScriptCore(agent);
+export const paysForGrowth = agent=>runsJavaScriptCore(agent);
 
 /**
  * Whether this thread is known to run on V8: Blink's browsers, by the names they carry and those

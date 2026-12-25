@@ -2659,11 +2659,20 @@ test('an engine that pays for a memory\'s length has a small bottle unasked,'
     const MIB = 2 ** 20;
     assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
     assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
-    for (const mebibytes of [512, 640, 1024, 4096])
-    {
-        assert.equal(flatBytesOf(mebibytes * MIB, true), 0, `${mebibytes} MiB, by the length`);
-        assert.equal(flatBytesOf(mebibytes * MIB, false), 2 ** 31, `${mebibytes} MiB, as written`);
-    }
+    assert.deepEqual([384 * MIB, 512 * MIB, 640 * MIB].map(flatBytesOf), [0, 2 ** 31, 2 ** 31]);
+});
+
+test('the bottle is made at its whole length where asked so, and is not grown after', async()=>{
+    const MIB = 2 ** 20;
+    const memoryOf = (/** @type {boolean | undefined} */ wholeBottle)=>runMemoryOf({
+        executable: new Uint8Array(0), memorySize: 64 * MIB, cork: { config: { wholeBottle } } });
+    const whole = await memoryOf(true);
+    assert.equal(whole.memory.buffer.byteLength, 64 * MIB);
+    const { buffer } = whole.memory;
+    whole.place(MIB);
+    assert.equal(whole.memory.buffer, buffer, 'the one buffer it has from the first');
+    assert.ok(whole.pages.figures().touched * 65536 < 8 * MIB, 'given out as any other is');
+    assert.ok((await memoryOf(undefined)).memory.buffer.byteLength < 8 * MIB, 'V8 grows it');
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
