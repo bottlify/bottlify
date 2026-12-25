@@ -67,15 +67,15 @@ const modelled = (/** @type {{ stash?: boolean }} */ options = {})=>{
     /** @type {Set<number>} */
     const closed = new Set();
     const holds = createPageHolds({
-        close: (address, length)=>{
-            for (let page = address / 4096; page < (address + length) / 4096; page++)
+        close: (first, count)=>{
+            for (let page = first; page < first + count; page++)
             {
                 closed.add(page);
             }
             return true;
         },
-        open: (address, length)=>{
-            for (let page = Math.floor(address / 4096); page < (address + length) / 4096; page++)
+        open: (first, count)=>{
+            for (let page = first; page < first + count; page++)
             {
                 closed.delete(page);
             }
@@ -296,9 +296,9 @@ test('a range whose stores test no page is answered untested, none of it closed,
     ()=>{
         /** @type {number[]} */
         const closed = [];
-        const holds = createPageHolds({ close: address=>closed.push(address) > 0,
+        const holds = createPageHolds({ close: page=>closed.push(page * 4096) > 0,
             open: ()=>{}, lost: detail=>assert.fail(detail),
-            untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
+            untested: (page, count)=>page < 0x20 && page + count > 0x10 });
         const { reader } = lendsReader();
         const hold = holds.hold(0x1f000, 0x2000, reader);
         assert.equal(hold && 'untested' in hold && hold.untested, true);
@@ -516,5 +516,5 @@ test('a lend held and opened once read makes no record of its own', async()=>{
     const [first, second] = [0x100000, 0x200000].map(at=>
         /** @type {import('./page-holds.js').Hold} */ (holds.hold(at, 4096, reader)));
     assert.notEqual(first, second);
-    assert.deepEqual([first.address, second.address, second.lend], [0x100000, 0x200000, -1]);
+    assert.deepEqual([first.page, second.page, second.lend], [0x100, 0x200, -1]);
 });

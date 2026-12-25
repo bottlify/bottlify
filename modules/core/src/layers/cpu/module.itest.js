@@ -287,10 +287,11 @@ test('the CPU write watch distinguishes guest pages across 4 GiB and untested st
         api.markWritten(at, 4);
         assert.deepEqual(high.take(base + at, 4), []);
         assert.deepEqual(low.take(at, 4), [at / 4096]);
-        assert.equal(api.storesTested(at + 4096, 4), true);
-        assert.equal(api.storesTested(base + at + 4096, 4), true, 'rsp past 4 GiB is checked');
+        assert.equal(api.storesTested(at / 4096 + 1, 1), true);
+        assert.equal(api.storesTested((base + at) / 4096 + 1, 1), true,
+            'rsp past 4 GiB is checked');
         api.noteStack(at, 4096);
-        assert.equal(api.storesTested(at, 4), false);
+        assert.equal(api.storesTested(Math.floor(at / 4096), 1), false);
         assert.deepEqual(low.take(at, 4), [at / 4096]);
         assert.deepEqual(low.take(at, 4), [at / 4096]);
         assert.deepEqual(high.take(base + at, 4), []);

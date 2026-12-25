@@ -36,8 +36,8 @@ const program = async()=>{
     await loadHostEngine({ ...config, engine, run });
     const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
         pageFile: testPageFile() });
-    const holds = createPageHolds({ close: (at, length)=>host.holdPages(at, length, true),
-        open: (at, length)=>void host.holdPages(at, length, false),
+    const holds = createPageHolds({ close: (page, count)=>host.holdPages(page, count, true),
+        open: (page, count)=>void host.holdPages(page, count, false),
         lost: detail=>assert.fail(detail) });
     host.onRoomWait(()=>holds.readsOut());
     host.back(AWAY, AWAY + F);

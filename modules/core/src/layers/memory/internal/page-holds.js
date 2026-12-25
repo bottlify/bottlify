@@ -43,13 +43,12 @@
  */
 
 /**
- * A range closed: its reader, and the lend it was closed for once it is made (`lend`,
- * -1 before), whether it still reads in place the cheap look before the reader is asked; `walked`
- * where it was walked page by page already; `untested` for one not closed at all, whose
- * stores test no page (a thread's stack while stores through esp go untested): its reader
- * is to take its own copy at once.
+ * A range closed: its reader, the lend it was closed for once made (`lend`, -1 before), and
+ * `walked` where it was looked at page by page; `untested` for one not closed at all, whose
+ * stores test no page (a thread's stack while stores through esp go untested): its reader is to
+ * copy it at once. In page numbers, as an address past 2^30 is an object to V8 at every call.
  *
- * @typedef {{ address: number, length: number, reader: PageReader, lend: number,
+ * @typedef {{ page: number, count: number, reader: PageReader, lend: number,
  *     walked: boolean, untested?: boolean }} Hold
  */
 
@@ -73,6 +72,12 @@ const MOST_RACE_BYTES = 16 * RACE_BYTES;
 /** The pages raced for last, each in the place its number gives. */
 const RACED_PAGES = 1024;
 
+const PAGE = 4096;
+/** The number of the page `address` lies on. @param {number} address */
+const pageOf = address=>Math.floor(address / PAGE);
+/** And of the first past the range. @param {number} address @param {number} length */
+const pagesPast = (address, length)=>Math.ceil((address + length) / PAGE);
+
 /** Closed ranges looked at, at each hold or trapped store. */
 const LOOKED_AT = 4;
 
@@ -81,13 +86,13 @@ const WALKED_PAGES = 16;
 
 /**
  * @param {Object} options
- * @param {(address: number, length: number) => boolean} options.close  Hold whole pages.
+ * @param {(page: number, count: number) => boolean} options.close  Hold whole pages.
  *     Preserve existing holds. On failure return false without closing new pages.
- * @param {(address: number, length: number) => void} options.open  Open held pages.
+ * @param {(page: number, count: number) => void} options.open  Open held pages.
  * @param {(detail: string) => void} options.lost  Report a reader that timed out
  *     before the write proceeds over unread bytes.
- * @param {(address: number, length: number) => boolean} [options.held]  Any page held?
- * @param {(address: number, length: number) => boolean} [options.untested]  May skip page checks?
+ * @param {(page: number, count: number) => boolean} [options.held]  Any page held?
+ * @param {(page: number, count: number) => boolean} [options.untested]  May skip page checks?
  */
 export function createPageHolds({ close, open: release, lost, held = ()=>true,
     untested = ()=>false })
@@ -107,9 +112,9 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         }
     };
     /** An old reader's hold may still be on the sweep list. */
-    const open = (/** @type {number} */ address, /** @type {number} */ length)=>{
-        before(address, length);
-        release(address, length);
+    const open = (/** @type {number} */ page, /** @type {number} */ count)=>{
+        writer !== null && before(page * PAGE, count * PAGE);
+        release(page, count);
     };
     /** Who holds pages: each asked of every page a write or a store reaches. @type {Set<PageReader>} */
     const readers = new Set();
@@ -125,16 +130,16 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
     /** The records of ranges opened, for the next: a program lends hundreds a frame.
      * @type {Hold[]} */
     const spare = [];
-    /** @param {number} address @param {number} length @param {PageReader} reader
+    /** @param {number} page @param {number} count @param {PageReader} reader
      * @param {boolean} walked @returns {Hold} */
-    const recordOf = (address, length, reader, walked)=>{
+    const recordOf = (page, count, reader, walked)=>{
         const hold = spare.pop();
         if (hold === undefined)
         {
-            return { address, length, reader, lend: -1, walked };
+            return { page, count, reader, lend: -1, walked };
         }
-        hold.address = address;
-        hold.length = length;
+        hold.page = page;
+        hold.count = count;
         hold.reader = reader;
         hold.lend = -1;
         hold.walked = walked;
@@ -185,11 +190,11 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
      * Whether the range is to be copied for a race before, the copy counted; where not, a page
      * raced for is held again, and forgotten once such a hold came through.
      *
-     * @param {number} address @param {number} length
+     * @param {number} first @param {number} count  pages
      */
-    const copiedInstead = (address, length)=>{
-        const first = address / 4096;
-        const end = first + length / 4096;
+    const copiedInstead = (first, count)=>{
+        const end = first + count;
+        const length = count * PAGE;
         let copied = false;
         for (let page = first; page < end && !copied; page++)
         {
@@ -219,15 +224,26 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         return copied;
     };
 
+    /** Whether a lend reads any of these bytes in place. @param {number} address @param {number} length */
+    const readOver = (address, length)=>{
+        for (const reader of readers)
+        {
+            if (!reader.closed() && reader.reads(address, length) >= 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** The reader whose lend `readBy` answered last. @type {PageReader | null} */
     let readByReader = null;
     /**
      * A lend that reads the range in place, its reader left in `readByReader`; -1 where
      * nothing does.
      *
-     * @param {number} address @param {number} length
+     * @param {number} page @param {number} count
      */
-    const readBy = (address, length)=>{
+    const readBy = (page, count)=>{
         for (const reader of readers)
         {
             if (reader.closed())
@@ -235,7 +251,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                 readers.delete(reader);
                 continue;
             }
-            const lend = reader.reads(address, length);
+            const lend = reader.reads(page * PAGE, count * PAGE);
             if (lend >= 0)
             {
                 readByReader = reader;
@@ -294,7 +310,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         for (let k = 0; k < count && head < tail; k++)
         {
             const hold = holdAt(head++);
-            const { address, length } = hold;
+            const { page: first, count: pages } = hold;
             /** @type {number} */
             let lend;
             if (hold.lend >= 0 && hold.reader.readsInPlace(hold.lend))
@@ -302,12 +318,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                 // Its own lend still reads the range where it lies.
                 put(hold);
             }
-            else if ((lend = readBy(address, length)) < 0)
+            else if ((lend = readBy(first, pages)) < 0)
             {
-                open(address, length);
+                open(first, pages);
                 spent(hold);
             }
-            else if (length === 4096 || (hold.walked && length > WALKED_PAGES * 4096 && !always))
+            else if (pages === 1 || (hold.walked && pages > WALKED_PAGES && !always))
             {
                 // Waits on the lend found reading it now: one load a look until it is done.
                 hold.lend = lend;
@@ -318,9 +334,9 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             else
             {
                 let from = -1;
-                for (let page = address; page <= address + length; page += 4096)
+                for (let page = first; page <= first + pages; page++)
                 {
-                    const read = page < address + length && readBy(page, 4096) >= 0;
+                    const read = page < first + pages && readBy(page, 1) >= 0;
                     if (read && from < 0)
                     {
                         from = page;
@@ -330,9 +346,9 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                         put(recordOf(from, page - from, hold.reader, true));
                         from = -1;
                     }
-                    if (!read && page < address + length)
+                    if (!read && page < first + pages)
                     {
-                        open(page, 4096);
+                        open(page, 1);
                     }
                 }
                 spent(hold);
@@ -370,7 +386,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
     return {
         /** @param {number} address @param {number} length */
         borrowed: (address, length)=>overlaps(address, length)
-            || (tail !== head && readBy(address, length) >= 0),
+            || (tail !== head && readOver(address, length)),
         /**
          * A writer needs the pages exclusively until its last store. Never
          * wait for a reader here: it may be on the thread asking to write.
@@ -381,10 +397,10 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * @param {() => void} stop
          */
         write(address, length, stop){
-            const from = Math.floor(address / 4096) * 4096;
-            const end = Math.ceil((address + length) / 4096) * 4096;
-            if (writer || length <= 0 || untested(from, end - from)
-                || readBy(from, end - from) >= 0 || !close(from, end - from))
+            const first = pageOf(address);
+            const count = pagesPast(address, length) - first;
+            if (writer || length <= 0 || untested(first, count)
+                || readBy(first, count) >= 0 || !close(first, count))
             {
                 return null;
             }
@@ -393,10 +409,10 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                 {
                     stop();
                     writer = null;
-                    release(from, end - from);
+                    release(first, count);
                 }
             };
-            writer = { from, end, finish };
+            writer = { from: first * PAGE, end: (first + count) * PAGE, finish };
             return finish;
         },
         /** Before closing a region, changing its protection or tearing the machine down. */
@@ -412,33 +428,35 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * @returns {Hold | typeof REWRITTEN | null}
          */
         hold(address, length, reader, anyway = false){
-            if (address % 4096 !== 0 || length % 4096 !== 0 || length <= 0)
+            if (address % PAGE !== 0 || length % PAGE !== 0 || length <= 0)
             {
                 throw new Error(`memory: a hold of 0x${length.toString(16)} bytes at`
                     + ` 0x${address.toString(16)} is not of whole pages`);
             }
+            const first = address / PAGE;
+            const count = length / PAGE;
             before(address, length);
             // The last one's lend was made, or could not be, before another is asked for.
             making = null;
             readers.add(reader);
             reader.look = lookEnded;
             lookAt(LOOKED_AT);
-            if (untested(address, length))
+            if (untested(first, count))
             {
                 figures.untested++;
-                return { address, length, reader, lend: -1, walked: false, untested: true };
+                return { page: first, count, reader, lend: -1, walked: false, untested: true };
             }
-            if (!anyway && copiedInstead(address, length))
+            if (!anyway && copiedInstead(first, count))
             {
                 figures.rewritten++;
                 return REWRITTEN;
             }
-            if (!close(address, length))
+            if (!close(first, count))
             {
                 figures.refused++;
                 return null;
             }
-            const hold = recordOf(address, length, reader, false);
+            const hold = recordOf(first, count, reader, false);
             put(hold);
             making = hold;
             figures.held += length;
@@ -457,16 +475,20 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 before(address, length);
             }
-            if (tail === head || length <= 0 || !held(address, length))
+            if (tail === head || length <= 0)
+            {
+                return;
+            }
+            const first = pageOf(address);
+            const count = pagesPast(address, length) - first;
+            if (!held(first, count))
             {
                 return;
             }
             claim(address, length, what ?? null, address);
-            const first = Math.floor(address / 4096) * 4096;
-            const end = Math.ceil((address + length) / 4096) * 4096;
-            if (readBy(first, end - first) < 0)
+            if (readBy(first, count) < 0)
             {
-                open(first, end - first);
+                open(first, count);
             }
         },
         /**
@@ -493,31 +515,31 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          * @param {number} address
          */
         faulted(address){
-            const page = Math.floor(address / 4096) * 4096;
+            const page = pageOf(address);
             // One a writer held is no lend's, and none the next lend is to spare.
-            if (!overlaps(page, 4096))
+            if (!overlaps(page * PAGE, PAGE))
             {
                 figures.faulted++;
-                if (readBy(page, 4096) >= 0)
+                if (readBy(page, 1) >= 0)
                 {
-                    race(page / 4096);
+                    race(page);
                 }
             }
-            before(page, 4096);
-            claim(page, 4096, 'the program\'s access', address);
+            before(page * PAGE, PAGE);
+            claim(page * PAGE, PAGE, 'the program\'s access', address);
             // The claim left the lends over the page stashed: a range closed over it that
             // nothing else reads in place opens whole, where the program writing it on
             // would trap again at each of its pages.
             for (let k = head; k < tail; k++)
             {
                 const hold = holdAt(k);
-                if (hold.length > 4096 && hold.address <= page && page < hold.address + hold.length
-                    && readBy(hold.address, hold.length) < 0)
+                if (hold.count > 1 && hold.page <= page && page < hold.page + hold.count
+                    && readBy(hold.page, hold.count) < 0)
                 {
-                    open(hold.address, hold.length);
+                    open(hold.page, hold.count);
                 }
             }
-            open(page, 4096);
+            open(page, 1);
             lookAt(LOOKED_AT);
             return true;
         },

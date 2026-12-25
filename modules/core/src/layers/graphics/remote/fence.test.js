@@ -65,22 +65,24 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
     /** @type {string[]} */
     const losses = [];
     const holds = createPageHolds({
-        close: (address, length)=>{
+        close: (page, count)=>{
+            const [address, length] = [page * 4096, count * 4096];
             for (let at = address; at < address + length; at += 4096)
             {
                 closed.add(at / 4096);
             }
             return true;
         },
-        open: (address, length)=>{
+        open: (page, count)=>{
+            const [address, length] = [page * 4096, count * 4096];
             for (let at = address; at < address + length; at += 4096)
             {
                 closed.delete(at / 4096);
             }
         },
         lost: detail=>losses.push(detail),
-        untested: (address, length)=>address < stack.address + stack.length
-            && stack.address < address + length,
+        untested: (page, count)=>page * 4096 < stack.address + stack.length
+            && stack.address < (page + count) * 4096,
     });
     const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
         ramBytes: bytes.length, frames };
@@ -561,8 +563,8 @@ test('a range written again each frame, its lend read by then, is neither copied
     });
     /** @type {Set<number>} */
     const closed = new Set();
-    const pages = createPageHolds({ close: address=>!!closed.add(address),
-        open: address=>void closed.delete(address), lost: detail=>assert.fail(detail) });
+    const pages = createPageHolds({ close: page=>!!closed.add(page * 4096),
+        open: page=>void closed.delete(page * 4096), lost: detail=>assert.fail(detail) });
     const locker = createLocker({ lender, pages });
     const sent = new NumberList();
     const read = new Uint8Array(0x1000);
@@ -598,14 +600,16 @@ test('an access to a page whose reader is done opens it, and the ranges looked a
         /** @type {Set<number>} */
         const closed = new Set();
         const holds = createPageHolds({
-            close: (address, length)=>{
+            close: (page, count)=>{
+                const [address, length] = [page * 4096, count * 4096];
                 for (let at = address; at < address + length; at += 4096)
                 {
                     closed.add(at);
                 }
                 return true;
             },
-            open: (address, length)=>{
+            open: (page, count)=>{
+                const [address, length] = [page * 4096, count * 4096];
                 for (let at = address; at < address + length; at += 4096)
                 {
                     closed.delete(at);
@@ -1101,8 +1105,8 @@ test('a range the program writes again before each lend is read is copied as it 
     });
     /** @type {Set<number>} */
     const closed = new Set();
-    const pages = createPageHolds({ close: address=>!!closed.add(address),
-        open: address=>void closed.delete(address), lost: detail=>assert.fail(detail) });
+    const pages = createPageHolds({ close: page=>!!closed.add(page * 4096),
+        open: page=>void closed.delete(page * 4096), lost: detail=>assert.fail(detail) });
     const locker = createLocker({ lender, pages });
     /** The program's store of `value`, which faults where the page is held. @param {number} value */
     const store = value=>{
@@ -1148,7 +1152,7 @@ test('a stack lend made ahead cannot be published without room for its immediate
             lender.close();
             borrower.close();
         });
-        const pages = createPageHolds({ untested: address=>address === at,
+        const pages = createPageHolds({ untested: page=>page * 4096 === at,
             close: ()=>assert.fail('an untested page cannot be held'), open: ()=>{},
             lost: detail=>losses.push(detail) });
         const locker = createLocker({ lender, pages });

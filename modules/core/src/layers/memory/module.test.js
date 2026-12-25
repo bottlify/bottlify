@@ -889,10 +889,10 @@ test('a write loan pins first, owns source bytes, then translates and charges on
             assert.equal(end, 0x30010, 'the view reaches a frame grown by another executor');
             return ram;
         },
-        holdPages: (/** @type {number} */ from, /** @type {number} */ length,
+        holdPages: (/** @type {number} */ page, /** @type {number} */ count,
             /** @type {boolean} */ hold)=>
         {
-            assert.deepEqual([from, length], [0x1f000, 0x2000]);
+            assert.deepEqual([page, count], [0x1f, 2]);
             order.push(hold ? 'pin' : 'release');
             return true;
         },

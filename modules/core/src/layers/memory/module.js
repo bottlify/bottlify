@@ -149,12 +149,12 @@ export function createMemoryModule(){
             // writes until it has (`holdPages`).
             const machine = /** @type {any} */ (cpu);
             const holds = createPageHolds({
-                close: (address, length)=>machine.holdPages?.(address, length, true) === true,
-                open: (address, length)=>{
-                    machine.holdPages?.(address, length, false);
+                close: (page, count)=>machine.holdPages?.(page, count, true) === true,
+                open: (page, count)=>{
+                    machine.holdPages?.(page, count, false);
                 },
-                held: (address, length)=>machine.pagesHeld?.(address, length) ?? true,
-                untested: (address, length)=>machine.storesTested?.(address, length) === false,
+                held: (page, count)=>machine.pagesHeld?.(page, count) ?? true,
+                untested: (page, count)=>machine.storesTested?.(page, count) === false,
                 lost: detail=>{
                     if (config?.divergence)
                     {

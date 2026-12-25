@@ -1039,18 +1039,18 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
     frames.settle();
     assert.equal(pageFile.out.size, 2);
     // What Cellar answers while another thread puts the frame out or no page is ready yet.
-    const { pin } = frames;
+    const { pinFrames } = frames;
     let asked = 0;
-    frames.pin = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
-        : pin(...range));
-    assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
-    frames.pin = pin;
+    frames.pinFrames = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
+        : pinFrames(...range));
+    assert.equal(h.holdPages(0x40000, 32, true), true);
+    frames.pinFrames = pinFrames;
     assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
     frames.evictNow(0x40000000, 0x20000);
     frames.settle();
     assert.deepEqual([0, 1].map(k=>h.readPhysical(0x40000000 + k * 0x10000,
         1)[0]), [0x50, 0x51]);
-    assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
+    assert.equal(h.holdPages(0x40000, 32, false), true);
 });
 
 // A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
@@ -1074,8 +1074,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal(h.back(data, data + 0x20000), true);
         assert.ok(h.frames().discard(data, 0x20000) > 0);
         h.frames().settle();
-        const held = h.holdPages(data, 0x20000, true);
-        h.holdPages(data, 0x20000, false);
+        const held = h.holdPages(data / 4096, 32, true);
+        h.holdPages(data / 4096, 32, false);
         assert.equal(held, false, 'no hold is had there: the range is lent another way');
         h.writeReg32('eip', code);
         h.runSlice(1000);
@@ -1334,7 +1334,7 @@ for (const bits of [32, 64])
 
     test(`and where the target could not be held meanwhile: ${bits}-bit`, async t=>{
         const { h, base, kept, others } = await crossing(0, 0x50000);
-        t.mock.method(h.frames(), 'pin', ()=>'later');
+        t.mock.method(h.frames(), 'pinFrames', ()=>'later');
         h.moveData(kept + 0x10, base + 0x50010, 0x20);
         assert.equal(others(), 0, 'nothing written into the frame its page went to');
         assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
@@ -1581,12 +1581,12 @@ test('a held page pins its frame until the hold is let go of', async()=>{
     const pageFile = testPageFile();
     const h = spaceHost({ pageFile, run: await spaceRun() });
     assert.equal(h.back(0x40000000, 0x40010000), true);
-    assert.equal(h.holdPages(0x40001000, 0x2000, true), true);
+    assert.equal(h.holdPages(0x40001, 2, true), true);
     const frames = h.frames();
     frames.evictNow(0x40000000, 0x10000);
     frames.settle();
     assert.equal(pageFile.out.size, 0, 'kept where the reader reads it');
-    h.holdPages(0x40001000, 0x2000, false);
+    h.holdPages(0x40001, 2, false);
     assert.equal(frames.figures().pinsNow, 0, 'a release a pin');
     frames.evictNow(0x40000000, 0x10000);
     frames.settle();
@@ -1611,14 +1611,14 @@ for (const spaced of [false, true])
         h.writeReg32('eax', 0x1234);
         h.writeReg32('eip', code);
         const page = data & ~0xfff;
-        assert.equal(h.holdPages(page, 0x1000, true), true);
+        assert.equal(h.holdPages(page / 4096, 1, true), true);
         // The program makes the page writable again (VirtualProtect) while it is held.
         assert.equal(h.pageAccess(page, 0x1000, true), true);
         /** @type {number[]} */
         const waited = [];
         h.onHeldPage((/** @type {number} */ address)=>{
             waited.push(address, h.readU32(data));
-            h.holdPages(page, 0x1000, false);
+            h.holdPages(page / 4096, 1, false);
             return true;
         });
         h.runSlice(100);
@@ -1626,9 +1626,9 @@ for (const spaced of [false, true])
         assert.deepEqual(waited, [data, 0], 'the store waited for the hold, before it was made');
         assert.equal(h.readU32(data), 0x1234);
         // Held again and closed by the program: closed still once the hold ends.
-        assert.equal(h.holdPages(page, 0x1000, true), true);
+        assert.equal(h.holdPages(page / 4096, 1, true), true);
         assert.equal(h.pageAccess(page, 0x1000, false), true);
-        h.holdPages(page, 0x1000, false);
+        h.holdPages(page / 4096, 1, false);
         h.onHeldPage(()=>assert.fail('no hold is left'));
         h.writeReg32('eip', code);
         h.runSlice(100);
@@ -1663,7 +1663,7 @@ for (const spaced of [false, true])
         let waited = 0;
         h.onHeldPage(()=>{
             waited++;
-            h.holdPages(page, 0x1000, false);
+            h.holdPages(page / 4096, 1, false);
             return true;
         });
         for (let i = 0; i < 200 && h.corkDiagnostics().regions === 0; i++)
@@ -1674,7 +1674,7 @@ for (const spaced of [false, true])
         assert.notEqual(h.corkDiagnostics().regions, 0, 'the loop is translated');
         for (let i = 0; i < 200; i++)
         {
-            assert.equal(h.holdPages(page, 0x1000, true), true);
+            assert.equal(h.holdPages(page / 4096, 1, true), true);
             h.runSlice(20_000);
         }
         assert.equal(h.fault(), null);
@@ -2068,16 +2068,16 @@ test('a page past 4 GiB of a process in one run is held for a reader, and a stor
         };
         await loop(20_000);
         assert.equal(h.corkDiagnostics().framesMapped, false);
-        assert.equal(h.holdPages(FAR, 0x1000, true), true);
-        assert.equal(h.pagesHeld(FAR, 0x1000), true);
+        assert.equal(h.holdPages(FAR / 4096, 1, true), true);
+        assert.equal(h.pagesHeld(FAR / 4096, 1), true);
         let waited = 0;
         h.onHeldPage(()=>{
             waited++;
-            return h.holdPages(FAR, 0x1000, false);
+            return h.holdPages(FAR / 4096, 1, false);
         });
         await loop(1_000);
         assert.deepEqual([h.fault(), waited, h.readU32(FAR)], [null, 1, 1]);
-        assert.equal(h.pagesHeld(FAR, 0x1000), false);
+        assert.equal(h.pagesHeld(FAR / 4096, 1), false);
     });
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -2302,7 +2302,7 @@ test('a range backed again over a held frame leaves the held frame where it lies
         assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
         h.writePhysical(0x40010800, Uint8Array.of(0x5a, 0x5a, 0x5a, 0x5a));
         const placedBefore = h.placed(0x40010800);
-        assert.equal(h.holdPages(0x40010000, 0x1000, true), true);
+        assert.equal(h.holdPages(0x40010, 1, true), true);
         h.unback(0x40000000, 0x40010000);
         assert.equal(h.back(0x40000ff0, 0x40010900), true);
         assert.equal(h.placed(0x40010800), placedBefore, 'the held frame where it was');
@@ -2314,7 +2314,7 @@ test('a range backed again over a held frame leaves the held frame where it lies
         const waited = [];
         h.onHeldPage((/** @type {number} */ address)=>{
             waited.push(address, h.readU32(0x40010800));
-            h.holdPages(0x40010000, 0x1000, false);
+            h.holdPages(0x40010, 1, false);
             return true;
         });
         h.runSlice(100);
@@ -2544,7 +2544,7 @@ test('a frame 4 GiB above the null frame, its low half the same, is backed, its 
     assert.equal(h.placed(at), (nullPage + 0x10000) * 0x10000);
     // A page of it closed: the entry has CHECK, and why.
     h.pageAccess(at + 0x8000, 4096, false);
-    const held = ()=>h.holdPages(at, 4096, true) && h.holdPages(at, 4096, false);
+    const held = ()=>h.holdPages(at / 4096, 1, true) && h.holdPages(at / 4096, 1, false);
     assert.equal(held(), true);
     // As it stands between the two writes of a change: CHECK, and no reason beside it.
     const words = new Int32Array(run.memory.buffer, h.framesAt() + at / 0x10000 * 8, 1);
@@ -2671,7 +2671,7 @@ test('an access to a page held again each time it is let go of is a fault after 
     const lost = [];
     const h = host({ onLoss: (/** @type {string} */ detail)=>lost.push(detail) });
     load(h, 0x11000, [0xa3, 0x00, 0x00, 0x20, 0x00, 0xf4]); // mov [0x200000], eax; hlt
-    assert.equal(h.holdPages(0x200000, 4096, true), true);
+    assert.equal(h.holdPages(0x200, 1, true), true);
     let ms = 0;
     let asked = 0;
     t.mock.method(performance, 'now', ()=>ms);
@@ -3703,14 +3703,14 @@ for (const translated of [false, true])
         load(machine, 0x20000, [0x8b, 0x1d, 0x00, 0x08, 0x10, 0x00, 0xa3, 0x00, 0x08, 0x10, 0x00,
             0xa3, 0x00, 0x20, 0x10, 0x00, 0xf4]);
         machine.writeReg32('eax', 0x1234);
-        assert.equal(machine.holdPages(0x100000, 0x2000, true), true);
-        assert.equal(machine.holdPages(0x100000, 0x1000, true), true, 'held again: stays');
+        assert.equal(machine.holdPages(0x100, 2, true), true);
+        assert.equal(machine.holdPages(0x100, 1, true), true, 'held again: stays');
         /** @type {number[]} */
         const waited = [];
         machine.onHeldPage((/** @type {number} */ address)=>{
             // What the hold's reader sees before it lets go: the store not made.
             waited.push(address, machine.readU32(0x100800));
-            machine.holdPages(0x100000, 0x2000, false);
+            machine.holdPages(0x100, 2, false);
             return true;
         });
         if (translated)
@@ -3736,14 +3736,14 @@ for (const loose of [true, false])
         const machine = host({ cork: { looseStacks: loose } });
         const stack = 0x200000;
         machine.noteStack(stack, 0x4000);
-        assert.equal(machine.holdPages(stack + 0x3000, 0x2000, true), !loose,
+        assert.equal(machine.holdPages((stack + 0x3000) / 4096, 2, true), !loose,
             'a range reaching the stack\'s top page');
-        assert.equal(machine.holdPages(stack + 0x4000, 0x1000, true), true, 'a page past it');
+        assert.equal(machine.holdPages((stack + 0x4000) / 4096, 1, true), true, 'a page past it');
         if (!loose)
         {
-            machine.holdPages(stack + 0x3000, 0x2000, false);
+            machine.holdPages((stack + 0x3000) / 4096, 2, false);
         }
-        machine.holdPages(stack + 0x4000, 0x1000, false);
+        machine.holdPages((stack + 0x4000) / 4096, 1, false);
     });
 }
 
@@ -3775,11 +3775,11 @@ for (const bits of [32, 64])
             machine.writeReg32('esi', 0x200000);
             machine.writeReg32('edi', 0xff000);
             machine.writeReg32('ecx', 0x800);
-            assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+            assert.equal(machine.holdPages(0x100, 1, true), true);
             // The memory layer's answer once the hold was let go before the access
             // reached it: no hold of its own there, the page open again.
             machine.onHeldPage(()=>{
-                machine.holdPages(0x100000, 0x1000, false);
+                machine.holdPages(0x100, 1, false);
                 return false;
             });
             if (translated)
@@ -3810,17 +3810,17 @@ for (const bits of [32, 64])
             // mov [0x100010], eax (a SIB with no base: one encoding at either width); hlt
             load(machine, 0x20000, [0x89, 0x04, 0x25, 0x10, 0x00, 0x10, 0x00, 0xf4]);
             machine.writeReg32('eax', 0x1234);
-            assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+            assert.equal(machine.holdPages(0x100, 1, true), true);
             // The holder waits each hold out; the first time another thread holds the
             // page again before the access is made again - the next draw's lend of a
             // buffer the program is filling, on another executor.
             let waits = 0;
             machine.onHeldPage(()=>{
                 waits++;
-                machine.holdPages(0x100000, 0x1000, false);
+                machine.holdPages(0x100, 1, false);
                 if (waits === 1)
                 {
-                    assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+                    assert.equal(machine.holdPages(0x100, 1, true), true);
                 }
                 return true;
             });
@@ -3843,16 +3843,16 @@ for (const bits of [32, 64])
 test('a held page the program closes stays closed when the hold ends, and a hold that is not'
     + ' let go faults as a closed page', ()=>{
     const machine = host();
-    assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+    assert.equal(machine.holdPages(0x100, 1, true), true);
     assert.equal(machine.pageAccess(0x100000, 0x1000, false), true);
-    machine.holdPages(0x100000, 0x1000, false);
+    machine.holdPages(0x100, 1, false);
     // mov [0x100010], eax; hlt
     load(machine, 0x20000, [0xa3, 0x10, 0x00, 0x10, 0x00, 0xf4]);
     machine.runSlice(100);
     assert.equal(machine.fault()?.address, 0x100010, 'the program\'s closure');
 
     const held = host();
-    assert.equal(held.holdPages(0x100000, 0x1000, true), true);
+    assert.equal(held.holdPages(0x100, 1, true), true);
     held.onHeldPage(()=>false);
     load(held, 0x20000, [0xa3, 0x10, 0x00, 0x10, 0x00, 0xf4]);
     held.runSlice(100);
@@ -4015,7 +4015,7 @@ test('backing disjoint gaps charges each new frame once and keeps existing holds
         const base = at + i * F;
         assert.equal(h.back(base, base + F), true);
         h.writePhysical(base, Uint8Array.of(i + 1));
-        assert.equal(h.holdPages(base, 4096, true), true);
+        assert.equal(h.holdPages(base / 4096, 1, true), true);
     }
     const before = h.ramGiven().given;
     const end = at + 40 * F;
@@ -4026,15 +4026,34 @@ test('backing disjoint gaps charges each new frame once and keeps existing holds
     {
         const base = at + i * F;
         const held = existing.includes(i);
-        assert.equal(h.pagesHeld(base, 4096), held);
+        assert.equal(h.pagesHeld(base / 4096, 1), held);
         assert.equal(h.readPhysical(base, 1)[0], held ? i + 1 : 0);
         if (held)
         {
-            assert.equal(h.holdPages(base, 4096, false), true);
+            assert.equal(h.holdPages(base / 4096, 1, false), true);
         }
     }
     h.unback(at, end);
     assert.equal(h.ramGiven().given, before - existing.length * F);
+});
+
+test('pages held and let go make nothing, wherever in the space they lie', async()=>{
+    // Past 2^31 an address is an object to V8 (2^30 in a browser): 80 bytes a page held.
+    const h = spaceHost({ space: 2 ** 32, run: await spaceRun() });
+    const [base, frame] = [0x90000000, 0x10000];
+    assert.ok(h.back(base, base + 2 * frame));
+    let page = 0;
+    for (const count of [1, 8])
+    {
+        const bytes = await bytesPerCall(()=>{
+            page = (page + 1) % 24;
+            h.holdPages(base / 4096 + page, count, true);
+            h.holdPages(base / 4096 + page, count, false);
+        });
+        assert.ok(bytes < 8, `${bytes} bytes for ${count} pages`);
+    }
+    assert.equal(h.pagesHeld(base / 4096, 32), false);
+    assert.equal(h.frames().figures().pinsNow, 0);
 });
 
 test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
@@ -4044,23 +4063,25 @@ test('a late pin refusal rolls back new spans without releasing old readers', as
     assert.equal(h.back(at, at + 2 * 65536), true);
     for (const i of [1, 7, 17])
     {
-        assert.ok(h.holdPages(at + i * P, P, true));
+        assert.ok(h.holdPages((at + i * P) / 4096, 1, true));
     }
     const frames = h.frames();
-    const pin = frames.pin;
-    frames.pin = (/** @type {number} */ address, /** @type {number} */ count)=>
-        address === at + 20 * P ? 'later' : pin(address, count);
-    assert.equal(h.holdPages(at, 22 * P, true), false);
-    frames.pin = pin;
+    const { pinFrames } = frames;
+    let asked = 0;
+    // The page past the seventeen this call pins before it, for good.
+    frames.pinFrames = (/** @type {number} */ frame, /** @type {number} */ count)=>
+        (asked++ >= 17 ? 'later' : pinFrames(frame, count));
+    assert.equal(h.holdPages(at / 4096, 22, true), false);
+    frames.pinFrames = pinFrames;
     for (let i = 0; i < 22; i++)
     {
-        assert.equal(h.pagesHeld(at + i * P, P), [1, 7, 17].includes(i));
+        assert.equal(h.pagesHeld((at + i * P) / 4096, 1), [1, 7, 17].includes(i));
     }
     assert.equal(frames.figures().pinsNow, 3);
-    assert.equal(h.holdPages(at, 22 * P, true), true);
-    assert.equal(h.holdPages(at, 22 * P, true), true);
+    assert.equal(h.holdPages(at / 4096, 22, true), true);
+    assert.equal(h.holdPages(at / 4096, 22, true), true);
     assert.equal(frames.figures().pinsNow, 22);
-    assert.equal(h.holdPages(at, 22 * P, false), true);
+    assert.equal(h.holdPages(at / 4096, 22, false), true);
     assert.equal(frames.figures().pinsNow, 0);
 });
 
@@ -4221,12 +4242,13 @@ test('a high image without a lower runtime still watches the low stack on every 
             const peer = executors === 1 ? owner
                 : spaceHost({ ...config, executor: 1, ...owner.makeRoomFor(1) });
             assert.equal(owner.back(at, at + 0x10000), true);
-            assert.equal(peer.storesTested(at, 4), true);
+            assert.equal(peer.storesTested(Math.floor(at / 4096), 1), true);
             owner.noteStack(at, 4096);
-            assert.equal(peer.storesTested(at, 4), false, 'low stack with ' + executors);
-            assert.equal(peer.storesTested(at + 4096, 4), true);
-            assert.equal(peer.storesTested(at + 2 ** 32, 4), true);
-            assert.equal(peer.holdPages(at, 4096, true), false);
+            assert.equal(peer.storesTested(Math.floor(at / 4096), 1), false,
+                'low stack with ' + executors);
+            assert.equal(peer.storesTested(at / 4096 + 1, 1), true);
+            assert.equal(peer.storesTested(at / 4096 + 2 ** 20, 1), true);
+            assert.equal(peer.holdPages(at / 4096, 1, true), false);
             /** @type {number[]} */
             const written = [];
             assert.deepEqual(written.slice(0, peer.takeWrites(at, 4, written)), [at / 4096]);
@@ -4285,7 +4307,7 @@ for (const namedFirst of [true, false])
         assert.equal(report.belowBlock.looseStacks, false);
         assert.equal(report.looseStacks, false);
         assert.equal(runtime.entryOf(upper, 0), -1, 'drop the unchecked upper store');
-        assert.equal(h.storesTested(stack, 4), true);
+        assert.equal(h.storesTested(Math.floor(stack / 4096), 1), true);
     });
 }
 
@@ -4340,7 +4362,8 @@ test('an image checking a high rsp first accepts the later low stack switch only
         const first = runtime.diagnostics();
         assert.equal(first.stackFar, 1);
         assert.equal(first.belowBlock.looseStacks, true);
-        assert.equal(h.storesTested(stack, 4), false, 'lower code can still skip the test');
+        assert.equal(h.storesTested(Math.floor(stack / 4096), 1), false,
+            'lower code can still skip the test');
         runtime.noteHot(stack, 0);
         await runtime.translatePending();
         assert.ok(runtime.entryOf(stack, 0) >= 0);
@@ -4348,7 +4371,7 @@ test('an image checking a high rsp first accepts the later low stack switch only
         assert.equal(both.belowBlock.stackCode, 1);
         assert.equal(both.stackFar, 1);
         assert.equal(both.stackCode, 0, 'the image already switched');
-        assert.equal(h.storesTested(stack, 4), true);
+        assert.equal(h.storesTested(Math.floor(stack / 4096), 1), true);
     });
 
 test('a refused guest charge aborts startup and only refuses the allocation afterwards', ()=>{

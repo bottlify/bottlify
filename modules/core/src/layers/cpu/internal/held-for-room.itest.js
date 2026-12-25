@@ -66,14 +66,14 @@ for (const bits of /** @type {const} */ ([32, 64]))
                         config: { ...config, executor: 1, ...host.makeRoomFor(1) } } });
                     assert.equal(await ready, 'ready');
                     const end = heard();
-                    assert.equal(host.holdPages(DATA, 4096, true), true);
+                    assert.equal(host.holdPages(DATA / 4096, 1, true), true);
                     let waited = 0;
                     host.onHeldPage(()=>{
                         waited++;
                         Atomics.store(word, 0, 1);
                         Atomics.notify(word, 0);
                         Atomics.wait(word, 0, 1, 20_000);
-                        host.holdPages(DATA, 4096, false);
+                        host.holdPages(DATA / 4096, 1, false);
                         return true;
                     });
                     host.writeReg32('eip', CODE);

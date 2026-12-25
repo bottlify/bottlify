@@ -99,7 +99,7 @@ for (const [tier, bits] of /** @type {[string, 32 | 64][]} */ ([['translated', 3
                 let landed = 0;
                 for (let k = 0; k < HOLDS; k++)
                 {
-                    assert.equal(host.holdPages(DATA, 4096, true), true);
+                    assert.equal(host.holdPages(DATA / 4096, 1, true), true);
                     const before = words.slice(page, page + 1024);
                     Atomics.store(words, word, 1);
                     // Held for a while longer at some, so that the store meets the hold at any
@@ -110,7 +110,7 @@ for (const [tier, bits] of /** @type {[string, 32 | 64][]} */ ([['translated', 3
                     }
                     const after = words.subarray(page, page + 1024);
                     landed += before.some((value, at)=>value !== after[at]) ? 1 : 0;
-                    host.holdPages(DATA, 4096, false);
+                    host.holdPages(DATA / 4096, 1, false);
                     // The program stored and took the word back.
                     const until = performance.now() + 20_000;
                     while (Atomics.load(words, word) !== 0)

@@ -2507,28 +2507,27 @@ export function createCpuModule(){
                  * thread reads them where they lie, or lets them go (the host's
                  * `holdPages`): false where they cannot be held, and none is.
                  *
-                 * @param {number} address @param {number} length @param {boolean} hold
+                 * @param {number} page @param {number} count @param {boolean} hold
                  * @returns {boolean}
                  */
-                holdPages: (address, length, hold)=>
-                    state.host?.holdPages?.(address, length, hold) ?? false,
+                holdPages: (page, count, hold)=>
+                    state.host?.holdPages?.(page, count, hold) ?? false,
                 /**
                  * Whether every store into the range tests its pages (the host's
                  * `storesTested`): not a thread's stack while stores through esp go
                  * untested, where a hold would not stop them.
                  *
-                 * @param {number} address @param {number} length
+                 * @param {number} page @param {number} count
                  * @returns {boolean}
                  */
-                storesTested: (address, length)=>
-                    state.host?.storesTested?.(address, length) ?? true,
+                storesTested: (page, count)=>state.host?.storesTested?.(page, count) ?? true,
                 /**
                  * Whether any page of the range is held (the host's `pagesHeld`).
                  *
-                 * @param {number} address @param {number} length
+                 * @param {number} page @param {number} count
                  * @returns {boolean}
                  */
-                pagesHeld: (address, length)=>state.host?.pagesHeld?.(address, length) ?? false,
+                pagesHeld: (page, count)=>state.host?.pagesHeld?.(page, count) ?? false,
                 /**
                  * Who waits out the hold an access of the program found, on any
                  * executor: answers whether the page is open again, the access

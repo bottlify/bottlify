@@ -417,9 +417,9 @@ async()=>{
     const host = createCorkHost({ ...CONFIG, engine });
     host.onTrap(()=>{});
     const holds = createPageHolds({
-        close: (address, length)=>host.holdPages(address, length, true) === true,
-        open: (address, length)=>{
-            host.holdPages(address, length, false);
+        close: (page, count)=>host.holdPages(page, count, true) === true,
+        open: (page, count)=>{
+            host.holdPages(page, count, false);
         },
         lost: detail=>assert.fail(detail),
     });

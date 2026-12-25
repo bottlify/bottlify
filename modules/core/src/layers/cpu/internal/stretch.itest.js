@@ -356,9 +356,9 @@ test('no other thread closes a page of a run recorded to read it in place', asyn
     await engine.loadInterpreter();
     const { header } = openStretch(new Uint8Array(await recorded()));
     const host = await bareHost({ header }, {});
-    assert.equal(host.storesTested(0x400000, 4096), true, 'a page could be held');
+    assert.equal(host.storesTested(0x400, 1), true, 'a page could be held');
     stretchRecorder(host, engine, header.config);
-    assert.equal(host.storesTested(0x400000, 4096), false);
+    assert.equal(host.storesTested(0x400, 1), false);
 });
 
 test('a stretch the run ends before is an answer that says so', async()=>{

@@ -37,8 +37,8 @@ const READS_BACK = [0x31, 0xf6, 0xb9, 0xff, 0xff, 0xff, 0xff, 0x89, 0x0d, 0, 1, 
 /** @type {Record<string, (host: any) => void>} */
 const changes = {
     'held and let go of': host=>{
-        host.holdPages(DATA, 4096, true);
-        host.holdPages(DATA, 4096, false);
+        host.holdPages(DATA / 4096, 1, true);
+        host.holdPages(DATA / 4096, 1, false);
     },
     'put out and brought back': host=>{
         host.frames().evictNow(DATA, 0x10000);
@@ -334,7 +334,7 @@ test('an executor opened late finds the run whatever state its frames stand in',
     assert.equal(host.frames().evictNow(frame(4), 0x10000), 1);
     host.frames().settle();
     host.frames().discard(frame(5), 0x10000);
-    assert.equal(host.holdPages(frame(6), 0x10000, true), true);
+    assert.equal(host.holdPages((frame(6)) / 4096, 16, true), true);
     host.unback(RUN + DATA, RUN + frame(1));
     const late = createCorkHost({ ...config, memoryBudget: testAccount(), executor: 1,
         ...host.makeRoomFor(1) });
