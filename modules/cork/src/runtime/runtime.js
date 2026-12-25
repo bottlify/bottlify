@@ -121,8 +121,8 @@ export function createCorkRuntime(env){
         } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
-    const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        figures, diagnostics
+    const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, counters,
+        counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
     const { candidates, enqueue, barrenHas, misses, exitTargets, bornAt,
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, overdue
@@ -146,7 +146,7 @@ export function createCorkRuntime(env){
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable, untestedFrom
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
@@ -736,6 +736,7 @@ export function createCorkRuntime(env){
             return true;
         },
         noteStall,
+        noteSlice: stretches?.slice,
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,

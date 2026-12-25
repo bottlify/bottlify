@@ -1045,6 +1045,39 @@ export { MAX_STRING };
 const POSITIONAL = /%(?:(\d+)\$)?([-+ #0]*)(\*(?:(\d+)\$)?|\d*)(?:\.(\*(?:(\d+)\$)?|\d*))?(ll|I64|I32|[hlLwIjzt]*)?(.)/g;
 
 /**
+ * Whether a strict printer takes a format: every conversion one it knows, and for a
+ * `positional` one either no argument named by its position or all of them, none left out.
+ *
+ * @param {string} format @param {boolean} positional
+ */
+export function formatHolds(format, positional){
+    /** @type {Set<number>} */
+    const named = new Set();
+    let unnamed = false;
+    let known = true;
+    const rest = format.replace(POSITIONAL, (...found)=>{
+        const [whole, position, , width, widthAt, precision, precisionAt, , conversion] = found;
+        if (whole === '%%')
+        {
+            return '';
+        }
+        known &&= 'cCdiouxXeEfFgGaAsSpZ'.includes(conversion);
+        for (const [taken, at] of [[true, position], [width.startsWith('*'), widthAt],
+            [precision?.startsWith('*'), precisionAt]])
+        {
+            if (at)
+            {
+                named.add(Number(at));
+            }
+            unnamed ||= taken && !at;
+        }
+        return '';
+    });
+    return known && !rest.includes('%') && (named.size === 0
+        || (positional && !unnamed && Math.max(...named) === named.size && !named.has(0)));
+}
+
+/**
  * A format of the `_p` printers -- `%2$s %1$d`, `%2$*3$s` -- as the ordinary
  * format it amounts to and the arguments in the order that one takes them:
  * each conversion's width, precision and value moved to where it reads them.

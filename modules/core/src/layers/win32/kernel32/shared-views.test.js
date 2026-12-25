@@ -319,7 +319,7 @@ function mapped(process){
     /** @type {import('./shared-views.js').SharedView} */
     const view = {
         process, address: 0, offset: 0, length: bytes.length,
-        region: { length: bytes.length, writable: true, pages: new Map(),
+        region: { base: 0, length: bytes.length, writable: true, pages: new Map(),
             copies: { watch: null }, protect: 4 },
         foldBytes: (at, count, take, seed)=>take(seed, 0, bytes.subarray(at, at + count)),
         zero: (at, n)=>bytes.fill(0, at, at + n),
@@ -971,7 +971,7 @@ test('Cellar separates two live aliases in one protection change and frees the p
     /** @param {number} address @returns {import('./shared-views.js').SharedView} */
     const view = address=>({ address, length: size, offset: 0, process: 1,
         foldBytes: (at, count, take, seed)=>take(seed, 0, read(at, count)),
-        region: { length: size, writable: true, pages: new Map(), protect: 4,
+        region: { base: address, length: size, writable: true, pages: new Map(), protect: 4,
             copies: { watch: null } },
         write: (at, data)=>read(at, data.length).set(data),
         zero: (at, count)=>read(at, count).fill(0),

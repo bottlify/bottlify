@@ -61,6 +61,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
+import { lookAtThreads, watchStands } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -86,7 +88,8 @@ import { describeNeed, describeWakes,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
+    describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
@@ -206,6 +209,14 @@ function serveControl(port, page){
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
 // A checkout without bundles of its own (a worktree) names the folder that has them.
 const REPORTS_DIR = join(TOOL_ROOT, 'reports');
+
+/** What the engine says each thread of the program waits for, by the page; null where its own
+ * thread does not answer. */
+const PROGRAM_WAITS = `Promise.race([window.__bottlify__.debug('tables').then(tables=>{
+    const of = name=>tables?.find(layer=>layer.name === name)?.metrics ?? {};
+    return [...of('kernel').waiting ?? [], ...(of('bridge').suspendedCalls ?? []).map(call=>
+        call.thread + ': the call ' + call.name + ', ' + Math.round(call.forMs / 1000) + ' s')];
+}), new Promise(done=>setTimeout(done, 2000, null))])`;
 
 /** Lines per round trip when draining the call log. */
 const LOG_CHUNK = 20000;
@@ -350,6 +361,8 @@ function parse(argv){
         // address space a player's does (the system's shared page inside RAM,
         // the heap as large).
         memory: number('--memory', 2048),
+        // Seconds with no frame after which each thread's place is told; 0, never.
+        stands: number('--stands', 10),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
@@ -1304,6 +1317,7 @@ function describeCork(cork, say){
         // layer's staleAt, the stall a repeated sound sat through.
         say(`    stalls: ${cork.stalls.map((/** @type {any} */ s)=>`${s.what}@${s.at}+${s.ms}`).join(' ')}`);
     }
+    describeStretches(cork).forEach(line=>say(`    ${line}`));
     if (cork.staleAt?.length)
     {
         say(`    repeated sound at: ${cork.staleAt.join(' ')}`);
@@ -1396,6 +1410,10 @@ function describe(result, context, calls, symbols){
     const say = text=>lines.push(text);
 
     say(`${[context.title, context.version].filter(Boolean).join(' ')} -- ${context.entry}`);
+    for (const line of result.stands ?? [])
+    {
+        say(`  ${line}`);
+    }
     say(`  entry image: ${context.executableBytes} bytes`);
     say(`  mode: ${context.mode}`);
     for (const line of describeTogether(result.together))
@@ -1551,6 +1569,7 @@ function describe(result, context, calls, symbols){
     say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
+    say(`  ${describeMachine(result.machine ?? { readings: [], stolen: null })}`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
     say(`  origin storage: ${typeof result.storage === 'object'
         ? `${(result.storage.usage / 1048576).toFixed(1)} MB used of a quota of ${
@@ -2618,6 +2637,7 @@ export async function game(options){
         });
     }
     mkdirSync(REPORTS_DIR, { recursive: true });
+    const machine = watchMachine();
 
     const pageUrl = `http://127.0.0.1:${server.port}/sandbox/test/page/game/index.html`
         + (options.worker ? '?worker=1' : '');
@@ -3098,6 +3118,16 @@ export async function game(options){
         // device has finished everything queued before that read: said as it
         // happens, so a wait for the device does not read as a page that hangs.
         const startedAt = Date.now();
+        // Counted on the page, which answers when the engine's own thread does not.
+        const stands = options.worker && options.stands > 0 ? watchStands({
+            forMs: options.stands * 1000,
+            presents: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                expression: 'window.__bottlify__?.presentsNow?.() ?? null' }, sessionId))
+                ?.result?.value ?? null,
+            look: ()=>lookAtThreads(browser.browserWs, pageUrl),
+            ask: async()=>(await cdp?.send('Runtime.evaluate', { returnByValue: true,
+                awaitPromise: true, expression: PROGRAM_WAITS }, sessionId))?.result?.value ?? null,
+            say: lines=>lines.forEach(line=>console.log(`  ${line}`)) }) : null;
         /** @type {import('../lib/device-lag.mjs').DeviceState | null} */
         let lastDevice = null;
         const deviceTimer = deviceWatched
@@ -3439,6 +3469,7 @@ the run as it stands: ${path}`;
                 clearInterval(shotsTimer);
             }
             control?.close();
+            stands?.end();
             if (framesPoll !== null)
             {
                 clearInterval(framesPoll);
@@ -3577,6 +3608,8 @@ the run as it stands: ${path}`;
             delete result.translations;
         }
 
+        result.machine = await machine.end();
+        result.stands = stands?.end();
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,
