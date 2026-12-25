@@ -331,6 +331,8 @@ const EMITTED = {
     278: '1435940af8cae515',
     // A dispatch's table has the labels its function is entered with.
     279: '37e2b10f0d621dab',
+    // A dispatch no jump goes back to is a block, not a loop.
+    280: '7eca19c25e167776',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

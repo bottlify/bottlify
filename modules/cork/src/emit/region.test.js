@@ -1140,6 +1140,26 @@ test('a function\'s tables have targets for the labels it is entered with, and n
         `${largest(functionIndex)} of ${region.blocks.length} blocks`);
 });
 
+test('a function no jump of which goes back to its dispatch has no loop for it', ()=>{
+    /** The loops of a region's function. @param {number[]} program */
+    const loopsOf = program=>{
+        const m = new ModuleBuilder();
+        const context = prepareModule(m, ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 }),
+            { simd: true, tailCalls: true, defaultNaNNegative: false }, {}, { hash: true });
+        const { functionIndex } = emitRegion(context,
+            formRegion(address=>program[address - CODE] ?? 0xf4, CODE), { entryTop: 0 });
+        const { locals } = m.functions[functionIndex - m.importedFunctions];
+        const body = Uint8Array.from([...locals, ...m.bodyOf(functionIndex)]);
+        return [...instructionsOf(body)].filter(({ op })=>op === 0x03).length;
+    };
+    // inc eax; test al, 1; jz +1; inc edx; hlt
+    assert.equal(loopsOf([0x40, 0xa8, 0x01, 0x74, 0x01, 0x42, 0xf4]), 0);
+    // The loop itself is one, and none is around it.
+    assert.equal(loopsOf(COUNTDOWN), 1);
+    // test al, 1; jz M; L: inc edx; M: dec ecx; jnz L; hlt - a loop of two ways in is the dispatch.
+    assert.equal(loopsOf([0xa8, 0x01, 0x74, 0x01, 0x42, 0x49, 0x75, 0xfc, 0xf4]), 1);
+});
+
 test('only the blocks a way in from outside reaches before a loop\'s head are copied: the rest'
     + ' of the region\'s loops have no entry', ()=>{
     const layout = ownLayout({ ramSize: 1 << 22, hashSlots: 1 << 16 });

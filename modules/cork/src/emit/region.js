@@ -2501,6 +2501,8 @@ export class RegionEmitter extends Reused {
         this.pairing = null;
         /** Whether the current block's remaining instructions are unreachable. */
         this.dead = false;
+        /** Whether a jump goes back to the function's dispatch, which is no loop otherwise. */
+        this.dispatchedAgain = false;
         /**
          * The block whose instructions are being emitted and their access
          * plan, which a run of pushes or pops looks along (`stackRun` in
@@ -3087,6 +3089,7 @@ export class RegionEmitter extends Reused {
             x87EntryCheck(this);
         }
         this.checkFrameAssumptions();
+        const dispatch = b.length;
         this.openLoop('dispatch');
         if (memoryPlan !== null && !this.copyFunction)
         {
@@ -3111,6 +3114,10 @@ export class RegionEmitter extends Reused {
         // label forever, so leave instead.
         b.unreachable();
         this.close(); // dispatch
+        if (!this.dispatchedAgain)
+        {
+            b.loopAsBlock(dispatch);
+        }
         this.close(); // emptied
         this.clearRecord();
         this.close(); // out
@@ -7889,6 +7896,7 @@ export class RegionEmitter extends Reused {
         {
             b.i32const(this.labelFor(label)).localSet(Local.label);
         }
+        this.dispatchedAgain ||= !around;
         b.br(this.depthOf(around ? controlName('L', label) : 'dispatch'));
     }
 

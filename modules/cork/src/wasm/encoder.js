@@ -989,6 +989,13 @@ export class Body {
         return this.byte(0x03).byte(type);
     }
 
+    /** The loop that starts `at` made a block, where nothing went back to it.
+     * @param {number} at */
+    loopAsBlock(at){
+        this.buffer[at] = 0x02;
+        return this;
+    }
+
     /** @param {number} type */
     if(type = EMPTY){
         this.depth++;
