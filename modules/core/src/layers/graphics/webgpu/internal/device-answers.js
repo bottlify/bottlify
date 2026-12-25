@@ -36,8 +36,9 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
     /** Why nothing is waited for any more. */
     let gone = '';
     let timing = !say;
-    /** What is asked at every frame and owed now (`counted`). @type {Set<Counted>} */
-    const counts = new Set();
+    /** What is asked at every frame (`counted`), `owed` of each now: it stays, as one added and
+     * deleted at every frame made the set's table again. @type {Counted[]} */
+    const counts = [];
     /** @param {string} what */
     const whyRefused = what=>new Error(`the GPU was lost before ${what} came${gone}`);
 
@@ -57,6 +58,10 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
         let more = owed.size;
         for (const one of counts)
         {
+            if (one.owed === 0)
+            {
+                continue;
+            }
             oldest = !oldest || one.since < oldest.since ? one : oldest;
             more += one.owed;
         }
@@ -123,22 +128,19 @@ export function createDeviceAnswers({ device, say, after = SAID_AFTER_MS }){
         counted(what){
             /** @type {Counted} */
             const one = { what, since: 0, owed: 0 };
+            counts.push(one);
             return {
                 asked(){
                     if (one.owed++ === 0)
                     {
                         one.since = performance.now();
-                        counts.add(one);
                         timing || timed(after);
                     }
                 },
                 // They come in the order they were asked: the next is owed since now at most.
                 answered(){
                     one.since = performance.now();
-                    if (one.owed > 0 && --one.owed === 0)
-                    {
-                        counts.delete(one);
-                    }
+                    one.owed = Math.max(0, one.owed - 1);
                 },
             };
         },

@@ -457,16 +457,18 @@ export function createRunScreen(options){
         return { texture: over.texture, width: over.width, height: over.height, format: FORMAT };
     };
 
-    /** The layers that are a surface of someone else's now. @type {Layer[]} */
+    /** The layers that are a surface of someone else's now, the first `lentCount`: a list emptied
+     * and filled at each frame made its storage again. @type {Layer[]} */
     const lent = [];
+    let lentCount = 0;
     /** @param {Layer} layer */
     const giveBack = layer=>{
         // The last in its place: a splice answers what it took out, in a list of its own.
         const at = lent.indexOf(layer);
         if (at >= 0)
         {
-            lent[at] = lent[lent.length - 1];
-            lent.length--;
+            lent[at] = lent[--lentCount];
+            lent[lentCount] = /** @type {any} */ (null);
         }
         layer.wrote = false;
     };
@@ -551,7 +553,7 @@ export function createRunScreen(options){
             copyOwn(source, layer);
             return;
         }
-        lent.push(layer);
+        lent[lentCount++] = layer;
         if (layer.own && ++layer.unspoiled > SETTLE_SHOWN)
         {
             layer.own.texture.destroy?.();
@@ -720,7 +722,7 @@ export function createRunScreen(options){
 
         /** A frame being recorded writes into a texture. @param {any} [texture]  one not named */
         wrote(texture){
-            for (let at = 0; at < lent.length; at++)
+            for (let at = 0; at < lentCount; at++)
             {
                 lent[at].wrote ||= texture === undefined || lent[at].texture === texture;
             }
@@ -733,7 +735,7 @@ export function createRunScreen(options){
          * @param {number | null} presents  the process it presents a picture of
          */
         submitting(presents){
-            for (let at = lent.length - 1; at >= 0; at--)
+            for (let at = lentCount - 1; at >= 0; at--)
             {
                 const layer = lent[at];
                 if (layer.wrote && layer.source !== presents)
@@ -746,7 +748,7 @@ export function createRunScreen(options){
 
         /** A texture is about to be written or destroyed at once. @param {any} [texture]  any */
         overwriting(texture){
-            for (let at = lent.length - 1; at >= 0; at--)
+            for (let at = lentCount - 1; at >= 0; at--)
             {
                 if (texture === undefined || lent[at].texture === texture)
                 {
@@ -876,7 +878,7 @@ export function createRunScreen(options){
             gammaInEffect = ramp && !isIdentityRamp(ramp) ? gammaTable(ramp) : null;
             gammaVersion++;
             // Shown again, a picture goes through the ramp's pass, which reads it as a texture.
-            gammaInEffect && lent.filter(({ texture })=>!readable(texture))
+            gammaInEffect && lent.slice(0, lentCount).filter(({ texture })=>!readable(texture))
                 .forEach(layer=>copyOwn(layer.source, layer));
         },
 
