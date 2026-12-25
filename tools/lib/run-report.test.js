@@ -572,6 +572,10 @@ test('a watch of memory given back says what it looked at, and that it did not',
 test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
     assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf),
         'memory: oneRun true, read at a constant');
+    // What the stand's System Shock had, 3.9 frames a second for 6.1, and no line said it.
+    assert.match(describeMemoryRoad({ oneRun: true, framesMapped: true, framesMappedAt:
+        { frame: 4485, retired: 0 }, runLeft: { why: 'its memory lies where it does not look' } },
+    flatBytesOf), /^!!! THE RUN WAS LEFT.*does not look, first at 0x11850000, after 0 inst/);
     const slow = describeMemoryRoad({ oneRun: false,
         noRunFor: 'the bottle has too few places' }, mb=>(mb >= 384 * MIB ? 1 : 0));
     assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
