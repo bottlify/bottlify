@@ -69,26 +69,26 @@ flowchart TB
   lie together in the run's memory), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
   read it. The twin reads the RAM itself (`remote/in-place.js`), through Cellar's borrower, and
-  a read takes each byte from the newest lend over it, else the RAM. A call's own lends are read
-  by their number, where the borrower says their bytes lie (`begin`: in place, or in the stash a
-  claim copied them into), never by where their range lies now: once a claim stashed one, the
-  program may free the frame under it and be given the range in another frame, and the frame
-  may hold another range, before the call is played. An unlock's lend, made ahead of the call
-  that reads it, is told to the borrower (`expect`) and read where its range lies (`readInto`,
-  `viewOf`). The call played, what it began is done, and a lend of its own no read reached given
-  back unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
-  before that stashes it; one wholly under a newer lend told is read by nothing more, and is
+  a read takes each byte from the newest lend over it, else the RAM. Every lend is read
+  by its number, where the borrower says its bytes lie (`begin`: in place, or in the stash a
+  claim copied them into), never by where its range lies now: once a claim stashed one, its
+  frame may go to the disk, or the range be given another frame and the frame another range,
+  before it is read. An unlock's lend, made ahead of the call that reads it, waits in the same
+  table (`in-place.js`), by its guest address. The call played, what it began
+  is done, and a lend of its own no read reached given back
+  unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
+  before that stashes it; one wholly under newer lends is read by nothing more, and is
   given back then. A block a device lets go of goes back to the program's heap once every lend
-  made of it is read (`whenRead`): one made ahead is found by its address, and that address given
-  away meanwhile read as zeros, or as what the program wrote there next. No more than 16 MiB
+  made of it is read (`whenRead`): one made ahead waits by its address, and given to another
+  block meanwhile it would be read for that one. No more than 16 MiB
   waits so (`LEAVING_BYTES`): a call past that waits for the worker, as the blocks' pages are pinned; and a
   heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
   and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
-  lend (Cellar's `room`) and its claim never waits for that read; where the stash has none it is
-  lent without (`aheadRoomless`). A claim inside a record still open cannot send the batch: it
+  lend (Cellar's `room`) and its claim never waits for that read; where the stash has no one
+  room it is refused (`aheadRoomless`), but for one longer than the stash, which nothing copies. A claim inside a record still open cannot send the batch: it
   waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
   room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
