@@ -23,6 +23,7 @@ import { closeTables, openTables } from './emit/workspace.js';
 import { fingerprint, RUNTIME_HELPERS, routineKinds } from './helpers.js';
 import { formRegion } from './region.js';
 import { emitBatch } from './runtime/emit-built.js';
+import { RUST_BYTES } from './runtime/emitters.js';
 import { batchOptions, LEAST, memory, SETS } from './testing/emit-rust.fixture.js';
 import { LEFT } from '../scripts/build-emit-rust.mjs';
 import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
@@ -607,3 +608,19 @@ test('seeded programs of any instruction, `loop` and `jecxz` among them: every o
         assert.deepEqual([...every, 'loop', 'loope', 'loopne', 'jecxz', 'exit loop', 'exit fault',
             'exit trap', 'exit refused'].filter(form=>!met.has(form)), []);
     });
+
+test('large regions, dense in stores and branches: a worker\'s room does for every one', ()=>{
+    const regions = [[600, 4], [1200, 6], [2000, 12], [2700, 6], [4000, 12]].map(([count, every])=>{
+        const code = longProgram(count + every, count, every);
+        return formRegion(at=>code[at - 0x80000] ?? 0xf4, 0x80000);
+    });
+    SETS.map(batchOptions).forEach(({ layout, features, options, job })=>{
+        const asked = regions.map(region=>()=>{
+            const { module, rows, bodies } = emitBatch([{ region, ...job, entryTop: 0,
+                copies: true }], layout, features, options);
+            return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+        });
+        emitFirstBy(null);
+        sameByRust(asked, asked.map(emit=>emit()), { room: RUST_BYTES });
+    });
+});
