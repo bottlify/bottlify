@@ -16,9 +16,6 @@ import { GDI, PICTURE, onceProgram } from '../../../tools/fixtures/once-programs
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
-/** Past the time a desktop draw is held back for a paint pass (`call-later.js`). */
-const LATE = 700;
-
 for (const api of ['d3d8', 'd3d9', 'd3d11', 'ddraw7', 'd3d7'])
 {
     for (const [width, height] of [[640, 480], [320, 240]])
@@ -37,23 +34,25 @@ for (const api of ['d3d8', 'd3d9', 'd3d11', 'ddraw7', 'd3d7'])
                 const [blue, green, red] = gpu.screen.getCurrentTexture().bytes ?? [];
                 return red << 16 | green << 8 | blue;
             };
-            /** @param {number} colour @param {string} what */
-            const until = async(colour, what)=>{
+            /**
+             * @param {number} colour @param {string} what
+             * @param {number} [after]  the one colour it may come after
+             */
+            const until = async(colour, what, after)=>{
                 const deadline = performance.now() + 20_000;
-                while (pixel() !== colour)
+                for (let seen = pixel(); seen !== colour; seen = pixel())
                 {
-                    assert.ok(performance.now() < deadline, `${what}: ${pixel().toString(16)}`);
+                    assert.ok(after === undefined || seen === after,
+                        `${what}: ${seen.toString(16)} is over the picture before`);
+                    assert.ok(performance.now() < deadline, `${what}: ${seen.toString(16)}`);
                     await new Promise(resolve=>setTimeout(resolve, 5));
                 }
             };
             try
             {
                 await until(PICTURE, 'its picture');
-                // The program sleeps longer than that between the two.
-                await new Promise(resolve=>setTimeout(resolve, LATE));
-                assert.equal(pixel().toString(16), PICTURE.toString(16),
-                    'the desktop\'s late paint is not over it');
-                await until(GDI, 'GDI\'s after it');
+                // The desktop's late paint falls between the two, and is not over the first.
+                await until(GDI, 'GDI\'s after it', PICTURE);
             }
             finally
             {
