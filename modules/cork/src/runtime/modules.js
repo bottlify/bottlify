@@ -352,6 +352,7 @@ export function createModules(state){
                     retire(from);
                 }
             }
+            rt.madeLog?.died(record, 'moved');
             leaveHeld(record);
             if (held === undefined)
             {
@@ -383,6 +384,7 @@ export function createModules(state){
             }
             held.records.add(record);
             record.held = held;
+            rt.madeLog?.placed(record);
         }
     };
     /**
@@ -573,11 +575,11 @@ export function createModules(state){
         }
     };
     /** Regions let go to the store, and remembered in case they come back.
-     * @param {RegionRecord[]} records */
-    const letGo = records=>{
+     * @param {RegionRecord[]} records @param {'unrun' | 'cold'} why */
+    const letGo = (records, why)=>{
         goneRegions.note(records);
         const from = new Set(records.map(record=>record.held));
-        rt.unpublish(records);
+        rt.unpublish(records, why);
         for (const held of from)
         {
             // Compiled code kept for others would outlive its last region here.
@@ -609,7 +611,7 @@ export function createModules(state){
             unrun.clear();
         }
         records.forEach(({ entry })=>unrun.add(entry));
-        letGo(records);
+        letGo(records, 'unrun');
     };
     /**
      * A module let go: its regions leave the entry hash, the table and its
@@ -629,7 +631,7 @@ export function createModules(state){
         {
             retire(key);
         }
-        letGo(records);
+        letGo(records, 'cold');
         counts.evictions++;
         counts.evictedRegions += records.length;
     };

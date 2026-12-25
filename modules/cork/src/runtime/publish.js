@@ -260,7 +260,8 @@ export function createPublish(state, onPublished){
             record.movedAlone = one.replaces.movedAlone;
             if (regions.has(one.replaces))
             {
-                unpublish([one.replaces]);
+                unpublish([one.replaces], one.copying ? 'copies'
+                    : (one.sites ?? []).length > 0 ? 'calls' : 'quieted');
             }
         }
         if (settings.absorb)
@@ -268,7 +269,7 @@ export function createPublish(state, onPublished){
             const whole = heldWhole(record, labels, cut, top);
             if (whole.length > 0)
             {
-                unpublish(whole);
+                unpublish(whole, 'absorbed');
                 counts.absorbed += whole.length;
             }
         }
@@ -386,7 +387,7 @@ export function createPublish(state, onPublished){
             // Its own code lies on a stack (`stackCodeSeen` above, which ran before
             // it was among the regions): its stores through esp, untested, could
             // write it. Asked for again, it is formed tested.
-            unpublish([record]);
+            unpublish([record], 'form');
             counts.dropped++;
             askAgain(one);
             counts.publishMs += clock() - publishAt;
@@ -401,7 +402,7 @@ export function createPublish(state, onPublished){
             ? sourcesChanged(region.sources, 0, 0x100000000)
             : hashRegion(read, region) !== region.hash))
         {
-            unpublish([record]);
+            unpublish([record], 'written');
             counts.dropped++;
             askAgain(one);
             counts.publishMs += clock() - publishAt;
