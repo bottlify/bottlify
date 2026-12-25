@@ -3587,6 +3587,10 @@ two; and a run on XP still finds them. A folder inside another linked one has no
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
 
+**A364. An ended thread's context is refused whole.** GetThreadContext and SetThreadContext of a
+thread that has ended answer ERROR_GEN_FAILURE for its debug registers alone too, as for the
+rest. Chosen by likeness: no test of Wine's says what Windows does there. *2026-12-25.*
+
 **A363. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
 characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
 answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still

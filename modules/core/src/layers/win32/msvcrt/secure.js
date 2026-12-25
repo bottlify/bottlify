@@ -405,14 +405,47 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
     });
 
     /**
+     * memcpy_s and its kin, `size` and `count` in units. Nothing to copy is no error, whatever
+     * the pointers; no source, or more than the destination holds, zeroes the whole destination
+     * where `clears` (memcpy_s) and leaves it as it was where not (memmove_s).
+     *
+     * @param {string} sig @param {1 | 2} unit @param {boolean} clears
+     */
+    const moving = (sig, unit, clears)=>cdecl(sig, ([destination, size, source, count])=>{
+        const [room, length] = [(size >>> 0) * unit, (count >>> 0) * unit];
+        if (length === 0)
+        {
+            return 0;
+        }
+        const [to, from] = [wholeAddress(destination), wholeAddress(source)];
+        if (to === 0)
+        {
+            return fail(EINVAL);
+        }
+        if (from === 0 || length > room)
+        {
+            if (clears)
+            {
+                // The room is the program's: zeroed a chunk at a time, no
+                // buffer of it made on the host.
+                guest.fill(to, 0, room);
+            }
+            return fail(from === 0 ? EINVAL : ERANGE);
+        }
+        guest.copy(to, from, length);
+        return 0;
+    });
+
+    /**
      * The `_*toa_s` family: `_itoa`'s text -- signed in base ten alone -- in
      * a buffer of a size. msvcrt writes a sign and then the digits from the
      * last, so a text that does not fit leaves the buffer holding them in
      * that order behind the cleared first character.
      *
      * @param {string} sig @param {number} valueSlots @param {boolean} signed
+     * @param {1 | 2} [unit]  The bytes of a character.
      */
-    const toText = (sig, valueSlots, signed)=>({
+    const toText = (sig, valueSlots, signed, unit = 1)=>({
         sig,
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
@@ -426,7 +459,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             }
             if (radix < 2 || radix > 36)
             {
-                clear(buffer, 1);
+                clear(buffer, unit);
                 return fail(EINVAL);
             }
             let pattern = 0n;
@@ -438,32 +471,32 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
                 : pattern;
             const text = value.toString(radix);
             const fits = text.length < room;
-            const size = fits ? text.length + 1 : room;
+            const size = (fits ? text.length + 1 : room) * unit;
             writeRecords(guest, wholeAddress(buffer), size, output=>{
+                output.fill(0);
                 if (fits)
                 {
                     for (let i = 0; i < text.length; i++)
                     {
-                        output[i] = text.charCodeAt(i);
+                        output[i * unit] = text.charCodeAt(i);
                     }
-                    output[text.length] = 0;
                     return;
                 }
                 let at = 0;
                 if (value < 0n)
                 {
-                    output[at++] = 0x2d;
+                    output[unit * at++] = 0x2d;
                 }
                 for (let i = text.length - 1; at < room; i--)
                 {
-                    output[at++] = text.charCodeAt(i);
+                    output[unit * at++] = text.charCodeAt(i);
                 }
             }, size);
             if (fits)
             {
                 return 0;
             }
-            clear(buffer, 1);
+            clear(buffer, unit);
             return fail(ERANGE);
         },
     });
@@ -515,54 +548,16 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             'size_t wcsnlen(const wchar_t *text, size_t most)',
             guestEntry(inGuest.wcsnlen, COMPILED.wcsnlen, host)),
 
-        /**
-         * Nothing to copy is no error, whatever the pointers; no source, or
-         * more than the destination holds, zeroes the whole destination.
-         */
-        memcpy_s: inGuestWith(cdecl(
-            'errno_t memcpy_s(void *dst, size_t size, const void *src, size_t count)',
-            ([destination, size, source, count])=>{
-                const room = size >>> 0;
-                const length = count >>> 0;
-                if (length === 0)
-                {
-                    return 0;
-                }
-                if (wholeAddress(destination) === 0)
-                {
-                    return fail(EINVAL);
-                }
-                if (wholeAddress(source) === 0 || length > room)
-                {
-                    // The room is the program's: zeroed a chunk at a time, no
-                    // buffer of it made on the host.
-                    guest.fill(wholeAddress(destination), 0, room);
-                    return fail(wholeAddress(source) === 0 ? EINVAL : ERANGE);
-                }
-                guest.copy(wholeAddress(destination), wholeAddress(source), length);
-                return 0;
-            })),
-
-        /** memcpy_s's refusals, the destination left as it was. */
-        memmove_s: inGuestWith(cdecl(
-            'errno_t memmove_s(void *dst, size_t size, const void *src, size_t count)',
-            ([destination, size, source, count])=>{
-                const length = count >>> 0;
-                if (length === 0)
-                {
-                    return 0;
-                }
-                if (wholeAddress(destination) === 0 || wholeAddress(source) === 0)
-                {
-                    return fail(EINVAL);
-                }
-                if (length > (size >>> 0))
-                {
-                    return fail(ERANGE);
-                }
-                guest.copy(wholeAddress(destination), wholeAddress(source), length);
-                return 0;
-            })),
+        memcpy_s: inGuestWith(moving(
+            'errno_t memcpy_s(void *dst, size_t size, const void *src, size_t count)', 1, true)),
+        memmove_s: inGuestWith(moving(
+            'errno_t memmove_s(void *dst, size_t size, const void *src, size_t count)', 1, false)),
+        wmemcpy_s: moving(
+            'errno_t wmemcpy_s(wchar_t *dst, size_t size, const wchar_t *src, size_t count)',
+            2, true),
+        wmemmove_s: moving(
+            'errno_t wmemmove_s(wchar_t *dst, size_t size, const wchar_t *src, size_t count)',
+            2, false),
 
         _strlwr_s: fold('errno_t _strlwr_s(char *str, size_t size)', 1, LOWER),
         _strupr_s: fold('errno_t _strupr_s(char *str, size_t size)', 1, UPPER),
@@ -592,5 +587,20 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         _ui64toa_s: toText(
             'errno_t _ui64toa_s(unsigned __int64 value, char *buffer, size_t size, int radix)',
             2, false),
+        _itow_s: toText(
+            'errno_t _itow_s(int value, wchar_t *buffer, size_t size, int radix)',
+            1, true, 2),
+        _ltow_s: toText(
+            'errno_t _ltow_s(long value, wchar_t *buffer, size_t size, int radix)',
+            1, true, 2),
+        _ultow_s: toText(
+            'errno_t _ultow_s(unsigned long value, wchar_t *buffer, size_t size, int radix)',
+            1, false, 2),
+        _i64tow_s: toText(
+            'errno_t _i64tow_s(__int64 value, wchar_t *buffer, size_t size, int radix)',
+            2, true, 2),
+        _ui64tow_s: toText(
+            'errno_t _ui64tow_s(unsigned __int64 value, wchar_t *buffer, size_t size, int radix)',
+            2, false, 2),
     };
 }

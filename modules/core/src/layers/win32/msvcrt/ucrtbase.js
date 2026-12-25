@@ -33,10 +33,13 @@ import { SYSTEM_ERRORS } from './errors.js';
 import { cdecl, VARIADIC_SLOTS } from './cdecl.js';
 import { STANDARD_SCAN } from './scan.js';
 import { PRINT_STYLE } from './format.js';
+import { S_PERMISSIONS } from './io.js';
+import { UNIVERSAL_LOCALES } from './locale-objects.js';
 import { fileLayout } from './stdio.js';
 import { STANDARD_TIME_FORMATS } from './time.js';
 import { UNIVERSAL_CXX } from './classes.js';
 import { UNIVERSAL_EH } from './eh.js';
+import { UNIVERSAL_THREADS, noThread } from './threads.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuestPrint from './inguest-print.js';
 import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
@@ -73,6 +76,7 @@ const PROCESS_DETACH = 0;
 
 /**
  * @typedef {Object} UcrtHost
+ * @property {(values: Record<string, number>) => void} [setRegisters]
  * @property {import('../common/guest.js').Guest} guest  At the process's pointer
  *           width: what the handlers, the functions whose code runs in the
  *           guest (`guestEntry`) and the math read and write.
@@ -315,11 +319,12 @@ export function createUcrtbaseFunctions(crt, host){
     /** @type {Record<string, any>} */
     const exports = {
         ...crt,
-        ...host.fpu ? createUcrtMathFunctions({ fpu: host.fpu, errno: code=>{
-            fail(code);
-        }, guest,
-        ...host.readXmm && host.writeXmm ? { readXmm: host.readXmm, writeXmm: host.writeXmm }
-            : {} }) : {},
+        ...host.fpu ? createUcrtMathFunctions({ fpu: host.fpu,
+            setRegisters: host.setRegisters, errno: code=>{
+                fail(code);
+            }, guest,
+            ...host.readXmm && host.writeXmm ? { readXmm: host.readXmm, writeXmm: host.writeXmm }
+                : {} }) : {},
 
         /** Stdin, stdout and stderr are 0, 1 and 2. */
         __acrt_iob_func: {
@@ -348,6 +353,20 @@ export function createUcrtbaseFunctions(crt, host){
             handler: ([options, , stream, format, , list])=>styled(options,
                 ()=>crt.vfwprintf.handler([stream, format, list])),
         },
+
+        .../** @type {any} */ (crt)[UNIVERSAL_LOCALES]?.(),
+
+        // conio.h's printers, and its readers, which find no key to read.
+        ...Object.fromEntries(['', '_s', '_p'].flatMap(strict=>[['vcprintf', 'char'],
+            ['vcwprintf', 'wchar_t']].map(([printer, type])=>{
+            const name = `__conio_common_${printer}${strict}`;
+            return [name, cdecl(`int ${name}(unsigned __int64 options, const ${type} *format, `
+                + '_locale_t locale, va_list args)', ([options, , format, , list])=>
+                styled(options, ()=>crt[`_${printer}${strict}`].handler([format, list])), -1)];
+        }))),
+        ...Object.fromEntries([['vcscanf', 'char'], ['vcwscanf', 'wchar_t']].map(([name, type])=>
+            [`__conio_common_${name}`, cdecl(`int __conio_common_${name}(unsigned __int64 options, `
+                + `const ${type} *format, _locale_t locale, va_list args)`, ()=>-1, -1)])),
 
         /**
          * `sprintf`, `snprintf` and `_vsnprintf` all come here; the options
@@ -511,7 +530,11 @@ export function createUcrtbaseFunctions(crt, host){
                 {
                     return -1;
                 }
-                guest.fill(table, 0, 3 * pointer);
+                // One already holding functions is left as it is.
+                if (guest.ptr(wholeAddress(table)) === guest.ptr(wholeAddress(table) + 2 * pointer))
+                {
+                    guest.fill(table, 0, 3 * pointer);
+                }
                 return 0;
             },
         },
@@ -895,6 +918,16 @@ export function createUcrtbaseFunctions(crt, host){
                 (standardTime?.wcsftime ?? crt.wcsftime).handler([buffer, size, format, time]),
         },
 
+        // What `_sopen`'s inline forms call: `_sopen_s` with the descriptor's place after the rest.
+        ...Object.fromEntries([['_sopen_dispatch', 'char', '_sopen_s'],
+            ['_wsopen_dispatch', 'wchar_t', '_wsopen_s']].map(([name, unit, open])=>[name,
+            cdecl(`errno_t ${name}(const ${unit} *path, int oflag, int shflag, int pmode, int *fd, `
+                + 'int secure)', ([path, oflag, shflag, pmode, fd, secure])=>{
+                // Its check of the permissions is the secure forms' alone.
+                return crt[open].handler([fd, path, oflag, shflag,
+                    secure !== 0 ? pmode : pmode & S_PERMISSIONS]);
+            })])),
+
         // strftime and its kin with C99's conversions, which msvcrt's refuse.
         ...standardTime ?? {},
 
@@ -906,6 +939,16 @@ export function createUcrtbaseFunctions(crt, host){
         .../** @type {any} */ (crt)[UNIVERSAL_CXX] ?? {},
         // The thread's exception state, vcruntime's too.
         .../** @type {any} */ (crt)[UNIVERSAL_EH] ?? {},
+        // Threads that hold their library; no routine to start in is refused.
+        ...Object.fromEntries(Object.entries(/** @type {any} */ (crt)[UNIVERSAL_THREADS] ?? {})
+            .map(([name, spec])=>[name, { ...spec, handler: (/** @type {number[]} */ args)=>{
+                if (wholeAddress(args[name === '_beginthread' ? 0 : 2]) !== 0)
+                {
+                    return spec.handler(args);
+                }
+                fail(EINVAL);
+                return name === '_beginthread' ? noThread(pointer) : 0;
+            } }])),
     };
 
     // The `_o_`, `_l`, `_nolock` and long double names are the same entries

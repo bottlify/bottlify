@@ -42,7 +42,8 @@ import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
-    ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
+    ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, SET_ENVIRONMENT,
+    createEnvironmentFunctions, createUserenvFunctions,
     defaultEnvironment, sessionEnvironment, variablesOfWidth,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
@@ -90,6 +91,7 @@ import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
 import { UNIVERSAL_CXX } from './msvcrt/classes.js';
 import { createWindowFunctions } from './user32/windows.js';
+import { GET_MODULE_HANDLE_EX_FROM_ADDRESS } from './ntdll/loader.js';
 import { createWindowDirectory } from './user32/directory.js';
 import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
@@ -4854,8 +4856,35 @@ export function createWin32Module(){
                         // returning to a caller that no longer exists.
                         processId,
                         exitProcess: (/** @type {number} */ code)=>endProcess(code),
+                        setVariable: (name, value)=>
+                            /** @type {any} */ (libraries['KERNEL32.dll'])[SET_ENVIRONMENT](name, value),
                         // _spawn starts what CreateProcess starts.
-                        launch: (named, line, flags)=>spawner.launch(named, line, flags),
+                        launch: (named, line, environment)=>{
+                            const made = spawner.launch(named, line, 0, '', { parentId: processId,
+                                environment: environment ?? /** @type {any} */ (
+                                    libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {} });
+                            if (!made?.refused)
+                            {
+                                return made;
+                            }
+                            kernel.handles.close(made.handle);
+                            kernel.handles.close(made.threadHandle);
+                            kernel.processes.finish(made, 0);
+                            return null;
+                        },
+                        ended: async made=>{
+                            await kernel.whenSignalled(made.exited);
+                            return made.exitCode >>> 0;
+                        },
+                        child: handle=>{
+                            try
+                            {
+                                return kernel.handles.resolve(handle, 'process');
+                            }
+                            catch {
+                                return null;
+                            }
+                        },
                         /** @param {number} handle */
                         closeHandle: handle=>kernel.handles.close(handle),
                         exit: (/** @type {number} */ code)=>detachAndEnd(code),
@@ -4927,6 +4956,12 @@ export function createWin32Module(){
                                 libraries['KERNEL32.dll'].CreateThread.handler(
                                     [0, stackSize, entry, parameter, flags, threadIdOut]) >>> 0,
                             exit: code=>libraries['KERNEL32.dll'].ExitThread.handler([code]),
+                            hold: (address, out)=>libraries['KERNEL32.dll'].GetModuleHandleExW
+                                .handler([GET_MODULE_HANDLE_EX_FROM_ADDRESS, address, out]),
+                            release: module=>
+                                void libraries['KERNEL32.dll'].FreeLibrary.handler([module]),
+                            leave: (module, code)=>libraries['KERNEL32.dll']
+                                .FreeLibraryAndExitThread.handler([module, code]),
                             sleep: ms=>libraries['KERNEL32.dll'].Sleep.handler([ms]),
                         },
                         divergence: config?.divergence,
@@ -7184,7 +7219,8 @@ export function createWin32Module(){
             const maths = {
                 ...floatResults ? { fpu: { ...floatResults,
                     ...Object.fromEntries(Object.entries(config?.fpu ?? {}).filter(([name])=>
-                        ['controlWord', 'setControlWord', 'mxcsr'].includes(name))) } } : {},
+                        ['controlWord', 'setControlWord', 'statusWord', 'clearExceptions', 'mxcsr',
+                            'setMxcsr'].includes(name))) } } : {},
                 ...cpuRegisters.readXmm && cpuRegisters.writeXmm
                     ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
             };
@@ -7195,7 +7231,7 @@ export function createWin32Module(){
                         narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
                         wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
                     },
-                    ...maths,
+                    ...maths, setRegisters,
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: callerThread,
                 }));

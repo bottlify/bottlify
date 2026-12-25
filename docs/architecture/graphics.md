@@ -296,7 +296,7 @@ flowchart TB
   blocks are the ones `media/internal/s3tc.js` makes, byte for byte
   (`tools/gates/block-encoder-gate.mjs`). A texture stays texels where the device takes no BC, its
   base is no whole number of blocks or it makes its own levels, and goes back to texels, for good,
-  once one of its levels is written in part or drawn into (decision A363).
+  once one of its levels is written in part or drawn into (decision A348).
   An S3TC level a device takes decoded (a base level of no whole blocks, levels a draw makes,
   texels written into it) or a read decodes goes into one room the context holds there and
   reuses (`decodeInRoom`), not into memory made for each level; a level made with no data
