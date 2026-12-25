@@ -399,7 +399,7 @@ export function createSyncWords(memory, threadById, run){
             let place;
             try
             {
-                place = run?.place(tableBytes(shape));
+                place = run?.place(tableBytes(shape), { name: 'kernel' });
                 table.occupied = openTable(createTableMemory({ ...shape,
                     memory: run?.memory, at: place }));
             }
