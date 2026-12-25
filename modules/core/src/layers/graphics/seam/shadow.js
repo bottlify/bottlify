@@ -94,6 +94,8 @@ export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES)
     guest.set32s(block + SHADOW.COMMANDS, [ring, bytes]);
 }
 
+const nothing = ()=>{};
+
 /**
  * A device's lock (`SHADOW.HELD`) as the host takes it: once, however deep
  * its calls into one another go, the host being one thread; a routine on
@@ -109,8 +111,10 @@ export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES)
  * @param {() => number} heldAt  the lock's word, 0 while the device has no block
  * @param {(detail: string) => void} refuse
  * @param {() => number} [pumpMemory]  page requests served or -1 at shutdown
+ * @param {import('../remote/read-back.js').Outside} [outside]  what a wait is made by: between two
+ *     looks at the word any frame may go, as the routine may wait for one
  */
-export function deviceLock(guest, heldAt, refuse, pumpMemory){
+export function deviceLock(guest, heldAt, refuse, pumpMemory, outside = wait=>wait()){
     /** Takes that found a routine holding it, the time they waited, and those that broke it. */
     const waits = { count: 0, ms: 0, broken: 0 };
     let holds = 0;
@@ -141,6 +145,7 @@ export function deviceLock(guest, heldAt, refuse, pumpMemory){
                     // A guest waiting for us to release a page cannot finish
                     // its routine. Never serve a trap or step the scheduler.
                     const served = pumpMemory();
+                    outside(nothing);
                     if (served < 0 || heldAt() !== at)
                     {
                         throw new Error('device lock: wait cancelled');
@@ -702,6 +707,7 @@ export function createDeviceRings(ringAt){
  * @property {() => Uint8Array | null} [shared]  the RAM over shared memory, byte 0 at
  *     address 0: the command ring read where it lies (`createCommandReader`)
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
+ * @property {import('../remote/read-back.js').Outside} [outsideFrames]  the memory layer's
  * @property {ShadowDevice} device
  * @property {(surface: any) => number} [surfacePointer]  zero until handed to the program
  * @property {(surface: any) => number} [countCell]  zero for a count held by the host
@@ -876,7 +882,7 @@ export function createShadow(deps){
     };
 
     const lock = deviceLock(guest, ()=>(address === 0 ? 0 : address + SHADOW.HELD),
-        detail=>refuse(`${name}::lock`, detail), deps.pumpMemory);
+        detail=>refuse(`${name}::lock`, detail), deps.pumpMemory, deps.outsideFrames);
     const { holding } = lock;
     const heldWaits = lock.waits;
 

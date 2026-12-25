@@ -3628,7 +3628,7 @@ export function createDirect3D9Seam(
                 free,
                 guest: memory.guest,
                 shared: memory.sharedMemory, placedRun: memory.placedRun,
-                pumpMemory: memory.pumpMemory,
+                pumpMemory: memory.pumpMemory, outsideFrames: memory.outsideFrames,
                 device: held.device,
                 divergence,
                 phases,

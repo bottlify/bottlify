@@ -1104,6 +1104,42 @@ test('a lending root is told of the guest\'s memory grown among its batches; the
         'gone, its rings are closed');
 });
 
+test('a root\'s waits for the worker are made as the connection is told, what it could not lend'
+    + ' kept for them', async t=>{
+    const worker = fakeWorker();
+    const over = await lendingOver(0x50000, 0x10000, 2);
+    /** @type {string[]} */
+    const seen = [];
+    let waits = true;
+    const end = testConnection({ worker, sharedMemory: ()=>over.ram, run: over.run,
+        framesAt: ()=>over.frames, ramInRun: ()=>true, holdPages: ()=>null,
+        keepFrames: (address, length)=>{
+            seen.push(`kept ${address} ${length}`);
+            return { missing: 0, letGo: ()=>seen.push('let go') };
+        },
+        outsideFrames: wait=>{
+            seen.push('outside');
+            if (waits)
+            {
+                throw new Error('no worker reads here');
+            }
+            return wait();
+        } });
+    t.after(()=>worker.posted.filter(posted=>posted.type === 'root').forEach(root=>{
+        openRingOut(ringsAt(over.run.memory, root.places).calls).close();
+        openRingOut(ringsAt(over.run.memory, root.places).replies).close();
+    }));
+    const root = end.root('opengl', (/** @type {any} */ given)=>({
+        TexImage: ()=>void given.guest.view(0x2000, 64) }),
+    { guest: portOver(over.ram) }, null);
+    assert.throws(()=>root.TexImage(), /no worker reads here/);
+    assert.deepEqual(seen, ['kept 8192 64', 'outside', 'let go']);
+    waits = false;
+    seen.length = 0;
+    await end.dispose();
+    assert.deepEqual(seen, ['outside'], 'the lending\'s end as well');
+});
+
 test('the backend joins the cache by place on the graphics link', async t=>{
     const linked = linkedWorker();
     t.after(()=>{
