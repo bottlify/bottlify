@@ -483,12 +483,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, what does a draw's second setBindGroup cost the thread, and what does its graphics process keep of objects let go of?
+### What does a phone's browser keep, which wasm tail call takes its page down, do draws go wrong as the buffers they read are written about their submit, what does a wasm memory's length cost beside what is written in it, is a function with v128 locals compiled at its first call, what does a draw's second setBindGroup cost the thread, what does its graphics process keep of objects let go of, and what does it hold beyond the bytes we count, by kind of texture and buffer?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html or gpu-held.html from the launcher on the phone; memory-length.html, simd-locals.html and bind-groups.html open as files too`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html, gpu-held.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, bind-groups.html and gpu-set.html open as files too`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html or gpu-held.html from the launcher on the phone; memory-length.html, simd-locals.html and bind-groups.html open as files too` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html, index-order.html, memory-length.html, simd-locals.html, bind-groups.html, gpu-held.html or gpu-set.html from the launcher on the phone; memory-length.html, simd-locals.html, bind-groups.html and gpu-set.html open as files too` and put what it prints here.
 
 ### Is the guest's code more than 4 % faster or slower with one tree than with another, in a game, on a machine whose own speed drifts (a cloud one)? Less than that, the engine's own part of a frame and the card's time it does not tell.
 

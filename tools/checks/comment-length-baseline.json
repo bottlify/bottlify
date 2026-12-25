@@ -279,7 +279,7 @@
  "modules/core/src/layers/graphics/opengl/version.js": 1,
  "modules/core/src/layers/graphics/opengl/wgl-bitmap.js": 1,
  "modules/core/src/layers/graphics/opengl/wgl.js": 7,
- "modules/core/src/layers/graphics/opengl/wgsl.js": 11,
+ "modules/core/src/layers/graphics/opengl/wgsl.js": 10,
  "modules/core/src/layers/graphics/remote/capture.js": 1,
  "modules/core/src/layers/graphics/remote/channel.js": 6,
  "modules/core/src/layers/graphics/remote/connect.js": 2,

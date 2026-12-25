@@ -1,0 +1,348 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  What a browser and its driver hold beyond the bytes we count. No engine: the page makes the
+  textures and buffers a game's standing level has the engine make, by kind, with their sizes,
+  levels and formats and made-up bytes, and says their sum as the engine's ledger counts it. What
+  the system holds for the page is read outside, before and after each button; the difference
+  over our sum is padding, by kind.
+
+  By address: ?do=bc1,kept makes those in order and stands still (document.title says the state,
+  window.answer the sums). One file, which opens from the disk.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU set probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 60em; }
+  button { font: inherit; padding: 6px 10px; margin: 0 6px 6px 0; }
+  canvas { width: 160px; height: 120px; display: block; margin: 8px 0; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>GPU set probe</h1>
+<p>1. Load the page and write down what the system says it holds of graphics memory (in Safari on a
+  Mac: <code>footprint</code> of the page's processes, "owned unmapped (graphics)").
+  2. Press one button, wait for "made", read the same figure again. 3. "Let go of all", read, and
+  take the next. The gain over "by our count" is what the browser and the driver add to that
+  kind. Reload between two kinds if letting go does not bring the figure back.</p>
+<div id="steps"></div>
+<canvas id="canvas" width="800" height="600"></canvas>
+<pre id="out"></pre>
+<script type="module">
+/** Textures by kind: [format, width, height, layers, levels, how many]. */
+const TEXTURES = {
+    'window': [['bgra8unorm', 800, 600, 1, 1, 4], ['depth24plus-stencil8', 800, 600, 1, 1, 1]],
+    'cubes': [['rgba8unorm', 2, 2, 6, 2, 1], ['rgba8unorm', 256, 256, 6, 9, 2],
+        ['rgba8unorm', 32, 32, 6, 6, 3], ['rgba8unorm', 512, 512, 6, 10, 1],
+        ['rgba8unorm', 64, 64, 6, 7, 4]],
+    'bc2': [['bc2-rgba-unorm', 128, 128, 1, 8, 64], ['bc2-rgba-unorm', 128, 16, 1, 8, 6],
+        ['bc2-rgba-unorm', 128, 256, 1, 9, 17], ['bc2-rgba-unorm', 128, 32, 1, 8, 9],
+        ['bc2-rgba-unorm', 128, 4, 1, 8, 1], ['bc2-rgba-unorm', 128, 64, 1, 8, 35],
+        ['bc2-rgba-unorm', 128, 8, 1, 8, 4], ['bc2-rgba-unorm', 16, 128, 1, 8, 2],
+        ['bc2-rgba-unorm', 16, 16, 1, 5, 33], ['bc2-rgba-unorm', 16, 32, 1, 6, 9],
+        ['bc2-rgba-unorm', 16, 64, 1, 7, 2], ['bc2-rgba-unorm', 16, 8, 1, 5, 3],
+        ['bc2-rgba-unorm', 256, 128, 1, 9, 24], ['bc2-rgba-unorm', 256, 16, 1, 9, 2],
+        ['bc2-rgba-unorm', 256, 256, 1, 9, 106], ['bc2-rgba-unorm', 256, 32, 1, 9, 2],
+        ['bc2-rgba-unorm', 256, 4, 1, 9, 1], ['bc2-rgba-unorm', 256, 512, 1, 10, 1],
+        ['bc2-rgba-unorm', 256, 64, 1, 9, 20], ['bc2-rgba-unorm', 32, 128, 1, 8, 8],
+        ['bc2-rgba-unorm', 32, 16, 1, 6, 19], ['bc2-rgba-unorm', 32, 32, 1, 6, 48],
+        ['bc2-rgba-unorm', 32, 64, 1, 7, 11], ['bc2-rgba-unorm', 32, 8, 1, 6, 1],
+        ['bc2-rgba-unorm', 4, 8, 1, 4, 2], ['bc2-rgba-unorm', 4096, 128, 1, 13, 2],
+        ['bc2-rgba-unorm', 512, 16, 1, 10, 1], ['bc2-rgba-unorm', 512, 256, 1, 10, 3],
+        ['bc2-rgba-unorm', 512, 512, 1, 10, 8], ['bc2-rgba-unorm', 64, 128, 1, 8, 7],
+        ['bc2-rgba-unorm', 64, 16, 1, 7, 7], ['bc2-rgba-unorm', 64, 256, 1, 9, 5],
+        ['bc2-rgba-unorm', 64, 32, 1, 7, 13], ['bc2-rgba-unorm', 64, 512, 1, 10, 2],
+        ['bc2-rgba-unorm', 64, 64, 1, 7, 63], ['bc2-rgba-unorm', 64, 8, 1, 7, 4],
+        ['bc2-rgba-unorm', 8, 16, 1, 5, 8], ['bc2-rgba-unorm', 8, 256, 1, 9, 2],
+        ['bc2-rgba-unorm', 8, 32, 1, 6, 5], ['bc2-rgba-unorm', 8, 64, 1, 7, 1],
+        ['bc2-rgba-unorm', 8, 8, 1, 4, 12]],
+    'bc1': [['bc1-rgba-unorm', 128, 128, 1, 8, 161], ['bc1-rgba-unorm', 128, 16, 1, 8, 5],
+        ['bc1-rgba-unorm', 128, 256, 1, 9, 52], ['bc1-rgba-unorm', 128, 32, 1, 8, 15],
+        ['bc1-rgba-unorm', 128, 64, 1, 8, 59], ['bc1-rgba-unorm', 16, 128, 1, 8, 3],
+        ['bc1-rgba-unorm', 16, 16, 1, 5, 10], ['bc1-rgba-unorm', 16, 256, 1, 9, 2],
+        ['bc1-rgba-unorm', 16, 32, 1, 6, 1], ['bc1-rgba-unorm', 16, 64, 1, 7, 2],
+        ['bc1-rgba-unorm', 2048, 128, 1, 12, 1], ['bc1-rgba-unorm', 256, 128, 1, 9, 30],
+        ['bc1-rgba-unorm', 256, 16, 1, 9, 1], ['bc1-rgba-unorm', 256, 256, 1, 9, 250],
+        ['bc1-rgba-unorm', 256, 32, 1, 9, 13], ['bc1-rgba-unorm', 256, 512, 1, 10, 7],
+        ['bc1-rgba-unorm', 256, 64, 1, 9, 18], ['bc1-rgba-unorm', 32, 128, 1, 8, 7],
+        ['bc1-rgba-unorm', 32, 256, 1, 9, 14], ['bc1-rgba-unorm', 32, 32, 1, 6, 14],
+        ['bc1-rgba-unorm', 32, 64, 1, 7, 4], ['bc1-rgba-unorm', 32, 8, 1, 6, 1],
+        ['bc1-rgba-unorm', 4, 128, 1, 8, 1], ['bc1-rgba-unorm', 4, 4, 1, 3, 6],
+        ['bc1-rgba-unorm', 4, 64, 1, 7, 1], ['bc1-rgba-unorm', 4096, 128, 1, 13, 3],
+        ['bc1-rgba-unorm', 512, 1024, 1, 11, 6], ['bc1-rgba-unorm', 512, 128, 1, 10, 3],
+        ['bc1-rgba-unorm', 512, 256, 1, 10, 9], ['bc1-rgba-unorm', 512, 512, 1, 10, 70],
+        ['bc1-rgba-unorm', 64, 128, 1, 8, 28], ['bc1-rgba-unorm', 64, 16, 1, 7, 5],
+        ['bc1-rgba-unorm', 64, 256, 1, 9, 32], ['bc1-rgba-unorm', 64, 32, 1, 7, 14],
+        ['bc1-rgba-unorm', 64, 512, 1, 10, 2], ['bc1-rgba-unorm', 64, 64, 1, 7, 67],
+        ['bc1-rgba-unorm', 8, 128, 1, 8, 1], ['bc1-rgba-unorm', 8, 8, 1, 4, 1]],
+    'rgba8-large': [['rgba8unorm', 1024, 1024, 1, 1, 1], ['rgba8unorm', 1024, 1024, 1, 11, 1],
+        ['rgba8unorm', 128, 128, 1, 8, 78], ['rgba8unorm', 128, 256, 1, 9, 39],
+        ['rgba8unorm', 256, 128, 1, 9, 17], ['rgba8unorm', 256, 256, 1, 9, 129],
+        ['rgba8unorm', 256, 512, 1, 10, 4], ['rgba8unorm', 256, 64, 1, 9, 8],
+        ['rgba8unorm', 512, 1024, 1, 11, 4], ['rgba8unorm', 512, 128, 1, 10, 1],
+        ['rgba8unorm', 512, 256, 1, 10, 6], ['rgba8unorm', 512, 512, 1, 1, 1],
+        ['rgba8unorm', 512, 512, 1, 10, 34], ['rgba8unorm', 64, 256, 1, 9, 16],
+        ['rgba8unorm', 64, 512, 1, 10, 2]],
+    'rgba8-small': [['rgba8unorm', 1, 16, 1, 5, 1], ['rgba8unorm', 128, 16, 1, 8, 4],
+        ['rgba8unorm', 128, 32, 1, 8, 4], ['rgba8unorm', 128, 64, 1, 8, 28],
+        ['rgba8unorm', 16, 128, 1, 8, 1], ['rgba8unorm', 16, 16, 1, 5, 11],
+        ['rgba8unorm', 16, 256, 1, 9, 1], ['rgba8unorm', 16, 32, 1, 6, 1],
+        ['rgba8unorm', 16, 64, 1, 7, 1], ['rgba8unorm', 2, 1, 1, 2, 1],
+        ['rgba8unorm', 2, 2, 1, 2, 1], ['rgba8unorm', 2, 64, 1, 7, 1],
+        ['rgba8unorm', 256, 1, 1, 9, 3], ['rgba8unorm', 256, 32, 1, 9, 5],
+        ['rgba8unorm', 32, 128, 1, 8, 4], ['rgba8unorm', 32, 256, 1, 9, 6],
+        ['rgba8unorm', 32, 32, 1, 6, 5], ['rgba8unorm', 32, 4, 1, 6, 1],
+        ['rgba8unorm', 32, 64, 1, 7, 1], ['rgba8unorm', 32, 8, 1, 6, 1],
+        ['rgba8unorm', 4, 128, 1, 8, 1], ['rgba8unorm', 4, 4, 1, 3, 2],
+        ['rgba8unorm', 64, 128, 1, 8, 8], ['rgba8unorm', 64, 16, 1, 7, 2],
+        ['rgba8unorm', 64, 32, 1, 7, 4], ['rgba8unorm', 64, 64, 1, 7, 29],
+        ['rgba8unorm', 64, 8, 1, 7, 1]],
+};
+/** Buffers by kind: [bytes, how many]. */
+const BUFFERS = {
+    'other': [[10260, 1], [10440, 1], [1048576, 1], [10500, 1], [10740, 1], [1080, 4],
+        [10860, 1], [1088, 1], [10920, 1], [1140, 2], [1152, 1], [11520, 1], [1200, 7],
+        [12180, 1], [12360, 1], [1248, 1], [12480, 1], [1260, 2], [128, 3], [12900, 1],
+        [1320, 2], [13248, 1], [1344, 3], [13800, 2], [14040, 1], [1408, 3], [1440, 8],
+        [14880, 1], [15008, 1], [15360, 1], [15540, 1], [1560, 4], [1600, 1], [1620, 1],
+        [1664, 1], [1680, 5], [16832, 1], [17340, 1], [1792, 1], [180, 1], [1800, 2], [18000, 1],
+        [18176, 1], [1824, 2], [1860, 2], [1996800, 1], [20384, 1], [2040, 4], [2097152, 2],
+        [2100, 2], [2160, 2], [2176, 1], [2280, 1], [2304, 1], [2340, 1], [2368, 1], [23820, 1],
+        [240, 76], [2400, 2], [24128, 1], [2460, 1], [2520, 4], [256, 8], [2580, 1], [26100, 1],
+        [262144, 3], [2640, 5], [26560, 1], [2688, 1], [2700, 2], [27136, 1], [2760, 2],
+        [2784, 1], [28140, 1], [2816, 1], [2820, 1], [28448, 1], [288, 1], [2880, 2], [29340, 1],
+        [29632, 1], [29888, 1], [300, 6], [3000, 1], [3104, 1], [311104, 1], [3120, 1],
+        [3168, 1], [320, 1], [3200, 1], [3360, 1], [33840, 1], [3420, 3], [3480, 3], [35008, 2],
+        [352, 2], [3552, 1], [35940, 1], [360, 6], [3720, 1], [3744, 5], [3776, 1], [38220, 1],
+        [384, 1], [3900, 2], [3960, 1], [40500, 1], [4080, 2], [4096, 2], [41184, 1], [4160, 1],
+        [4194304, 1], [420, 1], [4320, 1], [44384, 1], [4440, 1], [4480, 1], [45120, 1],
+        [45240, 1], [4608, 1], [46272, 1], [4672, 1], [480, 24], [4920, 1], [4992, 1], [5040, 3],
+        [512, 5], [51240, 1], [5160, 1], [5220, 1], [5280, 1], [53340, 1], [5340, 1], [540, 8],
+        [5568, 1], [5580, 1], [5600, 1], [5728, 1], [576, 6], [5760, 1], [5792, 1], [5940, 1],
+        [600, 8], [6000, 1], [6060, 1], [6120, 2], [640, 1], [6480, 1], [6496, 1], [65536, 1],
+        [65640, 2], [660, 2], [672, 1], [6780, 1], [6960, 1], [7020, 1], [70624, 1], [7080, 1],
+        [720, 6], [7260, 1], [7360, 2], [7488, 1], [75584, 1], [768, 2], [7680, 1], [780, 3],
+        [7800, 1], [7840, 1], [8160, 1], [8192, 13], [832, 1], [8340, 1], [840, 3], [8400, 1],
+        [8580, 1], [8640, 1], [8760, 1], [8768, 1], [896, 1], [900, 3], [960, 13], [9600, 2],
+        [9696, 1], [9760, 1]],
+    'kept': [[1024, 1], [10240, 2], [11264, 2], [1152, 5], [120, 3], [1280, 4], [13312, 1],
+        [144, 4], [15360, 3], [16384, 1], [1664, 1], [176, 1], [1792, 1], [18432, 425], [192, 2],
+        [1920, 3], [2048, 1], [20480, 2], [22528, 1], [2304, 7], [24, 5], [240, 3], [24576, 1],
+        [256, 1], [2560, 4], [26624, 2], [2816, 6], [28672, 426], [288, 1], [3072, 2],
+        [30720, 1], [32768, 465], [3328, 3], [3584, 2], [36, 1], [384, 2], [393216, 1],
+        [4096, 2], [448, 1], [4608, 4], [48, 1], [5120, 1], [576, 1], [60, 2], [6144, 2],
+        [640, 1], [704, 2], [768, 4], [832, 2], [88, 1], [896, 3], [9216, 2], [96, 1], [960, 2]],
+};
+
+const out = document.getElementById('out');
+const say = line=>{
+    out.textContent = `${line}\n${out.textContent}`;
+    document.title = line;
+};
+const MB = value=>`${(value / 2 ** 20).toFixed(1)} MB`;
+/** Bytes of a block and its side in texels, by format. */
+const BLOCKS = { rgba8unorm: [4, 1], bgra8unorm: [4, 1], 'depth24plus-stencil8': [4, 1],
+    'bc1-rgba-unorm': [8, 4], 'bc2-rgba-unorm': [16, 4], 'bc3-rgba-unorm': [16, 4] };
+/** A level as it is written: whole blocks. */
+const levelOf = (format, width, height, level)=>{
+    const [bytes, side] = BLOCKS[format];
+    const across = Math.ceil(Math.max(1, width >> level) / side);
+    const down = Math.ceil(Math.max(1, height >> level) / side);
+    return { bytes: across * down * bytes, row: across * bytes, rows: down,
+        size: [across * side, down * side] };
+};
+const textureBytes = ([format, width, height, layers, levels])=>{
+    let sum = 0;
+    for (let level = 0; level < levels; level++)
+    {
+        sum += levelOf(format, width, height, level).bytes * layers;
+    }
+    return sum;
+};
+const kindBytes = kind=>(kind in TEXTURES
+    ? TEXTURES[kind].reduce((sum, one)=>sum + textureBytes(one) * one[5], 0)
+    : BUFFERS[kind].reduce((sum, [bytes, count])=>sum + bytes * count, 0));
+const kindCount = kind=>(kind in TEXTURES ? TEXTURES[kind].reduce((sum, one)=>sum + one[5], 0)
+    : BUFFERS[kind].reduce((sum, [, count])=>sum + count, 0));
+
+try
+{
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        throw new Error('no WebGPU adapter here');
+    }
+    const blocks = adapter.features.has('texture-compression-bc');
+    const device = await adapter.requestDevice({
+        requiredFeatures: blocks ? ['texture-compression-bc'] : [] });
+    let refused = 0;
+    device.addEventListener('uncapturederror', ({ error })=>{
+        if (++refused <= 3)
+        {
+            say(`refused: ${error.message}`);
+        }
+    });
+    const { queue } = device;
+    /** What is made and held, by kind. */
+    const held = new Map();
+    const pattern = new Uint8Array(8 << 20).map((_, k)=>(k * 37) ^ (k >> 9));
+    let flying = 0;
+    const written = async bytes=>{
+        flying += bytes;
+        if (flying > 16 << 20)
+        {
+            flying = 0;
+            await queue.onSubmittedWorkDone();
+        }
+    };
+    const SAMPLED = 0x04 | 0x02 | 0x01;
+    const madeTexture = async([format, width, height, layers, levels])=>{
+        const plain = BLOCKS[format][1] === 1;
+        const depth = format.startsWith('depth');
+        const texture = device.createTexture({ size: [width, height, layers], format,
+            mipLevelCount: levels, usage: depth ? 0x10 : plain ? SAMPLED | 0x10 : SAMPLED });
+        if (depth)
+        {
+            // No bytes go into one by a write: cleared, which holds it as well.
+            const encoder = device.createCommandEncoder();
+            encoder.beginRenderPass({ colorAttachments: [], depthStencilAttachment: {
+                view: texture.createView(), depthClearValue: 1, depthLoadOp: 'clear',
+                depthStoreOp: 'store', stencilLoadOp: 'clear', stencilStoreOp: 'store' } }).end();
+            queue.submit([encoder.finish()]);
+            return texture;
+        }
+        for (let layer = 0; layer < layers; layer++)
+        {
+            for (let level = 0; level < levels; level++)
+            {
+                const { bytes, row, rows, size } = levelOf(format, width, height, level);
+                queue.writeTexture({ texture, mipLevel: level, origin: [0, 0, layer] }, pattern,
+                    { bytesPerRow: row, rowsPerImage: rows }, size);
+                await written(bytes);
+            }
+        }
+        return texture;
+    };
+    const madeBuffer = async bytes=>{
+        const size = Math.ceil(bytes / 4) * 4;
+        const buffer = device.createBuffer({ size, usage: 0x20 | 0x10 | 0x80 | 0x08 });
+        for (let at = 0; at < size; at += pattern.length)
+        {
+            queue.writeBuffer(buffer, at, pattern, 0, Math.min(pattern.length, size - at));
+        }
+        await written(size);
+        return buffer;
+    };
+    const canvas = document.getElementById('canvas');
+    let context = null;
+    const shown = async()=>{
+        context ??= canvas.getContext('webgpu');
+        context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+        for (let k = 0; k < 10; k++)
+        {
+            const encoder = device.createCommandEncoder();
+            encoder.beginRenderPass({ colorAttachments: [{
+                view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store',
+                clearValue: [0.2, 0.5, k / 10, 1] }] }).end();
+            queue.submit([encoder.finish()]);
+            await new Promise(requestAnimationFrame);
+        }
+    };
+    const make = async kind=>{
+        if (kind === 'canvas')
+        {
+            await shown();
+            return;
+        }
+        const objects = held.get(kind) ?? [];
+        held.set(kind, objects);
+        const list = kind in TEXTURES ? TEXTURES[kind] : BUFFERS[kind];
+        if (!blocks && list.some(([format])=>String(format).startsWith('bc')))
+        {
+            say(`${kind}: NOT MADE, this device has no BC formats`);
+            return;
+        }
+        for (const one of list)
+        {
+            for (let k = 0; k < one[kind in TEXTURES ? 5 : 1]; k++)
+            {
+                objects.push(kind in TEXTURES ? await madeTexture(one) : await madeBuffer(one[0]));
+            }
+        }
+    };
+    const total = ()=>{
+        let count = 0;
+        let bytes = 0;
+        for (const [kind, objects] of held)
+        {
+            count += objects.length;
+            bytes += objects.length / kindCount(kind) * kindBytes(kind);
+        }
+        window.answer = { count, bytes, refused, kinds: Object.fromEntries([...held].map(
+            ([kind, objects])=>[kind, objects.length])) };
+        return `held by our count: ${count} objects, ${MB(bytes)}; ${refused} refused`;
+    };
+    let busy = Promise.resolve();
+    const go = (name, kinds)=>{
+        busy = busy.then(async()=>{
+            say(`${name}: running`);
+            for (const kind of kinds)
+            {
+                await make(kind);
+            }
+            await queue.onSubmittedWorkDone();
+            say(`${name}: made. ${total()}`);
+        }).catch(e=>say(`${name}: FAILED ${e?.message ?? e}`));
+        return busy;
+    };
+    const gone = ()=>{
+        busy = busy.then(async()=>{
+            held.forEach(objects=>objects.forEach(one=>one.destroy()));
+            held.clear();
+            context?.unconfigure();
+            context = null;
+            await queue.onSubmittedWorkDone();
+            say(`let go of all. ${total()}`);
+        });
+        return busy;
+    };
+    const textures = Object.keys(TEXTURES);
+    const buffers = Object.keys(BUFFERS);
+    const steps = [['all', [...textures, ...buffers, 'canvas']], ['textures', textures],
+        ['buffers', buffers], ['canvas', ['canvas']],
+        ...[...textures, ...buffers].map(kind=>[kind, [kind]])];
+    const button = (text, press)=>{
+        const made = document.createElement('button');
+        made.textContent = text;
+        made.onclick = press;
+        document.getElementById('steps').append(made);
+    };
+    for (const [name, kinds] of steps)
+    {
+        const counted = kinds.filter(kind=>kind !== 'canvas');
+        button(`${name}: ${counted.reduce((sum, kind)=>sum + kindCount(kind), 0)}, ${
+            MB(counted.reduce((sum, kind)=>sum + kindBytes(kind), 0))}`, ()=>go(name, kinds));
+    }
+    button('Let go of all', gone);
+    const { vendor, architecture } = adapter.info ?? {};
+    say(`ready: ${vendor} ${architecture}, BC formats ${blocks ? 'there' : 'ABSENT'}`);
+    const known = new Map(steps);
+    for (const name of (new URLSearchParams(location.search).get('do') ?? '').split(','))
+    {
+        await (name === 'gone' ? gone() : known.has(name) ? go(name, known.get(name)) : null);
+    }
+}
+catch (e){
+    say(`FAILED ${e?.message ?? e}`);
+}
+</script>
+</body>
+</html>

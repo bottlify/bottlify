@@ -166,6 +166,25 @@ test('the ledger weighs labels by kind, their numbers taken out', ()=>{
     assert.equal(held.heaviestBuffers[0], 'uniforms#0: 1 4.0 MB', 'by label as before');
 });
 
+test('textures are weighed by the format asked for beside the one they lie in, and by shape', ()=>{
+    const device = bare();
+    const ledger = trackDevice(device);
+    const make = (/** @type {string | undefined} */ asked, /** @type {string} */ format,
+        /** @type {number} */ side, levels = 1)=>device.createTexture({ label: `t:${side}`, asked,
+        format, size: { width: side, height: side, depthOrArrayLayers: 1 },
+        mipLevelCount: levels, usage: 4 });
+    make('gl 0x83f1', 'rgba8unorm', 512);
+    const gone = make('gl 0x83f1', 'rgba8unorm', 256);
+    make('gl 0x83f1 in blocks', 'bc1-rgba-unorm', 512);
+    make(undefined, 'rgba8unorm', 512);
+    assert.deepEqual(ledger.diagnostics().textureFormats, ['gl 0x83f1 > rgba8unorm: 2 1.3 MB',
+        ' > rgba8unorm: 1 1.0 MB', 'gl 0x83f1 in blocks > bc1-rgba-unorm: 1 0.1 MB']);
+    gone.destroy();
+    const { textureFormats, heaviestShapes } = ledger.diagnostics();
+    assert.equal(textureFormats[0], 'gl 0x83f1 > rgba8unorm: 1 1.0 MB');
+    assert.ok(heaviestShapes.includes('gl 0x83f1 > rgba8unorm 512x512m1: 1 1.0 MB'));
+});
+
 test('the ledger keeps the last things the device was asked to make, shaders among them', ()=>{
     /** @type {any} */
     const device = {

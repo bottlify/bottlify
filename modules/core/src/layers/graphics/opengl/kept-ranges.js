@@ -119,6 +119,8 @@ class KeptRecord extends GuestSpan {
         this.at = 0;
         /** The device's copy, where the side draws. @type {any} */
         this.buffer = null;
+        /** The frame that drew it last, there. */
+        this.drawnIn = 0;
         this.min = 0;
         this.max = 0;
         /** @type {'uint16' | 'uint32'} */

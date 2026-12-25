@@ -60,6 +60,7 @@ const swapped = ()=>1;
  * @property {boolean} [dumpDraws]
  * @property {number} [dumpEvery]  the same for every this-many-th frame (`gpu.js`)
  * @property {number} [maxDraws]
+ * @property {boolean} [keepDraws]  the renderer's (`GpuServices`)
  * @property {string | null} [skipTexture]
  * @property {string | null} [probeTexture]
  * @property {import('./gpu.js').GpuServices['liveDump']} [liveDump]
@@ -141,6 +142,7 @@ export function createOpenglRoot(services){
                     dumpDraws: services.dumpDraws,
                     dumpEvery: services.dumpEvery,
                     maxDraws: services.maxDraws,
+                    keepDraws: services.keepDraws,
                     skipTexture: services.skipTexture,
                     probeTexture: services.probeTexture,
                     compressedTextures: services.compressedTextures,
