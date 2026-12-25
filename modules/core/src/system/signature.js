@@ -36,6 +36,7 @@ const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REF
 /** Floating types of four bytes. */
 const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclampf']);
 const [SPACE, OPEN, CLOSE, COMMA] = [0x20, 0x28, 0x29, 0x2c];
+const [STAR, UNDERLINE, SMALL_A, SMALL_Z] = [0x2a, 0x5f, 0x61, 0x7a];
 /** Structures wider than eight bytes, by their size in dwords: a pointer to a copy on x86-64. */
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
@@ -91,15 +92,18 @@ const splitParams = list=>{
 export const paramsOf = list=>{
     /** @type {string[]} */
     const params = [];
-    let base = '';
+    /** The last parameter that said its type. */
+    let typed = '';
     const parts = splitParams(list);
     for (let i = 0; i < parts.length; i++)
     {
-        let param = parts[i].trim().replace(/(\w)(?:\/\w+)+/g, '$1');
+        let param = parts[i].trim();
+        param = param.includes('/') ? param.replace(/(\w)(?:\/\w+)+/g, '$1') : param;
         if (!param)
         {
             continue;
         }
+        const base = typed !== '' && mayBeBare(param) ? baseOf(typed) : '';
         const bare = base ? /^(\**)\s*([a-z_]\w*)$/.exec(param) : null;
         const type = bare ? lastWord(base) : '';
         const float = DOUBLE.has(type) || SINGLE.has(type);
@@ -109,12 +113,25 @@ export const paramsOf = list=>{
         }
         else
         {
-            const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
-            base = typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
+            typed = param;
         }
         params.push(param);
     }
     return params;
+};
+
+/** Whether a parameter begins as one named bare does: a star, a small letter or a line under.
+ * @param {string} param */
+const mayBeBare = param=>{
+    const code = param.charCodeAt(0);
+    return code === STAR || code === UNDERLINE || code >= SMALL_A && code <= SMALL_Z;
+};
+
+/** The type a parameter gives those named bare after it; none where it is unnamed itself.
+ * @param {string} param */
+const baseOf = param=>{
+    const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
+    return typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
 };
 
 /** The lowercase words of C that are a type, not a parameter's name. */
@@ -754,33 +771,12 @@ export function partsOf(sig){
         throw new SyntaxError(`not a signature, \`RET Name(params)\`: ${sig}`);
     }
     return { result: head.slice(0, named.index).trim(), name: named[0],
-        params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
+        params: sig.includes('\n', open) ? sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ')
+            : sig.slice(open + 1, close) };
 }
 
 /** The pointer-sized integers that are a size: one past a dword is the largest there is. */
 const COUNTS = new Set(['size_t', 'SIZE_T']);
-
-/**
- * The dwords that hold a pointer-sized integer which is no size, by its sign: what a program
- * keeps in one is its own - an index, a hash, an address - and comes back as it was given.
- *
- * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
- */
-function numbersOf(params, shift){
-    /** @type {Record<number, 'iptr' | 'uptr'>} */
-    const numbers = {};
-    let word = shift;
-    for (const { written, kind, words } of parametersOf(params))
-    {
-        if (kind === 'iptr' || (kind === 'size' && !COUNTS.has(firstWord(
-            written.replace(NOT_TYPE, ' ').trim()))))
-        {
-            numbers[word] = kind === 'iptr' ? 'iptr' : 'uptr';
-        }
-        word += words;
-    }
-    return numbers;
-}
 
 /** @typedef {'u32' | 'handle' | 'u16' | 'i16' | 'u8' | 'i8'} DwordKind */
 
@@ -788,24 +784,66 @@ function numbersOf(params, shift){
 const DWORDS = new Set(['u32', 'handle', 'u16', 'i16', 'u8', 'i8']);
 
 /**
- * The dwords whose kind says more than their 32 bits: how much of the slot is the value - a
- * caller leaves the rest of a WORD's as it was - and by what sign.
+ * What a parameter's type says of a call's arguments. Its kind is taken where it says more than
+ * a dword's 32 bits do: how much of the slot is the value - a caller leaves the rest of a WORD's
+ * as it was - and by what sign (`dword`); or a pointer-sized integer that is no size, by its
+ * sign: what a program keeps in one is its own and comes back as it was given (`number`).
  *
- * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
+ * @typedef {{ words: number, quad: boolean, float: 'f32' | 'f64' | null, struct: number,
+ *     address: boolean, size: boolean, number: 'iptr' | 'uptr' | null,
+ *     dword: DwordKind | null }} Facts
  */
-function dwordsOf(params, shift){
-    /** @type {Record<number, DwordKind>} */
-    const dwords = {};
-    let word = shift;
-    for (const { kind, words } of parametersOf(params))
+
+/** @type {Facts} */
+const POINTER = Object.freeze({ words: 1, quad: false, float: null, struct: 0, address: true,
+    size: false, number: null, dword: null });
+
+/** By a type, or by a whole parameter where its name is not told from it. */
+/** @type {Map<string, Facts>} */
+const factsByType = new Map();
+/** What a type is not said by alone: the word after it may be more of it. */
+const QUALIFIERS = /\b(?:const|CONST|struct|enum|unsigned|signed|IN|OUT|OPTIONAL|_\w*)$/;
+
+/**
+ * A parameter as it is kept: without its name, where it ends in one. A process declares
+ * thousands of parameters of a few hundred types.
+ *
+ * @param {string} param
+ */
+function typeIn(param){
+    const at = param.lastIndexOf(' ');
+    const code = param.charCodeAt(at + 1);
+    if (at < 0 || code < SMALL_A || code > SMALL_Z || C_TYPES.test(param.slice(at + 1)))
     {
-        if (kind !== null && DWORDS.has(kind))
-        {
-            dwords[word] = /** @type {DwordKind} */ (kind);
-        }
-        word += words;
+        return param;
     }
-    return dwords;
+    const type = param.slice(0, at);
+    return QUALIFIERS.test(type) ? param : type;
+}
+
+/** @param {string} param @returns {Facts} */
+function factsOf(param){
+    if (param.includes('*') || param.includes('['))
+    {
+        return POINTER;
+    }
+    const key = typeIn(param);
+    let facts = factsByType.get(key);
+    if (facts === undefined)
+    {
+        const type = valueType(param);
+        const kind = kindOf(param);
+        const one = [param];
+        facts = { words: wordCount(type), quad: QUAD.has(type),
+            float: DOUBLE.has(type) ? 'f64' : SINGLE.has(type) ? 'f32' : null,
+            struct: STRUCT.get(type) ?? 0, address: pointerWords(one, true, false).length > 0,
+            size: pointerWords(one, false, true).length > 0,
+            number: kind === 'iptr' ? 'iptr' : kind === 'size' && !COUNTS.has(firstWord(
+                param.replace(NOT_TYPE, ' ').trim())) ? 'uptr' : null,
+            dword: kind !== null && DWORDS.has(kind) ? /** @type {DwordKind} */ (kind) : null };
+        factsByType.set(key, facts);
+    }
+    return facts;
 }
 
 /**
@@ -879,8 +917,31 @@ export function noRoomFor({ sig, noRoom }){
     return noRoomOf(result, name);
 }
 
-/** @type {Map<string, Shape>} */
-const shapes = new Map();
+/** By signature: a function's, a method's and a thiscall's. */
+/** @type {Map<string, Shape>[]} */
+const shapes = [new Map(), new Map(), new Map()];
+/** @type {Omit<Shape, 'argBytes' | 'addresses' | 'returns'>} */
+const NOTHING = Object.freeze({
+    quadwords: /** @type {number[]} */ (/** @type {unknown} */ (Object.freeze([]))),
+    floats: Object.freeze({}), structs: Object.freeze({}),
+    sizes: /** @type {number[]} */ (/** @type {unknown} */ (Object.freeze([]))),
+    numbers: Object.freeze({}), dwords: Object.freeze({}) });
+
+/** @type {string[]} */
+const NO_PARAMETERS = [];
+
+/** Whether each result, as it is written, is an address. @type {Map<string, boolean>} */
+const addressed = new Map();
+/** @param {string} result */
+function answersAddress(result){
+    let known = addressed.get(result);
+    if (known === undefined)
+    {
+        known = resultOf(result) === 'address';
+        addressed.set(result, known);
+    }
+    return known;
+}
 
 /**
  * An interface's methods in vtable order, each by the signature a header gives it: its name,
@@ -904,56 +965,75 @@ export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
  * @returns {Shape}
  */
 export function declarationOf(sig, { method = false, thiscall = false } = {}){
-    const key = `${method ? 'm' : thiscall ? 't' : 'f'}|${sig}`;
-    const known = shapes.get(key);
-    if (known)
+    const known = shapes[method ? 1 : thiscall ? 2 : 0];
+    const before = known.get(sig);
+    if (before)
     {
-        return known;
+        return before;
     }
     const { result, params } = partsOf(sig);
-    const shift = method || thiscall ? 1 : 0;
-    const args = paramsOf(params);
-    const { layout, words } = parameterLayout(args);
-    const quadwords = layout.quad.map(word=>word + shift);
-    /** @type {Record<number, 'f32' | 'f64'>} */
-    const floats = {};
-    for (const [word, kind] of Object.entries(layout.floats))
+    const listed = paramsOf(params);
+    const args = listed.length === 1 && /^void$/i.test(listed[0]) ? NO_PARAMETERS : listed;
+    // What few signatures have is one for all of them that have none.
+    /** @type {{ quadwords: number[], floats: Shape['floats'], structs: Shape['structs'],
+     *     sizes: number[], numbers: Shape['numbers'], dwords: Shape['dwords'] }} */
+    let { quadwords, floats, structs, sizes, numbers, dwords } = NOTHING;
+    const addresses = method || thiscall ? [0] : [];
+    let at = addresses.length;
+    const first = at;
+    for (let slot = 0; slot < args.length && args[slot] !== '...'; slot++)
     {
-        // A double is two dwords for a 64-bit caller and one slot; a float is in
-        // an XMM register among the first four slots, and past them its stack
-        // slot's low dword, which needs no word.
-        if (kind === 'f64' || layout.slots[Number(word)] + shift < 4)
+        const facts = factsOf(args[slot]);
+        const { words, float, number, dword } = facts;
+        const inStruct = facts.struct !== 0;
+        if (facts.quad)
         {
-            floats[Number(word) + shift] = kind;
+            quadwords = quadwords === NOTHING.quadwords ? [at] : [...quadwords, at];
         }
+        else if (float !== null)
+        {
+            // A double is two dwords for a 64-bit caller and one slot; a float is in
+            // an XMM register among the first four slots, and past them its stack
+            // slot's low dword, which needs no word.
+            if (float === 'f64' || slot + first < 4)
+            {
+                floats = floats === NOTHING.floats ? {} : floats;
+                floats[at] = float;
+            }
+        }
+        else if (inStruct)
+        {
+            structs = structs === NOTHING.structs ? {} : structs;
+            structs[at] = facts.struct;
+        }
+        else if (facts.address)
+        {
+            addresses.push(at);
+        }
+        else if (facts.size)
+        {
+            sizes = sizes === NOTHING.sizes ? [at] : [...sizes, at];
+        }
+        if (number !== null)
+        {
+            numbers = numbers === NOTHING.numbers ? {} : numbers;
+            numbers[at] = number;
+        }
+        if (dword !== null)
+        {
+            dwords = dwords === NOTHING.dwords ? {} : dwords;
+            dwords[at] = dword;
+        }
+        at += words;
     }
-    /** @type {Record<number, number>} */
-    const structs = {};
-    for (const [word, size] of Object.entries(layout.structs))
-    {
-        structs[Number(word) + shift] = size;
-    }
-    /** @param {number[]} places */
-    const placed = places=>places.map(word=>word + shift).filter(at=>!quadwords.includes(at)
-        && !quadwords.includes(at - 1) && floats[at] === undefined
-        && !Object.entries(structs).some(([from, size])=>at >= Number(from)
-            && at < Number(from) + size));
     /** @type {Shape} */
-    const shape = {
-        argBytes: (words + shift) * 4,
-        quadwords,
-        floats,
-        structs,
-        addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
-        sizes: placed(pointerWords(args, false, true)),
-        numbers: numbersOf(params, shift),
-        dwords: dwordsOf(params, shift),
-    };
-    if (resultOf(result) === 'address')
+    const shape = { argBytes: at * 4, quadwords, floats, structs, addresses, sizes, numbers,
+        dwords };
+    if (answersAddress(result))
     {
         shape.returns = 'pointer';
     }
-    shapes.set(key, Object.freeze(shape));
+    known.set(sig, Object.freeze(shape));
     return shape;
 }
 
