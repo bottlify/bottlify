@@ -60,6 +60,15 @@ const BODIES = [
     'const [a, ...b] = new Map([[1, 2], [3, 4]]).values(); return [a, b];',
     'const [f] = [x=>[x].map(([y])=>y)]; return f([4]);',
     'for (let [i, n] = [0, 3]; i < n; i++) log.push(i);',
+    // Assignments.
+    'let a = 1, b = 2; [a, b] = [b, a]; return [a, b];',
+    'let a = 1, b = 2; [a, b] = [b, a + b], log.push(a); return [a, b];',
+    'const o = { x: 1, y: [2, 3] }; [o.x, o.y[1]] = [o.y[1], o.x]; return o;',
+    'let i = 0; const l = [5, 6]; [i, l[i]] = [1, 9]; return [i, l];',
+    'let a, b; [a, , b] = new Set([1, 2, 3]); return [a, b];',
+    'let a, b; [a = 4, b] = [undefined, 2]; return [a, b];',
+    'let a; if (log) [a] = [log.push(1), log.push(2)]; else a = 3; return a;',
+    'let a = [1]; a = [[a[0]] = [7]]; return a;',
     // Loops.
     'for (const x of [1, 2, 3]) log.push(x);',
     'for (const x of []) log.push(x); return 1;',

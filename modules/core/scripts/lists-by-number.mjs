@@ -5,8 +5,8 @@
  */
 
 /**
- * Lists read by their numbers. `([handle, , bytes])=>`, `const [low, high] = pair` and
- * `for (const one of list)` go through an iterator and an answer an element, which V8 makes until
+ * Lists read by their numbers. `([handle, , bytes])=>`, `const [low, high] = pair`,
+ * `[a, b] = [b, a]` and `for (const one of list)` go through an iterator and an answer an element, which V8 makes until
  * it has compiled the function, and over a program's load that is most of its calls: 168 bytes
  * for three arguments taken apart, 288 for a loop over five. The sources keep the forms that read
  * well; a bundle has `list[0]` and a count in their place, and makes nothing for either.
@@ -223,6 +223,35 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
             ...takenApart(name, list)].join(', '));
     };
 
+    /**
+     * `[a, b] = [b, a];` as a statement: every value first, then each to its place, whose own
+     * object and key are read as it is come to.
+     *
+     * @param {ts.ExpressionStatement} node @returns {string | null}
+     */
+    const assignmentOf = node=>{
+        const { expression } = node;
+        if (!ts.isBinaryExpression(expression)
+            || expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken
+            || !ts.isArrayLiteralExpression(expression.left)
+            || !expression.left.elements.every(one=>ts.isIdentifier(one)
+                || ts.isPropertyAccessExpression(one) || ts.isElementAccessExpression(one)
+                || ts.isOmittedExpression(one)))
+        {
+            return null;
+        }
+        const { left: { elements: places }, right } = expression;
+        const items = ts.isArrayLiteralExpression(right) && right.elements.length >= places.length
+            && !right.elements.some(one=>ts.isSpreadElement(one) || ts.isOmittedExpression(one))
+            ? right.elements : null;
+        const list = fresh('l');
+        const held = items?.map(()=>fresh('l')) ?? places.map((_, index)=>`${list}[${index}]`);
+        const values = items ? items.map((one, index)=>`${held[index]} = ${anew(one)}`).join(', ')
+            : `${list} = ${helped('$list', anew(right))}`;
+        return keepLines(node.getText(source), `{ const ${values}; ${places.map((one, index)=>(
+            ts.isOmittedExpression(one) ? '' : `${anew(one)} = ${held[index]}; `)).join('')}}`);
+    };
+
     /** @param {ts.ForOfStatement} node @returns {string | null} */
     const loopOf = node=>{
         const { initializer, statement } = node;
@@ -252,7 +281,8 @@ export function listsByNumber(code, file = 'a.js', helpers = inFull){
         const own = ts.isFunctionLike(node)
             ? functionOf(/** @type {ts.FunctionLikeDeclaration} */ (node))
             : ts.isVariableDeclaration(node) ? declarationOf(node)
-                : ts.isForOfStatement(node) ? loopOf(node) : null;
+                : ts.isForOfStatement(node) ? loopOf(node)
+                    : ts.isExpressionStatement(node) ? assignmentOf(node) : null;
         return own ?? (ts.forEachChild(node, ()=>true) ? text(node) : null);
     };
 
