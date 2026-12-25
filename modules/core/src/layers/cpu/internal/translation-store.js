@@ -746,6 +746,10 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 reader.with(bodyOf(fileNameOf(key)), ()=>0);
             }
         },
+        /** @param {string} key */
+        dropModule(key){
+            store.forget(key);
+        },
         /** Lets a record go: one this run wrote for nothing it ran. @param {string} key */
         forget(key){
             if (brokenBy === null && !closing)

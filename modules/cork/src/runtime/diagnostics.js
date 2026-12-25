@@ -281,7 +281,8 @@ export function createDiagnostics(state){
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
-        relinks: 0, relinked: 0, adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
+        relinks: 0, relinked: 0, modulesDropped: 0,
+        adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
         relinkBytes: 0, unrunLetGo: 0, lightened: { steps: 0, regions: 0, dead: 0 },
         merges: 0, merged: 0, reforms: 0, copied: 0,
         // Whence a relink's or merge's functions came: taken from the store's modules, or why
@@ -674,6 +675,8 @@ export function createDiagnostics(state){
             // Of `relinked`, the regions moved to a module another runtime relinked
             // (`relinkedElsewhere`).
             adopted: counts.adopted,
+            // The stored modules no record named any more, let go of.
+            modulesDropped: counts.modulesDropped,
             // Takings up of another's relink between relinks of its own, and the looks at a
             // relink due by its count that waited: for a stretch of no new code
             // (`relinkQuiet`), or for another executor's relink (`claimRelink`).
