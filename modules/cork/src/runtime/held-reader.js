@@ -12,6 +12,7 @@
  * anywhere. No answer is one it can go wrong by, or never come back from.
  */
 
+import { atWorkspaceEnd } from '../emit/workspace.js';
 import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS } from './paged-words.js';
 import { ANY_TOP, factsIn, rowIn } from './entries.js';
 import { HEADER, NO_FACTS } from './region-facts.js';
@@ -39,12 +40,37 @@ export function heldTables(entries, facts, buffer){
         facts: placesOf(facts.wordPages) };
 }
 
-/** @param {HeldTables} tables */
+/** A page a reader cannot see: it holds nothing. */
+const NONE = new Uint32Array(PAGE_WORDS);
+/** The last reader's views, by page: the tables grow and seldom move, and a batch that made a
+ * view of each page anew left some hundred of them. @type {Uint32Array[][]} */
+const views = [[], [], []];
+atWorkspaceEnd(()=>views.forEach(kept=>{ kept.length = 0; }));
+
+/** @param {ArrayBufferLike} buffer @param {number[]} places @param {Uint32Array[]} kept */
+function viewsAt(buffer, places, kept){
+    kept.length = places.length;
+    for (let page = 0; page < places.length; page++)
+    {
+        const at = places[page];
+        const view = kept[page];
+        if (at < 0)
+        {
+            kept[page] = NONE;
+        }
+        else if (view === undefined || view.byteOffset !== at || view.buffer !== buffer)
+        {
+            kept[page] = new Uint32Array(buffer, at, PAGE_WORDS);
+        }
+    }
+    return kept;
+}
+
+/** Good until the next is made: a thread forms one batch at a time. @param {HeldTables} tables */
 export function createHeldReader({ buffer, keyMask, keys, rows, facts }){
-    const none = new Uint32Array(PAGE_WORDS);
-    const viewsOf = (/** @type {number[]} */ places)=>places.map(at=>(at < 0 ? none
-        : new Uint32Array(buffer, at, PAGE_WORDS)));
-    const [keyPages, rowPages, factPages] = [keys, rows, facts].map(viewsOf);
+    const keyPages = viewsAt(buffer, keys, views[0]);
+    const rowPages = viewsAt(buffer, rows, views[1]);
+    const factPages = viewsAt(buffer, facts, views[2]);
     const whole = keyPages.length * PAGE_WORDS > keyMask;
     return {
         /** The facts of the region with an entry at an address and top, or `NO_FACTS`.

@@ -20,6 +20,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
+import { createRecent } from '../../../system/recent.js';
 import { foldName } from '../../../system/text.js';
 
 /**
@@ -56,7 +57,7 @@ const usableName = name=>{
 export { foldName };
 
 /** @param {string} name */
-const hasWildcard = name=>name.includes('*') || name.includes('?');
+export const hasWildcard = name=>name.includes('*') || name.includes('?');
 
 /**
  * Strips what Win32 strips from a component before looking it up: trailing dots
@@ -284,9 +285,10 @@ export function splitPattern(text){
  * @param {string} name
  * @returns {boolean}
  */
-export function matchName(pattern, name){
-    const p = foldName(pattern);
-    const n = foldName(name);
+export const matchName = (pattern, name)=>matchFolded(foldName(pattern), foldName(name));
+
+/** `matchName` of a pattern and a name folded already. @param {string} p @param {string} n */
+export function matchFolded(p, n){
 
     /**
      * @param {number} pi
@@ -365,6 +367,9 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
     /** @type {Map<string, string[]>} */
     const current = new Map([[drive.toUpperCase(), [...directory]]]);
     let active = drive.toUpperCase();
+    /** What the last texts came to, until a current directory moves.
+     * @type {ReturnType<typeof createRecent<string, Readonly<ResolvedPath>>>} */
+    const recent = createRecent(4);
 
     return {
         drive: ()=>active,
@@ -383,24 +388,33 @@ export function createDirectoryState({ drive = 'C', directory = [] } = {}){
         setCurrent(letter, components){
             active = letter.toUpperCase();
             current.set(active, [...components]);
+            recent.clear();
         },
 
         /**
-         * Resolves a path against the current directories into an absolute one.
+         * Resolves a path against the current directories into an absolute one: the same
+         * object for the same path asked again, which nobody writes to.
          *
          * @param {string} text
-         * @returns {ResolvedPath}
+         * @returns {Readonly<ResolvedPath>}
          */
         resolve(text){
+            const known = recent.get(text);
+            if (known !== undefined)
+            {
+                return known;
+            }
             const parsed = parsePath(text);
             const letter = parsed.drive ?? active;
             const base = parsed.rooted ? [] : (current.get(letter) ?? []);
-            return {
+            const components = normalise(base.length === 0 ? parsed.components
+                : [...base, ...parsed.components]);
+            return recent.keep(text, Object.freeze({
                 drive: letter,
-                components: normalise([...base, ...parsed.components]),
+                components: /** @type {string[]} */ (Object.freeze(components)),
                 device: parsed.device,
                 wildcard: parsed.wildcard,
-            };
+            }));
         },
     };
 }

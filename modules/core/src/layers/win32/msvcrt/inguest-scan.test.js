@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMPILED } from './inguest-scan.calls.js';
 import * as sources from './inguest-scan.js';
-import { createScanFunctions } from './scan.js';
+import { scansOver } from './variadic.fixture.js';
 import { guestThrough } from './guest-window.fixture.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { caseOf, pick } from './scan-cases.fixture.js';
@@ -114,7 +114,7 @@ function hostOf(bytes, slotBytes){
                 bytes.set(written, address - DATA);
             }
         }, /** @type {4 | 8} */ (slotBytes)) };
-    return createScanFunctions(host).sscanf.handler;
+    return scansOver(host, ['vsscanf']).vsscanf.handler;
 }
 
 test('sscanf in the guest answers and stores what the host\'s scanner does, or hands the call'

@@ -138,20 +138,20 @@ export function threadCallsCode({ at, trap, lock }){
  * The routine for an x86-64 process, in its convention: a thread begins at
  * `at` as a function is entered, RSP eight past a multiple of 16 with the
  * return address there and the 32 bytes of home space above it, its
- * parameter in RCX and its start routine in RDX (the kernel's x64 frame).
+ * start routine in RCX and its parameter in RDX (the kernel's x64 frame).
  * Each call is made with RSP a multiple of 16 and home space below the
  * callee's return address, and the routines' (base, reason, NULL) go in RCX,
  * EDX and R8. RBX, RSI and RDI are the callee's to keep, so the walk keeps
  * them:
  *
- *            mov [rsp+8], rcx       ; the parameter and the start routine,
+ *            mov [rsp+8], rcx       ; the start routine and the parameter,
  *            mov [rsp+16], rdx      ; into the home space they came with
  *            sub rsp, 40
  *            mov ecx, DLL_THREAD_ATTACH
  *            call walk
  *            add rsp, 40
- *            mov rcx, [rsp+8]
- *            jmp qword [rsp+16]     ; the start routine, as the thread began
+ *            mov rcx, [rsp+16]
+ *            jmp qword [rsp+8]      ; the start routine, as the thread began
  *
  *     walk:  push rbx               ; walk(reason in ECX)
  *            push rsi
@@ -197,8 +197,8 @@ export function longThreadCallsCode({ at, trap, lock }){
         0xb9, ...imm32(DLL_THREAD_ATTACH),
         0xe8, ...imm32((walk - (at + 24)) | 0),
         0x48, 0x83, 0xc4, 0x28,
-        0x48, 0x8b, 0x4c, 0x24, 0x08,
-        0xff, 0x64, 0x24, 0x10,
+        0x48, 0x8b, 0x4c, 0x24, 0x10,
+        0xff, 0x64, 0x24, 0x08,
     ];
     /** @param {number} routine */
     const call = routine=>[0xb8, ...imm32(routine), 0xff, 0xd0];

@@ -12,7 +12,7 @@ import { createConversionFunctions } from '../msvcrt/convert.js';
 import { createScanFunctions } from '../msvcrt/scan.js';
 import { createSortFunctions } from '../msvcrt/sort.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
-import { spreadLists } from '../msvcrt/variadic.fixture.js';
+import { scansOver, spreadLists } from '../msvcrt/variadic.fixture.js';
 
 const machine = ()=>{
     const memory = new Uint8Array(0x1000);
@@ -137,8 +137,10 @@ test('sscanf reads no floating-point field, and stops at one', ()=>{
     const { memory, view, io } = memoryIo();
     const strings = new Map([[0x10, '10'], [0x20, '%d'], [0x30, '%f'], [0x40, '%d %f %d'],
         [0x50, '1 2.5 3']]);
-    const msvcrt = createScanFunctions(/** @type {any} */ ({ guest: { ...guestWindow(memory),
-        cstr: (/** @type {number} */ at)=>strings.get(at) ?? '' } }));
+    const guest = { ...guestWindow(memory),
+        cstr: (/** @type {number} */ at)=>strings.get(at) ?? '' };
+    const msvcrt = { ...createScanFunctions(/** @type {any} */ ({ guest })),
+        ...scansOver({ guest: { ...guest, A: { read: guest.cstr, wide: false } } }, ['sscanf']) };
     const ntdll = /** @type {Record<string, any>} */ (spreadLists(
         createNtdllCrt({ ...io, crt: msvcrt }), guestWindow(memory), 0x300));
     assert.equal(ntdll.sscanf.handler([0x10, 0x20, 0x200]), 1);

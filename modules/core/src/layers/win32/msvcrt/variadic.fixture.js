@@ -10,6 +10,18 @@
  */
 
 import { argBytesOf } from '../../../system/signature.js';
+import { createScanStore } from './scan.js';
+import { createTextForms } from './text-forms.js';
+
+/**
+ * msvcrt's scans of a string over a memory, with no runtime around them.
+ *
+ * @template {string} N
+ * @param {{ guest: any }} host @param {N[]} names @returns {Record<N, any>}
+ */
+export const scansOver = (host, names)=>createTextForms({ guest: host.guest, errno: ()=>{},
+    text: ()=>'', values: ()=>[], store: createScanStore(/** @type {any} */ (host)),
+    toConsole: ()=>{}, streams: ()=>null })(names);
 
 /**
  * A runtime's table, each variadic function's handler taking its arguments one after another.

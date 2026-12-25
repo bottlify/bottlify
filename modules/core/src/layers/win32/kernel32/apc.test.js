@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createApcs, WAIT_IO_COMPLETION } from './apc.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -39,7 +40,19 @@ function machine(/** @type {4 | 8} */ width = 4){
     let registered = 0;
     let entering = false;
 
+    /** @param {string} name */
+    const plain = name=>(/** @type {number[]} */ args)=>{
+        calls.push({ name, args, alertable: entering });
+        return name === 'WaitForSingleObject' || name === 'Sleep' ? 'parked' : 1;
+    };
+
+    /** @type {(thread: any) => void} */
+    let ends = ()=>{};
     const kernel = {
+        /** @param {(thread: any) => void} listener */
+        onThreadEnd: listener=>{
+            ends = listener;
+        },
         /** @param {any} thread @param {() => any} wait */
         alertably: (thread, wait)=>{
             entering = true;
@@ -103,14 +116,13 @@ function machine(/** @type {4 | 8} */ width = 4){
         guest: memory,
         setLastError: code=>errors.push(code),
         divergence: (_api, detail)=>said.push(detail),
-        call: name=>(/** @type {number[]} */ args)=>{
-            calls.push({ name, args, alertable: entering });
-            return name === 'WaitForSingleObject' || name === 'Sleep' ? 'parked' : 1;
-        },
+        call: plain,
     });
     return {
-        apcs, main, worker, memory, guest, calls, alerted, errors, said,
+        apcs, main, worker, memory, guest, calls, alerted, errors, said, plain,
         registered: ()=>registered,
+        /** @param {any} thread */
+        ends: thread=>ends(thread),
         /** @param {any} thread */
         run: thread=>{
             current = thread;
@@ -151,6 +163,23 @@ test('a routine queued to a thread that is not waiting alertably only waits in i
     assert.equal(m.registered(), 0, 'no stub is taken for nothing');
 });
 
+test('the word a wait in the guest reads counts what is queued, less what ran or never will',
+    async()=>{
+        const m = machine(4);
+        const count = ()=>m.memory.u32(0x20);
+        m.worker.alertable = false;
+        m.apcs.queue(m.worker, 0x00405000, [1]);
+        m.apcs.mirror(0x20);
+        assert.equal(count(), 1, 'one queued before there was a word');
+        m.apcs.queue(m.worker, 0x00405000, [2]);
+        m.apcs.queue(m.main, 0x00405000, [3]);
+        assert.equal(count(), 3);
+        await m.apcs.table.WaitForSingleObjectEx.handler([0x50, 100, 1]);
+        assert.equal(count(), 2, 'the caller\'s own ran');
+        m.ends(m.worker);
+        assert.equal(count(), 0, 'a thread that ended runs none of its');
+    });
+
 test('an alertable wait with something queued runs it and does not wait at all', async()=>{
     const m = machine();
     m.apcs.table.QueueUserAPC.handler([0x00405000, 0xfffffffe, 3]);
@@ -170,8 +199,23 @@ test('an alertable wait with nothing queued is the plain wait, made alertable', 
 
     assert.deepEqual(m.calls, [
         { name: 'WaitForSingleObject', args: [0x50, 100], alertable: true },
-        { name: 'Sleep', args: [16], alertable: false },
+        // The call's own list, its flag after what Sleep reads.
+        { name: 'Sleep', args: [16, 0], alertable: false },
     ]);
+});
+
+test('a wait that is not alertable is handed on with nothing made', async()=>{
+    const m = machine();
+    const args = [0x50, 0, 0];
+    const made = await bytesPerCall(()=>{
+        m.calls.length = 0;
+        m.apcs.table.WaitForSingleObjectEx.handler(args);
+    });
+    const plain = await bytesPerCall(()=>{
+        m.calls.length = 0;
+        m.plain('WaitForSingleObject')(args);
+    });
+    assert.ok(made - plain < 16, `${made} bytes a call, ${plain} the plain wait`);
 });
 
 test('routines queued while routines run are run by the same wait', async()=>{

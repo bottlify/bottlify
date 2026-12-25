@@ -240,7 +240,8 @@ export function wholeArguments({ kinds, word }, values){
  * bytes of home space - each slot by its kind (`argumentPlan`), into `args`.
  *
  * @param {ArgumentPlan} plan
- * @param {{ readReg64(name: string): bigint, readXmm(index: number): ArrayLike<number> }} cpu
+ * @param {{ readRegHalf(name: string, high: boolean): number,
+ *     readXmm(index: number): ArrayLike<number> }} cpu
  * @param {{ readU32(address: number): number,
  *     writeU32(address: number, value: number): void }} memory
  * @param {number} rsp  the trap's RSP, its return address there
@@ -261,9 +262,10 @@ export function readLongArguments(plan, cpu, memory, rsp, args){
             // convention): with them there, the slots lie in a row.
             for (let home = slot; home < REGISTERS.length; home++)
             {
-                const value = cpu.readReg64(REGISTERS[home]);
-                memory.writeU32(rsp + 8 + home * 8, Number(BigInt.asUintN(32, value)));
-                memory.writeU32(rsp + 12 + home * 8, Number(BigInt.asUintN(32, value >> 32n)));
+                memory.writeU32(rsp + 8 + home * 8,
+                    cpu.readRegHalf(REGISTERS[home], false) >>> 0);
+                memory.writeU32(rsp + 12 + home * 8,
+                    cpu.readRegHalf(REGISTERS[home], true) >>> 0);
             }
             args[word] = stack;
             continue;
@@ -272,10 +274,9 @@ export function readLongArguments(plan, cpu, memory, rsp, args){
         {
             // The caller's copy, wherever its address is: a stack lies below
             // 4 GiB, and a copy the caller keeps past it is read there.
-            const value = slot < 4 ? cpu.readReg64(REGISTERS[slot]) : null;
-            const at = value !== null
-                ? addressOf(Number(BigInt.asUintN(32, value)),
-                    Number(BigInt.asUintN(32, value >> 32n)))
+            const at = slot < 4
+                ? addressOf(cpu.readRegHalf(REGISTERS[slot], false) >>> 0,
+                    cpu.readRegHalf(REGISTERS[slot], true) >>> 0)
                 : addressOf(memory.readU32(stack), memory.readU32(stack + 4) >>> 0);
             for (let k = 0; k < words && word + k < count; k++)
             {
@@ -297,9 +298,8 @@ export function readLongArguments(plan, cpu, memory, rsp, args){
         }
         if (slot < 4)
         {
-            const value = cpu.readReg64(REGISTERS[slot]);
-            low = Number(BigInt.asIntN(32, value));
-            upper = Number(BigInt.asUintN(32, value >> 32n));
+            low = cpu.readRegHalf(REGISTERS[slot], false);
+            upper = cpu.readRegHalf(REGISTERS[slot], true) >>> 0;
         }
         else
         {
@@ -365,13 +365,17 @@ export function longAnswer(result, high, zeroExtends){
     {
         return BigInt.asUintN(64, result);
     }
-    if (high !== null)
-    {
-        return BigInt(high) << 32n | BigInt(result >>> 0);
-    }
-    return zeroExtends ? BigInt(unsignedAddress(result))
-        : BigInt.asUintN(64, BigInt(signedAnswer(result)));
+    return BigInt(answerHigh(result, high, zeroExtends) >>> 0) << 32n | BigInt(result >>> 0);
 }
+
+/**
+ * The high dword of a `longAnswer` that is a number, the low one being the number's own: the
+ * bridge writes RAX by the two, as a bigint made for each call's answer is garbage.
+ *
+ * @param {number} result @param {number | null} high @param {boolean} zeroExtends
+ */
+export const answerHigh = (result, high, zeroExtends)=>high ?? Math.floor(
+    (zeroExtends ? unsignedAddress(result) : signedAnswer(result)) / 2 ** 32);
 
 /**
  * An answer of any other kind as RAX takes it: a dword by its sign, a pointer-sized integer past

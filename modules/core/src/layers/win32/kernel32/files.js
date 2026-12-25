@@ -58,7 +58,7 @@ import {
 import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
-import { foldName } from '../../../system/text.js';
+import { foldName, sameName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
@@ -537,7 +537,7 @@ const modeOf = file=>file.mode ?? (file.overlapped ? 0 : FILE_SYNCHRONOUS_IO_NON
  *
  * @param {number} flags
  */
-const modeOfFlags = flags=>(((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0
+const modeOfFlags = flags=>((flags & FILE_FLAG_OVERLAPPED) !== 0
     ? 0 : FILE_SYNCHRONOUS_IO_NONALERT)
     | (((flags >>> 0) & FILE_FLAG_SEQUENTIAL_SCAN) !== 0 ? FILE_SEQUENTIAL_ONLY : 0)
     | (((flags >>> 0) & FILE_FLAG_WRITE_THROUGH) !== 0 ? FILE_WRITE_THROUGH : 0)
@@ -876,21 +876,21 @@ export function withSystemLibraries(real, libraries, where = {}){
         return real;
     }
     const system = foldName(SYSTEM_DIRECTORY);
+    /** @param {string} name  folded @returns {string | null} */
+    const libraryNamed = name=>libraries().find(each=>foldName(each) === name) ?? null;
     /** @param {string} path @returns {string | null} the library's own spelling */
     const libraryAt = path=>{
-        const lower = foldName(path);
-        const cut = lower.lastIndexOf('\\');
-        const name = lower.slice(cut + 1);
-        const library = libraries().find(each=>foldName(each) === name);
-        if (library === undefined)
+        const cut = path.lastIndexOf('\\');
+        const home = where.homeOf?.(path.slice(cut + 1)) ?? null;
+        const folder = foldName(path.slice(0, cut));
+        // The folder first: a program asks after thousands of files, few of them there.
+        // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
+        if (home !== null ? folder !== foldName(home)
+            : folder !== system && !(where.wow64 && folder === WOW64_FOLDER))
         {
             return null;
         }
-        const homeOf = where.homeOf?.(library);
-        const home = homeOf ? foldName(homeOf) : system;
-        // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
-        const homes = home === system && where.wow64 ? [system, WOW64_FOLDER] : [home];
-        return homes.includes(lower.slice(0, cut)) ? library : null;
+        return libraryNamed(foldName(path.slice(cut + 1)));
     };
     /**
      * The program this build runs in place of a system one there (`SYSTEM_PROGRAMS`):
@@ -1444,6 +1444,10 @@ export function createFileFunctions(host){
     const pathArgument = pointer=>fullPath(
         pointer === 0 ? '' : readName(wholeAddress(pointer), MAX_PATH_LIST));
 
+    /** An absolute path with nothing to turn: a drive's, by backslashes alone, no name empty or
+     * ending in a dot or a space. */
+    const PLAIN_PATH = /^[A-Za-z]:(?:\\[^\\/]*[^\\/. ])+$/;
+
     /**
      * Turns what the guest wrote into the absolute path the filesystem takes.
      * Forward slashes are accepted because Windows accepts them, `.` and `..`
@@ -1454,9 +1458,9 @@ export function createFileFunctions(host){
      * @param {string} given
      */
     function fullPath(given){
-        if (given === '')
+        if (given === '' || PLAIN_PATH.test(given))
         {
-            return '';
+            return given;
         }
         // A volume's own name is its drive's root, `\\?\` and all.
         const volume = onVolume(given);
@@ -1469,21 +1473,27 @@ export function createFileFunctions(host){
         }
         const written = driveRelative(name.replace(/\//g, '\\'));
         const rooted = isAbsolute(written) ? written : underCurrentDirectory(written);
+        if (PLAIN_PATH.test(rooted))
+        {
+            return rooted;
+        }
         // A UNC path's root is its leading pair of separators; anything else
         // rooted here is a drive letter, colon, separator.
         const root = rooted.startsWith('\\\\') ? '\\\\' : rooted.slice(0, 3);
         /** @type {string[]} */
         const parts = [];
         const pieces = rooted.slice(root.length).split('\\');
-        pieces.forEach((part, index)=>{
+        for (let index = 0; index < pieces.length; index++)
+        {
+            const part = pieces[index];
             if (part === '' || part === '.')
             {
-                return;
+                continue;
             }
             if (part === '..')
             {
                 parts.pop();
-                return;
+                continue;
             }
             // A name cannot end in a dot or a space: the last one's are
             // dropped (`file.txt. ` is `file.txt`, and a name of nothing else
@@ -1497,7 +1507,7 @@ export function createFileFunctions(host){
             {
                 parts.push(kept);
             }
-        });
+        }
         return root + parts.join('\\');
     }
 
@@ -1624,7 +1634,7 @@ export function createFileFunctions(host){
      *
      * @param {string} path
      */
-    const wildcardName = path=>/[*?]/.test(path.slice(path.lastIndexOf(SEPARATOR) + 1));
+    const wildcardName = path=>/[*?][^\\]*$/.test(path);
 
     /**
      * Whether a reparse tag is one no filter here answers: every tag but
@@ -2423,7 +2433,7 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_ACCESS_DENIED);
         }
-        if ((backup >>> 0) !== 0)
+        if (backup !== 0)
         {
             const kept = renamePath(target, text.path(backup), true);
             if (kept !== 1)
@@ -2905,19 +2915,19 @@ export function createFileFunctions(host){
      * opening the name (`pipes.query`) - a normal file while an instance
      * listened, ERROR_PIPE_BUSY while none does.
      *
-     * @param {number} name @param {any} text
+     * @param {string} given  what the caller wrote
      * @returns {number | null}  the error, 0, or null for a name that is no pipe's
      */
-    const pipeQuery = (name, text)=>(name !== 0 && host.pipes && isPipeName(text.raw(name))
-        ? host.pipes.query(text.raw(name)) : null);
+    const pipeQuery = given=>(host.pipes && isPipeName(given) ? host.pipes.query(given) : null);
 
     const getFileAttributes = oneName('DWORD GetFileAttributes(LPCSTR)', ([name], text)=>{
-        const piped = pipeQuery(name, text);
+        const given = text.raw(name);
+        const piped = pipeQuery(given);
         if (piped !== null)
         {
             return piped === 0 ? FILE_ATTRIBUTE_NORMAL : fail(piped, INVALID_FILE_ATTRIBUTES);
         }
-        const path = text.path(name);
+        const path = fullPath(given);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
         {
@@ -2934,7 +2944,8 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const piped = pipeQuery(name, text);
+        const given = text.raw(name);
+        const piped = pipeQuery(given);
         if (piped !== null)
         {
             if (piped !== 0)
@@ -2945,7 +2956,7 @@ export function createFileFunctions(host){
             guest.fill(out + 4, 0, WIN32_FILE_ATTRIBUTE_DATA_SIZE - 4);
             return 1;
         }
-        const path = text.path(name);
+        const path = fullPath(given);
         const entry = files.stat(path);
         if (!entry || !entry.exists)
         {
@@ -3119,7 +3130,8 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const path = text.path(name);
+        const given = text.raw(name);
+        const path = fullPath(given);
         if (wildcardName(path))
         {
             return fail(ERROR_INVALID_NAME);
@@ -3128,7 +3140,6 @@ export function createFileFunctions(host){
         {
             return fail(missing(path));
         }
-        const given = text.raw(name);
         return text.write(buffer, size, long ? longCase(given) : given);
     });
     const getLongPathName = pathForm('DWORD GetLongPathName(LPCSTR lpszShortPath, '
@@ -3170,11 +3181,12 @@ export function createFileFunctions(host){
         // and "..", when the expression takes them - a program that skips the
         // first two entries unseen relies on it.
         const expression = win32Expression(pattern);
-        const dots = /^[A-Za-z]:\\?$/.test(directory) ? []
+        const wild = /[*?<>"]/.test(pattern);
+        const dots = !wild || /^[A-Za-z]:\\?$/.test(directory) ? []
             : ['.', '..'].map(dot=>({ ...holder, name: dot, isDirectory: true, size: 0 }));
         // A name without wildcards is looked up as itself, which finds the
         // libraries this build implements in the system folder too.
-        const listed = files.list(directory, /[*?<>"]/.test(pattern) ? '*' : pattern) ?? [];
+        const listed = files.list(directory, wild ? '*' : pattern) ?? [];
         const entries = [...dots, ...listed]
             .filter(entry=>isNameInExpression(expression, entry.name));
         if (entries.length === 0)
@@ -3227,7 +3239,7 @@ export function createFileFunctions(host){
         }
         // A colon past the drive's own is no name -- C:c:\windows -- and a
         // name in the device namespace that is no device is not found.
-        if (!raw.startsWith('\\\\') && /:/.test(raw.slice(2)))
+        if (!raw.startsWith('\\\\') && raw.indexOf(':', 2) >= 0)
         {
             return ERROR_INVALID_NAME;
         }
@@ -3311,12 +3323,12 @@ export function createFileFunctions(host){
 
         const named = files.stat(path);
         const landed = named?.reparseTag && ((flags >>> 0) & FILE_FLAG_OPEN_REPARSE_POINT) === 0
-            ? throughReparse(path, named) : { path };
-        if (landed.error !== undefined)
+            ? throughReparse(path, named) : null;
+        if (landed !== null && landed.error !== undefined)
         {
             return { error: landed.error };
         }
-        if (landed.path !== path)
+        if (landed !== null && landed.path !== path)
         {
             return openPathOnce(landed.path, { access, share, disposition,
                 flags: (flags >>> 0) | FILE_FLAG_OPEN_REPARSE_POINT, mode: kept, native },
@@ -3352,7 +3364,7 @@ export function createFileFunctions(host){
                 { path, node: null, directory: true, read: false, write: false, position: 0,
                     held: hold.held, ...deleteOnClose ? { deleteOnClose } : {},
                     // A folder watched through a completion port is opened so.
-                    ...((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0 ? { overlapped: true } : {} },
+                    ...(flags & FILE_FLAG_OVERLAPPED) !== 0 ? { overlapped: true } : {} },
                 mappedAccess('file', rights | implied | (deleteOnClose ? DELETE : 0)));
             return { handle, existed: true };
         }
@@ -3438,7 +3450,7 @@ export function createFileFunctions(host){
         }
         // A handle opened for overlapped I/O keeps no file pointer of its
         // own that a read or write moves: each says where in its OVERLAPPED.
-        const overlapped = ((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0;
+        const overlapped = (flags & FILE_FLAG_OVERLAPPED) !== 0;
         const writeAttributes = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_ATTRIBUTES)) !== 0;
         // FILE_FLAG_DELETE_ON_CLOSE asks for DELETE with it, as CreateFile does.
@@ -3463,8 +3475,10 @@ export function createFileFunctions(host){
         + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
         + 'DWORD dwFlagsAndAttributes, '
         + 'HANDLE hTemplateFile)', ([name, access, share, attributes, disposition, flags], text)=>{
+        // Read once: each reading is a string made of the program's bytes.
+        const given = name === 0 ? '' : text.raw(name);
         // The one device opened by name: the mount manager, whatever was asked of it.
-        if (name !== 0 && text.raw(name).toLowerCase() === MOUNT_MANAGER.toLowerCase())
+        if (name !== 0 && sameName(given, MOUNT_MANAGER))
         {
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'mountmgr' });
@@ -3473,28 +3487,29 @@ export function createFileFunctions(host){
         // any directory or as \\.\CONIN$): the console's own handles, the ones
         // GetStdHandle answers for a process that was handed none.
         const consoleDevice = name === 0 ? null
-            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(text.raw(name));
+            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(given);
         if (consoleDevice)
         {
             host.setLastError(ERROR_SUCCESS);
             return consoleDevice[1].toUpperCase() === 'CONIN' ? HANDLE_STDIN : HANDLE_STDOUT;
         }
+        const path = fullPath(given);
         // The null device, by its name in any directory or as \\.\NUL: what
         // is written to it goes nowhere, and reading it is the end at once.
-        if (name !== 0 && (/^\\\\\.\\nul$/i.test(text.raw(name))
-            || files.deviceOf?.(text.path(name)) === 'NUL'))
+        if (name !== 0 && (/^\\\\\.\\nul$/i.test(given)
+            || files.deviceOf?.(path) === 'NUL'))
         {
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'nul' });
         }
         // The pipe device by its Win32 name, `\\.\pipe` (its root with a
         // separator after), opens as the native name of it does.
-        const deviceName = name === 0 ? null : /^\\\\[.?]\\pipe(\\?)$/i.exec(text.raw(name));
+        const deviceName = name === 0 ? null : /^\\\\[.?]\\pipe(\\?)$/i.exec(given);
         if (deviceName && host.pipes)
         {
             const device = host.pipes.nativeOpen({ root: 0, name: `\\??\\pipe${deviceName[1]}` },
                 (access | SYNCHRONIZE | FILE_READ_ATTRIBUTES) >>> 0,
-                ((flags >>> 0) & FILE_FLAG_OVERLAPPED) !== 0 ? 0 : FILE_SYNCHRONOUS_IO_NONALERT,
+                (flags & FILE_FLAG_OVERLAPPED) !== 0 ? 0 : FILE_SYNCHRONOUS_IO_NONALERT,
                 FILE_OPEN);
             if (device && 'handle' in device)
             {
@@ -3503,11 +3518,11 @@ export function createFileFunctions(host){
             }
         }
         // A pipe's name opens a client end of an instance that listens.
-        if (name !== 0 && host.pipes && isPipeName(text.raw(name)))
+        if (name !== 0 && host.pipes && isPipeName(given))
         {
             // CreateFile asks the native open for the attributes and a wait
             // on the handle beside what the caller asked, as for any file.
-            const client = host.pipes.open(text.raw(name),
+            const client = host.pipes.open(given,
                 (access | SYNCHRONIZE | FILE_READ_ATTRIBUTES) >>> 0, flags, attributes);
             if ('error' in client)
             {
@@ -3517,9 +3532,9 @@ export function createFileFunctions(host){
             return client.handle;
         }
         // A mailslot's name opens its client end.
-        if (name !== 0 && host.mailslots && isMailslotName(text.raw(name)))
+        if (name !== 0 && host.mailslots && isMailslotName(given))
         {
-            const client = host.mailslots.open(text.raw(name), access);
+            const client = host.mailslots.open(given, access);
             if ('error' in client)
             {
                 return fail(client.error, INVALID_HANDLE_VALUE);
@@ -3527,7 +3542,7 @@ export function createFileFunctions(host){
             host.setLastError(ERROR_SUCCESS);
             return client.handle;
         }
-        const refusal = nameRefusal(text.raw(name), text.path(name),
+        const refusal = nameRefusal(given, path,
             disposition !== OPEN_EXISTING && disposition !== TRUNCATE_EXISTING, flags);
         if (refusal !== 0)
         {
@@ -3535,7 +3550,7 @@ export function createFileFunctions(host){
         }
         // CreateFile asks, beside what it was asked, to wait on the handle and
         // to read the file's attributes, as Windows' does.
-        const opened = openPath(text.path(name), { access, share, disposition, flags },
+        const opened = openPath(path, { access, share, disposition, flags },
             FILE_IMPLIED);
         if ('error' in opened)
         {
@@ -3551,7 +3566,7 @@ export function createFileFunctions(host){
         // does not take one.
         if (!opened.existed)
         {
-            host.recordFileSecurity?.(text.path(name), securityDescriptorOf(attributes));
+            host.recordFileSecurity?.(path, securityDescriptorOf(attributes));
         }
         return opened.handle;
     }, INVALID_HANDLE_VALUE);
@@ -3952,7 +3967,8 @@ export function createFileFunctions(host){
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const pack64 = (lowPart, highPart)=>(BigInt(highPart) << 32n) | BigInt(lowPart);
+    const pack64 = (lowPart, highPart)=>(highPart === 0 ? BigInt(lowPart)
+        : (BigInt(highPart) << 32n) | BigInt(lowPart));
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one
@@ -3995,15 +4011,18 @@ export function createFileFunctions(host){
             return ERROR_INVALID_PARAMETER;
         }
         const key = foldName(file.path);
-        const held = locks.get(key) ?? [];
-        const collides = held.some(lock=>overlaps(start, length, lock.start, lock.length)
-            && (exclusive || (lock.exclusive && lock.handle !== handle)));
-        if (collides)
+        const held = locks.get(key);
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            return ERROR_LOCK_VIOLATION;
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (overlaps(start, length, lock.start, lock.length)
+                && (exclusive || (lock.exclusive && lock.handle !== handle)))
+            {
+                return ERROR_LOCK_VIOLATION;
+            }
         }
-        held.push({ handle, start, length, exclusive });
-        locks.set(key, held);
+        const lock = { handle, start, length, exclusive };
+        held ? held.push(lock) : locks.set(key, [lock]);
         return ERROR_SUCCESS;
     };
 
@@ -4020,19 +4039,27 @@ export function createFileFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        const held = locks.get(foldName(file.path)) ?? [];
-        const same = (/** @type {{ handle: number, start: bigint, length: bigint }} */ lock)=>
-            lock.handle === handle && lock.start === start && lock.length === length;
-        let at = held.findIndex(lock=>same(lock) && lock.exclusive);
-        if (at < 0)
+        const held = locks.get(foldName(file.path));
+        let found = -1;
+        for (let at = 0; at < (held?.length ?? 0); at++)
         {
-            at = held.findIndex(same);
+            const lock = /** @type {NonNullable<typeof held>} */ (held)[at];
+            if (lock.handle === handle && lock.start === start && lock.length === length
+                && (lock.exclusive || found < 0))
+            {
+                found = at;
+                if (lock.exclusive)
+                {
+                    break;
+                }
+            }
         }
-        if (at < 0)
+        if (held === undefined || found < 0)
         {
             return ERROR_NOT_LOCKED;
         }
-        held.splice(at, 1);
+        held.copyWithin(found, found + 1);
+        held.length--;
         return ERROR_SUCCESS;
     };
 
@@ -4155,7 +4182,7 @@ export function createFileFunctions(host){
             {
                 files.close(closed.node);
             }
-            if (type === 'file' && closed?.path)
+            if (type === 'file' && closed?.path && locks.size > 0)
             {
                 const key = foldName(closed.path);
                 const kept = (locks.get(key) ?? []).filter(lock=>lock.handle !== handle);
@@ -4187,8 +4214,9 @@ export function createFileFunctions(host){
             {
                 deletePending.set(foldName(String(closed.path)), String(closed.path));
             }
-            const own = foldName(String(closed?.path ?? ''));
-            if (closed && (closed.node || deletePending.has(own)) && !host.handles.holds?.(closed))
+            if (closed && deletePending.size > 0
+                && (closed.node || deletePending.has(foldName(String(closed.path ?? ''))))
+                && !host.handles.holds?.(closed))
             {
                 for (const [key, path] of [...deletePending])
                 {
@@ -6150,8 +6178,9 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.read(handle, buffer, length, read, false, overlapped);
                     if (answer !== null)
                     {
@@ -6221,8 +6250,9 @@ export function createFileFunctions(host){
                     writeDwordIf(written, length);
                     return 1;
                 }
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = stream.write(handle, buffer, length, written, false,
                         overlapped);
                     if (answer !== null)
@@ -6358,11 +6388,11 @@ export function createFileFunctions(host){
             handler: ([handle, buffer, length, overlapped, routine])=>{
                 // A stream that keeps its own operations (a pipe end) queues
                 // the routine when its operation ends.
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = overlapped === 0 || !host.queueApc ? null
-                        : stream.readEx?.(handle, buffer, length, overlapped,
-                            routine) ?? null;
+                        : stream.readEx?.(handle, buffer, length, overlapped, routine) ?? null;
                     if (answer !== null)
                     {
                         return answer;
@@ -6423,11 +6453,11 @@ export function createFileFunctions(host){
                 + 'LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
-                for (const stream of streams)
+                for (let index = 0; index < streams.length; index++)
                 {
+                    const stream = streams[index];
                     const answer = overlapped === 0 || !host.queueApc ? null
-                        : stream.writeEx?.(handle, buffer, length, overlapped,
-                            routine) ?? null;
+                        : stream.writeEx?.(handle, buffer, length, overlapped, routine) ?? null;
                     if (answer !== null)
                     {
                         return answer;

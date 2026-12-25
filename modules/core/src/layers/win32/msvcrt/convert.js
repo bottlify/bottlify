@@ -349,10 +349,12 @@ export function scanDecimal(text){
  */
 export const STANDARD_NUMBERS = Symbol('standard numbers');
 
-/** C99's names for the 64-bit readings. @param {Record<string, any>} crt */
+/** C99's names for the 64-bit readings and magnitude. @param {Record<string, any>} crt */
 export const longLongReadings = crt=>({
     strtoll: crt._strtoi64,
     strtoull: crt._strtoui64,
+    llabs: crt._abs64,
+    imaxabs: crt._abs64,
     ...crt._wcstoi64 ? { wcstoll: crt._wcstoi64, wcstoull: crt._wcstoui64 } : {},
 });
 

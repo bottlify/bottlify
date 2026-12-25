@@ -44,6 +44,7 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, length: number) => Uint8Array} snapshotPhysical
  *     Owned bytes, even when the range fits in one frame.
  * @property {import('../../../system/port.js').FoldBytes} [foldPhysical]
+ * @property {import('../../../system/port.js').FoldRuns} [foldRuns]
  * @property {import('../../../system/port.js').PortMemory['readInto']} [readInto]
  * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
  * @property {(bytes: Uint8Array, address: number) => boolean} [viewStands]  whether a view
@@ -98,46 +99,43 @@ const NO_BYTES = new Uint8Array(256);
  * A chunk begins and ends on a unit, but a frame may end on its low byte.
  * Carry only whether that byte was zero. Nonnegative answers are byte offsets.
  * @param {number} found @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length]
  */
-function wideEnd(found, offset, bytes){
+function wideEnd(found, offset, bytes, from = 0, length = bytes.length){
     if (found >= 0)
     {
         return found;
     }
     const odd = offset & 1;
-    if (odd && found === LOW_ZERO && bytes[0] === 0)
+    if (odd && found === LOW_ZERO && bytes[from] === 0)
     {
         return offset - 1;
     }
-    for (let i = odd; i + 1 < bytes.length; i += 2)
+    for (let i = odd; i + 1 < length; i += 2)
     {
-        if (bytes[i] === 0 && bytes[i + 1] === 0)
+        if (bytes[from + i] === 0 && bytes[from + i + 1] === 0)
         {
             return offset + i;
         }
     }
-    return ((offset + bytes.length) & 1) && bytes[bytes.length - 1] === 0 ? LOW_ZERO : -1;
+    return ((offset + length) & 1) && bytes[from + length - 1] === 0 ? LOW_ZERO : -1;
 }
 const LOW_ZERO = -2;
 
 /**
  * @typedef {{ index: number, byte: number }} Match
  * @param {Uint8Array | Match} wanted @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length]
  * @returns {Uint8Array | Match}
  */
-function findByte(wanted, offset, bytes){
+function findByte(wanted, offset, bytes, from = 0, length = bytes.length){
     if (!(wanted instanceof Uint8Array))
     {
         return wanted;
     }
-    if (wanted === NO_BYTES)
+    for (let i = 0; i < length; i++)
     {
-        const at = bytes.indexOf(0);
-        return at < 0 ? wanted : { index: offset + at, byte: 0 };
-    }
-    for (let i = 0; i < bytes.length; i++)
-    {
-        const byte = bytes[i];
+        const byte = bytes[from + i];
         if (byte === 0 || wanted[byte] !== 0)
         {
             return { index: offset + i, byte };
@@ -146,18 +144,28 @@ function findByte(wanted, offset, bytes){
     return wanted;
 }
 
-/** @param {number} found @param {number} offset @param {Uint8Array} bytes */
-function narrowEnd(found, offset, bytes){
-    const at = found < 0 ? bytes.indexOf(0) : -1;
-    return at < 0 ? found : offset + at;
+/**
+ * @param {number} found @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length]
+ */
+function narrowEnd(found, offset, bytes, from = 0, length = bytes.length){
+    let i = found < 0 ? 0 : length;
+    while (i < length && bytes[from + i] !== 0)
+    {
+        i++;
+    }
+    return i < length ? offset + i : found;
 }
 
 // The fast reader declines a word that crosses a physical frame.
-/** @param {number} value @param {number} offset @param {Uint8Array} bytes */
-function integerPart(value, offset, bytes){
-    for (let i = 0; i < bytes.length; i++)
+/**
+ * @param {number} value @param {number} offset @param {Uint8Array} bytes
+ * @param {number} [from] @param {number} [length]
+ */
+function integerPart(value, offset, bytes, from = 0, length = bytes.length){
+    for (let i = 0; i < length; i++)
     {
-        value |= bytes[i] << ((offset + i) * 8);
+        value |= bytes[from + i] << ((offset + i) * 8);
     }
     return value >>> 0;
 }
@@ -264,6 +272,17 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             : take(seed, 0, raw.readPhysical(address, length));
     };
 
+    /** @type {import('../../../system/port.js').FoldRuns} */
+    const foldRuns = (address, length, take, seed)=>{
+        if (!raw.foldRuns)
+        {
+            return foldBytes(address, length, take, seed);
+        }
+        address = wholeAddress(address);
+        readableSpan(address, length);
+        return length ? raw.foldRuns(address, length, take, seed) : seed;
+    };
+
     /**
      * Bytes copied into `into` at `at`: the span checked once, and no view
      * made of a piece where the memory can copy without one.
@@ -293,7 +312,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * @template T
      * @param {string} what  What is looked for. @param {number} unit  The bytes it takes.
      * @param {number} address @param {number} limit
-     * @param {(found: T, offset: number, bytes: Uint8Array) => T} look
+     * @param {(found: T, offset: number, bytes: Uint8Array, from?: number, length?: number) => T}
+     *     look  no view is made of a chunk, as a string is read by most calls into the host
      * @param {T} seed  A negative number or the answer that nothing was found.
      * @returns {T}
      */
@@ -319,7 +339,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             {
                 break;
             }
-            const found = foldBytes(address + at, size, look, seed);
+            const found = foldRuns(address + at, size, look, seed);
             if (typeof found === 'number' ? found >= 0 : found !== seed)
             {
                 scannedFrom = at;
@@ -436,6 +456,15 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
+     * `fill` through the ordinary stores: apart, since what its closure keeps is made on entry,
+     * for every fill the memory does itself too.
+     *
+     * @param {number} address @param {number} filler @param {number} length
+     */
+    const fillChunks = (address, filler, length)=>
+        writeMade(write, address, length, chunk=>void chunk.fill(filler));
+
+    /**
      * Sets a range to one byte value.
      *
      * The point is the buffer that is not made. Clearing recycled guest memory
@@ -462,7 +491,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         // can only do so through its ordinary stores.
         if (!raw.fillData || (code && !raw.wrote))
         {
-            writeMade(write, address, length, chunk=>void chunk.fill(value & 0xff));
+            fillChunks(address, value & 0xff, length);
             return;
         }
         if (charge)
@@ -506,7 +535,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             readableSpan(address, 4);
             return raw.readU32(address);
         }
-        return foldBytes(address, length, integerPart, 0);
+        return foldRuns(address, length, integerPart, 0);
     };
 
     /**
@@ -721,6 +750,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         adopt,
         readBytes: read,
         foldBytes,
+        foldRuns,
         /** @param {number} address @param {number} length */
         contiguous(address, length){
             address = wholeAddress(address);

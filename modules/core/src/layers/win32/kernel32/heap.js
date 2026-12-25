@@ -19,6 +19,7 @@
  * about.
  */
 
+import { NumberQueue } from '../../../system/number-queue.js';
 import { countOf, sizeOf, wholeAddress } from '../common/pointers.js';
 import { createGlobalMemory, MOVEABLE_USER_FLAGS } from './moveable.js';
 import { IMAGE_ALLOCATION_PROTECT, imageLayout } from './image-protection.js';
@@ -29,7 +30,7 @@ import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
 import {
     CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
-    heapReAllocCode, heapSizeCode,
+    heapReAllocCode, heapSizeCode, zeroedTo,
 } from './guest-heap.js';
 import {
     bindLong, globalAllocLongCode, globalFreeLongCode, heapAllocLongCode, heapFreeLongCode,
@@ -528,7 +529,13 @@ export function createAddressIndex(){
             }
             const at = Math.max(runOf(block.address), 0);
             const run = runs[at];
-            run.splice(after(run, block.address), 0, block);
+            // Moved by hand here and in `remove`: a splice answers an array each time.
+            let to = run.length;
+            for (const place = after(run, block.address); to > place; to--)
+            {
+                run[to] = run[to - 1];
+            }
+            run[to] = block;
             if (run.length > ADDRESS_RUN * 2)
             {
                 runs.splice(at + 1, 0, run.splice(ADDRESS_RUN));
@@ -545,7 +552,11 @@ export function createAddressIndex(){
             const held = after(run, address) - 1;
             if (held >= 0 && run[held].address === address)
             {
-                run.splice(held, 1);
+                for (let to = held + 1; to < run.length; to++)
+                {
+                    run[to - 1] = run[to];
+                }
+                run.pop();
                 if (run.length === 0)
                 {
                     runs.splice(at, 1);
@@ -612,7 +623,7 @@ const LARGER = 'larger than the arena';
  *     unback?: (from: number, to: number, caller?: string) => void,
  *     returning?: () => boolean, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean, split?: number,
- *     keep?: number }} arena
+ *     keep?: number, run?: import('../../../system/keyed-rows.js').Run }} arena
  *        Memory nothing has
  *        written yet, and where every block starts and how its size is rounded:
  *        ALIGNMENT, or ALIGNMENT_64 in a 64-bit process. The base is on it. `back`
@@ -638,7 +649,8 @@ const LARGER = 'larger than the arena';
  *        block of frames of its own placed on them has them zeroed by `clean`.
  */
 export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
-    returning = ()=>false, dirtyTo = base, clean, split = base + size, keep = KEPT_FRAMES_LEAST })
+    returning = ()=>false, dirtyTo = base, clean, split = base + size,
+    keep = KEPT_FRAMES_LEAST, run })
 {
     /** The size classes below the split and past it. @type {FreeSpan[][][]} */
     const parts = [0, 1].map(()=>Array.from({ length: BINS }, ()=>[]));
@@ -680,13 +692,13 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const compacted = map=>{
         /** @type {Map<number, T | null>} */
         const kept = new Map();
-        for (const [key, value] of map)
-        {
+        // Not by its entries: each would be an array, of tens of thousands.
+        map.forEach((value, key)=>{
             if (value !== null)
             {
                 kept.set(key, value);
             }
-        }
+        });
         return kept;
     };
     const forget = ()=>{
@@ -769,14 +781,21 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * left its bytes (`stale`) -- cleaned now for a block the program reads at
      * once, and from then on arena as fresh as any.
      *
-     * @param {number} start @param {number} end @param {boolean} reserving
+     * @param {HeapBlock} block  told so @param {number} start @param {number} end
+     * @param {boolean} reserving
      */
-    const settled = (start, end, reserving)=>{
-        const recycledTo = Math.min(end, Math.max(start, handedTo));
-        if (uncleaned.length === 0)
+    const settle = (block, start, end, reserving)=>{
+        block.recycledTo = Math.min(end, Math.max(start, handedTo));
+        block.fresh = start >= handedTo;
+        if (uncleaned.length > 0)
         {
-            return { fresh: start >= handedTo, recycledTo };
+            settleStale(block, start, end, reserving);
         }
+    };
+    /** `settle` where a gone process left bytes somewhere: a road of its own, for its lists.
+     * @param {HeapBlock} block @param {number} start @param {number} end
+     * @param {boolean} reserving */
+    const settleStale = (block, start, end, reserving)=>{
         const { at, inside } = staleIn(start, end);
         /** @type {{ from: number, to: number }[]} */
         const left = [];
@@ -805,11 +824,16 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             }
             uncleaned.splice(at, inside.length, ...kept);
         }
-        return { fresh: start >= handedTo && left.length === 0, recycledTo,
-            ...left.length > 0 ? { stale: left } : {} };
+        if (left.length > 0)
+        {
+            block.fresh = false;
+            block.stale = left;
+        }
     };
     /** What the free spans hold, kept as they change: a program asks every frame. */
     let freeBytes = 0;
+    /** Spans taken out, for the next put in: every free made one or more. @type {FreeSpan[]} */
+    const spareSpans = [];
 
     /** @param {number} spanBase @param {number} spanSize */
     const insert = (spanBase, spanSize)=>{
@@ -822,7 +846,12 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         const part = spanBase < split ? 0 : 1;
         const bins = parts[part];
         const bin = binOf(spanSize);
-        const span = { base: spanBase, size: spanSize, bin, at: bins[bin].length, part };
+        const span = spareSpans.pop() ?? { base: 0, size: 0, bin: 0, at: 0, part: 0 };
+        span.base = spanBase;
+        span.size = spanSize;
+        span.bin = bin;
+        span.at = bins[bin].length;
+        span.part = part;
         bins[bin].push(span);
         byBase.set(spanBase, span);
         byEnd.set(spanBase + spanSize, span);
@@ -830,7 +859,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         freeBytes += spanSize;
     };
 
-    /** @param {FreeSpan} span */
+    /** What it says of itself stands until the next `insert`. @param {FreeSpan} span */
     const remove = span=>{
         const bin = parts[span.part][span.bin];
         const last = /** @type {FreeSpan} */ (bin.pop());
@@ -843,6 +872,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         byEnd.set(span.base + span.size, null);
         liveSpans--;
         freeBytes -= span.size;
+        spareSpans.push(span);
         forget();
     };
 
@@ -891,8 +921,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         let lowest = null;
         for (; bin < BINS; bin++)
         {
-            for (const one of bins[bin])
+            for (let at = 0; at < bins[bin].length; at++)
             {
+                const one = bins[bin][at];
                 if (one.size >= need && (lowest === null || one.base < lowest.base))
                 {
                     lowest = one;
@@ -913,10 +944,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     /**
      * Whole free frames a heap's block left, still backed, the oldest first: the next block
      * of a heap placed on one uses it, any other has it given back first, so a view or a
-     * reservation finds its frames as before.
-     * @type {Set<number>}
+     * reservation finds its frames as before. By number, the address over FRAME: 31 bits.
      */
-    const kept = new Set();
+    const kept = new NumberQueue(run);
     // Frames given back, neighbours together: one `unback` a run, not one a frame.
     let runFrom = 0;
     let runTo = 0;
@@ -938,14 +968,9 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     };
     /** Gives back the kept frames past `bound`, the oldest first. @param {number} bound */
     const keepTo = bound=>{
-        for (const frame of kept)
+        while (kept.size > bound)
         {
-            if (kept.size <= bound)
-            {
-                break;
-            }
-            kept.delete(frame);
-            giveFrame(frame);
+            giveFrame(kept.shift() * FRAME);
         }
         giveRun();
     };
@@ -959,7 +984,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
     const takeKept = (start, end, reuse, own)=>{
         for (let frame = start - start % FRAME; frame < end; frame += FRAME)
         {
-            if (!kept.delete(frame) || (reuse && clean?.(frame, FRAME)))
+            if (!kept.delete(frame / FRAME) || (reuse && clean?.(frame, FRAME)))
             {
                 continue;
             }
@@ -1018,7 +1043,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             {
                 for (let frame = from; frame < to; frame += FRAME)
                 {
-                    kept.add(frame);
+                    if (!kept.add(frame / FRAME))
+                    {
+                        giveFrame(frame);
+                    }
                 }
                 keepTo(Math.max(keep, Math.floor((size - freeBytes) / FRAME / KEPT_SHARE)));
             }
@@ -1097,9 +1125,10 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
             insert(end, spanEnd - end);
         }
 
-        const held = settled(start, end, reserving);
+        const block = { address: start, size: bytes, capacity, owner, fresh: false, recycledTo: 0 };
+        settle(block, start, end, reserving);
         handedTo = Math.max(handedTo, end);
-        placed({ address: start, size: bytes, capacity, owner, ...held });
+        placed(block);
         liveBlocks++;
         return start;
     };
@@ -1182,12 +1211,14 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
                 insert(end, spanEnd - end);
             }
             // Kept from the program, it reads nothing there: nothing to clean.
-            const before = settled(start, end, reserving || held);
+            const block = { address: start, size: bytes, capacity, owner, fresh: false,
+                recycledTo: 0 };
+            settle(block, start, end, reserving || held);
             if (!held)
             {
                 handedTo = Math.max(handedTo, end);
             }
-            placed({ address: start, size: bytes, capacity, owner, ...before });
+            placed(block);
             liveBlocks++;
             return true;
         },
@@ -1395,7 +1426,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 }
 
 /**
- * A view of a section, as mapping.js records it for VirtualQuery: its length,
+ * A view of a section, as mapping.js records it for VirtualQuery: its base and length,
  * whether it writes through, the protection it was mapped with (`protect`, its
  * AllocationProtect: PAGE_EXECUTE_WRITECOPY for an image's), whether its
  * section is the page file's (`anonymous`), each page VirtualProtect has
@@ -1403,7 +1434,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
  * written under and the pages it found copied (`copies`), and an image's sections, each with the
  * protection its pages start with.
  *
- * @typedef {{ length: number, writable: boolean, protect?: number, anonymous?: boolean,
+ * @typedef {{ base: number, length: number, writable: boolean, protect?: number,
+ *     anonymous?: boolean,
  *     pages?: Map<number, number>, copies?: ViewCopies,
  *     prepareCopy?: (from: number, to: number) => boolean,
  *     sections?: { start: number, end: number, protect: number }[] }} ViewRegion
@@ -1424,7 +1456,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
  * else what its image section or the view itself was mapped with; an image's
  * headers, and a page of it no section holds, read-only.
  *
- * @param {ViewRegion & { base: number }} view
+ * @param {ViewRegion} view
  * @param {number} page
  * @returns {number}
  */
@@ -1478,7 +1510,7 @@ const viewPageProtection = (view, page)=>{
  * @property {() => any} [currentThread]
  * @property {(thread: any, code: number) => void} [setLastErrorFor]
  * @property {(address: number) => { base: number, size: number, kind?: string } | null} [regionAt]
- * @property {(address: number) => ViewRegion & { base: number } | null}
+ * @property {(address: number) => ViewRegion | null}
  *     [viewAt]  The view of a section an address is in (mapping.js): VirtualQuery answers
  *     its pages as Windows does, MEM_MAPPED and as long as the view; an image's view
  *     MEM_IMAGE, each of its sections (RVAs, end exclusive) with its own protection.
@@ -1706,12 +1738,12 @@ export function createHeapFunctions(host){
      * Recycled memory is the case that has to be cleared, and it is the one
      * that matters: without it one allocation's data leaks into the next.
      *
-     * @param {number} address @param {number} length
+     * @param {number} address @param {number} length  To the end of its last pointer (`zeroedTo`).
      */
     const zeroHandedOver = (address, length)=>{
         if (!allocator.block(address)?.fresh)
         {
-            zero(address, length);
+            zero(address, zeroedTo(length, guest.pointerSize));
         }
     };
     /**
@@ -2383,7 +2415,10 @@ export function createHeapFunctions(host){
         const page = at - at % PAGE_SIZE;
         const arenaEnd = host.arena.base + host.arena.size;
         const inArena = page >= host.arena.base && page < arenaEnd;
-        const region = inArena ? null : host.regionAt ? host.regionAt(at) : null;
+        // A region of the engine's may be a few bytes of a page: the page is its, whole, as
+        // Windows gives whole pages. Told its bytes, a walk by RegionSize stood on it for ever.
+        const region = inArena ? null : host.regionAt?.(at) ?? host.regionAt?.(page) ?? null;
+        const toEnd = region ? roundUp(region.base + region.size, PAGE_SIZE) - page : 0;
         // A view is a region of its own, its pages rounded up from its
         // length: a program that opens a section another made learns the
         // section's size from its view's RegionSize.
@@ -2441,22 +2476,21 @@ export function createHeapFunctions(host){
         {
             // Kept from everything (an image's low dword span, past 4 GiB): reserved,
             // nothing the program may touch.
-            return answer(out, page, region.base, PAGE_NOACCESS, region.base + region.size - page,
+            return answer(out, page, region.base, PAGE_NOACCESS, toEnd,
                 MEM_RESERVE, 0, MEM_PRIVATE);
         }
         if (region && region.kind === 'image')
         {
-            return answer(out, page, region.base, PAGE_EXECUTE_READWRITE,
-                region.base + region.size - page, MEM_COMMIT, PAGE_EXECUTE_READWRITE,
-                MEM_IMAGE);
+            return answer(out, page, region.base, PAGE_EXECUTE_READWRITE, toEnd, MEM_COMMIT,
+                PAGE_EXECUTE_READWRITE, MEM_IMAGE);
         }
         if (region)
         {
             // A stack is data: a collector looks for its bottom by PAGE_READWRITE, and found
             // none it scans nothing of it.
             const protection = region.kind === 'stack' ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE;
-            return answer(out, page, region.base, protection, region.base + region.size - page,
-                MEM_COMMIT, protection, MEM_PRIVATE);
+            return answer(out, page, region.base, protection, toEnd, MEM_COMMIT, protection,
+                MEM_PRIVATE);
         }
         const next = host.nextRegionAfter ? host.nextRegionAfter(at) : null;
         let limit = next ? next.base : spaceTop();
@@ -2532,7 +2566,7 @@ export function createHeapFunctions(host){
         {
             if (zeroTail && wanted > previous)
             {
-                zero(address + previous, wanted - previous);
+                zero(address + previous, zeroedTo(wanted, guest.pointerSize) - previous);
             }
             return address;
         }
@@ -2549,7 +2583,7 @@ export function createHeapFunctions(host){
         guest.copy(moved, address, kept);
         if (zeroTail && wanted > kept)
         {
-            zero(moved + kept, wanted - kept);
+            zero(moved + kept, zeroedTo(wanted, guest.pointerSize) - kept);
         }
         allocator.free(address);
         return moved;
@@ -2768,7 +2802,7 @@ export function createHeapFunctions(host){
      * `oldProtect`, a PAGE_NOACCESS page closed to the processor and any
      * other open.
      *
-     * @param {ViewRegion & { base: number }} view
+     * @param {ViewRegion} view
      * @param {number} from @param {number} to @param {number} protection
      * @param {number} oldProtect
      * @returns {boolean}
@@ -2801,7 +2835,7 @@ export function createHeapFunctions(host){
      * page-file section's view takes a protection within the view's, which
      * its pages then have, and refuses one past it (ERROR_INVALID_PARAMETER).
      *
-     * @param {ViewRegion & { base: number }} view
+     * @param {ViewRegion} view
      * @param {number} from @param {number} to @param {number} protection
      * @returns {boolean}
      */
@@ -2833,7 +2867,7 @@ export function createHeapFunctions(host){
     };
 
     /**
-     * @param {ViewRegion & { base: number }} view
+     * @param {ViewRegion} view
      * @param {number} from @param {number} end @param {number} protection
      */
     const settleView = (view, from, end, protection)=>{
@@ -2867,7 +2901,7 @@ export function createHeapFunctions(host){
      * Only [from, to) is looked at: a page past it keeps its mark for a
      * later look.
      *
-     * @param {ViewRegion & { base: number }} view
+     * @param {ViewRegion} view
      * @param {number} from @param {number} to
      */
     const takeCopies = (view, from, to)=>{

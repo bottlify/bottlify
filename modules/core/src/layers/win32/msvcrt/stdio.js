@@ -10,7 +10,7 @@ import { createScanStore, pointersOf, runScan } from './scan.js';
 import { EBADF, EILSEQ, EINVAL } from './globals.js';
 import { createDescriptors, LF, settle } from './io.js';
 import {
-    O_U16TEXT, O_U8TEXT, O_WTEXT, unitsOfText,
+    O_U16TEXT, O_U8TEXT, O_WTEXT, textOfUnits, unitsOf, unitsOfText,
 } from './widetext.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -176,6 +176,9 @@ function parseMode(mode){
             return null;
     }
 }
+
+/** Under which the streams' table carries what writes and scans text on one. */
+export const STREAM_TEXT = Symbol('stream text');
 
 /**
  * @param {StdioHost} host
@@ -498,10 +501,14 @@ export function createStdioFunctions(host){
      * run's stores are made.
      *
      * @param {Stream} stream @param {string} format @param {number} list
+     * @param {{ wide?: boolean, secure?: boolean, tooLong?: () => void }} [how]
      * @returns {number | Promise<number>}
      */
-    const scanStream = (stream, format, list)=>{
+    const scanStream = (stream, format, list, how = {})=>{
         const store = createScanStore(host);
+        const width = how.wide ? widthOf(stream) : 1;
+        const decode = (/** @type {Uint8Array} */ bytes)=>(width === 2 ? textOfUnits(unitsOf(bytes))
+            : decodeAnsi(bytes));
         let text = '';
         let ended = false;
         /** @returns {number | Promise<number>} */
@@ -520,7 +527,7 @@ export function createStdioFunctions(host){
                 };
                 const progress = { consumed: 0, starved: false };
                 const assigned = runScan(text, format, pointersOf(guest, list), deferred,
-                    { progress, pointerBytes: guest.pointerSize });
+                    { ...how, progress, pointerBytes: guest.pointerSize });
                 if (!progress.starved || ended)
                 {
                     // The scan read up to the end of the file -- a trailing
@@ -532,25 +539,27 @@ export function createStdioFunctions(host){
                         raise(stream, IOEOF);
                     }
                     stores.forEach(apply=>apply());
-                    const left = encodeAnsi(text.slice(progress.consumed));
+                    const unread = text.slice(progress.consumed);
+                    const left = width === 2 ? bytesOfUnits(unitsOfText(unread))
+                        : encodeAnsi(unread);
                     for (let i = left.length - 1; i >= 0; i--)
                     {
                         stream.pushback.push(left[i]);
                     }
                     return assigned;
                 }
-                const more = take(stream, 4096, true);
+                const more = take(stream, 4096, true, width);
                 if (typeof (/** @type {any} */ (more)).then === 'function')
                 {
                     return /** @type {Promise<Uint8Array>} */ (more).then(bytes=>{
                         ended = bytes.length === 0;
-                        text += decodeAnsi(bytes);
+                        text += decode(bytes);
                         return attempt();
                     });
                 }
                 const bytes = /** @type {Uint8Array} */ (more);
                 ended = bytes.length === 0;
-                text += decodeAnsi(bytes);
+                text += decode(bytes);
             }
         };
         return attempt();
@@ -614,9 +623,9 @@ export function createStdioFunctions(host){
      * fprintf's body: the count of characters formatted; a negative one on a
      * stream not open for writing, or when not all of them were stored.
      *
-     * @param {Stream} stream @param {number} format @param {number} list
+     * @param {Stream} stream @param {() => string} textOf
      */
-    const printTo = (stream, format, list)=>{
+    const printText = (stream, textOf)=>{
         if (narrowRefused(stream))
         {
             return EOF;
@@ -626,11 +635,24 @@ export function createStdioFunctions(host){
             refuseWrite(stream);
             return EOF;
         }
-        const text = formatToString(narrowAt(format), varargsAt(list), narrowAt,
-            { readWideString: unitsAt, cLocale: true, decodeBytes: decodeAnsi,
-                style: host.printStyle?.(),
-                ...guestAccess(guest) });
+        const text = textOf();
         return emit(stream, encodeAnsi(text)) === text.length ? text.length : EOF;
+    };
+
+    /** A format's text, made when it is asked for. @param {number} format @param {number} list */
+    const formatted = (format, list)=>()=>formatToString(narrowAt(format), varargsAt(list),
+        narrowAt, { readWideString: unitsAt, cLocale: true, decodeBytes: decodeAnsi,
+            style: host.printStyle?.(),
+            ...guestAccess(guest) });
+
+    /** @param {Stream} stream @param {number} format @param {number} list */
+    const printTo = (stream, format, list)=>{
+        if (format === 0)
+        {
+            fail(EINVAL);
+            return -1;
+        }
+        return printText(stream, formatted(format, list));
     };
 
     /**
@@ -670,7 +692,7 @@ export function createStdioFunctions(host){
      * @param {(address: number) => string} read
      */
     const openInto = (out, path, mode, read)=>{
-        if (wholeAddress(out) === 0 || wholeAddress(path) === 0 || wholeAddress(mode) === 0)
+        if (wholeAddress(out) === 0 || path === 0 || mode === 0)
         {
             fail(EINVAL);
             return EINVAL;
@@ -751,21 +773,24 @@ export function createStdioFunctions(host){
         return units.length;
     };
 
+    /** @param {Stream} stream @param {string} text */
+    const printUnits = (stream, text)=>(putUnits(stream, unitsOfText(text)) < 0 ? -1
+        : text.length);
+
     /**
      * fwprintf's body: the count of wide characters written, or -1.
      *
      * @param {Stream} stream @param {number} format @param {number} list
      */
     const printWide = (stream, format, list)=>{
-        if (wholeAddress(format) === 0)
+        if (format === 0)
         {
             fail(EINVAL);
             return -1;
         }
-        const text = formatToString(unitsAt(format), varargsAt(list), narrowAt,
+        return printUnits(stream, formatToString(unitsAt(format), varargsAt(list), narrowAt,
             { readWideString: unitsAt, wide: true, style: host.printStyle?.(),
-                ...guestAccess(guest) });
-        return putUnits(stream, unitsOfText(text)) < 0 ? -1 : text.length;
+                ...guestAccess(guest) }));
     };
 
     /** @param {Stream} stream @param {number} c */
@@ -854,6 +879,27 @@ export function createStdioFunctions(host){
     };
 
     return {
+        // What the other forms of printf and scanf (`text-forms.js`) reach a stream by.
+        [STREAM_TEXT]: {
+            /**
+             * @param {number | null} file @param {import('../common/text.js').Text} characters
+             * @param {() => string} text
+             */
+            write: (file, { wide }, text)=>{
+                const stream = file === null ? standardStream(1) : argument(file);
+                return !stream ? EOF : wide ? printUnits(stream, text()) : printText(stream, text);
+            },
+            /**
+             * @param {number | null} file @param {string} format @param {number} list
+             * @param {{ wide: boolean, secure: boolean, tooLong: () => void }} how
+             */
+            scan: (file, format, list, how)=>{
+                const stream = file === null ? standardStream(0) : argument(file);
+                return !stream || (!how.wide && narrowRefused(stream)) ? EOF
+                    : scanStream(stream, format, list, how);
+            },
+        },
+
         /**
          * FILE _iob[20]
          *
@@ -916,8 +962,8 @@ export function createStdioFunctions(host){
         _fsopen: cdecl(
             'FILE *_fsopen(const char *filename, const char *mode, int shflag)',
             ([path, mode])=>openStream(
-                wholeAddress(path) === 0 ? '' : narrowAt(path),
-                wholeAddress(mode) === 0 ? null : narrowAt(mode))),
+                path === 0 ? '' : narrowAt(path),
+                mode === 0 ? null : narrowAt(mode))),
 
         /**
          * A file no other has the name of, in the root of the current drive
@@ -938,8 +984,8 @@ export function createStdioFunctions(host){
         _wfsopen: cdecl(
             'FILE *_wfsopen(const wchar_t *filename, const wchar_t *mode, int shflag)',
             ([path, mode])=>openStream(
-                wholeAddress(path) === 0 ? '' : unitsAt(path),
-                wholeAddress(mode) === 0 ? null : unitsAt(mode))),
+                path === 0 ? '' : unitsAt(path),
+                mode === 0 ? null : unitsAt(mode))),
 
         /**
          * Closes the stream's file and opens the one named in the same
@@ -1525,7 +1571,7 @@ export function createStdioFunctions(host){
          */
         fscanf: cdecl('int fscanf(FILE *stream, const char *format, ...)', args=>{
             const stream = argument(args[0]);
-            if (!stream || wholeAddress(args[1]) === 0)
+            if (!stream || args[1] === 0)
             {
                 fail(EINVAL);
                 return EOF;

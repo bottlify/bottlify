@@ -41,7 +41,8 @@ const ARITH = CF | PF | AF | ZF | SF | OF;
 const IF = 1 << 9;
 
 /** The SSE instructions whose 16-byte memory operand need not be aligned. */
-const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'maskmovdqu']);
+const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'maskmovdqu', 'pcmpestri',
+    'pcmpestrm', 'pcmpistri', 'pcmpistrm']);
 
 // A BigInt shift makes a new value even when the operand width never changes.
 const masks = Array.from({ length: 17 }, (_, i)=>(1n << BigInt(i * 8)) - 1n);
@@ -1145,6 +1146,29 @@ function simd(instruction, state){
         {
             state.memory.write(operandAddress64(state, dst), 8,
                 low(/** @type {number} */ (src.reg)));
+        }
+        return;
+    }
+    if ((op === 'pextrd' || op === 'pinsrd') && (quadword(dst) || quadword(src)))
+    {
+        // pextrq, pinsrq
+        const at = (/** @type {number} */ (operands[2].value) & 1) * 2;
+        const words = state.xmm.subarray(/** @type {number} */ (
+            (dst.kind === 'xmm' ? dst : src).reg) * 4 + at);
+        const value = dst.kind === 'xmm' ? readGeneral(src)
+            : BigInt(words[1]) << 32n | BigInt(words[0]);
+        if (dst.kind === 'xmm')
+        {
+            words[0] = Number(value & 0xffffffffn);
+            words[1] = Number(value >> 32n);
+        }
+        else if (dst.kind === 'reg')
+        {
+            state.r[/** @type {number} */ (dst.reg)] = value;
+        }
+        else
+        {
+            state.memory.write(operandAddress64(state, dst), 8, value);
         }
         return;
     }

@@ -16,3 +16,18 @@
  */
 export const cdecl = (sig, handler)=>({ sig, convention: /** @type {'cdecl'} */ ('cdecl'),
     handler });
+
+/**
+ * Answers an __int64: RAX whole in a 64-bit process, EDX:EAX in a 32-bit one.
+ *
+ * @param {{ guest: { pointerSize: number },
+ *     setRegisters?: (values: Record<string, number>) => void }} host
+ */
+export const answeringQuad = ({ guest, setRegisters })=>(/** @type {bigint} */ value)=>{
+    if (guest.pointerSize === 8)
+    {
+        return value;
+    }
+    setRegisters?.({ edx: Number(BigInt.asUintN(32, value >> 32n)) });
+    return Number(BigInt.asUintN(32, value));
+};

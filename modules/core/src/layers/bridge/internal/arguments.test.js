@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { argumentPlan, readLongArguments, typedArguments } from './arguments.js';
 import { shapeOf } from '../../../system/signature.js';
+import { halvesOf } from './long-machine.fixture.js';
 
 /*
  * The gate of the move to one decode by kind: the decode the dispatcher had
@@ -265,7 +266,8 @@ function machineOf(next, d){
             regs[slot] &= 0xffffffffn;
         }
     }
-    const cpu = { readReg64: (/** @type {string} */ name)=>regs[REGS.indexOf(name)],
+    const readReg64 = (/** @type {string} */ name)=>regs[REGS.indexOf(name)];
+    const cpu = { readReg64, readRegHalf: halvesOf(readReg64),
         readXmm: (/** @type {number} */ i)=>xmm[i] };
     const memory = { readU32: (/** @type {number} */ at)=>stack.get(at)
         ?? (Math.imul(at % 2 ** 32 ^ salt, 0x9e3779b1) ^ Math.floor(at / 2 ** 32)) >>> 0,
@@ -339,8 +341,8 @@ test('the gate fails a decode that reads an unsigned high dword as signed', asyn
     const m = await mutant('upper = memory.readU32(stack + 4) >>> 0;',
         'upper = memory.readU32(stack + 4) | 0;');
     assert.notEqual(firstDifference(m.readLongArguments, m.argumentPlan, 1, 4000), null);
-    const r = await mutant('upper = Number(BigInt.asUintN(32, value >> 32n));',
-        'upper = Number(BigInt.asIntN(32, value >> 32n));');
+    const r = await mutant('upper = cpu.readRegHalf(REGISTERS[slot], true) >>> 0;',
+        'upper = cpu.readRegHalf(REGISTERS[slot], true);');
     assert.notEqual(firstDifference(r.readLongArguments, r.argumentPlan, 1, 4000), null);
 });
 
@@ -355,7 +357,7 @@ test('the gate fails a decode that keeps what a caller left above a WORD', async
 });
 
 test('a variadic call\'s list is its slots in a row, the registers put in the home space', ()=>{
-    const cpu = { readReg64: (/** @type {string} */ name)=>BigInt(REGS.indexOf(name)) + 0x5_0000_0010n,
+    const cpu = { readRegHalf: halvesOf(name=>BigInt(REGS.indexOf(name)) + 0x5_0000_0010n),
         readXmm: ()=>[0, 0] };
     /** @param {string} sig */
     const read = sig=>{
@@ -379,7 +381,7 @@ test('a variadic call\'s list is its slots in a row, the registers put in the ho
 test('a structure\'s copy past 4 GiB is read there, not 4 GiB below', ()=>{
     const plan = argumentPlan(4, { structs: { 0: 4 } });
     const base = 0x1_0000_2000;
-    const cpu = { readReg64: ()=>BigInt(base), readXmm: ()=>[0, 0] };
+    const cpu = { readRegHalf: halvesOf(()=>BigInt(base)), readXmm: ()=>[0, 0] };
     const memory = { readU32: (/** @type {number} */ at)=>(at >= 2 ** 32 ? at - base + 11 : 0),
         writeU32: ()=>{} };
     const args = [0, 0, 0, 0];

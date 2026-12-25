@@ -429,7 +429,7 @@ export function createWinmmFunctions(host){
      * @property {number} position     Bytes played to the end since the open or the last reset.
      * @property {number} blockAlign   Bytes a sample frame takes, for TIME_SAMPLES.
      * @property {number} openedAs     The device id it was opened by, WAVE_MAPPER's included.
-     * @property {number} sinceMs      When the cursor was last settled.
+     * @property {number} sinceMs      When a cursor the clock moves was last settled.
      * @property {boolean} paused
      * @property {any} track           The mixer's source, or null.
      * @property {number} trackBytes   Guest bytes the device had played last time.
@@ -470,8 +470,9 @@ export function createWinmmFunctions(host){
         {
             return;
         }
-        for (const block of queue)
+        for (let index = 0; index < queue.length; index++)
         {
+            const block = queue[index];
             if (block.fed < block.length && !player.feed(track, block, blockAlign, companded))
             {
                 return;
@@ -610,12 +611,19 @@ export function createWinmmFunctions(host){
      * @param {boolean} [canRunGuest]  False from `tick`, which has no thread.
      * @returns {number | Promise<number>}
      */
-    const flush = (device, result, canRunGuest = true)=>{
-        const notify = host.notify;
-        if (!notify || device.delivering)
-        {
-            return result;
-        }
+    const flush = (device, result, canRunGuest = true)=>(host.notify && !device.delivering
+        && device.pending.length > 0
+        ? tell(host.notify, device, result, canRunGuest) : result);
+
+    /**
+     * `flush` where a notice is owed: apart, since what a wait in it keeps is made as it
+     * begins, 142 bytes a turn of a device that played and owed none.
+     *
+     * @param {NonNullable<WinmmHost['notify']>} notify
+     * @param {WaveOut} device @param {number} result @param {boolean} canRunGuest
+     * @returns {number | Promise<number>}
+     */
+    const tell = (notify, device, result, canRunGuest)=>{
         device.delivering = true;
         // Read now, before the first notice suspends anything: every notice in
         // this burst belongs to the call being answered, and after an await the
@@ -667,16 +675,13 @@ export function createWinmmFunctions(host){
      * @param {WaveOut} device
      */
     const settle = device=>{
-        const now = host.now();
         feedQueue(device);
         if (device.paused)
         {
-            device.sinceMs = now;
+            device.sinceMs = host.now();
             return;
         }
 
-        const elapsed = Math.max(0, now - device.sinceMs);
-        device.sinceMs = now;
         if (device.track)
         {
             // What the device actually played, in the guest's own bytes. Asked
@@ -697,7 +702,9 @@ export function createWinmmFunctions(host){
         }
         else
         {
-            device.playedBytes += elapsed * device.bytesPerSecond / 1000;
+            const now = host.now();
+            device.playedBytes += Math.max(0, now - device.sinceMs) * device.bytesPerSecond / 1000;
+            device.sinceMs = now;
         }
 
         while (device.queue.length > 0 && device.playedBytes >= device.queue[0].length)
@@ -721,6 +728,20 @@ export function createWinmmFunctions(host){
             // device that kept its position would hand back the next buffer
             // written to it instantly and the program would spin.
             device.playedBytes = 0;
+        }
+    };
+
+    /**
+     * A device moved on from outside a call. One with nothing queued and no notice owed
+     * has nothing to move: the call that next hands it a buffer settles it first.
+     *
+     * @param {WaveOut} device
+     */
+    const moveOn = device=>{
+        if (device.queue.length > 0 || device.pending.length > 0)
+        {
+            settle(device);
+            flush(device, MMSYSERR_NOERROR, false);
         }
     };
 
@@ -1625,7 +1646,8 @@ export function createWinmmFunctions(host){
          * else's thread -- calls nothing while it spins, so without this the
          * flag it is waiting for can never be set and the wait is a deadlock by
          * construction. Whoever drives the machine calls this on its own
-         * schedule; the cost is one pass over the open devices.
+         * schedule, thousands of times a second: a turn with nothing playing makes
+         * nothing.
          *
          * The flag is set here, and so is the notification: the window and
          * event forms are host-side, and a callback-form WOM_DONE has a thread
@@ -1634,11 +1656,7 @@ export function createWinmmFunctions(host){
          * next entry point the program calls.
          */
         tick(){
-            for (const device of devices.values())
-            {
-                settle(device);
-                flush(device, MMSYSERR_NOERROR, false);
-            }
+            devices.forEach(moveOn);
             player.tick();
         },
 

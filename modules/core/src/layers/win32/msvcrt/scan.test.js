@@ -9,12 +9,14 @@ import assert from 'node:assert/strict';
 import { createScanFunctions, SCAN_EOF, STANDARD_SCAN } from './scan.js';
 import { fakeMemory } from './harness.test.js';
 import { shapeOf } from '../../../system/signature.js';
-import { spreadLists } from './variadic.fixture.js';
+import { scansOver, spreadLists } from './variadic.fixture.js';
 
 const build = ()=>{
     const memory = fakeMemory();
-    return { memory, table: spreadLists(createScanFunctions(memory), memory.guest,
-        memory.allocate(32 * 4)) };
+    /** @type {ReturnType<typeof createScanFunctions> & Record<string, any>} */
+    const scans = { ...createScanFunctions(memory),
+        ...scansOver(memory, ['sscanf', 'sscanf_s', '_snscanf', 'swscanf']) };
+    return { memory, table: spreadLists(scans, memory.guest, memory.allocate(32 * 4)) };
 };
 
 /**

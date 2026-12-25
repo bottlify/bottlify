@@ -385,6 +385,17 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
             return;
         }
+        readKept(piece, within, length, put);
+    };
+
+    /**
+     * `read` of a piece that lies in the store. Apart, as the write that is urgent: a function
+     * with a closure in it is given a scope at every call by JavaScriptCore.
+     *
+     * @param {Piece} piece @param {number} within @param {number} length
+     * @param {import('./memory-store.js').Put} put
+     */
+    const readKept = (piece, within, length, put)=>{
         const part = (/** @type {Uint8Array} */ body)=>{
             put(body.subarray(within, within + length), 0);
             return true;
@@ -1031,7 +1042,7 @@ export function createPageFileStore(pageFile){
     const write = (path, offset, bytes, urgent = false)=>{
         if (urgent)
         {
-            pageFile.urgently(()=>writeNow(path, offset, bytes));
+            writeUrgently(path, offset, bytes);
         }
         else
         {
@@ -1039,6 +1050,10 @@ export function createPageFileStore(pageFile){
         }
         pageFile.letAside();
     };
+
+    /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
+    const writeUrgently = (path, offset, bytes)=>
+        pageFile.urgently(()=>writeNow(path, offset, bytes));
 
     /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
     const writeNow = (path, offset, bytes)=>{

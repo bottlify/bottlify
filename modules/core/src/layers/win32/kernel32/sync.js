@@ -1144,18 +1144,7 @@ export function createSyncFunctions(host){
                 }
                 const previous = processors.threadMask(thread);
                 thread.affinityMask = wanted;
-                const self = host.currentThread();
-                if (thread === self && (wanted >>> processors.processorOf(self) & 1) === 0)
-                {
-                    // Woken at once with the answer: the scheduler gives the
-                    // thread an allowed processor when it next chooses.
-                    kernel.block(self, 'SetThreadAffinityMask', {
-                        deadline: kernel.clock.virtualTime(),
-                        result: previous,
-                    });
-                    return host.park();
-                }
-                return previous;
+                return processors.answer('SetThreadAffinityMask', previous, thread);
             },
         },
 
@@ -1249,7 +1238,7 @@ export function createSyncFunctions(host){
                 const mine = thread === host.currentThread();
                 // A thread stopped at a debug event for an exception goes on
                 // from the context its exception carries: that is its context.
-                if (!mine && handleSize === 4 && thread.debugStop)
+                if (!mine && thread.debugStop)
                 {
                     mergeContextGroups(guest, out, wholeAddress(thread.debugStop),
                         out);
@@ -1336,7 +1325,7 @@ export function createSyncFunctions(host){
                 }
                 // Stopped at a debug event for an exception, it goes on from the
                 // exception's context once continued: that is what is replaced.
-                if (thread !== host.currentThread() && handleSize === 4 && thread.debugStop)
+                if (thread !== host.currentThread() && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(thread.debugStop),
                         context);

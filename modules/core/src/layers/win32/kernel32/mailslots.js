@@ -123,7 +123,8 @@ const WHOLE_NAME = 32767;
  *
  * @param {string} name
  */
-export const isMailslotName = name=>name.toUpperCase().startsWith(LOCAL_PREFIX.toUpperCase());
+export const isMailslotName = name=>name.startsWith('\\\\')
+    && name.toUpperCase().startsWith(LOCAL_PREFIX.toUpperCase());
 
 /** @param {MailslotHost} host */
 export function createMailslots(host){
@@ -426,21 +427,28 @@ export function createMailslots(host){
     const read = (handle, buffer, length, out, native = false, overlapped = 0, io = undefined)=>{
         void overlapped;
         const kind = host.handles.typeOf?.(handle >>> 0) ?? null;
-        /** @type {Caller} */
-        const caller = { native, out };
-        if (kind === 'mailslot-client')
-        {
-            return refuse(caller, ERROR_INVALID_PARAMETER, STATUS_INVALID_PARAMETER);
-        }
-        if (kind !== 'mailslot')
-        {
-            return null;
-        }
+        // Every ReadFile comes by here: what is a mailslot's alone, a closure's scope among it,
+        // is made past this.
+        return kind === 'mailslot-client' ? refuse({ native, out },
+            ERROR_INVALID_PARAMETER, STATUS_INVALID_PARAMETER)
+            : kind === 'mailslot' ? readSlot(handle, buffer, length, { native, out }, io)
+                : null;
+    };
+
+    /**
+     * A read of a mailslot's own handle.
+     *
+     * @param {number} handle @param {number} buffer @param {number} length
+     * @param {Caller} caller
+     * @param {{ event: number, apc: number, context: number }} [io]  as `read`'s
+     */
+    const readSlot = (handle, buffer, length, caller, io)=>{
+        const { native } = caller;
         const slot = /** @type {Slot} */ (object(handle, 'mailslot'));
         const next = slot.messages[0];
         if (next)
         {
-            if (next.length > (length >>> 0))
+            if (next.length > length)
             {
                 return refuse(caller, ERROR_INSUFFICIENT_BUFFER, STATUS_BUFFER_TOO_SMALL);
             }
@@ -451,7 +459,7 @@ export function createMailslots(host){
             slot.messages.shift();
             if (next.length > 0)
             {
-                guest.setBytes(wholeAddress(buffer), next);
+                guest.setBytes(buffer, next);
             }
             return succeed(caller, next.length);
         }
@@ -463,7 +471,7 @@ export function createMailslots(host){
         {
             /** @type {Reader} */
             const reader = { thread: host.currentThread(), buffer,
-                length: length >>> 0, ...caller, async: io, handle: handle >>> 0 };
+                length, ...caller, async: io, handle };
             slot.readers.push(reader);
             if (slot.timeout !== MAILSLOT_WAIT_FOREVER)
             {

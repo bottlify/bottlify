@@ -829,9 +829,59 @@ export function createWinsockFunctions(host){
             return false;
         }
         guest.set32(pointer, sockets.length);
-        sockets.forEach((socket, at)=>
-            guest.setPtr(pointer + FDS.fd_array + at * POINTER, socket.handle));
+        for (let at = 0; at < sockets.length; at++)
+        {
+            guest.setPtr(pointer + FDS.fd_array + at * POINTER, sockets[at].handle);
+        }
         return true;
+    };
+
+    /** The sockets of the select() being answered, and those ready: filled anew at each, as a
+     * program that polls asks every frame. */
+    const selected = { read: /** @type {any[]} */ ([]), write: /** @type {any[]} */ ([]), except: /** @type {any[]} */ ([]) };
+    const selectedReady = { read: /** @type {any[]} */ ([]), write: /** @type {any[]} */ ([]), except: /** @type {any[]} */ ([]) };
+
+    /** @param {number} pointer  an fd_set @param {any[]} sockets  filled anew */
+    const gather = (pointer, sockets)=>{
+        sockets.length = 0;
+        const total = pointer === 0 ? 0 : guest.u32(pointer + FDS.fd_count);
+        for (let at = 0; at < total; at++)
+        {
+            sockets.push(socketOf(guest.ptr(pointer + FDS.fd_array + at * POINTER)));
+        }
+    };
+
+    /** The sockets a select() names into `selected`.
+     * @param {number[]} args @returns {number}  why it may not ask of them, or 0 */
+    const gatherSets = args=>{
+        gather(args[1], selected.read);
+        gather(args[2], selected.write);
+        gather(args[3], selected.except);
+        if (!selected.read.every(Boolean) || !selected.write.every(Boolean)
+            || !selected.except.every(Boolean))
+        {
+            return WSAENOTSOCK;
+        }
+        // WSAAsyncSelect/WSAEventSelect and select() are two ways of
+        // asking the same question, and Winsock refuses to answer
+        // both at once for one socket.
+        return selected.read.some(notifying) || selected.write.some(notifying)
+            || selected.except.some(notifying) ? WSAEINVAL : 0;
+    };
+
+    /** select()'s answer: its sets as they are ready, and how many.
+     * @param {number[]} args @param {{ read: any[], write: any[], except: any[] }} ready */
+    const writeReady = (args, ready)=>(!writeFdSet(args[1], ready.read)
+        || !writeFdSet(args[2], ready.write) || !writeFdSet(args[3], ready.except)
+        ? fail(WSAEFAULT) : ok(ready.read.length + ready.write.length + ready.except.length));
+
+    /** A select() that waits, over lists of its own: another may be asked meanwhile.
+     * @param {number[]} args  its own @param {number | null} milliseconds */
+    const selectSoon = (args, milliseconds)=>{
+        const [read, write, except] = [selected.read.slice(), selected.write.slice(),
+            selected.except.slice()];
+        return registry.anyReadySoon(read, write, milliseconds)
+            .then(()=>writeReady(args, registry.poll(read, write, except)));
     };
 
     /**
@@ -2133,58 +2183,22 @@ export function createWinsockFunctions(host){
             sig: 'int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, '
                 + 'const struct timeval *timeout)',
             /** @param {number[]} args */
-            handler: ([, readPointer, writePointer, exceptPointer, timeout])=>{
-                const gather3 = (/** @type {number} */ pointer)=>{
-                    const handles = readFdSet(pointer);
-                    return handles.map(socketOf);
-                };
-                const read = gather3(readPointer);
-                const write = gather3(writePointer);
-                const except = gather3(exceptPointer);
-                if ([...read, ...write, ...except].some(socket=>!socket))
+            handler: args=>{
+                const refused = gatherSets(args);
+                if (refused !== 0)
                 {
-                    return fail(WSAENOTSOCK);
+                    return fail(refused);
                 }
-                // WSAAsyncSelect/WSAEventSelect and select() are two ways of
-                // asking the same question, and Winsock refuses to answer
-                // both at once for one socket.
-                if ([...read, ...write, ...except].some(notifying))
-                {
-                    return fail(WSAEINVAL);
-                }
-
-                const answer = ()=>{
-                    const ready = registry.poll(read, write, except);
-                    if (!writeFdSet(readPointer, ready.read)
-                        || !writeFdSet(writePointer, ready.write)
-                        || !writeFdSet(exceptPointer, ready.except))
-                    {
-                        return fail(WSAEFAULT);
-                    }
-                    return ok(ready.read.length + ready.write.length + ready.except.length);
-                };
-
-                const ready = registry.poll(read, write, except);
-                const total = ready.read.length + ready.write.length + ready.except.length;
-                if (total > 0)
-                {
-                    return answer();
-                }
-
+                const { read, write, except } = selected;
+                const ready = registry.poll(read, write, except, selectedReady);
+                const timeout = args[4];
+                const milliseconds = timeout === 0 ? null : guest.u32(timeout) * 1000
+                    + Math.floor(guest.u32(timeout + 4) / 1000);
                 // A timeval of NULL means wait forever; anything else, including
                 // a zero timeout, is a poll that has already been answered.
-                if (timeout !== 0)
-                {
-                    const seconds = guest.u32(timeout);
-                    const micro = guest.u32(timeout + 4);
-                    const milliseconds = seconds * 1000 + Math.floor(micro / 1000);
-                    if (milliseconds === 0)
-                    {
-                        return answer();
-                    }
-                    return registry.anyReadySoon(read, write, milliseconds).then(answer);
-                }
-                return registry.anyReadySoon(read, write, null).then(answer);
+                return milliseconds === 0
+                    || ready.read.length + ready.write.length + ready.except.length > 0
+                    ? writeReady(args, ready) : selectSoon(args.slice(), milliseconds);
             },
         },
 

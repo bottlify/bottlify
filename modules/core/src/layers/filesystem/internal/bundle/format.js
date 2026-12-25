@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { Codec } from './codec.js';
 import { crc32 } from '../../../../system/hash.js';
 import { utf8 } from '../../../../system/text.js';
 
@@ -34,6 +35,7 @@ import { utf8 } from '../../../../system/text.js';
  * where its run starts and how many blocks long it is.
  */
 
+export { Codec };
 export const MAGIC = 'BTL1';
 export const HEADER_SIZE = 0x28;
 export const FORMAT_VERSION = 2;
@@ -68,13 +70,6 @@ export const READABLE_VERSIONS = Object.freeze([1, 2]);
  * its outcome would not move this number, because latency decides it.
  */
 export const DEFAULT_BLOCK_SIZE = 1 << 18;
-
-/** What a block was written with. A reader must handle all three. */
-export const Codec = {
-    STORED: 0,
-    DEFLATE_RAW: 1,
-    ZSTD: 2,
-};
 
 /**
  * Reads `length` bytes at `offset` of the container.

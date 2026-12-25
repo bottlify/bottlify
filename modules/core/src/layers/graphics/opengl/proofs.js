@@ -13,7 +13,7 @@
  */
 
 import { GL } from './constants.js';
-import { proofBytes } from '../seam/routines/proof.js';
+import { STORE_BYTES, proofBytes } from '../seam/routines/proof.js';
 
 /** @typedef {import('../seam/routines/proof.js').Proof} Proof */
 
@@ -71,7 +71,8 @@ export const PROOFS = {
     glReadBuffer: by([0, 'READ_FRAMEBUFFER']),
     glLineWidth: by([0]),
     glPointSize: by([0]),
-    glClear: by([0, 'DRAW_FRAMEBUFFER', 'BUFFERS']),
+    // Each image given makes its keys anew: of few places, the old ones crowd the new.
+    glClear: by([0, 'DRAW_FRAMEBUFFER', 'BUFFERS'], 64),
     glVertexPointer: by([0, 1, 2], 32),
     glTexCoordPointer: by([0, 1, 2], 32),
     glColorPointer: by([0, 1, 2], 32),
@@ -81,10 +82,12 @@ export const PROOFS = {
     glDrawElements: by([0, 2, ...DRAWN], 64, { signs: [1] }),
     glDrawRangeElementsEXT: by([0, 4, ...DRAWN], 64, { signs: [3], ordered: [1, 2] }),
     // Of another target the block does not hold what is bound.
-    glBufferDataARB: by([0, 3, 'ARRAY_BUFFER', 'ELEMENT_BUFFER'], 64, { signs: [1],
+    glBufferDataARB: by([0, 3], 16, { signs: [1], store: 'given',
         only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
-    // The buffer's size decides.
-    glBufferSubDataARB: UNKNOWN,
+    glBufferSubDataARB: by([0], 16, { signs: [1, 2], store: 'part',
+        only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
+    // Fewer than none is the host's to refuse.
+    glPrioritizeTextures: FREE,
     glLoadIdentity: FREE,
     glPushMatrix: by(null, 0, { stack: 1 }),
     glPopMatrix: by(null, 0, { stack: -1 }),
@@ -171,7 +174,8 @@ addFamilies();
 
 /** Gives each its places. @returns {number} the bytes they all take */
 function placeProofs(){
-    let bytes = 0;
+    // The stores' table lies first (`storeCode`).
+    let bytes = STORE_BYTES;
     for (const proof of new Set(Object.values(PROOFS)))
     {
         if (proof.key)
@@ -195,9 +199,19 @@ export const HARMLESS = new Set([...Object.keys(PROOFS), 'glGetError', 'glFlush'
     'glReadPixels', 'glDrawRangeElements', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
     'glMultiDrawArrays', 'glMultiDrawElements', 'glArrayElement', 'glTexParameterfv',
     'glTexParameteriv', 'glMaterialfv', 'glMaterialf', 'glHint', 'glLockArraysEXT',
-    'glUnlockArraysEXT', 'wglGetCurrentContext', 'wglGetCurrentDC', 'wglGetProcAddress',
+    'glUnlockArraysEXT', 'glGenTextures', 'glGenBuffers', 'glGenBuffersARB', 'glGenProgramsARB',
+    'glGenQueries', 'glGenQueriesARB', 'glGenFramebuffers', 'glGenFramebuffersEXT',
+    'glGenRenderbuffers', 'glGenRenderbuffersEXT', 'glGenLists', 'wglGetCurrentContext',
+    'wglGetCurrentDC', 'wglGetProcAddress',
     'wglSwapBuffers', 'SwapBuffers']);
+
+/**
+ * The host's calls that give a texture's level an image: whether a framebuffer is complete may
+ * change, and a level's size, which only keys with `BUFFERS` among them hang on.
+ */
+export const IMAGES = /^gl(Compressed|Copy)?TexImage[123]D(ARB)?$/;
 
 /** A call that asks the context something, and whether its first argument says what. */
 export const ASKS = /^gl(Get(?!Error)|Is|Are|Check)|^glGetError$/;
-export const ASKS_BY_ENUM = /^glGet(Booleanv|Doublev|Floatv|Integerv|Integer64v|String)$|^glIsEnabled$/;
+export const ASKS_BY_ENUM =
+    /^glGet(Booleanv|Doublev|Floatv|Integerv|Integer64v|String)$|^glIsEnabled$/;

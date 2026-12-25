@@ -7,6 +7,9 @@
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - [The frame is shown where it is drawn](frame-shown-where-drawn.md) - plan: the canvas and the screen on the graphics thread, one presenter in two halves, in five steps.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
+- **[`translator-tables.md`](translator-tables.md):** the translator's stages over tables of words, so that translating leaves no garbage (a plan).
+- **[`code-maps.md`](code-maps.md):** regions formed by a map of the image's functions: why it is so, what was measured, what is open.
+- **[`second-executor.md`](second-executor.md):** when a program gets a second executor (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
@@ -17,6 +20,7 @@
 - **[`gamehub.md`](gamehub.md):** GameHub, the extension that keeps the stores' accounts (a plan).
 - **[`decisions.md`](decisions.md):** behaviour chosen rather than derived from a specification.
 - **[`negative-results.md`](negative-results.md):** what was measured and did not pay.
+- **[`jsc-made.md`](jsc-made.md):** what our JavaScript makes on JavaScriptCore, place by place (a measurement).
 - **[`trade-offs.md`](trade-offs.md):** what was measured and paid at a price elsewhere, until weighed.
 
 How the engine works today is in [`docs/architecture/`](../docs/architecture/README.md).

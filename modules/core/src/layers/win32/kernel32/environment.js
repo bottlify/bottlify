@@ -196,32 +196,46 @@ export function sessionEnvironment(base, machine, user){
     return block;
 }
 
+/** The program folders' variables: the process's own, the 32-bit and the 64-bit one. */
+const PROGRAM_FOLDERS = Object.freeze([
+    ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432'],
+    ['CommonProgramFiles', 'CommonProgramFiles(x86)', 'CommonProgramW6432'],
+]);
+
 /**
- * A process's variables on a 64-bit machine as the process sees them,
- * whatever its parent's said: WOW64 sets a 32-bit process's architecture to
- * x86 with the machine's in PROCESSOR_ARCHITEW6432, and a 64-bit process
- * names its own with no PROCESSOR_ARCHITEW6432, so a 64-bit parent's AMD64
- * does not reach a 32-bit child, nor a 32-bit parent's x86 a 64-bit one.
- * Names compare without regard to case; each keeps its spelling.
+ * A process's variables on a 64-bit machine as WOW64 hands it its parent's: a
+ * 32-bit process's architecture is x86 with the machine's in
+ * PROCESSOR_ARCHITEW6432, a 64-bit one names its own with no
+ * PROCESSOR_ARCHITEW6432, and a child of the other width has its own width's
+ * program folders, by what the parent's block says they are ("WOW64
+ * Implementation Details", Microsoft's). Names compare without regard to
+ * case; each keeps its spelling.
  *
  * @param {Readonly<Record<string, string>>} variables
  * @param {{ long: boolean, wow64: boolean }} process
  * @returns {Record<string, string>}
  */
-export function machineArchitecture(variables, { long, wow64 }){
-    /** @type {Record<string, string>} */
-    const seen = {};
+export function variablesOfWidth(variables, { long, wow64 }){
+    const seen = { ...variables };
     /** @param {string} name */
-    const spelling = name=>Object.keys(variables).find(key=>foldName(key) === name) ?? name;
+    const spelling = name=>Object.keys(variables).find(key=>foldName(key) === foldName(name))
+        ?? name;
     const architecture = spelling('PROCESSOR_ARCHITECTURE');
     const beneath = spelling('PROCESSOR_ARCHITEW6432');
-    for (const [name, value] of Object.entries(variables))
+    const parentLong = seen[architecture] === 'AMD64';
+    const parentNarrow = seen[beneath] !== undefined;
+    if (long ? parentNarrow : parentLong)
     {
-        if (name !== beneath)
+        for (const [own, narrow, native] of PROGRAM_FOLDERS.map(names=>names.map(spelling)))
         {
-            seen[name] = value;
+            // Windows before 7 names no 64-bit folder: a 64-bit parent's own is it.
+            const folder = seen[native] ?? (parentLong ? seen[own] : undefined);
+            const mine = long ? folder : seen[narrow];
+            Object.assign(seen, folder === undefined ? {} : { [native]: folder },
+                mine === undefined ? {} : { [own]: mine });
         }
     }
+    delete seen[beneath];
     seen[architecture] = long ? 'AMD64' : 'x86';
     if (wow64)
     {

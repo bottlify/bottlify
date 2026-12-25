@@ -34,6 +34,7 @@
 
 import { reserveFlags } from '@bottlify/cellar';
 import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
+import { readWaited } from '../../../../system/waited.js';
 
 /**
  * The run's cache as a bundle's blocks are kept in it: its reader; whether
@@ -45,7 +46,8 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
  * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean, disk?: boolean,
  *     persist: () => void, under: (prefix: string) => { bodies: number, bytes: number,
  *     hotBytes: number, placedBytes: number }, full: () => string | null,
- *     need: (name: string) => void, needNoMore: (name: string) => void }} BlocksHome
+ *     need: (name: string) => void, needNoMore: (name: string) => void,
+ *     join: () => { shared: { memory: any } } }} BlocksHome
  */
 
 /**
@@ -86,9 +88,6 @@ const THIS_RUN = reserveFlags({ disk: 'run' });
 /** With no disk one let go for idling is fetched again: it leaves for room alone. */
 const IN_MEMORY = reserveFlags({ disk: 'run', idle: 'stay' });
 
-/** A read's options, made once: a cold block is brought back for it. */
-const WAIT = Object.freeze({ wait: true });
-
 /**
  * @param {Object} options
  * @param {BlocksHome} options.cache  the run's
@@ -115,6 +114,7 @@ export function createBlockCache(options){
     // is the blocks a read finds.
     /** @param {number} index */
     const packedName = index=>`${prefix.slice(0, -1)}.packed/${index}`;
+    const deskName = `unpacker/${prefix.slice(BLOCK_DIRECTORY.length + 1, -1)}`;
     // One at a time: a read on this thread holds it only inside its call.
     const passingName = `${prefix.slice(0, -1)}.passing`;
 
@@ -199,7 +199,7 @@ export function createBlockCache(options){
          * @param {number} index @param {(body: Uint8Array) => T} read
          * @returns {T | undefined}
          */
-        with: (index, read)=>blocks.with(nameOf(index), read, WAIT),
+        with: (index, read)=>readWaited(blocks, nameOf(index), read),
 
         /**
          * Block `index`'s room in the run's cache, filled where it lies, then
@@ -212,16 +212,32 @@ export function createBlockCache(options){
          */
         room: (index, length, asked)=>blocks.reserve(nameOf(index), length, flags, asked),
 
+        /** The block written into its `room` made readable; false where it came too late. @param {number} index */
+        commit: index=>blocks.commit(nameOf(index)),
+
         /**
-         * Wait only while a producer holds the name. Abandoning a reservation
-         * wakes the reader just as committing it does.
+         * Block `index` kept in memory, in place, till `unpin`: false where it is not here.
          *
          * @param {number} index
          */
-        made: index=>blocks.madeAsync(nameOf(index), Infinity),
+        pin: index=>blocks.keep(nameOf(index)),
+        /** @param {number} index */
+        unpin: index=>void blocks.unkeep(nameOf(index)),
 
-        /** The block written into its `room` made readable; false where it came too late. @param {number} index */
-        commit: index=>blocks.commit(nameOf(index)),
+        /**
+         * `length` zeroed bytes of the run's memory for what a thread of the bundle's shares
+         * with this one, till `deskOver`: where they lie.
+         *
+         * @param {number} length
+         */
+        desk(length){
+            const room = /** @type {Uint8Array} */ (blocks.hold(deskName, length,
+                { urgent: true }));
+            return room.fill(0).byteOffset;
+        },
+        deskOver(){
+            blocks.abandon(deskName);
+        },
 
         /** Its `room` let go, nothing kept. @param {number} index */
         abandon(index){
@@ -318,8 +334,11 @@ export function createBlockCache(options){
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room
- * @property {(index: number) => ReturnType<import('@bottlify/cellar').Reader['madeAsync']>} made
  * @property {(index: number) => boolean} commit
+ * @property {(index: number) => boolean} pin
+ * @property {(index: number) => void} unpin
+ * @property {(length: number) => number} desk
+ * @property {() => void} deskOver
  * @property {(index: number) => void} abandon
  * @property {(index: number, packed: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} packed

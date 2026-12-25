@@ -34,10 +34,12 @@ import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
  *     account, where a test is about attribution.
  * @param {any} [options.journal]  Where a hook's crossings are written.
  * @param {() => number} [options.now]  The clock call rates are measured by.
+ * @param {(ms: number) => void} [options.timed]
  */
 function machine(options = {}){
     const {
         esp = 0x3000, args = [], profiler, callPhases = false, lastError, ecx = 0, journal, now,
+        timed,
     } = options;
     /** @type {Map<number, number>} */
     const cells = new Map([[esp, 0x401234]]);
@@ -112,7 +114,7 @@ function machine(options = {}){
 
     const parking = createParking({ kernel });
     const dispatcher = createDispatcher({
-        cpu, memory, parking, profiler, callPhases, lastError, journal, now,
+        cpu, memory, parking, profiler, callPhases, lastError, journal, now, timed,
         suspend: ()=>{},
     });
     return { cpu, memory, registers, parking, dispatcher, parkedThreads, current };
@@ -730,6 +732,29 @@ test('which crossing is timed does not follow the program\'s own sequence of cal
     const heavy = timed.filter(name=>name === 'heavy').length / timed.length;
     assert.ok(heavy > 0.08 && heavy < 0.17,
         `the heavy call is an eighth of the timed ones, as of the calls (${heavy.toFixed(3)})`);
+});
+
+test('the host time of all calls is told from the timed ones alone', ()=>{
+    let now = 0;
+    let reads = 0;
+    let told = 0;
+    const built = machine({ now: ()=>{
+        reads++;
+        return now;
+    }, timed: (/** @type {number} */ ms)=>{
+        told += ms;
+    } });
+    built.dispatcher.register(1, { name: 'TEST.dll!Call', convention: 'stdcall', argBytes: 0,
+        handler: ()=>{
+            now += 0.5;
+            return 0;
+        } });
+    for (let call = 0; call < 40_000; call++)
+    {
+        built.dispatcher.dispatch(1);
+    }
+    assert.ok(Math.abs(told / now - 1) < 0.1, `${told} ms told of ${now}`);
+    assert.ok(reads < 40_000 / 8, `${reads} clock reads for 40000 calls`);
 });
 
 test('the detail ring hands out copies, and its records are written over, not remade', ()=>{

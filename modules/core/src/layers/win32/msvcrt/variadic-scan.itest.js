@@ -24,8 +24,7 @@ import { KEPT_64, QUADS, callLong, longMachine } from '../../../../scripts/guest
 import { random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { caseOf } from './scan-cases.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
-import { createScanFunctions } from './scan.js';
-import { spreadLists } from './variadic.fixture.js';
+import { scansOver, spreadLists } from './variadic.fixture.js';
 
 const PROGRAM = 0x8000;
 const TRAPS = 0x8f00;
@@ -64,7 +63,7 @@ const tableOver = (read, write, pointerSize)=>{
         pointerSize,
     })).sscanf;
     // Held to the scanner itself: the export's own handler is the code's JavaScript.
-    const { sscanf } = spreadLists(createScanFunctions({ guest }), guest, LIST);
+    const { sscanf } = spreadLists(scansOver({ guest }, ['sscanf']), guest, LIST);
     return { sscanf: { code, long, handler: sscanf.handler } };
 };
 

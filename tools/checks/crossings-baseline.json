@@ -97,13 +97,6 @@
     "reason": "vtable shape key once per table registration"
    }
   },
-  "core/src/layers/cpu/internal/executor.js": {
-   "postMessage": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
-   }
-  },
   "core/src/layers/cpu/internal/stretch.js": {
    "JSON.stringify": {
     "count": 1,
@@ -482,6 +475,13 @@
     "reason": "registry and links parsed when a saved session or bottle loads"
    }
   },
+  "core/src/system/open-worker.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "the worker's post (a browser's or node's, one per run), once each: an executor's start, cache segments, a translator lent and recalled, diagnostics; an unpacker's start; the store goes over the executor's link, blocks to unpack over words in the run's memory"
+   }
+  },
   "core/src/system/text.js": {
    "new TextEncoder": {
     "count": 1,
@@ -536,7 +536,7 @@
     "reason": "per translate answer: a compiled WebAssembly.Module, which only a message carries (three posts: a port's, a browser's, node's)"
    }
   },
-  "cork/src/testing/long-machine.js": {
+  "cork/src/testing/x64-corpus.js": {
    "JSON.parse": {
     "count": 1,
     "repeating": 0,

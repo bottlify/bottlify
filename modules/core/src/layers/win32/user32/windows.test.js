@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createMessageQueue } from './messages.js';
 import {
     DEVMODE, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
@@ -3991,6 +3992,28 @@ test('DispatchMessageA reports what it would have called, and its answer', ()=>{
         [{ wndProc: WNDPROC, hwnd, message: WM_USER, wParam: 1, lParam: 2, time: 5 }]);
 });
 
+test('a message dispatched or looked for makes nothing for a wait or a conversion it has not',
+    async()=>{
+        const CALLS = 5000;
+        const { fns, memory, hwnd } = withWindow();
+        memory.putU32s(MSG_BUFFER, [hwnd, WM_USER, 1, 2, 5, 0, 0]);
+        /** @param {string} file @param {() => void} call */
+        const made = async(file, call)=>await bytesMadeIn(file, ()=>{
+            for (let i = 0; i < CALLS; i++)
+            {
+                call();
+            }
+        }, { idle: [file], windows: 4 }) / CALLS;
+        const dispatch = ()=>void fns.DispatchMessageA.handler([MSG_BUFFER]);
+        const calls = await made('user32/windows.js', dispatch);
+        assert.ok(calls < 150, `${calls} bytes a message in windows.js`);
+        const text = await made('user32/unicode.js', dispatch);
+        assert.ok(text < 8, `${text} bytes a message in unicode.js`);
+        const look = await made('user32/windows.js', ()=>void fns.PeekMessageA.handler(
+            [MSG_BUFFER, 0, WM_USER, WM_USER, PM_REMOVE]));
+        assert.ok(look < 16, `${look} bytes a look that finds nothing`);
+    });
+
 test('DispatchMessageA has nothing to call for a thread message or a stale window', ()=>{
     const { fns, memory, dispatched } = withWindow();
 
@@ -4574,7 +4597,39 @@ test('a procedure that answered at once leaves nothing behind', ()=>{
     const open = [];
     assert.equal(watchDispatch({ dispatching: open }, { hwnd: 1, message: 2 }, 0), 0);
     assert.deepEqual(open, []);
+    Object.freeze(open);
+    assert.equal(watchDispatch({ dispatching: open }, { hwnd: 1, message: 2 }, 0), 0,
+        'and was never written down');
 });
+
+test('calls over in any order each take their own record away, and a record serves again',
+    async()=>{
+        /** @type {any[]} */
+        const open = [];
+        /** @type {((answer: number) => void)[]} */
+        const answers = [];
+        const enter = (/** @type {number} */ message)=>void watchDispatch({ dispatching: open },
+            { hwnd: 5, message }, new Promise(resolve=>{
+                answers[message] = resolve;
+            }));
+        const messages = ()=>open.map(held=>held.message);
+        const over = async(/** @type {number} */ message)=>{
+            answers[message](0);
+            await new Promise(resolve=>setImmediate(resolve));
+        };
+        [1, 2, 3].forEach(enter);
+        const second = open[1];
+        await over(2);
+        assert.deepEqual(messages(), [1, 3]);
+        enter(4);
+        assert.equal(open[2], second, 'no other made while one is free');
+        assert.deepEqual(messages(), [1, 3, 4]);
+        await over(1);
+        await over(4);
+        assert.deepEqual(messages(), [3]);
+        await over(3);
+        assert.deepEqual(messages(), []);
+    });
 
 test('a procedure that threw is not left standing for ever', async()=>{
     /** @type {any[]} */

@@ -22,6 +22,7 @@
  * promise -- and a block decoded once is read in place by every read after.
  */
 
+import { createRecent } from '../../../../system/recent.js';
 import { ErrorCode, fsError } from '../errors.js';
 import { foldName } from '../paths.js';
 import { BLOCK_DIRECTORY } from './saved.js';
@@ -94,11 +95,15 @@ const SEPARATOR = String.fromCharCode(92);
  *        it lies there, as Windows reads a file, rather than kept on the way.
  * @param {boolean} [options.atOnce]
  *        Whether a call that cannot park may have a missing block (`FilePlace`).
+ * @param {(index: number) => void} [options.reached]
+ *        Told a kept block as the program's reads come to it, once while they stay in it.
+ * @param {{ bytes: number }} [options.taken]  Counts the bytes its reads took of kept blocks.
  * @returns {import('../memory-store.js').SourceStore & { unplaced: number,
  *     readInto: NonNullable<import('../memory-store.js').SourceStore['readInto']> }}
  */
 export function createBundleSource({
-    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false,
+    bundle, blocks, prefix = '', relocate = {}, device, atOnce = false, reached = ()=>{},
+    taken = { bytes: 0 },
 })
 {
     /** @type {import('../memory-store.js').StoredEntry[]} */
@@ -168,6 +173,8 @@ export function createBundleSource({
 
     /** The blocks the read under way found not here. @type {MissingBlock[] | null} */
     let notHere = null;
+    /** The block `reached` was told last. */
+    let lastReached = -1;
     /** The part of a kept block being handed over, for `handPart`: a function made for each
      * would be garbage at every read. */
     const part = { from: 0, to: 0, into: 0,
@@ -201,15 +208,30 @@ export function createBundleSource({
             (notHere ??= []).push({ index: block.index, offset: block.offset,
                 packed: block.packed });
         }
-        else if (to === block.length)
+        else
         {
-            blocks.readThrough?.(block.index);
+            taken.bytes += to - from;
+            if (block.index !== lastReached)
+            {
+                lastReached = block.index;
+                reached(block.index);
+            }
+            if (to === block.length)
+            {
+                blocks.readThrough?.(block.index);
+            }
         }
     };
     /** @param {string} path @param {MissingBlock[]} lacking */
     const missed = (path, lacking)=>Object.assign(/** @type {BlockMissError} */ (new Error(
         `${lacking.length} block(s) of "${path}" are not resident yet`)),
     { code: BLOCK_MISS, blocks: lacking });
+
+    /** The files asked for last, by the path asked: a read of one asks for it each time.
+     * @type {ReturnType<typeof createRecent<string, any>>} */
+    const recent = createRecent(4);
+    /** @param {string} path */
+    const fileAt = path=>recent.get(path) ?? recent.keep(path, byPath.get(foldName(path)));
 
     const source = {
         unplaced,
@@ -218,7 +240,7 @@ export function createBundleSource({
 
         /** @param {string} path */
         stat(path){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (file)
             {
                 return { directory: false, size: file.size };
@@ -237,7 +259,7 @@ export function createBundleSource({
          * @returns {number}
          */
         readInto(path, offset, length, put){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (!file)
             {
                 throw fsError(ErrorCode.NOT_FOUND, `No file "${path}" in this bundle`);
@@ -268,7 +290,7 @@ export function createBundleSource({
          * @returns {import('../memory-store.js').FilePlace | null}
          */
         placeOf(path, scan = true){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             if (!file || blocks.prefix === undefined || !blocks.has)
             {
                 return null;
@@ -296,7 +318,7 @@ export function createBundleSource({
          * @returns {Uint8Array}
          */
         read(path, offset, length){
-            const file = byPath.get(foldName(path));
+            const file = fileAt(path);
             const out = new Uint8Array(file
                 ? bundle.eachRange(file, offset, length, ()=>{}, null) : 0);
             source.readInto(path, offset, length, (bytes, into)=>out.set(bytes, into));

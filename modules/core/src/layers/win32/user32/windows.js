@@ -65,7 +65,9 @@ import {
     writeWindowClass, lowLevelBytes,
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
-import { convertCharacter, textAs, toOurs, translated } from './unicode.js';
+import {
+    convertCharacter, crossesAsItCame, oursReads, textAs, toOurs, translated,
+} from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
 import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
@@ -513,33 +515,47 @@ export function endEllipsis(text, room, width){
  */
 export function watchDispatch(host, message, answer){
     const open = host.dispatching;
-    if (!open)
+    // A procedure that answered without suspending has already returned; only a
+    // promise leaves the call open.
+    if (!open || typeof (/** @type {any} */ (answer))?.then !== 'function')
     {
         return answer;
     }
-    const handed = {
-        hwnd: message.hwnd >>> 0, message: message.message >>> 0,
-        at: import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0,
-    };
+    const handed = spareCalls.pop() ?? openCall();
+    handed.hwnd = message.hwnd >>> 0;
+    handed.message = message.message >>> 0;
+    handed.at = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0;
+    handed.open = open;
     open.push(handed);
-    const done = ()=>{
-        const at = open.indexOf(handed);
-        if (at !== -1)
-        {
-            open.splice(at, 1);
-        }
-    };
-    // A procedure that answered without suspending has already returned; only a
-    // promise leaves the call open.
-    if (typeof (/** @type {any} */ (answer))?.then === 'function')
-    {
-        /** @type {any} */ (answer).then(done, done);
-    }
-    else
-    {
-        done();
-    }
+    /** @type {any} */ (answer).then(handed.over, handed.over);
     return answer;
+}
+
+/**
+ * A dispatched call that waits, and what takes it away: kept for the next one that does.
+ *
+ * @typedef {{ hwnd: number, message: number, at: number, open: any[],
+ *     over: () => void }} OpenCall
+ */
+/** @type {OpenCall[]} */
+const spareCalls = [];
+/** @type {any[]} */
+const NONE_OPEN = [];
+
+/** @returns {OpenCall} */
+function openCall(){
+    const handed = { hwnd: 0, message: 0, at: 0, open: NONE_OPEN, over: ()=>{
+        const { open } = handed;
+        // Moved down by hand: `splice` answers a list of what it took.
+        for (let at = open.indexOf(handed); at < open.length - 1; at++)
+        {
+            open[at] = open[at + 1];
+        }
+        open.length--;
+        handed.open = NONE_OPEN;
+        spareCalls.push(handed);
+    } };
+    return handed;
 }
 
 /** The one style bit that changes what a window is rather than how it looks. */
@@ -1480,6 +1496,14 @@ export function createWindowFunctions(host){
         }
     };
 
+    /** @param {any} procedure @param {any} record @param {unknown} on @param {any} text */
+    const runOurs = (procedure, record, on, text)=>
+        watchDispatch(host, text, procedure(record, text, on));
+
+    /** @param {number} address @param {unknown} thread @param {any} text */
+    const runTheirs = (address, thread, text)=>
+        watchDispatch(host, text, host.dispatch(wholeAddress(address), text, thread));
+
     /**
      * Runs a window procedure by address: a host one directly, a guest one
      * through the bridge. Every message a window receives goes through here,
@@ -1507,20 +1531,20 @@ export function createWindowFunctions(host){
             // and hands the dialog procedure the message as the window took
             // it (`controls.js` dialogProc).
             const dialog = procedure === controlProcedures['#32770'];
-            const run = (/** @type {any} */ text)=>
-                watchDispatch(host, text, procedure(record, text, on));
+            const reads = dialog ? record?.unicode === true : oursReads(message);
             return !record ? 0
-                : dialog ? translated(host, message, record.unicode === true, run, record.style)
-                    : toOurs(host, message, run, record.style);
+                : crossesAsItCame(message, reads) ? runOurs(procedure, record, on, message)
+                    : translated(host, message, reads,
+                        runOurs.bind(null, procedure, record, on), record.style);
         }
         // A window's own procedure reads text in the encoding it was set in; a
         // procedure named by its address, as CallWindowProc names one, is
         // handed the message as it came.
         const reads = unicode ?? (record && wholeAddress(address) === record.wndProc
             ? procReads(record) : message.unicode === true);
-        return translated(host, message, reads,
-            text=>watchDispatch(host, text, host.dispatch(wholeAddress(address), text, thread)),
-            record?.style);
+        return crossesAsItCame(message, reads) ? runTheirs(address, thread, message)
+            : translated(host, message, reads, runTheirs.bind(null, address, thread),
+                record?.style);
     };
 
     /**
@@ -2752,15 +2776,17 @@ export function createWindowFunctions(host){
         {
             return 0;
         }
-        let candidate = 0;
-        for (const record of windows.values())
+        // From the last one made, by index: asked at every read of an input device.
+        const records = windows.records();
+        for (let at = records.length - 1; at >= 0; at--)
         {
+            const record = records[at];
             if (!record.destroyed && (record.style & WS_VISIBLE) !== 0 && !isChild(record))
             {
-                candidate = record.hwnd;
+                return record.hwnd;
             }
         }
-        return candidate;
+        return 0;
     };
     /**
      * A thread's own active window, made by its SetActiveWindow while another
@@ -6543,6 +6569,20 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * What a found entry goes through before it is taken: mouse activation, the cursor and the
+     * input hooks. Apart from the look, which finds nothing most often and keeps nothing.
+     *
+     * @param {any} entry @param {any} filter @param {any} thread @returns {any}
+     */
+    const offered = (entry, filter, thread)=>
+        andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
+            ? andThen(askCursor(entry, thread), ()=>andThen(
+                askInputHooks(asClick(entry, true), HC_ACTION, thread),
+                (/** @type {number} */ refused)=>((refused | 0) !== 0
+                    ? takeThrough(filter, thread) : entry)))
+            : takeThrough(filter, thread)));
+
+    /**
      * `takeThrough` once the waiting messages are placed.
      *
      * @param {import('./messages.js').MessageFilter} filter @param {unknown} thread
@@ -6555,12 +6595,7 @@ export function createWindowFunctions(host){
         {
             return null;
         }
-        return andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
-            ? andThen(askCursor(entry, thread), ()=>andThen(
-                askInputHooks(asClick(entry, true), HC_ACTION, thread),
-                (/** @type {number} */ refused)=>((refused | 0) !== 0
-                    ? takeThrough(filter, thread) : entry)))
-            : takeThrough(filter, thread)));
+        return offered(entry, filter, thread);
     };
 
     /**
@@ -6657,6 +6692,117 @@ export function createWindowFunctions(host){
 
     /** The key of `MENU_KEYS` held with nothing pressed since, or 0. */
     let menuKey = 0;
+
+    // The default answers that go on after a send, each apart: what the rest of one keeps
+    // is made on entry, and `defWindowProc` is entered for every message.
+
+    /**
+     * WM_SYSCOMMAND's.
+     *
+     * @param {any} record @param {DispatchedMessage} message @param {unknown} [thread]
+     */
+    const systemCommand = (record, message, thread)=>{
+        // A CBT hook hears the command before it is carried out.
+        return andThen(askCbt(HCBT_SYSCOMMAND, message.wParam, message.lParam,
+            thread ?? host.callerThread?.()), refused=>{
+            const command = message.wParam & 0xfff0;
+            if ((refused | 0) !== 0)
+            {
+                return 0;
+            }
+            if (command === SC_CLOSE)
+            {
+                return send(record.hwnd, WM_CLOSE, 0, 0, thread);
+            }
+            if (command === SC_MOUSEMENU && (record.menu ?? 0) !== 0)
+            {
+                return menuTracking.press(record, pointOf(message.lParam), thread);
+            }
+            if (command === SC_KEYMENU)
+            {
+                const typed = message.lParam & 0xffff;
+                if (typed === SPACE)
+                {
+                    host.divergence?.('DefWindowProc',
+                        'SC_KEYMENU with a space: the window\'s own menu is not opened');
+                    return 0;
+                }
+                // The bar is the top-level window's, whichever control has the keys.
+                return menuTracking.keys(topLevelOf(record), typed === 0 ? ''
+                    : guest[procReads(record) ? 'W' : 'A'].char(typed), thread);
+            }
+            // The window menu's size commands, as ShowWindow carries
+            // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
+            // sc_minimize_messages, sc_maximize_messages).
+            const show = command === SC_MINIMIZE ? SW_MINIMIZE
+                : command === SC_MAXIMIZE ? SW_SHOWMAXIMIZED
+                    : command === SC_RESTORE ? SW_RESTORE : 0;
+            return show !== 0 ? andThen(showWindow(record, show, thread), ()=>0) : 0;
+        });
+    };
+
+    /** What ends each window's default paint, made once a window.
+     * @type {WeakMap<object, (started: { hdc: number }) => number>} */
+    const paintEnds = new WeakMap();
+    /** @param {any} record */
+    const paintEndOf = record=>{
+        const end = (/** @type {{ hdc: number }} */ { hdc })=>{
+            paint.endPaint(record, hdc);
+            return 0;
+        };
+        paintEnds.set(record, end);
+        return end;
+    };
+    /** WM_PAINT's. @param {any} record */
+    const validated = record=>
+        andThen(paint.beginPaint(record), paintEnds.get(record) ?? paintEndOf(record));
+
+    /**
+     * WM_SETCURSOR's.
+     *
+     * @param {any} record @param {DispatchedMessage} message @param {unknown} [thread]
+     */
+    const cursorAsked = (record, message, thread)=>{
+        // The parent decides first -- a dialog chooses for its
+        // controls -- except on a sizing border, which is the
+        // window's own. What a parent passes on names the window
+        // under the cursor in wParam, and that window's class cursor
+        // is the one set.
+        const hit = (message.lParam << 16) >> 16;
+        const parent = isChild(record) && (hit < HTSIZEFIRST || hit > HTSIZELAST)
+            ? live(record.parent) : null;
+        return andThen(parent ? send(parent.hwnd, WM_SETCURSOR, message.wParam,
+            message.lParam, thread) : 0, handled=>((handled >>> 0) !== 0
+            ? 1 : setCursorOver(windows.get(message.wParam >>> 0) ?? record, hit)));
+    };
+
+    /**
+     * WM_WINDOWPOSCHANGED's.
+     *
+     * @param {any} record @param {DispatchedMessage} message @param {unknown} [thread]
+     */
+    const placedTold = (record, message, thread)=>{
+        // What SetWindowPos did, told as the two messages a program
+        // lays itself out by: the client area's corner -- on the
+        // screen, or in the parent's client area for a child -- if it
+        // moved, and its size if that or the window's state changed.
+        const position = message.lParam;
+        const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
+        const client = geometry.clientRect(record);
+        const parent = isChild(record) ? live(record.parent) : null;
+        const base = parent ? geometry.clientRect(parent) : { left: 0, top: 0 };
+        const x = client.left - base.left;
+        const y = client.top - base.top;
+        const moved = (flags & SWP_NOCLIENTMOVE) !== 0 ? 0 : send(record.hwnd, WM_MOVE, 0,
+            ((y & 0xffff) << 16 | x & 0xffff) >>> 0, thread);
+        return andThen(moved, ()=>andThen((flags & SWP_NOCLIENTSIZE) !== 0
+            && (flags & SWP_STATECHANGED) === 0 ? 0
+            : send(record.hwnd, WM_SIZE, (record.style & WS_MINIMIZE) !== 0 ? SIZE_MINIMIZED
+                : (record.style & WS_MAXIMIZE) !== 0 ? SIZE_MAXIMIZED : SIZE_RESTORED,
+            (((client.bottom - client.top) & 0xffff) << 16
+                | (client.right - client.left) & 0xffff) >>> 0, thread), ()=>0));
+    };
+
     /**
      * The default window procedure, as every window procedure falls back on
      * it. The frame, the background, the hit test, the text, activation and
@@ -6689,27 +6835,8 @@ export function createWindowFunctions(host){
                 }
                 return 0;
             }
-            case WM_WINDOWPOSCHANGED: {
-                // What SetWindowPos did, told as the two messages a program
-                // lays itself out by: the client area's corner -- on the
-                // screen, or in the parent's client area for a child -- if it
-                // moved, and its size if that or the window's state changed.
-                const position = message.lParam;
-                const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
-                const client = geometry.clientRect(record);
-                const parent = isChild(record) ? live(record.parent) : null;
-                const base = parent ? geometry.clientRect(parent) : { left: 0, top: 0 };
-                const x = client.left - base.left;
-                const y = client.top - base.top;
-                const moved = (flags & SWP_NOCLIENTMOVE) !== 0 ? 0 : send(record.hwnd, WM_MOVE, 0,
-                    ((y & 0xffff) << 16 | x & 0xffff) >>> 0, thread);
-                return andThen(moved, ()=>andThen((flags & SWP_NOCLIENTSIZE) !== 0
-                    && (flags & SWP_STATECHANGED) === 0 ? 0
-                    : send(record.hwnd, WM_SIZE, (record.style & WS_MINIMIZE) !== 0 ? SIZE_MINIMIZED
-                        : (record.style & WS_MAXIMIZE) !== 0 ? SIZE_MAXIMIZED : SIZE_RESTORED,
-                    (((client.bottom - client.top) & 0xffff) << 16
-                        | (client.right - client.left) & 0xffff) >>> 0, thread), ()=>0));
-            }
+            case WM_WINDOWPOSCHANGED:
+                return placedTold(record, message, thread);
             case WM_NCPAINT:
                 paintFrame(record);
                 return 0;
@@ -6744,10 +6871,7 @@ export function createWindowFunctions(host){
             // paint is retrieved for ever. The frame and background still
             // go out, which is what BeginPaint does.
             case WM_PAINT:
-                return andThen(paint.beginPaint(record), ({ hdc })=>{
-                    paint.endPaint(record, hdc);
-                    return 0;
-                });
+                return validated(record);
             case WM_NCHITTEST: {
                 const point = pointOf(message.lParam);
                 return hitTest(record, point.x, point.y) >>> 0;
@@ -6824,56 +6948,9 @@ export function createWindowFunctions(host){
                 menuTracking.cancel(record.hwnd);
                 return captured === record.hwnd ? andThen(releaseCapture(thread), ()=>0) : 0;
             case WM_SYSCOMMAND:
-                // A CBT hook hears the command before it is carried out.
-                return andThen(askCbt(HCBT_SYSCOMMAND, message.wParam, message.lParam,
-                    thread ?? host.callerThread?.()), refused=>{
-                    const command = message.wParam & 0xfff0;
-                    if ((refused | 0) !== 0)
-                    {
-                        return 0;
-                    }
-                    if (command === SC_CLOSE)
-                    {
-                        return send(record.hwnd, WM_CLOSE, 0, 0, thread);
-                    }
-                    if (command === SC_MOUSEMENU && (record.menu ?? 0) !== 0)
-                    {
-                        return menuTracking.press(record, pointOf(message.lParam), thread);
-                    }
-                    if (command === SC_KEYMENU)
-                    {
-                        const typed = message.lParam & 0xffff;
-                        if (typed === SPACE)
-                        {
-                            host.divergence?.('DefWindowProc',
-                                'SC_KEYMENU with a space: the window\'s own menu is not opened');
-                            return 0;
-                        }
-                        // The bar is the top-level window's, whichever control has the keys.
-                        return menuTracking.keys(topLevelOf(record), typed === 0 ? ''
-                            : guest[procReads(record) ? 'W' : 'A'].char(typed), thread);
-                    }
-                    // The window menu's size commands, as ShowWindow carries
-                    // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
-                    // sc_minimize_messages, sc_maximize_messages).
-                    const show = command === SC_MINIMIZE ? SW_MINIMIZE
-                        : command === SC_MAXIMIZE ? SW_SHOWMAXIMIZED
-                            : command === SC_RESTORE ? SW_RESTORE : 0;
-                    return show !== 0 ? andThen(showWindow(record, show, thread), ()=>0) : 0;
-                });
-            case WM_SETCURSOR: {
-                // The parent decides first -- a dialog chooses for its
-                // controls -- except on a sizing border, which is the
-                // window's own. What a parent passes on names the window
-                // under the cursor in wParam, and that window's class cursor
-                // is the one set.
-                const hit = (message.lParam << 16) >> 16;
-                const parent = isChild(record) && (hit < HTSIZEFIRST || hit > HTSIZELAST)
-                    ? live(record.parent) : null;
-                return andThen(parent ? send(parent.hwnd, WM_SETCURSOR, message.wParam,
-                    message.lParam, thread) : 0, handled=>((handled >>> 0) !== 0
-                    ? 1 : setCursorOver(windows.get(message.wParam >>> 0) ?? record, hit)));
-            }
+                return systemCommand(record, message, thread);
+            case WM_SETCURSOR:
+                return cursorAsked(record, message, thread);
             case WM_MOUSEACTIVATE:
                 // A child asks its parent first, as the default procedure
                 // does: a dialog decides for the controls in it.

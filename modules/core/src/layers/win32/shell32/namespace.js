@@ -52,11 +52,11 @@ const E_NOTIMPL = 0x80004001 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 
-const SHCONTF_FOLDERS = 0x20;
-const SHCONTF_NONFOLDERS = 0x40;
+export const SHCONTF_FOLDERS = 0x20;
+export const SHCONTF_NONFOLDERS = 0x40;
 
 const SFGAO_FILESYSANCESTOR = 0x10000000;
-const SFGAO_FOLDER = 0x20000000;
+export const SFGAO_FOLDER = 0x20000000;
 const SFGAO_FILESYSTEM = 0x40000000;
 const SFGAO_HASSUBFOLDER = 0x80000000;
 
@@ -225,9 +225,11 @@ const MY_DOCUMENTS = '::{450D8FBA-AD25-11D0-98A8-0800361B1103}';
  */
 
 /**
- * @param {NamespaceDeps} deps
+ * What is where in the namespace, by the text an item carries.
+ *
+ * @param {NamespaceVolume} volume @param {() => string | null} [documents]  `NamespaceDeps`'.
  */
-export function createShellNamespace({ publish, allocate, guest, volume, documents }){
+export function createNamespaceItems(volume, documents){
     /** @param {string} path @param {string} name */
     const join = (path, name)=>(path.endsWith('\\') ? path + name : `${path}\\${name}`);
 
@@ -337,6 +339,15 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
             }));
         return [...folders, ...files];
     };
+
+    return { itemFor, parsingName, childrenOf, join };
+}
+
+/**
+ * @param {NamespaceDeps} deps
+ */
+export function createShellNamespace({ publish, allocate, guest, volume, documents }){
+    const { itemFor, parsingName, childrenOf } = createNamespaceItems(volume, documents);
 
     /** @param {string} text @returns {number} where the list was put, or zero */
     const listFor = text=>{

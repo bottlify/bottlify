@@ -19,6 +19,10 @@
 export function standardDirids(folders){
     const windows = folders.Windows;
     const system = folders.System;
+    // The 32-bit folders of a 64-bit Windows; a 32-bit one has none apart from its own.
+    /** @type {Record<number, string>} */
+    const x86 = folders.SystemX86 === folders.System ? {} : { 16425: folders.SystemX86,
+        16426: folders.ProgramFilesX86, 16428: folders.ProgramFilesCommonX86 };
     return id=>(id >= DIRID_USER ? null : ({
         0: '',
         10: windows, 11: system, 12: `${system}\\drivers`, 17: `${windows}\\inf`,
@@ -28,6 +32,7 @@ export function standardDirids(folders){
         16408: folders['Common Startup'], 16409: folders['Common Desktop'],
         16419: folders['Common AppData'], 16422: folders.ProgramFiles,
         16427: folders.ProgramFilesCommon, 16430: folders['Common Documents'],
+        ...x86,
     })[id] ?? `${system}\\unknown`);
 }
 

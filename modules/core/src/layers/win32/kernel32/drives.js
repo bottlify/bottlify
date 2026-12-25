@@ -47,6 +47,7 @@ const DRIVE_CDROM = 5;
 /** Codes this surface reports. */
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
+const ERROR_DIRECTORY = 267;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_NO_MORE_FILES = 18;
 const ERROR_WRITE_PROTECT = 19;
@@ -189,6 +190,10 @@ export const volumeName = letter=>{
  * @returns {{ letter: string, rest: string } | null}
  */
 export const onVolume = path=>{
+    if (!path.startsWith('\\\\'))
+    {
+        return null;
+    }
     const found = /^\\\\[?.]\\Volume\{[^}]*\}(\\|$)/i.exec(path);
     if (!found)
     {
@@ -413,6 +418,31 @@ export function createDriveFunctions(host){
     });
 
     /**
+     * The drive of a folder there is, by any name of it, or why it is none.
+     *
+     * @param {string | null} path  null: the current directory.
+     * @returns {{ root: string, error: number }}
+     */
+    const folderAt = path=>{
+        const plain = (path ?? '').replace(/\//g, '\\').replace(/^\\\\[?.]\\(?=[A-Za-z]:)/, '');
+        const root = rootOf(path) ?? (plain === '' || plain.startsWith('\\\\') ? null
+            : currentRoot());
+        if (root === null || !known(root))
+        {
+            return { root: '', error: ERROR_PATH_NOT_FOUND };
+        }
+        // A drive's root is there while the drive is, and where nothing says, all of it.
+        if (!host.stat || path === null || /^(?:[A-Za-z]:)?\\?$/.test(plain)
+            || letterOfVolume(plain) !== null)
+        {
+            return { root, error: 0 };
+        }
+        const found = host.stat(plain);
+        return { root, error: found?.isDirectory ? 0
+            : found?.exists ? ERROR_DIRECTORY : ERROR_PATH_NOT_FOUND };
+    };
+
+    /**
      * GetDiskFreeSpaceEx in either spelling.
      *
      * @param {(address: number) => string} readPath
@@ -423,10 +453,10 @@ export function createDriveFunctions(host){
             + 'PULARGE_INTEGER lpTotalNumberOfBytes, PULARGE_INTEGER lpTotalNumberOfFreeBytes)',
         /** @param {number[]} args */
         handler: ([path, available, total, free])=>{
-            const root = rootOf(path === 0 ? null : readPath(path));
-            if (root === null || !known(root))
+            const { root, error } = folderAt(path === 0 ? null : readPath(path));
+            if (error !== 0)
             {
-                host.setLastError(ERROR_PATH_NOT_FOUND);
+                host.setLastError(error);
                 return 0;
             }
             /** @param {number} address @param {number} value */

@@ -1750,6 +1750,22 @@ test('DIRID 0 is empty, an unknown standard one the system directory\'s unknown'
     assert.equal(dirid(0x8000), null, 'a user DIRID is the INF\'s own');
 });
 
+test('the 32-bit folders of a 64-bit Windows have DIRIDs of their own, a 32-bit one\'s have none',
+    async()=>{
+        const { standardDirids } = await import('./dirids.js');
+        // "Using Dirids", Microsoft's: 16425, 16426 and 16428 are valid on 64-bit Windows alone.
+        const ids = [16422, 16427, 16425, 16426, 16428];
+        const of = (/** @type {{ machine64?: boolean, long?: boolean }} */ process)=>
+            ids.map(standardDirids(shellFolders(undefined, process)));
+        const narrow = ['C:\\WINDOWS\\SysWOW64', 'C:\\Program Files (x86)',
+            'C:\\Program Files (x86)\\Common Files'];
+        assert.deepEqual(of({ machine64: true, long: true }),
+            ['C:\\Program Files', 'C:\\Program Files\\Common Files', ...narrow]);
+        assert.deepEqual(of({ machine64: true }), [narrow[1], narrow[2], ...narrow]);
+        assert.deepEqual(of({}), ['C:\\Program Files', 'C:\\Program Files\\Common Files',
+            ...Array(3).fill('C:\\WINDOWS\\system32\\unknown')]);
+    });
+
 const SP_COPY_WARNIFSKIP = 0x4000;
 const SP_COPY_REPLACEONLY = 0x2;
 const SPINST_REGSVR = 0x40;

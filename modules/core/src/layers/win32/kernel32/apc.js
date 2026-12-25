@@ -112,6 +112,23 @@ export function createApcs(host){
         return queue;
     };
 
+    /** How many routines are queued and not begun, and the word the guest's waits read it in. */
+    let waiting = 0;
+    let word = 0;
+    /** @param {number} by */
+    const moved = by=>{
+        waiting += by;
+        if (word !== 0)
+        {
+            guest.set32(word, waiting);
+        }
+    };
+    // What a thread that ends had queued never runs.
+    kernel.onThreadEnd((/** @type {any} */ thread)=>{
+        moved(-(queues.get(thread)?.length ?? 0));
+        queues.delete(thread);
+    });
+
     let queued = 0;
     let delivered = 0;
     let interrupted = 0;
@@ -131,6 +148,7 @@ export function createApcs(host){
         while (queue.length > 0)
         {
             const { routine, args, taken } = /** @type {Queued} */ (queue.shift());
+            moved(-1);
             delivered++;
             taken?.();
             // A bigint among them is a 64-bit caller's parameter, whole: the bridge widens it.
@@ -165,6 +183,7 @@ export function createApcs(host){
      */
     const queue = (thread, routine, args, taken)=>{
         queueOf(thread).push({ routine, args, ...taken ? { taken } : {} });
+        moved(1);
         queued++;
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;
@@ -184,14 +203,13 @@ export function createApcs(host){
     };
 
     /**
-     * A wait, made alertable when asked: queued routines run first and end it
-     * at once; otherwise a block it makes can be ended by one queued later.
+     * A wait, made alertable when asked: queued routines end it at once, its object
+     * signalled or not - Windows' order, by Wine's kernel32 file.c 3951-3972, not
+     * Wine's own; otherwise a block it makes can be ended by one queued later.
      *
-     * @param {boolean} alertable
-     * @param {() => any} wait
-     * @param {() => number} [answer]  what the call answers once routines have
-     *     ended its wait, where that is not WAIT_IO_COMPLETION itself (a BOOL
-     *     call answers FALSE with WAIT_IO_COMPLETION as its last error)
+     * @param {boolean} alertable @param {() => any} wait
+     * @param {() => number} [answer]  what the call answers once routines ended its
+     *     wait, where that is not WAIT_IO_COMPLETION (a BOOL call's FALSE)
      */
     const waitWith = (alertable, wait, answer)=>{
         if (!alertable)
@@ -212,6 +230,18 @@ export function createApcs(host){
         }
         return result;
     };
+
+    /**
+     * A wait that is another of kernel32's by its first arguments, with a flag after them:
+     * handed on as it came where the flag is clear, as most are, and no function made for it.
+     *
+     * @param {string} name @param {number[]} args  the plain wait's and more
+     * @param {number} alertable
+     */
+    const waitAs = (name, args, alertable)=>(alertable === 0 ? host.call(name)(args)
+        : waitAlertably(name, args.slice(0, -1)));
+    /** @param {string} name @param {number[]} args  this wait's own */
+    const waitAlertably = (name, args)=>waitWith(true, ()=>host.call(name)(args));
 
     /** @param {any} thread */
     const ended = thread=>thread.state === 'terminated';
@@ -335,6 +365,16 @@ export function createApcs(host){
         waitWith,
         /** @param {any} thread */
         pending: thread=>queueOf(thread).length,
+        /**
+         * Keeps the dword at `address` saying how many routines are queued to the process's
+         * threads: an alertable wait is the guest's own while it is zero.
+         *
+         * @param {number} address
+         */
+        mirror(address){
+            word = address;
+            moved(0);
+        },
 
         diagnostics: ()=>({ queued, delivered, interrupted }),
 
@@ -480,16 +520,14 @@ export function createApcs(host){
             SleepEx: {
                 sig: 'DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
-                handler: ([milliseconds, alertable])=>
-                    waitWith(alertable !== 0, ()=>host.call('Sleep')([milliseconds])),
+                handler: args=>waitAs('Sleep', args, args[1]),
             },
 
             WaitForSingleObjectEx: {
                 sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
                 noRoom: -1,
                 /** @param {number[]} args */
-                handler: ([handle, milliseconds, alertable])=>waitWith(alertable !== 0,
-                    ()=>host.call('WaitForSingleObject')([handle, milliseconds])),
+                handler: args=>waitAs('WaitForSingleObject', args, args[2]),
             },
 
             WaitForMultipleObjectsEx: {
@@ -497,9 +535,7 @@ export function createApcs(host){
                     + 'BOOL bWaitAll, DWORD dwMilliseconds, BOOL bAlertable)',
                 noRoom: -1,
                 /** @param {number[]} args */
-                handler: ([count, handles, waitAll, milliseconds, alertable])=>
-                    waitWith(alertable !== 0, ()=>host.call('WaitForMultipleObjects')(
-                        [count, handles, waitAll, milliseconds])),
+                handler: args=>waitAs('WaitForMultipleObjects', args, args[4]),
             },
 
             /**

@@ -145,7 +145,9 @@ export const pageOf = address=>(address < LOW_END ? address >>> 12
  * @property {(address: number, length: number) => void} markWrittenRange  a host write's mark
  *     on the watched pages it reaches
  * @property {(address: number, length: number) => void} markCode  the flag and the granules
- * @property {(page: number) => void} clearCode  the flag and the range
+ * @property {(page: number, from?: number, to?: number) => void} clearCode  this executor's code
+ *     on the page is gone but for the granules [from, to), none by default. The flag stays up
+ *     while any is left: a store meeting it down for a moment would go unseen
  * @property {(page: number) => [number, number]} codeRange  the page's code granules, [from, to)
  * @property {(address: number, length: number, flag: number) => void} markRange
  *     every page any byte of the range touches (the granularity is the page)
@@ -207,6 +209,31 @@ export function createPageTable(memory, layout, shared = null){
         }
         return flagView;
     };
+    /**
+     * Raises `flag` on pages [first, last], or takes it down: by the word, four pages at once.
+     * JavaScriptCore's last compiler leaves out a byte's `Atomics.or` or `and` whose answer
+     * nobody reads (tools/checks/check-byte-atomics.mjs): on Safari closed pages stood open.
+     *
+     * @param {number} first @param {number} last @param {number} flag @param {boolean} up
+     */
+    const changeFlags = (first, last, flag, up)=>{
+        flags();
+        const end = last >>> 2;
+        for (let word = first >>> 2; word <= end; word++)
+        {
+            const from = word === first >>> 2 ? (first & 3) * 8 : 0;
+            const past = word === end ? (3 - (last & 3)) * 8 : 0;
+            const bits = Math.imul(flag, 0x01010101) & -1 << from & -1 >>> past;
+            if (up)
+            {
+                Atomics.or(flagWords, word, bits);
+            }
+            else
+            {
+                Atomics.and(flagWords, word, ~bits);
+            }
+        }
+    };
     /** The ranges as one 16-bit pair a page, low granule in the low byte. */
     const pairs = ()=>{
         if (rangePairs.byteLength === 0)
@@ -236,7 +263,7 @@ export function createPageTable(memory, layout, shared = null){
     const lastOf = (address, length)=>flagOf(length > 0 ? address + length - 1 : address);
     return {
         set(page, flag){
-            Atomics.or(flags(), page, flag);
+            changeFlags(page, page, flag, true);
         },
         takeWritten(page){
             const table = flags();
@@ -292,7 +319,7 @@ export function createPageTable(memory, layout, shared = null){
             }
         },
         clear(page, flag){
-            Atomics.and(flags(), page, ~flag);
+            changeFlags(page, page, flag, false);
         },
         get(page){
             return flags()[page];
@@ -307,7 +334,6 @@ export function createPageTable(memory, layout, shared = null){
             const first = flagOf(address);
             const last = lastOf(address, length);
             checkCode(first, last);
-            const table = flags();
             const range = pairs();
             const end = address + length - 1;
             for (let page = first; page <= last; page++)
@@ -329,20 +355,37 @@ export function createPageTable(memory, layout, shared = null){
                         break;
                     }
                 }
-                Atomics.or(table, page, PageFlag.HAS_CODE);
+                changeFlags(page, page, PageFlag.HAS_CODE, true);
             }
         },
-        /** No translated code on the page: the flag and the range cleared. @param {number} page */
-        clearCode(page){
+        clearCode(page, from = 0, to = 0){
             checkCode(page, page);
-            if (shared?.release(page - firstCodePage) === true)
+            const none = to <= from;
+            const own = page - firstCodePage;
+            const alone = shared === null || shared.leaving(own);
+            const others = shared !== null
+                && (none ? shared.release(own) : shared.heldElsewhere(own));
+            // With another executor's code still on it, its granules too, the range stays as
+            // wide as it was.
+            if (alone && !others)
             {
-                // Another executor's code is still on it: its granules too, so
-                // the range stays as wide as it was.
-                return;
+                if (none)
+                {
+                    changeFlags(page, page, PageFlag.HAS_CODE, false);
+                }
+                Atomics.store(pairs(), page, none ? 0 : from | to << 8);
+                if (shared?.heldElsewhere(own))
+                {
+                    // One that waited for this longer than it does marked its code meanwhile,
+                    // which of the page's granules is lost.
+                    Atomics.store(pairs(), page, 4096 >>> GRANULE << 8);
+                    changeFlags(page, page, PageFlag.HAS_CODE, true);
+                }
             }
-            Atomics.and(flags(), page, ~PageFlag.HAS_CODE);
-            Atomics.store(pairs(), page, 0);
+            if (alone)
+            {
+                shared?.left();
+            }
         },
         /** The page's code granules, [from, to). @param {number} page */
         codeRange(page){
@@ -350,22 +393,10 @@ export function createPageTable(memory, layout, shared = null){
             return [pair & 0xff, pair >>> 8];
         },
         markRange(address, length, flag){
-            const first = flagOf(address);
-            const last = lastOf(address, length);
-            const table = flags();
-            for (let page = first; page <= last; page++)
-            {
-                Atomics.or(table, page, flag);
-            }
+            changeFlags(flagOf(address), lastOf(address, length), flag, true);
         },
         clearRange(address, length, flag){
-            const first = flagOf(address);
-            const last = lastOf(address, length);
-            const table = flags();
-            for (let page = first; page <= last; page++)
-            {
-                Atomics.and(table, page, ~flag);
-            }
+            changeFlags(flagOf(address), lastOf(address, length), flag, false);
         },
         staleAddress(){
             if (layout.staleSpan !== undefined)
@@ -418,7 +449,7 @@ export function codeBlockPages(pages, base){
         writtenFrom: (page, last)=>pages.writtenFrom(page + first, last + first) - first,
         markWrittenRange: (address, length)=>pages.markWrittenRange(address + base, length),
         markCode: (address, length)=>pages.markCode(address + base, length),
-        clearCode: page=>pages.clearCode(page + first),
+        clearCode: (page, from, to)=>pages.clearCode(page + first, from, to),
         codeRange: page=>pages.codeRange(page + first),
         markRange: (address, length, flag)=>pages.markRange(address + base, length, flag),
         clearRange: (address, length, flag)=>pages.clearRange(address + base, length, flag),

@@ -11,7 +11,8 @@
  * The archive is unpacked and its tree built into a disc image, so from there
  * it is a disc like any other (`disc.js`): mounted as D:, a CD-ROM, and the
  * program the person picked out of it started from there -- an archive has no
- * `autorun.inf` to name one, so the person names it.
+ * `autorun.inf` to name one, so the person names it. An archive of one program
+ * is that program, put where a program alone is (`archiveMedia`).
  *
  * The zip format as PKWARE's APPNOTE defines it: the central directory at the
  * end names every entry, its method and where its local header is; an entry is
@@ -292,4 +293,25 @@ export function archiveDisc(name, entries, program){
     return { name, disc,
         entry: prefix && program.toLowerCase().startsWith(prefix)
             ? program.slice(prefix.length) : program };
+}
+
+/** What stands beside a program for the person to read, never read by the program. */
+const PAPERS = /\.(txt|nfo|diz|url|html?|pdf|rtf|md)$/i;
+
+/**
+ * What to install from an archive: the disc it stands in for (`archiveDisc`), or, where all it
+ * holds is one program and its papers, the program itself for `prefixOptions`. A
+ * self-extractor packed alone unpacks into its own folder unless told another, as it does where
+ * a person saved it, and a CD-ROM's takes no write.
+ *
+ * @param {string} name  The archive's file name.
+ * @param {ArchiveEntry[]} entries
+ * @param {string} [program]  A program of the archive to start, by its path there.
+ * @returns {ReturnType<typeof archiveDisc> | import('./prefix.js').InstallMedia}
+ */
+export function archiveMedia(name, entries, program){
+    const files = entries.flatMap(({ path, bytes })=>(bytes ? [{ name: path, bytes }] : []));
+    const [alone, ...others] = files.filter(file=>!PAPERS.test(file.name));
+    return alone && others.length === 0 && /\.exe$/i.test(alone.name)
+        ? { ...alone, files } : archiveDisc(name, entries, program);
 }

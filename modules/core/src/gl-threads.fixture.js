@@ -39,8 +39,8 @@ const TRAP = 0x7800;
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
 const ROUTINES = 0x60000;
-const ROUTINE_SPAN = 0x400;
-const TEBS = [0x20000, 0x22000];
+const ROUTINE_SPAN = 0x500;
+export const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */
 export const DATA = [0x30000, 0x40000];
@@ -242,6 +242,11 @@ const machine = (engine, space = null)=>{
             flights[thread] = { name, args, end: program + code.length,
                 registers: REGISTERS.map(register=>start[register]) };
             return slice(thread, budget);
+        },
+        /** A thread out of the routine it stands in, as a handler's unwind takes it.
+         * @param {number} thread */
+        leave(thread){
+            flights[thread] = null;
         },
         /** @param {number} thread @param {number} budget @returns {Slice} */
         resume: (thread, budget)=>slice(thread, budget),
@@ -449,7 +454,7 @@ async function idle(gpu){
  */
 export const pair = (processor, mode)=>{
     const { host } = processor;
-    const calling = { thread: 0 };
+    const calling = { thread: 0, stands: true };
     // The engine's write watch over the one memory, as the process has one: a ring's
     // draw names its copied indices by address only where it finds them unwritten.
     const writes = createWriteClock({
@@ -496,6 +501,8 @@ export const pair = (processor, mode)=>{
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,
+            // One stopped inside a routine is as one that runs: the kernel stops none there.
+            threadStands: teb=>calling.stands && !processor.flying(TEBS.indexOf(teb)),
             scratch: {
                 allocate: bytes=>{
                     const size = (bytes + 0xfff) & ~0xfff;
@@ -1332,13 +1339,15 @@ export function generate(seed, length, shared, indices = false){
  * @param {Step[]} steps @param {boolean} shared @param {Mode} mode
  * @param {((at: number) => number) | null} [turn]  the bytes a ring must hold to be played by
  *     the engine before a step, zero for no turn there
- * @param {boolean} [held]  at each glGetError with none, all the engine's first context holds is
- *     compared (`heldState`), `mode` being 'worker'
+ * @param {{ held?: boolean, stands?: boolean }} [how]  `held`: at each glGetError with none, all
+ *     the engine's first context holds is compared (`heldState`), `mode` being 'worker';
+ *     `stands` false: every thread is said to run
  */
-async function play(engine, steps, shared, mode, turn = null, held = false){
+async function play(engine, steps, shared, mode, turn = null, { held = false, stands = true } = {}){
     const processor = machine(engine, mode === 'worker'
         ? await createMemory({ memory: { hot: 128 << 20 } }) : null);
     const { direct, ring, calling } = pair(processor, mode);
+    calling.stands = stands;
     const sides = [direct, ring];
     /** @type {Map<string, number>[]} */
     const named = [new Map(), new Map()];
@@ -1523,6 +1532,8 @@ async function play(engine, steps, shared, mode, turn = null, held = false){
         reads: ring.reads,
         stores: ring.opengl.diagnostics().storesAsked,
         left: /** @type {number} */ (ring.opengl.diagnostics().ringLeft),
+        // Of those, the ones of runs whose binds and pointers were left out too.
+        unbound: /** @type {number} */ (ring.opengl.diagnostics().ringUnbound),
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
 }
@@ -1537,7 +1548,7 @@ export const standOn = engine=>({
     machine: space=>machine(engine, space),
     /**
      * @param {Step[]} steps @param {boolean} shared @param {Mode} mode
-     * @param {Parameters<typeof play>[4]} [turn] @param {boolean} [held]
+     * @param {Parameters<typeof play>[4]} [turn] @param {Parameters<typeof play>[5]} [how]
      */
-    play: (steps, shared, mode, turn, held)=>play(engine, steps, shared, mode, turn, held),
+    play: (steps, shared, mode, turn, how)=>play(engine, steps, shared, mode, turn, how),
 });

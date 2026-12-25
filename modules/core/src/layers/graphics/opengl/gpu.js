@@ -381,7 +381,7 @@ const describeRect = rect=>`[${rect.x},${rect.y} ${rect.width}x${rect.height}`
  *
  * @param {UniformSlot | null} own @param {UniformSlot} slot @returns {UniformSlot}
  */
-const ownSlot = (own, slot)=>(own ?? new UniformSlot(slot.page, slot.dynamicOffset,
+const ownSlot = (own, slot)=>(own ?? new UniformSlot(slot.page, slot.at,
     slot.size)).take(slot);
 
 /** Whether two commands' blocks are one place. @param {any} a @param {any} b */
@@ -4212,7 +4212,7 @@ export function createGpuRenderer(services){
         const slot = arena.reserve(floats, cached?.block ?? null);
         // Written where the ring holds it: a view of the block made per draw was garbage.
         const block = slot.page.floats;
-        const o = slot.dynamicOffset >>> 2;
+        const o = slot.at >>> 2;
         block.set(mvp, o + UNIFORM.modelViewProjection);
         if (floats > UNIFORM.modelView)
         {
@@ -4467,7 +4467,7 @@ export function createGpuRenderer(services){
             cached?.block ?? null);
         // Written where the slot lies in its page, rather than through a view made for it.
         const block = placed.page.floats;
-        const base = placed.dynamicOffset >>> 2;
+        const base = placed.at >>> 2;
         for (let index = 0; index < needs.params.length; index++)
         {
             const slot = needs.params[index];
@@ -7031,7 +7031,7 @@ export function createGpuRenderer(services){
             sampler: null, scissor: { x: 0, y: 0, width: 0, height: 0 } };
         const uniforms = recording.uniforms.reserve(COPY_UNIFORM_FLOATS, command.uniforms);
         const block = uniforms.page.floats;
-        const o = uniforms.dynamicOffset >>> 2;
+        const o = uniforms.at >>> 2;
         block[o] = x;
         block[o + 1] = y;
         block[o + 2] = xoffset;
@@ -7395,7 +7395,7 @@ export function createGpuRenderer(services){
         const uniforms = recording.uniforms.reserve(CLEAR_UNIFORM_FLOATS, command.ownUniforms);
         command.ownUniforms = uniforms;
         const block = uniforms.page.floats;
-        const o = uniforms.dynamicOffset >>> 2;
+        const o = uniforms.at >>> 2;
         for (let k = 0; k < 4; k++)
         {
             block[o + k] = request.colour[k];

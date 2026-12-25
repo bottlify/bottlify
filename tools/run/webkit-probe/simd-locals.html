@@ -1,0 +1,137 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  Does this browser interpret a wasm function that declares v128 locals it never uses, or compile
+  it at its first call? The same 20,000 functions (21 MB) are made twice, without such locals and
+  with three. A compiler shows itself by the time of the first calls; what it keeps, by the
+  page's memory, read from outside (footprint, Activity Monitor) while each step holds still.
+  Needs no server. `?hold=30` holds each step for that many seconds, 15 unless asked.
+-->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SIMD locals probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 16px; }
+  td, th { border-bottom: 1px solid #8884; padding: 6px 12px 6px 0; text-align: left; }
+  #now, #answer { font-weight: 600; }
+</style>
+<h1>SIMD locals probe</h1>
+<p><code id="agent"></code></p>
+<p id="now"></p>
+<table id="steps"><tr><th>functions<th>step<th>took, ms<th>read the memory from, to</tr></table>
+<p id="answer"></p>
+<script type="module">
+const MODULES = 20;
+const FUNCTIONS = 1000;
+const HOLD = Number(new URLSearchParams(location.search).get('hold') ?? 15) * 1000;
+const I32 = 0x7f;
+const V128 = 0x7b;
+const show = (id, text)=>{ document.getElementById(id).textContent = text; };
+const wait = ms=>new Promise(done=>setTimeout(done, ms));
+
+function leb(value, signed = false){
+    const bytes = [];
+    for (;;)
+    {
+        const low = value & 127;
+        value = signed ? value >> 7 : value >>> 7;
+        if (signed ? value === (low & 64 ? -1 : 0) : value === 0)
+        {
+            return [...bytes, low];
+        }
+        bytes.push(low | 128);
+    }
+}
+const section = (id, bytes)=>[id, ...leb(bytes.length), ...bytes];
+
+/** A module of functions of some 1 KB each, no two alike. */
+function moduleOf(seed, locals){
+    const code = leb(FUNCTIONS);
+    const names = leb(FUNCTIONS);
+    for (let f = 0; f < FUNCTIONS; f++)
+    {
+        const body = [...locals];
+        for (let i = 0; i < 90; i++)
+        {
+            body.push(0x20, i % 6, 0x41, ...leb((seed + f) * 31 + i, true), 0x6a,
+                0x20, (i + 1) % 6, 0x73, 0x21, (i + 2) % 6);
+        }
+        body.push(0x20, 0, 0x0b);
+        code.push(...leb(body.length), ...body);
+        const name = `f${f}`;
+        names.push(name.length, ...[...name].map(char=>char.charCodeAt(0)), 0, ...leb(f));
+    }
+    return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+        ...section(1, [1, 0x60, 2, I32, I32, 1, I32]),
+        ...section(3, [...leb(FUNCTIONS), ...new Array(FUNCTIONS).fill(0)]),
+        ...section(7, names), ...section(10, code)]);
+}
+
+/** Holds still, so that the page's memory can be read, and writes the row. */
+async function step(kind, name, work){
+    show('now', `${kind}: ${name}`);
+    await wait(100);
+    const from = performance.now();
+    await work();
+    const took = performance.now() - from;
+    // The engine's compilers run beside; what they made is there after some seconds.
+    await wait(5000);
+    const at = new Date().toLocaleTimeString();
+    show('now', `${kind}: ${name} - read the memory now`);
+    document.title = `${kind}: ${name}`;
+    await wait(HOLD);
+    const row = document.getElementById('steps').insertRow();
+    for (const text of [kind, name, took.toFixed(1), `${at} - ${new Date().toLocaleTimeString()}`])
+    {
+        row.insertCell().textContent = text;
+    }
+    return took;
+}
+
+/** The functions of one kind, made and held. @returns every one of them */
+function made(locals){
+    return Array.from({ length: MODULES }, (_, i)=>new WebAssembly.Instance(
+        new WebAssembly.Module(moduleOf(i * FUNCTIONS, locals)))).flatMap(({ exports })=>
+        Object.values(exports));
+}
+async function callAll(functions, rounds){
+    for (let round = 0; round < rounds; round++)
+    {
+        for (const one of functions)
+        {
+            one(round, 1);
+        }
+        if (round % 10 === 9)
+        {
+            await wait(1);
+        }
+    }
+}
+
+show('agent', navigator.userAgent);
+// Both kinds are held to the end, so a step's cost is its memory less the step's before it.
+const PLAIN = 'no v128 locals';
+const WIDE = 'three v128 locals, never used';
+let few = [];
+let many = [];
+await step('-', 'nothing yet', ()=>{});
+await step(PLAIN, 'compiled', ()=>{ few = made([1, 4, I32]); });
+const plain = await step(PLAIN, 'each called once', ()=>callAll(few, 1));
+await step(WIDE, 'compiled', ()=>{ many = made([2, 4, I32, 3, V128]); });
+const wide = await step(WIDE, 'each called once', ()=>callAll(many, 1));
+await step(PLAIN, 'each called 300 times', ()=>callAll(few, 300));
+await step(WIDE, 'each called 300 times', ()=>callAll(many, 300));
+show('now', 'Done.');
+document.title = 'Done';
+show('answer', `First calls: ${plain.toFixed(1)} ms without, ${wide.toFixed(1)} ms with (${
+    (wide / plain).toFixed(1)} times). ${wide > plain * 4
+    ? 'A function with v128 locals is compiled at its first call here.'
+    : wide < plain * 2 ? 'Both are run the same way here.'
+        : 'Not settled by the time: go by the memory after "each called once".'}`);
+</script>
+</html>

@@ -689,8 +689,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     ? object.lastRelease()
                     : undefined;
                 return typeof owed?.then === 'function'
-                    ? owed.then(()=>release(object, interfaceId))
-                    : release(object, interfaceId);
+                    ? releaseAfter(owed, object, interfaceId) : release(object, interfaceId);
             }
             default:
                 if (!method.invoke)
@@ -704,6 +703,16 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 return thenableOrAnswer(method.invoke(object, args), address);
         }
     }
+
+    /**
+     * Apart, as `answerAfter` is: a closure in `dispatch` costs every COM call a scope in
+     * JavaScriptCore, though only an object that owes the program calls has it made.
+     *
+     * @param {Promise<unknown>} owed @param {any} object @param {string} interfaceId
+     */
+    const releaseAfter = (owed, object, interfaceId)=>owed.then(()=>release(object, interfaceId));
+    /** @param {Promise<unknown>} owed @param {number} left */
+    const answerAfter = (owed, left)=>owed.then(()=>left);
 
     /** @param {any} object @param {string} interfaceId */
     function release(object, interfaceId){
@@ -719,7 +728,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // What the objects that went owe the program -- their own calls into
         // it -- is made before it hears the answer.
         const owed = object.afterRelease?.();
-        return typeof owed?.then === 'function' ? owed.then(()=>left) : left;
+        return typeof owed?.then === 'function' ? answerAfter(owed, left) : left;
     }
 
     /** @param {any} answer */
