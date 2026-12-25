@@ -1635,8 +1635,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeRunCache(result.runCache)}`);
     say(`  ${describeBottle(result.runPlaces, result.runCache)}`);
     say(`  ${describeRunPlaces(result.runPlaces)}`);
-    say(`  ${describePaging(result.diagnostics?.find((/** @type {any} */ one)=>one.name === 'cpu')
-        ?.metrics, result.elapsedMs / 1000)}`);
+    say(`  ${describePaging(result.layers, result.elapsedMs / 1000)}`);
     result.watchedLeft && say(`  ${describeWatchedLeft(result.watchedLeft)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
