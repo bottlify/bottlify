@@ -306,7 +306,8 @@ function layoutOf({ name, base, exports, entryPoint }){
 
     const entryPointRva = entryIndex < 0 ? 0 : trampolinesRva + entryIndex * TRAMPOLINE_STRIDE;
     const summary = { size, exportDirectoryRva, entryPointRva, dataRva, ...lookupsOf(table,
-        new Set(exports.filter(entry=>entry.unlisted).map(entry=>entry.name))) };
+        new Set(exports.filter(entry=>entry.unlisted).map(entry=>entry.name)),
+        ordinalBase, functionCount) };
     return {
         summary, sectionSize, dataSize, exportDirectorySize, stringsRva,
         table, trampolinesRva, functionsRva, namesRva, nameOrdinalsRva, ordinalBase, functionCount,
@@ -380,9 +381,7 @@ function materialise({ name, base, exports, long = false }, layout){
     }
 
     // A loader binary-searches the name table in byte order.
-    const sorted = exports
-        .flatMap((entry, index)=>(entry.unlisted ? [] : [index]))
-        .sort((a, b)=>exports[a].name < exports[b].name ? -1 : 1);
+    const sorted = table.sorted.filter(index=>!exports[index].unlisted);
     view.setUint32(exportDirectoryRva + 24, sorted.length, true); // NumberOfNames
     sorted.forEach((index, slot)=>{
         view.setUint32(namesRva + slot * 4, stringRvas[index], true);
@@ -400,14 +399,16 @@ function materialise({ name, base, exports, long = false }, layout){
  *
  * @param {ReturnType<typeof tableOf>} table
  * @param {ReadonlySet<string>} unlisted  The names a program's lookups do not find.
+ * @param {number} ordinalBase @param {number} functionCount
  */
-function lookupsOf(table, unlisted){
+function lookupsOf(table, unlisted, ordinalBase, functionCount){
     /** @param {string} exported */
     const ownAddressOf = exported=>{
         const index = table.at(exported);
         return index < 0 ? null : table.addresses[index];
     };
-    /** @type {Map<number, number> | null} */
+    /** By ordinal, from the least: the export's number and one, 0 for none.
+     * @type {Uint32Array | null} */
     let byOrdinal = null;
     return {
         /** @param {string} exported */
@@ -420,22 +421,23 @@ function lookupsOf(table, unlisted){
         },
         /** An export's address by its number, indexed at the first ask. @param {number} ordinal */
         addressOfOrdinal: ordinal=>{
-            if (!byOrdinal)
+            if (byOrdinal === null)
             {
-                byOrdinal = new Map();
-                for (const [exported, index] of table.names)
+                byOrdinal = new Uint32Array(functionCount);
+                for (let index = 0; index < table.names.length; index++)
                 {
-                    if (!unlisted.has(exported))
+                    if (!unlisted.has(table.names[index]))
                     {
-                        byOrdinal.set(table.ordinals[index], table.addresses[index]);
+                        byOrdinal[table.ordinals[index] - ordinalBase] = index + 1;
                     }
                 }
             }
-            return byOrdinal.get(ordinal) ?? null;
+            const found = byOrdinal[ordinal - ordinalBase] ?? 0;
+            return found === 0 ? null : table.addresses[found - 1];
         },
         /** Every export's name and address. */
         /** @returns {[string, number][]} */
-        entries: ()=>Array.from(table.names, ([name, index])=>[name, table.addresses[index]]),
+        entries: ()=>table.names.map((name, index)=>[name, table.addresses[index]]),
     };
 }
 
@@ -555,30 +557,51 @@ const le32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, valu
 
 /**
  * A module's exports by name, each its number in the list: where each lies and its ordinal are
- * two columns, not an object an export, of which a process's libraries have thousands.
+ * two columns, not an object an export, of which a process's libraries have thousands, and a name
+ * is found in the order the image's own name table has, not by a map kept beside it.
  *
  * @param {SynthExport[]} exports
  */
 function tableOf(exports){
-    /** @type {Map<string, number>} */
-    const names = new Map();
-    for (let index = 0; index < exports.length; index++)
+    const names = exports.map(({ name })=>name);
+    names.forEach(name=>requireAscii(name, 'export name'));
+    // As a loader searches: by the bytes, which these are.
+    const sorted = Uint32Array.from(names.keys()).sort((a, b)=>(
+        names[a] < names[b] ? -1 : names[a] > names[b] ? 1 : 0));
+    const twice = sorted.findIndex((index, at)=>at > 0 && names[index] === names[sorted[at - 1]]);
+    if (twice >= 0)
     {
-        const { name } = exports[index];
-        requireAscii(name, 'export name');
-        if (names.has(name))
-        {
-            throw new Error(`duplicate export "${name}"`);
-        }
-        names.set(name, index);
+        throw new Error(`duplicate export "${names[sorted[twice]]}"`);
     }
     return {
         names,
+        sorted,
         /** An address is whole in a 64-bit process: past 32 bits. */
         addresses: new Float64Array(exports.length),
         ordinals: new Uint32Array(exports.length),
         /** An export's number in the list, -1 for no such name. @param {string} name */
-        at: name=>names.get(name) ?? -1,
+        at(name){
+            let low = 0;
+            let high = sorted.length - 1;
+            while (low <= high)
+            {
+                const middle = (low + high) >>> 1;
+                const found = names[sorted[middle]];
+                if (found === name)
+                {
+                    return sorted[middle];
+                }
+                if (found < name)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+            return -1;
+        },
     };
 }
 
