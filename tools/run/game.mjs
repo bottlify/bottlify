@@ -62,7 +62,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { describeMachine, watchMachine } from '../lib/machine-speed.mjs';
-import { lookAtThreads, watchStands } from '../lib/threads-stand.mjs';
+import { lookAtThreads, watchStands, withoutHolds } from '../lib/threads-stand.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
@@ -81,13 +81,15 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeNeed, describeWakes,
     describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
+    describeCauses, describeHeldTwice, describeLinks, describeMade, describeModuleLives,
+    describePageFile, describeProcesses, describeRelinkTook, describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces, describeBottle,
     describeEntryHash,
     describeWatchedLeft,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeSpoiled, describeStoresOnCode, describeStretches, describeFootprint,
+    describeMappings,
     describeMemoryRoad, describeSoundTaken, describeTabMemory,
     describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
@@ -101,6 +103,7 @@ import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
+import { describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -358,8 +361,10 @@ function parse(argv){
         // address space a player's does (the system's shared page inside RAM,
         // the heap as large).
         memory: number('--memory', 2048),
+        // The program's own line that says it began to play, where its files do not tell.
+        openedBy: argv.includes('--opened-by') ? argv[argv.indexOf('--opened-by') + 1] : undefined,
         // Seconds with no frame after which each thread's place is told; 0, never.
-        stands: number('--stands', 10),
+        stands: number('--stands', 0),
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
@@ -1022,7 +1027,9 @@ function describeHeld({ held, heldOver }){
  */
 function describeCork(cork, say){
     say(`  ${describeMemoryRoad(cork, flatBytesOf)}`);
-    say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
+    say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
+        + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
+            + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
@@ -1056,6 +1063,8 @@ function describeCork(cork, say){
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeEntryHash(cork)}`);
     say(`    ${describeRelinked(cork)}`);
+    say(`    ${describeRelinkWave(cork)}`);
+    say(`    ${describeRelinkTook(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
@@ -1077,6 +1086,11 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.madeLog)
+    {
+        describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
+        describeCauses(cork.entered ?? {}).forEach(line=>say(`    why held, ${line}`));
+    }
     if (cork.entered)
     {
         // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
@@ -1305,6 +1319,7 @@ function describeCork(cork, say){
         // layer's staleAt, the stall a repeated sound sat through.
         say(`    stalls: ${cork.stalls.map((/** @type {any} */ s)=>`${s.what}@${s.at}+${s.ms}`).join(' ')}`);
     }
+    describeStretches(cork).forEach(line=>say(`    ${line}`));
     if (cork.staleAt?.length)
     {
         say(`    repeated sound at: ${cork.staleAt.join(' ')}`);
@@ -2163,7 +2178,10 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
+    const seconds = result.seconds ?? [];
+    const opening = openingOf(seconds, result.openedLine ?? null);
     say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
+    say(`  ${describeOpening(seconds, opening)}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
@@ -2197,10 +2215,14 @@ function describe(result, context, calls, symbols){
         }
     }
     // Every frame the profiler recorded, each drop told why (frame-drops.js).
-    const evenly = frameDrops(result.frameRecords ?? []);
+    // Those of the play alone where the load is told from it.
+    const evenly = frameDrops((result.frameRecords ?? []).filter((/** @type {any} */ frame)=>
+        !opening || frame.startedAt - (result.began ?? 0) >= opening.at));
     if (evenly.frames > 0)
     {
-        say(`  how evenly ${evenly.frames} frames came: ${evenly.fps.toFixed(1)} fps on average,`
+        say(`  how evenly ${evenly.frames} frames came${opening ? ' once it played' : ''}: ${
+            opening ? `${evenly.fps.toFixed(1)} fps on average`
+                : 'no average, the load is not told from the play'},`
             + ` 1% low ${evenly.low1.toFixed(1)}, 0.1% low ${evenly.low01.toFixed(1)};`
             + ` median ${evenly.medianMs.toFixed(1)} ms,`
             + ` worst ${evenly.worstMs.map(ms=>ms.toFixed(0)).join(' ')} ms`);
@@ -2715,6 +2737,7 @@ export async function game(options){
             sidecarHooks,
             hooks: options.watches,
             record: options.record,
+            openedBy: options.openedBy,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
             watchLeft: options.watchLeft || undefined,
             cache: options.cacheHot ? { hotMost: hotBytesOf(options.cacheHot) } : undefined,
@@ -3593,6 +3616,8 @@ the run as it stands: ${path}`;
 
         result.machine = await machine.end();
         result.stands = stands?.end();
+        // The engine's thread has the frames, by its own clock.
+        result.frameRecords &&= withoutHolds(result.frameRecords, stands?.holds('worker.js') ?? []);
         const text = describe(result, {
             title: manifest.title,
             version: manifest.version,

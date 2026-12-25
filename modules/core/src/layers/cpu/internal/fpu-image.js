@@ -34,14 +34,13 @@ const scratch = new DataView(new ArrayBuffer(8));
 
 /**
  * A double as a ten-byte extended value: a denormal's fraction shifted up
- * until the integer bit is set, an infinity or NaN with the top exponent.
+ * until the integer bit is set, an infinity or NaN with the top exponent. By its words, for
+ * a JavaScript number may lose a NaN's sign and payload.
  *
- * @param {number} value @returns {[number, number, number]} mantissa low, high, sign and exponent
+ * @param {number} lo @param {number} hi
+ * @returns {[number, number, number]} mantissa low, high, sign and exponent
  */
-export function doubleToExtended(value){
-    scratch.setFloat64(0, value, true);
-    const lo = scratch.getUint32(0, true);
-    const hi = scratch.getUint32(4, true);
+export function doubleToExtended(lo, hi){
     const rawExponent = hi >>> 20 & 0x7ff;
     const fraction = hi & 0xfffff;
     let signExponent = (hi >>> 31) << 15;
@@ -83,12 +82,19 @@ export function quadwordToExtended(integer){
     return [Number(magnitude & 0xffffffffn), Number(magnitude >> 32n), sign | exponent];
 }
 
+/** A number's low and high words, for one that is no NaN.
+ * @param {number} value @returns {[number, number]} */
+const wordsOf = value=>{
+    scratch.setFloat64(0, value, true);
+    return [scratch.getUint32(0, true), scratch.getUint32(4, true)];
+};
+
 /**
- * A ten-byte extended value as a double, rounded once; and the quadword it is
- * when it is an integer a double cannot hold.
+ * A ten-byte extended value as a double's low and high words, rounded once; and the
+ * quadword it is when it is an integer a double cannot hold.
  *
  * @param {number} low @param {number} high @param {number} signExponent
- * @returns {{ value: number, exact: bigint | null }}
+ * @returns {{ words: [number, number], exact: bigint | null }}
  */
 export function extendedToDouble(low, high, signExponent){
     const negative = (signExponent & 0x8000) !== 0;
@@ -99,19 +105,17 @@ export function extendedToDouble(low, high, signExponent){
         const fraction = mantissa & 0x7fffffffffffffffn;
         if (fraction === 0n)
         {
-            return { value: negative ? -Infinity : Infinity, exact: null };
+            return { words: wordsOf(negative ? -Infinity : Infinity), exact: null };
         }
         // A NaN keeps the top 52 bits of its payload, the quiet bit among
         // them; one whose payload lies all below them stays a NaN by its lowest.
         const kept = fraction >> 11n || 1n;
-        scratch.setUint32(4, ((negative ? 0x80000000 : 0) | 0x7ff00000
-            | Number(kept >> 32n) & 0xfffff) >>> 0, true);
-        scratch.setUint32(0, Number(kept & 0xffffffffn), true);
-        return { value: scratch.getFloat64(0, true), exact: null };
+        return { words: [Number(kept & 0xffffffffn), ((negative ? 0x80000000 : 0) | 0x7ff00000
+            | Number(kept >> 32n) & 0xfffff) >>> 0], exact: null };
     }
     if (mantissa === 0n)
     {
-        return { value: negative ? -0 : 0, exact: null };
+        return { words: wordsOf(negative ? -0 : 0), exact: null };
     }
     const shift = exponent - 16383 - 63;
     let value = Number(mantissa);
@@ -130,10 +134,10 @@ export function extendedToDouble(low, high, signExponent){
         const signed = negative ? -integer : integer;
         if (whole && signed >= -(2n ** 63n) && signed < 2n ** 63n && BigInt(value) !== signed)
         {
-            return { value, exact: signed };
+            return { words: wordsOf(value), exact: signed };
         }
     }
-    return { value, exact: null };
+    return { words: wordsOf(value), exact: null };
 }
 
 /**
@@ -146,7 +150,8 @@ const registerOf = (context, view, k)=>{
     const exact = (layout.x87Exact ?? -1) >= 0
         && (context.block[/** @type {number} */ (layout.x87Exact)] >>> k & 1) !== 0;
     return exact ? quadwordToExtended(view.getBigInt64(layout.x87 + k * 16 + 8, true))
-        : doubleToExtended(view.getFloat64(layout.x87 + k * 16, true));
+        : doubleToExtended(view.getUint32(layout.x87 + k * 16, true),
+            view.getUint32(layout.x87 + k * 16 + 4, true));
 };
 
 /**
@@ -224,9 +229,10 @@ export function floatSaveArea(context){
  * @param {DataView} from @param {number} at @returns {number} the exact mark
  */
 const restoreRegister = (context, view, k, from, at)=>{
-    const { value, exact } = extendedToDouble(from.getUint32(at, true),
+    const { words, exact } = extendedToDouble(from.getUint32(at, true),
         from.getUint32(at + 4, true), from.getUint16(at + 8, true));
-    view.setFloat64(context.layout.x87 + k * 16, value, true);
+    view.setUint32(context.layout.x87 + k * 16, words[0], true);
+    view.setUint32(context.layout.x87 + k * 16 + 4, words[1], true);
     if (exact === null)
     {
         return 0;

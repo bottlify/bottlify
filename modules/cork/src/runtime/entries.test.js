@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
-import { createEntries, slotOf } from './entries.js';
+import { createEntries, nextSlot, slotOf } from './entries.js';
 import { Tables } from './layout.js';
 
 const fn = ()=>0;
@@ -106,7 +106,7 @@ function hashed(){
             {
                 return null;
             }
-            slot = (slot + 1) & (Tables.HASH_SLOTS - 1);
+            slot = nextSlot(slot, n, Tables.HASH_SLOTS - 1);
         }
     };
     return { entries, probe };
@@ -174,7 +174,7 @@ test('forty thousand entries are all found, and a removed one is not', ()=>{
     assert.equal(entries.hashed(), unique.length - Math.ceil(unique.length / 3));
 });
 
-test('a title\'s hundred thousand entries spread over the whole hash, with no long runs', ()=>{
+test('a title\'s hundred thousand entries reach every part of the hash', ()=>{
     // The slot is the product's top bits: with 16 of them the slots began in the first
     // quarter of the hash only, and a title's hundred thousand entries packed it into one
     // run that every miss scanned to its end (tens of thousands of probes a transfer).
@@ -189,24 +189,12 @@ test('a title\'s hundred thousand entries spread over the whole hash, with no lo
         entries.add(0x401000 + i * 7, ()=>0, 0, 0, 0);
     }
     const view = new DataView(memory.buffer);
-    let run = 0;
-    let longest = 0;
     let last = 0;
     for (let slot = 0; slot < Tables.HASH_SLOTS; slot++)
     {
-        if (view.getUint32(slot * Tables.HASH_SLOT, true) !== 0)
-        {
-            run++;
-            last = slot;
-            longest = Math.max(longest, run);
-        }
-        else
-        {
-            run = 0;
-        }
+        last = view.getUint32(slot * Tables.HASH_SLOT, true) !== 0 ? slot : last;
     }
     assert.ok(last > Tables.HASH_SLOTS * 0.9, `the last slot used is ${last}`);
-    assert.ok(longest < 100, `the longest run of used slots is ${longest}`);
 });
 
 test('retable moves an entry to another function-table index, in the map and in the hash',
@@ -285,7 +273,7 @@ test('a hash written over with no slot left free fails the insert rather than pr
     // reached it (a stack walking off its end) leaves keys the map never put
     // there, and an open-addressed probe over a hash with no empty slot found
     // none and went round for ever, holding the engine's thread.
-    const shift = 24;
+    const shift = 22; // the smallest hash: one block's slots
     const bytes = 2 ** (32 - shift) * Tables.HASH_SLOT;
     const memory = new WebAssembly.Memory({ initial: Math.ceil((bytes + 64) / 65536) });
     const entries = createEntries({ memory, hashBase: 64, shift });
@@ -447,4 +435,54 @@ test('entries far more than a page of words hold are found past every growth, an
     }
     assert.equal(entries.bytes().own, own);
     assert.throws(()=>entries.add(2 ** 32 + 8, fn, 0), RangeError);
+});
+
+test('entries that lie together in the code do in the hash: 8 KB of it in three pages', ()=>{
+    const pagesOf = (/** @type {number[]} */ addresses, /** @type {number} */ shift)=>
+        new Set(addresses.map(eip=>slotOf(eip, shift) * Tables.HASH_SLOT >>> 12)).size;
+    // A megabyte of code with an entry every 28 bytes, at a base such as a library's.
+    const code = Array.from({ length: (1 << 20) / 28 | 0 }, (_, i)=>0x10001000 + i * 28);
+    for (const slots of [1 << 16, 1 << 18, 1 << 20])
+    {
+        const shift = 32 - Math.log2(slots);
+        assert.ok(code.every(eip=>slotOf(eip, shift) < slots));
+        const block = code.filter(eip=>eip >>> 13 === 0x10002000 >>> 13);
+        assert.ok(pagesOf(block, shift) <= 3, `${pagesOf(block, shift)} pages, ${slots} slots`);
+    }
+    assert.ok(pagesOf(code, 12) <= 3 * 129, `${pagesOf(code, 12)} pages of ${3 << 10}`);
+    const homes = new Set(code.map(eip=>slotOf(eip, 12)));
+    assert.ok(homes.size > 0.75 * code.length, `${homes.size} homes for ${code.length} entries`);
+    assert.equal(slotOf(0xfffffff0, 22) < 1024, true, 'the smallest hash is one block of slots');
+});
+
+test('a block of code with more entries than slots spills over others, and no search is long', ()=>{
+    // Entries two bytes apart: four for each slot their blocks have.
+    const memory = new WebAssembly.Memory({
+        initial: Math.ceil(Tables.HASH_SLOTS * Tables.HASH_SLOT / 65536) + 1 });
+    const shift = 32 - Math.log2(Tables.HASH_SLOTS);
+    const entries = createEntries({ memory, hashBase: 0, shift });
+    const view = new DataView(memory.buffer);
+    for (let i = 0; i < 60_000; i++)
+    {
+        entries.add(0x401000 + i * 2, fn, 0, 8, i);
+    }
+    const looksFor = (/** @type {number} */ eip)=>{
+        for (let slot = slotOf(eip, shift), looks = 1; ; slot = nextSlot(slot, looks++,
+            Tables.HASH_SLOTS - 1))
+        {
+            const key = view.getUint32(slot * Tables.HASH_SLOT, true);
+            if (key === eip || key === 0)
+            {
+                return { looks, found: key === eip };
+            }
+        }
+    };
+    let longest = 0;
+    for (let i = 0; i < 60_000; i++)
+    {
+        const there = looksFor(0x401000 + i * 2), none = looksFor(0x401001 + i * 2);
+        assert.ok(there.found && !none.found);
+        longest = Math.max(longest, there.looks, none.looks);
+    }
+    assert.ok(longest <= 40, `${longest} looks`);
 });

@@ -14,7 +14,8 @@
  * memory. Nothing here changes after the start.
  */
 
-import { CallStack, TIER_SLOT } from '../emit/region.js';
+import { CallStack } from '../emit/calls.js';
+import { TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
@@ -319,6 +320,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     registers (`Region.bases`), which forming it again is told
  * @property {Map<number, number[]>} [unformed]  by indirect call, the callees forming it
  *     again did not take in (the region full): not asked of it again
+ * @property {number} [reformed]  how often it was formed again for its calls
+ * @property {number} [reformAfter]  what is retired (`corkRetired`) before it may be again
  * @property {Map<number, number>} [reforms]  by indirect call, times it was formed again
  *     for that call: a site's own budget, which its region's other sites do not spend
  */
@@ -337,13 +340,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     fresh: how a region the translator adds is compiled */
 
 /**
- * A translation worker: loaded once it has answered its first message
- * (`ready`), with at most one batch out (`pending`); one asked to go
- * (`leaving`) takes no batch and goes when its last one is back.
- * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
+ * A translation worker: loaded once it has answered its first message (`ready`), with at
+ * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
+ * last one is back and its scan of an image (`scanning`) over.
+ * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
  *     asked: Map<number, (answer: any) => void>, stored?: object,
- *     pending: Pending | null, leaving: boolean }} Translator
+ *     pending: Pending | null, leaving: boolean, scanning?: boolean,
+ *     toldCache?: boolean }} Translator
  */
 
 /**
@@ -433,11 +437,13 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./code-writes.js').createCodeWrites>
  *     & ReturnType<typeof import('./modules.js').createModules>
  *     & { entered: ReturnType<typeof import('./entered.js').createEntered> }
+ *     & { madeLog: ReturnType<typeof import('./made-log.js').createMadeLog> | null }
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
+ *     & ReturnType<typeof import('./by-function.js').createByFunction>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

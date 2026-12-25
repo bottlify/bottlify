@@ -21,6 +21,7 @@ import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.j
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { packRegion } from './cache.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
@@ -101,7 +102,7 @@ export function createPublish(state, onPublished){
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
 
-    /** @param {Set<number>} pages */
+    /** @param {import('../region.js').Region['pages']} pages */
     const touched = pages=>{
         for (const page of pages)
         {
@@ -248,6 +249,11 @@ export function createPublish(state, onPublished){
             {
                 record.reforms.set(site, (record.reforms.get(site) ?? 0) + 1);
             }
+            // Each time it waits four times as long: calls come due one by one for as long as the
+            // program runs, and a region with many was formed again for each.
+            record.reformed = (one.replaces.reformed ?? 0) + (one.copying === true ? 0 : 1);
+            record.reformAfter = one.copying === true ? one.replaces.reformAfter
+                : rt.corkRetired + settings.reformWait * 4 ** (record.reformed - 1);
             // The same code for the merges' bounds: formed again, it would
             // otherwise start over at none.
             record.merged = one.replaces.merged;
@@ -255,6 +261,15 @@ export function createPublish(state, onPublished){
             if (regions.has(one.replaces))
             {
                 unpublish([one.replaces]);
+            }
+        }
+        if (settings.absorb)
+        {
+            const whole = heldWhole(record, labels, cut, top);
+            if (whole.length > 0)
+            {
+                unpublish(whole);
+                counts.absorbed += whole.length;
             }
         }
         const fn = bindFunction(record, instance, built.exportName ?? 'r0');
@@ -360,6 +375,7 @@ export function createPublish(state, onPublished){
                 byPage.set(page, set);
             }
             set.add(record);
+            rt.wakeCalls(page);
             watch(page, WATCH_REGIONS);
         }
         countExtents(record, 1);
@@ -393,9 +409,15 @@ export function createPublish(state, onPublished){
         }
         // It stands: what is asked for again from here on is asked anew.
         cameOf(keyOf(eip, one.entryTop));
+        const returned = goneRegions.cameBack(record, one.came);
+        rt.madeLog?.published({ entry: eip, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
+            hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
+            copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
+            guest: rt.facts.spans(record.facts).reduce((sum, [from, to])=>sum + to - from, 0),
+            stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
-        if (goneRegions.cameBack(record, one.came) && record.held !== undefined)
+        if (returned && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
@@ -467,6 +489,40 @@ export function createPublish(state, onPublished){
      */
     const writtenSince = ({ stamp: formed, region })=>formed !== stamp(region.pages)
         || region.sources !== undefined && sourcesChanged(region.sources, 0, 0x100000000);
+
+    /**
+     * The running regions every entry of which a new one has at the same top: they give way
+     * to it, as an entry stays with who made it first and both would run on. Not one with
+     * callees its calls were seen to go to that the new one goes out for.
+     * @param {RegionRecord} record  the new one @param {ArrayLike<number>} labels
+     * @param {ReadonlySet<number> | null} cut @param {number} top
+     */
+    const heldWhole = (record, labels, cut, top)=>{
+        /** Of each region met, its entries the new one has. @type {Map<RegionRecord, number>} */
+        const met = new Map();
+        for (let i = 0; i < labels.length; i += 2)
+        {
+            const start = labels[i];
+            const slot = entries.entryOf(start, top);
+            const old = slot < 0 ? undefined : recordOf.get(slot);
+            if (old !== undefined && entries.topOf(slot) === top && !cut?.has(labels[i + 1])
+                && (start === record.entry || !heldStarts.has(start * 16 + top)))
+            {
+                met.set(old, (met.get(old) ?? 0) + 1);
+            }
+        }
+        /** @type {RegionRecord[]} */
+        const whole = [];
+        for (const [old, count] of met)
+        {
+            if (count === old.slots.length && (old.targets ?? []).every(([site])=>
+                record.targets?.some(([named])=>named === site)))
+            {
+                whole.push(old);
+            }
+        }
+        return whole;
+    };
 
     /**
      * An emitted batch: its module instantiated once, kept under its own key
@@ -737,6 +793,7 @@ export function createPublish(state, onPublished){
         record.linked = true;
         record.moduleKey = key;
         counts.relinked++;
+        rt.madeLog?.relinked(record.entry, 0);
         // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
         if (store === null && key !== undefined)
         {

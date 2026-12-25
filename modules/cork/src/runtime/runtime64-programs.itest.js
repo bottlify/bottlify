@@ -236,7 +236,8 @@ test('a store through rsp outside a proven stack observes translated code', ifRo
     noted.runner.noteStack(CORPUS.codeAt, 0x1000);
     assert.equal(rax(noted, true), interpreted);
     // Without a proven run, rsp may point at translated code.
-    assert.equal(rax(machine({ config: { precise: false } }), true), interpreted);
+    assert.equal(rax(machine({ config: { precise: false }, stackRun: false }), true),
+        interpreted);
 }));
 
 test('a translated read wraps into RAM until the program faults on a page, then'

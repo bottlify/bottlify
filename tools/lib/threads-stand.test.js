@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { describeThreads, watchStands } from './threads-stand.mjs';
+import { describeHolds, describeThreads, watchStands, withoutHolds } from './threads-stand.mjs';
 
 const word = { at: 0x1c, seen: 4, now: 4, left: null };
 const wait = { frames: ['turn turn.js:9'], word, asleep: true };
@@ -34,7 +34,7 @@ test('a run with no frame for long is looked at once a stand, and three times at
     const watch = watchStands({ presents: async()=>count, forMs: 60, everyMs: 5,
         look: async()=>{
             looks++;
-            return [{ name: 't', looks: [null, null] }];
+            return [{ name: 't', looks: [null, null], holds: [{ at: 5000, ms: 7 }] }];
         }, ask: async()=>(looks === 1 ? ['main: event "#4"'] : null) });
     for (let n = 0; n < 40; n++)
     {
@@ -50,8 +50,11 @@ test('a run with no frame for long is looked at once a stand, and three times at
     }
     const told = watch.end();
     assert.match(told[0], /^NO FRAME FOR 0 S, at \d+ s of the run, 40 shown before:$/);
-    assert.equal(told[2], '  the program\'s threads wait for: main: event "#4"');
-    assert.match(told[5], /the engine's thread did not answer in 2 s$/);
+    assert.equal(told[2], '  this look kept still: t 7 ms at 5.0 s of its clock');
+    assert.equal(watch.holds('t').length, 3);
+    assert.deepEqual(watch.holds('other'), []);
+    assert.equal(told[3], '  the program\'s threads wait for: main: event "#4"');
+    assert.match(told[7], /the engine's thread did not answer in 2 s$/);
 });
 
 test('where nobody counts frames nothing is told, and a look that failed is', async()=>{
@@ -61,4 +64,14 @@ test('where nobody counts frames nothing is told, and a look that failed is', as
     await sleep(80);
     assert.deepEqual(none.end(), []);
     assert.deepEqual(gone.end(), ['where the run stood was not looked at: gone']);
+});
+
+test('what a look kept a thread still for is no part of its frames', ()=>{
+    const frames = [{ startedAt: 0, ms: 20, byKind: { guest: 18, host: 2 } },
+        { startedAt: 20, ms: 2700, byKind: { guest: 30, host: 2670 } }];
+    assert.deepEqual(withoutHolds(frames, [{ at: 40, ms: 2640 }]), [frames[0],
+        { startedAt: 20, ms: 60, byKind: { guest: 30, host: 30 } }]);
+    assert.equal(withoutHolds(frames, []), frames);
+    assert.equal(withoutHolds(frames, [{ at: NaN, ms: 5 }])[1].ms, 2700, 'a clock not read');
+    assert.equal(describeHolds([{ name: 't', looks: [null] }]), 'this look kept still: no thread');
 });

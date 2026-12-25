@@ -192,7 +192,7 @@ export function checkTypedef(source, settings){
             problems.push(`EngineConfig: no [${name}]`);
             continue;
         }
-        const said = /\bDefault:? ([^.;,]+)/.exec(text)?.[1];
+        const said = /\bDefault:? ((?:[^.;,]|\.(?=\d))+)/.exec(text)?.[1];
         const given = said === undefined ? undefined : valueOf(said);
         const table = typeof setting.value === 'number' || typeof setting.value === 'boolean'
             ? setting.value : valueOf(shownDefault(setting));
