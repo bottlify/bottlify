@@ -643,13 +643,13 @@ export function createSeh(host){
         add: {
             /** @param {number[]} args */
             handler: ([first, entry])=>{
-                if ((entry >>> 0) === 0)
+                if (entry === 0)
                 {
                     return 0;
                 }
                 const handle = nextVectored;
                 nextVectored = (nextVectored + VECTORED_HANDLE_STRIDE) >>> 0;
-                const record = { handle, entry: wholeAddress(entry) };
+                const record = { handle, entry: entry };
                 if (first !== 0)
                 {
                     list.unshift(record);
@@ -664,7 +664,7 @@ export function createSeh(host){
         remove: {
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const at = list.findIndex(one=>one.handle === wholeAddress(handle));
+                const at = list.findIndex(one=>one.handle === handle);
                 if (at < 0)
                 {
                     return 0;
@@ -1347,13 +1347,12 @@ export function createSeh(host){
                     + 'DWORD nNumberOfArguments, const ULONG_PTR *lpArguments)',
                 /** @param {number[]} args */
                 handler: ([code, flags, count, args])=>{
-                    const from = wholeAddress(args);
-                    const total = from === 0 ? 0 : Math.min(count >>> 0, 15);
+                    const total = args === 0 ? 0 : Math.min(count, 15);
                     /** @type {number[]} */
                     const parameters = [];
                     for (let at = 0; at < total; at++)
                     {
-                        parameters.push(guest.u32(from + at * 4));
+                        parameters.push(guest.u32(args + at * 4));
                     }
                     // The context handlers are shown is the caller's as it
                     // stands once the call has returned - its return address,
@@ -1371,8 +1370,8 @@ export function createSeh(host){
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp), esp: esp + 4 + 16 >>> 0 };
                     return raise({
-                        code: code >>> 0,
-                        flags: flags >>> 0 & EXCEPTION_NONCONTINUABLE,
+                        code: code,
+                        flags: flags & EXCEPTION_NONCONTINUABLE,
                         address: registers.eip,
                         parameters,
                         raisedFrom: caller.eip,
@@ -1398,10 +1397,10 @@ export function createSeh(host){
                     const registers = host.registers();
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp),
-                        esp: esp + 4 + 16 >>> 0, eax: wholeAddress(returnValue) };
+                        esp: esp + 4 + 16 >>> 0, eax: returnValue };
                     return run((function*(){
-                        const { context } = yield* unwindSteps(wholeAddress(targetFrame),
-                            caller.eip, { record: wholeAddress(record), registers, shown: caller });
+                        const { context } = yield* unwindSteps(targetFrame,
+                            caller.eip, { record, registers, shown: caller });
                         return guest.u32(context + CONTEXT.EAX);
                     })());
                 },
@@ -1414,7 +1413,7 @@ export function createSeh(host){
                 /** @param {number[]} args */
                 handler: ([filter])=>{
                     const previous = topLevelFilter;
-                    topLevelFilter = wholeAddress(filter);
+                    topLevelFilter = filter;
                     return previous;
                 },
             },
@@ -1439,7 +1438,7 @@ export function createSeh(host){
                     // program's call goes on as if it had not looked.
                     try
                     {
-                        traceLastChance(wholeAddress(pointers));
+                        traceLastChance(pointers);
                     }
                     catch (e){
                         host.trace?.(`last chance: not traced (${String(e)})`);
@@ -1454,7 +1453,7 @@ export function createSeh(host){
                     }
                     return host.callGuest({
                         entry: topLevelFilter,
-                        args: [wholeAddress(pointers)],
+                        args: [pointers],
                     }).then(answer=>answer | 0);
                 },
             },

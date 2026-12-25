@@ -1220,14 +1220,12 @@ test('a 64-bit PrefetchVirtualMemory reads 16-byte entries whole, from an array 
     const entries = [['pageIn', 0x1_4000_0000, 0x1_4000_0000 + 3 * PAGE_SIZE],
         ['pageIn', 0x2_0000_1000, 0x2_0000_1000 + 0x1_0000_2000]];
 
-    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
-        { high: [0xffffffff, 0, 0, 0] })), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 2, array, 0]), 1);
     assert.deepEqual(said, entries);
     said.length = 0;
     wide.bytes.copyWithin(0x1000 + array, array, array + 32);
     wide.bytes.fill(0, array, array + 32);
-    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
-        { high: [0xffffffff, 0, 1, 0] })), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 2, 2 ** 32 + array, 0]), 1);
     assert.deepEqual(said, entries, 'the array\'s address whole');
 });
 
@@ -1922,10 +1920,9 @@ test('a 64-bit VirtualQuery past 4 GiB answers whole addresses, its walk reachin
         assert.ok(host.bytes.length < 0x20000, 'the high image does not back the gap');
         const quad = (/** @type {number} */ at)=>Number(view.getBigUint64(buffer + at, true));
         /** @param {number} address */
-        const query = address=>fns.VirtualQuery.handler(Object.assign(
-            [address >>> 0, buffer, 48], { high: [Math.floor(address / 2 ** 32), 0, 0] }));
+        const query = address=>fns.VirtualQuery.handler([address, buffer, 48]);
 
-        assert.equal(fns.VirtualQueryEx.handler([-1, 0x140001234, buffer, 48]), 48);
+        assert.equal(fns.VirtualQueryEx.handler([0xffffffff, 0x140001234, buffer, 48]), 48);
         assert.equal(quad(0), 0x140001000, 'a whole argument stays whole through the Ex call');
         assert.equal(query(0x140001234), 48);
         assert.equal(quad(0), 0x140001000, 'BaseAddress whole');
@@ -3533,8 +3530,8 @@ test('a wide working set query keeps both halves of each address and attribute',
     host.guest.setPtr(at, base);
     host.guest.setPtr(at + 16, base + 0x20000);
     const query = fns.K32QueryWorkingSetEx.handler;
-    assert.equal(query([-1, at, 8]), 0);
-    assert.equal(query([-1, at, 32]), 1);
+    assert.equal(query([0xffffffff, at, 8]), 0);
+    assert.equal(query([0xffffffff, at, 32]), 1);
     assert.equal(host.guest.ptr(at), base);
     assert.equal(host.guest.ptr(at + 8), 1 | 0x40 << 4);
     assert.equal(host.guest.ptr(at + 16), base + 0x20000);

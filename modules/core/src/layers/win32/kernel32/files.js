@@ -55,7 +55,7 @@ import {
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, namesDirectory, reparseRequest,
     symbolicLinkBuffer,
 } from './reparse.js';
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
@@ -1384,10 +1384,10 @@ export function createFileFunctions(host){
      */
     const completeWith = (thread, overlapped, routine, transferred)=>{
         overlappedResult(guest.set32, layout, overlapped, ERROR_SUCCESS, transferred);
-        if ((routine >>> 0) !== 0)
+        if (routine !== 0)
         {
             host.queueApc?.(thread, routine,
-                [ERROR_SUCCESS, transferred >>> 0, wholeAddress(overlapped)]);
+                [ERROR_SUCCESS, transferred >>> 0, overlapped]);
         }
         return 1;
     };
@@ -1715,10 +1715,10 @@ export function createFileFunctions(host){
             }
             if (native)
             {
-                statusBlock(out >>> 0, STATUS_END_OF_FILE, 0);
+                statusBlock(out, STATUS_END_OF_FILE, 0);
                 return STATUS_END_OF_FILE;
             }
-            writeDwordIf(out >>> 0, 0);
+            writeDwordIf(out, 0);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1731,10 +1731,10 @@ export function createFileFunctions(host){
             }
             if (native)
             {
-                statusBlock(out >>> 0, STATUS_SUCCESS, length >>> 0);
+                statusBlock(out, STATUS_SUCCESS, length >>> 0);
                 return STATUS_SUCCESS;
             }
-            writeDwordIf(out >>> 0, length >>> 0);
+            writeDwordIf(out, length >>> 0);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -2194,7 +2194,7 @@ export function createFileFunctions(host){
     const getTempFileName = bothForms('UINT GetTempFileName(LPCSTR lpPathName, '
         + 'LPCSTR lpPrefixString, UINT uUnique, '
         + 'LPSTR lpTempFileName)', ([directory, prefix, unique, out], text)=>{
-        const folder = (directory >>> 0) === 0 ? tempPath() : text.path(directory);
+        const folder = directory === 0 ? tempPath() : text.path(directory);
         const stem = text.raw(prefix).slice(0, 3);
         const base = folder.endsWith(SEPARATOR) ? folder : folder + SEPARATOR;
         // The directory must be there, whether a file is made in it or only
@@ -2204,7 +2204,7 @@ export function createFileFunctions(host){
             return fail(ERROR_DIRECTORY, 0);
         }
 
-        let number = (unique >>> 0) & 0xffff;
+        let number = unique & 0xffff;
         let path = '';
         if (number !== 0)
         {
@@ -2244,7 +2244,7 @@ export function createFileFunctions(host){
             files.close(node);
         }
 
-        text.write(out >>> 0, MAX_PATH, path.slice(0, MAX_PATH - 1));
+        text.write(out, MAX_PATH, path.slice(0, MAX_PATH - 1));
         host.setLastError(ERROR_SUCCESS);
         return number;
     });
@@ -2263,12 +2263,12 @@ export function createFileFunctions(host){
      */
     const moveFileEx = bothForms('BOOL MoveFileEx(LPCSTR lpExistingFileName, '
         + 'LPCSTR lpNewFileName, DWORD dwFlags)', ([from, to, flags], text)=>{
-        if ((flags >>> 0 & MOVEFILE_DELAY_UNTIL_REBOOT) !== 0)
+        if ((flags & MOVEFILE_DELAY_UNTIL_REBOOT) !== 0)
         {
             return fail(ERROR_NOT_SUPPORTED);
         }
         return renamePath(text.path(from), text.path(to),
-            (flags >>> 0 & MOVEFILE_REPLACE_EXISTING) !== 0);
+            (flags & MOVEFILE_REPLACE_EXISTING) !== 0);
     });
 
     /**
@@ -2790,7 +2790,7 @@ export function createFileFunctions(host){
         + 'LPVOID lpData, LPBOOL pbCancel, '
         + 'DWORD dwCopyFlags)', ([from, to, routine, data, cancel, flags], text)=>
         copyPath(text.path(from), text.path(to),
-            ((flags >>> 0) & COPY_FILE_FAIL_IF_EXISTS) !== 0, { routine, data, cancel }));
+            (flags & COPY_FILE_FAIL_IF_EXISTS) !== 0, { routine, data, cancel }));
 
     /** @param {number[]} args @param {TextForm} text */
     const searchPathBody = ([pathList, fileName, extension, size, buffer, filePart], text)=>{
@@ -2826,11 +2826,11 @@ export function createFileFunctions(host){
             {
                 continue;
             }
-            const written = text.write(buffer >>> 0, size, candidate);
+            const written = text.write(buffer, size, candidate);
             if (written === candidate.length)
             {
                 writePointerIf(filePart >>> 0,
-                    (buffer >>> 0) + (candidate.lastIndexOf(SEPARATOR) + 1) * text.unit);
+                    buffer + (candidate.lastIndexOf(SEPARATOR) + 1) * text.unit);
             }
             return written;
         }
@@ -2941,8 +2941,8 @@ export function createFileFunctions(host){
             {
                 return fail(piped);
             }
-            guest.set32(wholeAddress(out), FILE_ATTRIBUTE_NORMAL);
-            guest.fill(wholeAddress(out) + 4, 0, WIN32_FILE_ATTRIBUTE_DATA_SIZE - 4);
+            guest.set32(out, FILE_ATTRIBUTE_NORMAL);
+            guest.fill(out + 4, 0, WIN32_FILE_ATTRIBUTE_DATA_SIZE - 4);
             return 1;
         }
         const path = text.path(name);
@@ -2951,7 +2951,7 @@ export function createFileFunctions(host){
         {
             return fail(missing(path));
         }
-        writeFindHead(wholeAddress(out), entry);
+        writeFindHead(out, entry);
         return 1;
     });
 
@@ -2965,7 +2965,7 @@ export function createFileFunctions(host){
             return fail(missing(path), INVALID_FILE_SIZE);
         }
         const size = entry.isDirectory ? 0 : entry.size ?? 0;
-        writeDwordIf(wholeAddress(highPointer), high(size));
+        writeDwordIf(highPointer, high(size));
         host.setLastError(ERROR_SUCCESS);
         return low(size);
     }, INVALID_FILE_SIZE);
@@ -2976,8 +2976,8 @@ export function createFileFunctions(host){
      */
     const findFirstStream = oneName('HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, '
         + 'DWORD dwFlags)', ([name, level, data, flags], text)=>{
-        if ((level >>> 0) !== FIND_STREAM_INFO_STANDARD || (flags >>> 0) !== 0
-            || wholeAddress(data) === 0)
+        if ((level >>> 0) !== FIND_STREAM_INFO_STANDARD || flags !== 0
+            || data === 0)
         {
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
         }
@@ -2991,10 +2991,9 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE);
         }
-        const at = wholeAddress(data);
-        guest.fill(at, 0, FIND_STREAM_DATA.SIZE);
-        guest.set64(at + FIND_STREAM_DATA.STREAM_SIZE, entry.size ?? 0);
-        guest.writeWide(at + FIND_STREAM_DATA.NAME, '::$DATA');
+        guest.fill(data, 0, FIND_STREAM_DATA.SIZE);
+        guest.set64(data + FIND_STREAM_DATA.STREAM_SIZE, entry.size ?? 0);
+        guest.writeWide(data + FIND_STREAM_DATA.NAME, '::$DATA');
         host.setLastError(ERROR_SUCCESS);
         return host.handles.open('find', { entries: [], index: 0 });
     }, INVALID_HANDLE_VALUE);
@@ -3010,7 +3009,7 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_WRITE_PROTECT);
         }
-        files.setAttributes?.(path, (attributes >>> 0) & SETTABLE_ATTRIBUTES);
+        files.setAttributes?.(path, attributes & SETTABLE_ATTRIBUTES);
         return 1;
     });
 
@@ -3031,7 +3030,7 @@ export function createFileFunctions(host){
 
     const getCurrentDirectory = bothForms('DWORD GetCurrentDirectory(DWORD nBufferLength, '
         + 'LPSTR lpBuffer)', ([size, buffer], text)=>
-        text.write(buffer >>> 0, size, files.currentDirectory()));
+        text.write(buffer, size, files.currentDirectory()));
 
     const getFullPathName = oneName('DWORD GetFullPathName(LPCSTR, DWORD, LPSTR, '
         + 'LPSTR *lpFilePart)', ([name, size, buffer, filePart], text)=>{
@@ -3045,12 +3044,12 @@ export function createFileFunctions(host){
         // is handed back as written: that namespace turns all parsing off.
         if (asked.startsWith('\\\\?\\'))
         {
-            const result = text.write(buffer >>> 0, size, asked);
+            const result = text.write(buffer, size, asked);
             if (result === asked.length)
             {
                 const at = asked.lastIndexOf(SEPARATOR);
-                writePointerIf(filePart >>> 0, asked.endsWith(SEPARATOR)
-                    ? 0 : (buffer >>> 0) + (at + 1) * text.unit);
+                writePointerIf(filePart, asked.endsWith(SEPARATOR)
+                    ? 0 : buffer + (at + 1) * text.unit);
             }
             return result;
         }
@@ -3058,12 +3057,12 @@ export function createFileFunctions(host){
         // separator are the full path's own rules (`fullPathName`); the rest
         // is placed as every file call places it.
         const { path: written, filePart: at } = fullPathName(asked, fullPath);
-        const result = text.write(buffer >>> 0, size, written);
+        const result = text.write(buffer, size, written);
         if (result === written.length)
         {
             // Into the caller's own buffer, so the offset is in characters
             // scaled by however wide one is.
-            writePointerIf(filePart >>> 0, at === -1 ? 0 : (buffer >>> 0) + at * text.unit);
+            writePointerIf(filePart, at === -1 ? 0 : buffer + at * text.unit);
         }
         return result;
     });
@@ -3130,7 +3129,7 @@ export function createFileFunctions(host){
             return fail(missing(path));
         }
         const given = text.raw(name);
-        return text.write(buffer >>> 0, size, long ? longCase(given) : given);
+        return text.write(buffer, size, long ? longCase(given) : given);
     });
     const getLongPathName = pathForm('DWORD GetLongPathName(LPCSTR lpszShortPath, '
         + 'LPSTR lpszLongPath, DWORD cchBuffer)', true);
@@ -3152,7 +3151,7 @@ export function createFileFunctions(host){
             /** @type {DirectoryEntry} */
             const device = { name: asked, isDirectory: false, size: 0,
                 attributes: FILE_ATTRIBUTE_ARCHIVE };
-            text.findData(data >>> 0, device);
+            text.findData(data, device);
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('find', { entries: [device], index: 1 });
         }
@@ -3182,7 +3181,7 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
         }
-        text.findData(data >>> 0, entries[0]);
+        text.findData(data, entries[0]);
         host.setLastError(ERROR_SUCCESS);
         return host.handles.open('find', { entries, index: 1 });
     }, INVALID_HANDLE_VALUE);
@@ -3201,7 +3200,7 @@ export function createFileFunctions(host){
         if ((level >>> 0) > FIND_EX_INFO_BASIC
             || (operation >>> 0) > FIND_EX_SEARCH_LIMIT_TO_DIRECTORIES
             || filter !== 0
-            || ((flags >>> 0) & ~(FIND_FIRST_EX_CASE_SENSITIVE | FIND_FIRST_EX_LARGE_FETCH)) !== 0)
+            || (flags & ~(FIND_FIRST_EX_CASE_SENSITIVE | FIND_FIRST_EX_LARGE_FETCH)) !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
         }
@@ -3953,7 +3952,7 @@ export function createFileFunctions(host){
     const QWORD_END = 1n << 64n;
 
     /** A 64-bit quantity from its two halves. @param {number} lowPart @param {number} highPart */
-    const pack64 = (lowPart, highPart)=>(BigInt(highPart >>> 0) << 32n) | BigInt(lowPart >>> 0);
+    const pack64 = (lowPart, highPart)=>(BigInt(highPart) << 32n) | BigInt(lowPart);
 
     /**
      * Whether a lock asked for over `start` and `length` collides with one
@@ -4053,8 +4052,8 @@ export function createFileFunctions(host){
     const finishOverlapped = (handle, file, count, pointer, pastEnd = false)=>{
         const pending = file.overlapped === true
             && (modeOf(file) & FILE_NO_INTERMEDIATE_BUFFERING) !== 0;
-        const skipsPort = !pending && (host.pipes?.skipsPortOnSuccess?.(handle >>> 0) ?? false);
-        host.ports?.completed(handle >>> 0, count, pointer,
+        const skipsPort = !pending && (host.pipes?.skipsPortOnSuccess?.(handle) ?? false);
+        host.ports?.completed(handle, count, pointer,
             pending && pastEnd ? STATUS_END_OF_FILE : 0, { port: skipsPort });
         return pending ? fail(ERROR_IO_PENDING) : 1;
     };
@@ -4484,8 +4483,7 @@ export function createFileFunctions(host){
             + 'LPOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine)',
         /** @param {number[]} args */
         handler: ([handle, buffer, length, subtree, filter, returned, overlapped, routine])=>{
-            const asked = wholeAddress(filter);
-            if (asked === 0 || (asked & ~FILE_NOTIFY_CHANGE_ALL) !== 0)
+            if (filter === 0 || (filter & ~FILE_NOTIFY_CHANGE_ALL) !== 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -4494,7 +4492,7 @@ export function createFileFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if (!directory.directory && host.handles.typeOf?.(handle >>> 0) !== 'directory')
+            if (!directory.directory && host.handles.typeOf?.(handle) !== 'directory')
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -4506,11 +4504,11 @@ export function createFileFunctions(host){
             let state = directoryWatches.get(directory);
             if (!state)
             {
-                const kept = { watch: { close: ()=>{} }, room: length >>> 0,
+                const kept = { watch: { close: ()=>{} }, room: length,
                     records: /** @type {import('./vfs.js').ChangeRecord[]} */ ([]),
                     overflowed: false,
                     waiting: /** @type {((records: any) => void)[]} */ ([]) };
-                kept.watch = files.watch(directory.path, (subtree >>> 0) !== 0, asked, records=>{
+                kept.watch = files.watch(directory.path, (subtree >>> 0) !== 0, filter, records=>{
                     if (records.length === 0)
                     {
                         return;
@@ -4527,7 +4525,6 @@ export function createFileFunctions(host){
                 state = kept;
             }
             const watched = state;
-            const pointer = wholeAddress(overlapped);
             const thread = host.currentThread?.() ?? null;
             /**
              * Writes what a call is given and says how it ended.
@@ -4536,44 +4533,44 @@ export function createFileFunctions(host){
              */
             const give = records=>{
                 const bytes = records === null ? null : notifyRecords(records);
-                const fits = bytes !== null && bytes.length <= (length >>> 0)
-                    && (buffer >>> 0) !== 0;
+                const fits = bytes !== null && bytes.length <= length
+                    && buffer !== 0;
                 if (fits)
                 {
-                    guest.setBytes(wholeAddress(buffer), bytes);
+                    guest.setBytes(buffer, bytes);
                 }
                 const count = fits ? bytes.length : 0;
                 const status = fits ? 0 : STATUS_NOTIFY_ENUM_DIR;
-                if (pointer === 0)
+                if (overlapped === 0)
                 {
-                    writeDwordIf(wholeAddress(returned), count);
+                    writeDwordIf(returned, count);
                     return 1;
                 }
-                if (wholeAddress(routine) !== 0)
+                if (routine !== 0)
                 {
-                    overlappedResult(guest.set32, layout, pointer, status, count);
-                    host.queueApc?.(thread, wholeAddress(routine),
-                        [status === 0 ? ERROR_SUCCESS : ERROR_NOTIFY_ENUM_DIR, count, pointer]);
+                    overlappedResult(guest.set32, layout, overlapped, status, count);
+                    host.queueApc?.(thread, routine,
+                        [status === 0 ? ERROR_SUCCESS : ERROR_NOTIFY_ENUM_DIR, count, overlapped]);
                     return 1;
                 }
-                host.ports?.completed(handle >>> 0, count, pointer);
-                overlappedResult(guest.set32, layout, pointer, status, count);
+                host.ports?.completed(handle, count, overlapped);
+                overlappedResult(guest.set32, layout, overlapped, status, count);
                 return 1;
             };
             if (watched.records.length > 0 || watched.overflowed)
             {
                 return give(taken(watched));
             }
-            if (pointer === 0)
+            if (overlapped === 0)
             {
                 return new Promise(resolve=>{
                     watched.waiting.push(records=>resolve(give(records)));
                 });
             }
-            overlappedResult(guest.set32, layout, pointer, STATUS_PENDING);
-            if ((routine >>> 0) === 0)
+            overlappedResult(guest.set32, layout, overlapped, STATUS_PENDING);
+            if (routine === 0)
             {
-                const event = (guest.u32(pointer + layout.event) & ~1) >>> 0;
+                const event = (guest.u32(overlapped + layout.event) & ~1) >>> 0;
                 if (event !== 0)
                 {
                     host.resetEvent?.(event);
@@ -4598,22 +4595,22 @@ export function createFileFunctions(host){
         if (object(handle, 'device')?.device === 'mountmgr')
         {
             const answer = mountManagerControl(mountPointsOf(host), code,
-                input >>> 0 === 0 ? null
-                    : guestFields(guest, wholeAddress(input), inLength >>> 0),
-                output >>> 0 === 0 ? 0 : outLength >>> 0);
+                input === 0 ? null
+                    : guestFields(guest, input, inLength),
+                output === 0 ? 0 : outLength);
             if (answer.output)
             {
-                guest.setBytes(wholeAddress(output), answer.output);
+                guest.setBytes(output, answer.output);
             }
             return answer;
         }
         if (object(handle, 'file') || object(handle, 'directory'))
         {
             host.divergence?.('NtDeviceIoControlFile',
-                `control code 0x${(code >>> 0).toString(16)} sent to a file`);
+                `control code 0x${code.toString(16)} sent to a file`);
             return { status: STATUS_INVALID_DEVICE_REQUEST, information: 0 };
         }
-        return { status: (host.handles.typeOf?.(handle >>> 0) ?? null) === null
+        return { status: (host.handles.typeOf?.(handle) ?? null) === null
             ? STATUS_INVALID_HANDLE : STATUS_OBJECT_TYPE_MISMATCH, information: 0 };
     };
 
@@ -4661,42 +4658,42 @@ export function createFileFunctions(host){
                 if (answer !== STATUS_PENDING && ((answer >>> 30) !== 3
                     || answer === STATUS_END_OF_FILE))
                 {
-                    if ((event >>> 0) !== 0)
+                    if (event !== 0)
                     {
-                        host.setEvent?.(event >>> 0);
+                        host.setEvent?.(event);
                     }
-                    if ((apc >>> 0) !== 0)
+                    if (apc !== 0)
                     {
                         host.queueApc?.(host.currentThread?.() ?? null, apc,
-                            [wholeAddress(context), wholeAddress(block), 0]);
+                            [context, block, 0]);
                     }
                 }
                 return answer;
             };
             // A file bound to a completion port completes there: a request
             // that also asks for an APC is refused before anything is done.
-            if ((apc >>> 0) !== 0 && host.ports?.bound?.(handle >>> 0))
+            if (apc !== 0 && host.ports?.bound?.(handle))
             {
                 return STATUS_INVALID_PARAMETER;
             }
             // A request on a pipe end clears its event as it is made, whatever
             // then becomes of it: what the event says afterwards is this
             // request's (a read refused as the pipe broken leaves it clear).
-            if ((event >>> 0) !== 0 && heldKind(handle) === 'pipe')
+            if (event !== 0 && heldKind(handle) === 'pipe')
             {
-                host.resetEvent?.(event >>> 0);
+                host.resetEvent?.(event);
             }
             for (const stream of streams)
             {
                 // A handle opened for overlapped I/O does not wait: the stream
                 // finishes the call through these, as Windows does.
-                const io = { event: event >>> 0, apc, context: wholeAddress(context) };
+                const io = { event, apc, context };
                 const answer = writing
                     ? stream.write(handle, buffer, length, block, true, 0, 0, io)
                     : stream.read(handle, buffer, length, block, true, 0, io);
-                if (answer === STATUS_PENDING && (event >>> 0) !== 0)
+                if (answer === STATUS_PENDING && event !== 0)
                 {
-                    host.resetEvent?.(event >>> 0);
+                    host.resetEvent?.(event);
                 }
                 if (answer !== null)
                 {
@@ -4716,7 +4713,7 @@ export function createFileFunctions(host){
                 return STATUS_ACCESS_DENIED;
             }
             // The status block and the event stay untouched.
-            const refused = bufferRefused(wholeAddress(buffer), length >>> 0, writing);
+            const refused = bufferRefused(buffer, length, writing);
             if (refused !== null)
             {
                 return refused;
@@ -4724,15 +4721,15 @@ export function createFileFunctions(host){
             // A handle opened for asynchronous I/O has no file pointer: each
             // request says where, and the pointer it does not have stays put.
             const asynchronous = (modeOf(file) & SYNCHRONOUS_MODES) === 0;
-            if (asynchronous && (offset >>> 0) === 0)
+            if (asynchronous && offset === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
             let at = file.position;
-            if ((offset >>> 0) !== 0)
+            if (offset !== 0)
             {
-                const lower = guest.u32(wholeAddress(offset));
-                const upper = guest.u32(wholeAddress(offset) + 4);
+                const lower = guest.u32(offset);
+                const upper = guest.u32(offset + 4);
                 if ((upper & 0x80000000) === 0)
                 {
                     at = upper * 0x100000000 + lower;
@@ -4760,13 +4757,12 @@ export function createFileFunctions(host){
                 {
                     file.position = at + done;
                 }
-                statusBlock(block >>> 0, code, done);
+                statusBlock(block, code, done);
                 return status(code);
             };
-            const count = length >>> 0;
             if (writing)
             {
-                const stored = storeFrom(file.node, at, wholeAddress(buffer), count);
+                const stored = storeFrom(file.node, at, buffer, length);
                 if (stored === DISK_FULL)
                 {
                     return finish(0, STATUS.DISK_FULL);
@@ -4782,9 +4778,9 @@ export function createFileFunctions(host){
             const delivered = read=>
                 // Nothing left to read is an answer of its own here, where
                 // ReadFile answers TRUE with nothing read.
-                finish(read, read === 0 && count > 0 ? STATUS_END_OF_FILE : STATUS_SUCCESS);
-            const reading = files.readInto(file.node, at, count,
-                guestPut(guest, wholeAddress(buffer)));
+                finish(read, read === 0 && length > 0 ? STATUS_END_OF_FILE : STATUS_SUCCESS);
+            const reading = files.readInto(file.node, at, length,
+                guestPut(guest, buffer));
             return typeof (/** @type {any} */ (reading))?.then !== 'function'
                 ? delivered(/** @type {any} */ (reading))
                 : /** @type {any} */ (reading).then(delivered, ()=>STATUS_IO_DEVICE_ERROR);
@@ -4796,7 +4792,7 @@ export function createFileFunctions(host){
         NtClose: {
             sig: 'NTSTATUS NtClose(HANDLE)',
             /** @param {number[]} args */
-            handler: ([handle])=>release(handle >>> 0),
+            handler: ([handle])=>release(handle),
         },
 
         NtReadFile: ntTransfer('NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, '
@@ -4812,16 +4808,16 @@ export function createFileFunctions(host){
                 + 'ULONG Key, BOOLEAN FailImmediately, BOOLEAN ExclusiveLock)',
             /** @param {number[]} args */
             handler: ([handle, , , , block, offset, length, , , exclusive])=>{
-                if (wholeAddress(block) === 0 || wholeAddress(offset) === 0
-                    || wholeAddress(length) === 0)
+                if (block === 0 || offset === 0
+                    || length === 0)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const answer = lockRange(handle >>> 0,
-                    pack64(guest.u32(wholeAddress(offset)), guest.u32(wholeAddress(offset) + 4)),
-                    pack64(guest.u32(wholeAddress(length)), guest.u32(wholeAddress(length) + 4)),
+                const answer = lockRange(handle,
+                    pack64(guest.u32(offset), guest.u32(offset + 4)),
+                    pack64(guest.u32(length), guest.u32(length + 4)),
                     (exclusive & 0xff) !== 0);
-                return report(wholeAddress(block), answer === ERROR_SUCCESS ? STATUS_SUCCESS
+                return report(block, answer === ERROR_SUCCESS ? STATUS_SUCCESS
                     : answer === ERROR_LOCK_VIOLATION ? STATUS_LOCK_NOT_GRANTED
                         : answer === ERROR_INVALID_HANDLE ? STATUS_INVALID_HANDLE
                             : STATUS_INVALID_PARAMETER, 0);
@@ -4837,15 +4833,15 @@ export function createFileFunctions(host){
                 + 'PLARGE_INTEGER Length, ULONG Key)',
             /** @param {number[]} args */
             handler: ([handle, block, offset, length])=>{
-                if (wholeAddress(block) === 0 || wholeAddress(offset) === 0
-                    || wholeAddress(length) === 0)
+                if (block === 0 || offset === 0
+                    || length === 0)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const answer = unlockRange(handle >>> 0,
-                    pack64(guest.u32(wholeAddress(offset)), guest.u32(wholeAddress(offset) + 4)),
-                    pack64(guest.u32(wholeAddress(length)), guest.u32(wholeAddress(length) + 4)));
-                return report(wholeAddress(block), answer === ERROR_SUCCESS ? STATUS_SUCCESS
+                const answer = unlockRange(handle,
+                    pack64(guest.u32(offset), guest.u32(offset + 4)),
+                    pack64(guest.u32(length), guest.u32(length + 4)));
+                return report(block, answer === ERROR_SUCCESS ? STATUS_SUCCESS
                     : answer === ERROR_INVALID_HANDLE ? STATUS_INVALID_HANDLE
                         : STATUS_RANGE_NOT_LOCKED, 0);
             },
@@ -4870,11 +4866,11 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, block])=>{
                 if (host.pipes?.cancel(handle, { thread: host.currentThread?.() }) == null
-                    && !FILE_OBJECTS.has(host.handles.typeOf?.(handle >>> 0) ?? ''))
+                    && !FILE_OBJECTS.has(host.handles.typeOf?.(handle) ?? ''))
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                return report(wholeAddress(block), STATUS_SUCCESS, 0);
+                return report(block, STATUS_SUCCESS, 0);
             },
         },
 
@@ -4889,12 +4885,12 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, request, block])=>{
                 const count = host.pipes?.cancel(handle,
-                    wholeAddress(request) === 0 ? {} : { block: wholeAddress(request) });
-                if (count == null && !FILE_OBJECTS.has(host.handles.typeOf?.(handle >>> 0) ?? ''))
+                    request === 0 ? {} : { block: request });
+                if (count == null && !FILE_OBJECTS.has(host.handles.typeOf?.(handle) ?? ''))
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                return report(wholeAddress(block),
+                return report(block,
                     (count ?? 0) > 0 ? STATUS_SUCCESS : STATUS_NOT_FOUND, 0);
             },
         },
@@ -4911,13 +4907,13 @@ export function createFileFunctions(host){
             handler: ([handle, event, apc, context, block, code, input, inLength, output, room])=>{
                 // The request's event is cleared as it is made, whether it
                 // then finishes, waits or is refused.
-                if ((event >>> 0) !== 0 && host.pipes?.isPipe(handle))
+                if (event !== 0 && host.pipes?.isPipe(handle))
                 {
-                    host.resetEvent?.(event >>> 0);
+                    host.resetEvent?.(event);
                 }
                 const piped = host.pipes?.control(handle, code, output, room, block,
-                    { event: event >>> 0, apc: wholeAddress(apc), context: wholeAddress(context) },
-                    wholeAddress(input), inLength >>> 0);
+                    { event, apc, context },
+                    input, inLength);
                 if (piped)
                 {
                     if ('parked' in piped)
@@ -4932,34 +4928,34 @@ export function createFileFunctions(host){
                     // or a warning - signals its event and queues its APC.
                     if ((piped.status >>> 30) !== 3)
                     {
-                        if ((event >>> 0) !== 0)
+                        if (event !== 0)
                         {
-                            host.setEvent?.(event >>> 0);
+                            host.setEvent?.(event);
                         }
-                        if (wholeAddress(apc) !== 0)
+                        if (apc !== 0)
                         {
-                            host.queueApc?.(host.currentThread?.() ?? null, wholeAddress(apc),
-                                [wholeAddress(context), wholeAddress(block), 0]);
+                            host.queueApc?.(host.currentThread?.() ?? null, apc,
+                                [context, block, 0]);
                         }
                     }
-                    return settled(wholeAddress(block), piped.status, piped.information);
+                    return settled(block, piped.status, piped.information);
                 }
                 const held = object(handle, 'file') ?? object(handle, 'directory');
                 if (!held)
                 {
-                    return report(wholeAddress(block), STATUS_INVALID_HANDLE, 0);
+                    return report(block, STATUS_INVALID_HANDLE, 0);
                 }
-                if (REPARSE_CONTROLS.has(code >>> 0) && files.setReparse)
+                if (REPARSE_CONTROLS.has(code) && files.setReparse)
                 {
-                    const { status, information } = reparseControl(held.path, code >>> 0,
-                        wholeAddress(input), inLength >>> 0, wholeAddress(output), room >>> 0);
-                    return (status >>> 0) < 0xc0000000 ? settled(wholeAddress(block), status,
+                    const { status, information } = reparseControl(held.path, code,
+                        input, inLength, output, room);
+                    return (status >>> 0) < 0xc0000000 ? settled(block, status,
                         information)
                         : status;
                 }
                 host.divergence?.('NtFsControlFile',
-                    `control code 0x${(code >>> 0).toString(16)} is not one this volume answers`);
-                return report(wholeAddress(block), STATUS_INVALID_DEVICE_REQUEST, 0);
+                    `control code 0x${code.toString(16)} is not one this volume answers`);
+                return report(block, STATUS_INVALID_DEVICE_REQUEST, 0);
             },
         },
 
@@ -4976,7 +4972,7 @@ export function createFileFunctions(host){
             handler: ([handle, , , , block, code, input, inLength, output, outLength])=>{
                 const { status, information } = deviceControl(handle, code, input, inLength,
                     output, outLength);
-                return (status >>> 0) < 0xc0000000 ? report(wholeAddress(block), status,
+                return (status >>> 0) < 0xc0000000 ? report(block, status,
                     information)
                     : status;
             },
@@ -4992,29 +4988,29 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, block, out, length, kind])=>{
                 if ((kind >>> 0) === FILE_IO_COMPLETION_NOTIFICATION_INFORMATION && host.pipes
-                    && (host.handles.typeOf?.(handle >>> 0) ?? null) !== null)
+                    && (host.handles.typeOf?.(handle) ?? null) !== null)
                 {
-                    if ((length >>> 0) < 4)
+                    if (length < 4)
                     {
-                        return report(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
+                        return report(block, STATUS_INFO_LENGTH_MISMATCH, 0);
                     }
-                    guest.set32(wholeAddress(out), host.pipes.completionModes.of(handle));
-                    return report(wholeAddress(block), STATUS_SUCCESS, 4);
+                    guest.set32(out, host.pipes.completionModes.of(handle));
+                    return report(block, STATUS_SUCCESS, 4);
                 }
                 const held = heldKind(handle);
                 const fileObject = held === 'pipe' || FILE_OBJECT_KINDS.has(held ?? '');
-                if (fileObject && (length >>> 0) < (QUERY_LENGTHS.get(kind >>> 0) ?? 0))
+                if (fileObject && length < (QUERY_LENGTHS.get(kind >>> 0) ?? 0))
                 {
-                    return report(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
+                    return report(block, STATUS_INFO_LENGTH_MISMATCH, 0);
                 }
                 // A pipe end answers its own classes, then what any file object does.
-                const piped = host.pipes?.information?.(handle >>> 0, kind >>> 0) ?? null;
+                const piped = host.pipes?.information?.(handle, kind >>> 0) ?? null;
                 if (piped !== null && !(piped instanceof Uint8Array))
                 {
-                    return report(wholeAddress(block), piped.status, 0);
+                    return report(block, piped.status, 0);
                 }
                 // A device opened as itself answers the mode it was opened in.
-                const device = deviceObject(handle >>> 0);
+                const device = deviceObject(handle);
                 const slot = piped ?? (fileObject && (kind >>> 0) === FILE_ACCESS_INFORMATION
                     ? dwordOf(rightsOf(handle))
                     : device && (kind >>> 0) === FILE_MODE_INFORMATION ? dwordOf(device.mode ?? 0)
@@ -5026,33 +5022,33 @@ export function createFileFunctions(host){
                     ?? (folder && { ...folder, directory: true, position: 0 }) : null;
                 if (slot === null && !file)
                 {
-                    return report(wholeAddress(block), held !== null && !fileObject
+                    return report(block, held !== null && !fileObject
                         ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_HANDLE, 0);
                 }
-                const known = slot ?? informationOf(file, kind >>> 0, handle >>> 0);
+                const known = slot ?? informationOf(file, kind >>> 0, handle);
                 const data = known === 'unknown class' ? null : known;
                 if (data === null)
                 {
                     host.divergence?.('NtQueryInformationFile',
                         `information class ${kind >>> 0} is not kept`);
-                    return report(wholeAddress(block), STATUS_INVALID_INFO_CLASS, 0);
+                    return report(block, STATUS_INVALID_INFO_CLASS, 0);
                 }
-                if ((length >>> 0) < data.length)
+                if (length < data.length)
                 {
                     // A name, alone or at the end of the whole record, is
                     // cut to the room with its length saying all of it.
                     const fixed = kind >>> 0 === FILE_NAME_INFORMATION ? 8
                         : kind >>> 0 === FILE_ALL_INFORMATION ? ALL_INFORMATION_FIXED : -1;
-                    const fits = fixed >= 0 && (length >>> 0) >= fixed;
+                    const fits = fixed >= 0 && length >= fixed;
                     if (fits)
                     {
-                        guest.setBytes(wholeAddress(out), data.subarray(0, length >>> 0));
+                        guest.setBytes(out, data.subarray(0, length));
                     }
-                    return report(wholeAddress(block), fits ? STATUS_BUFFER_OVERFLOW
-                        : STATUS_INFO_LENGTH_MISMATCH, fits ? length >>> 0 : 0);
+                    return report(block, fits ? STATUS_BUFFER_OVERFLOW
+                        : STATUS_INFO_LENGTH_MISMATCH, fits ? length : 0);
                 }
-                guest.setBytes(wholeAddress(out), data);
-                return report(wholeAddress(block), STATUS_SUCCESS, data.length);
+                guest.setBytes(out, data);
+                return report(block, STATUS_SUCCESS, data.length);
             },
         },
 
@@ -5060,8 +5056,8 @@ export function createFileFunctions(host){
         NtQueryAttributesFile: {
             sig: 'NTSTATUS NtQueryAttributesFile(POBJECT_ATTRIBUTES, PFILE_BASIC_INFORMATION)',
             /** @param {number[]} args */
-            handler: ([attributes, out])=>attributesOfName(wholeAddress(attributes),
-                wholeAddress(out),
+            handler: ([attributes, out])=>attributesOfName(attributes,
+                out,
                 FILE_BASIC_INFORMATION),
         },
 
@@ -5069,8 +5065,8 @@ export function createFileFunctions(host){
             sig: 'NTSTATUS NtQueryFullAttributesFile(POBJECT_ATTRIBUTES, '
                 + 'PFILE_NETWORK_OPEN_INFORMATION)',
             /** @param {number[]} args */
-            handler: ([attributes, out])=>attributesOfName(wholeAddress(attributes),
-                wholeAddress(out),
+            handler: ([attributes, out])=>attributesOfName(attributes,
+                out,
                 FILE_NETWORK_OPEN_INFORMATION),
         },
 
@@ -5083,11 +5079,11 @@ export function createFileFunctions(host){
             sig: 'NTSTATUS NtDeleteFile(POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([attributes])=>{
-                if (wholeAddress(attributes) === 0)
+                if (attributes === 0)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const named = nativeName(wholeAddress(attributes));
+                const named = nativeName(attributes);
                 if (named.status !== undefined)
                 {
                     return named.status;
@@ -5128,7 +5124,7 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, block])=>{
                 // A pipe end waits until its reader has taken what it wrote.
-                const piped = host.pipes?.flushNative?.(handle >>> 0, wholeAddress(block)) ?? null;
+                const piped = host.pipes?.flushNative?.(handle, block) ?? null;
                 if (piped !== null)
                 {
                     return typeof piped === 'number' ? piped : piped.parked;
@@ -5138,7 +5134,7 @@ export function createFileFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                return report(wholeAddress(block), writes(handle, file) ? STATUS_SUCCESS
+                return report(block, writes(handle, file) ? STATUS_SUCCESS
                     : STATUS_ACCESS_DENIED, 0);
             },
         },
@@ -5153,7 +5149,7 @@ export function createFileFunctions(host){
                     return STATUS_INVALID_HANDLE;
                 }
                 host.divergence?.('NtSetEaFile', 'the volume keeps no extended attributes');
-                return report(wholeAddress(block), STATUS_EAS_NOT_SUPPORTED, 0);
+                return report(block, STATUS_EAS_NOT_SUPPORTED, 0);
             },
         },
 
@@ -5175,9 +5171,9 @@ export function createFileFunctions(host){
                     return held !== null && held !== 'pipe' && !FILE_OBJECT_KINDS.has(held)
                         ? STATUS_OBJECT_TYPE_MISMATCH : STATUS_INVALID_HANDLE;
                 }
-                if (wholeAddress(buffer) !== 0)
+                if (buffer !== 0)
                 {
-                    guest.fill(wholeAddress(buffer), 0, length >>> 0);
+                    guest.fill(buffer, 0, length);
                 }
                 return STATUS_NO_EAS_ON_FILE;
             },
@@ -5196,12 +5192,12 @@ export function createFileFunctions(host){
                 + 'BOOLEAN RestartScan)',
             /** @param {number[]} args */
             handler: ([handle, event, , , block, out, length, kind, single, mask, restart])=>{
-                const listed = directoryRecords(handle >>> 0, wholeAddress(block),
-                    wholeAddress(out), length >>> 0,
-                    kind >>> 0, (single & 0xff) !== 0, wholeAddress(mask), (restart & 0xff) !== 0);
-                if ((event >>> 0) !== 0 && listed.reported)
+                const listed = directoryRecords(handle, block,
+                    out, length,
+                    kind >>> 0, (single & 0xff) !== 0, mask, (restart & 0xff) !== 0);
+                if (event !== 0 && listed.reported)
                 {
-                    host.setEvent?.(event >>> 0);
+                    host.setEvent?.(event);
                 }
                 return listed.status;
             },
@@ -5222,35 +5218,35 @@ export function createFileFunctions(host){
                 + 'FILE_INFORMATION_CLASS)',
             /** @param {number[]} args */
             handler: ([handle, block, from, length, kind])=>{
-                const slot = host.pipes?.setInformation?.(handle >>> 0, kind >>> 0,
-                    wholeAddress(from), length >>> 0)
-                    ?? host.mailslots?.setInformation?.(handle >>> 0, kind >>> 0,
-                        wholeAddress(from), length >>> 0)
+                const slot = host.pipes?.setInformation?.(handle, kind >>> 0,
+                    from, length)
+                    ?? host.mailslots?.setInformation?.(handle, kind >>> 0,
+                        from, length)
                     ?? null;
                 if (slot !== null)
                 {
-                    return settled(wholeAddress(block), slot, 0);
+                    return settled(block, slot, 0);
                 }
                 // The completion modes are any handle's, kept with the pipes as
                 // SetFileCompletionNotificationModes keeps them.
                 if ((kind >>> 0) === FILE_IO_COMPLETION_NOTIFICATION_INFORMATION && host.pipes)
                 {
-                    if ((length >>> 0) < 4)
+                    if (length < 4)
                     {
-                        return settled(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
+                        return settled(block, STATUS_INFO_LENGTH_MISMATCH, 0);
                     }
                     // The native call keeps the flags it knows and passes over
                     // the rest; skipping the port is for a handle whose I/O
                     // can finish later, not a synchronous file's.
-                    const flags = guest.u32(wholeAddress(from)) & COMPLETION_MODES;
+                    const flags = guest.u32(from) & COMPLETION_MODES;
                     const opened = object(handle, 'file');
                     if (opened && (flags & FILE_SKIP_COMPLETION_PORT_ON_SUCCESS) !== 0
                         && (modeOf(opened) & SYNCHRONOUS_MODES) !== 0)
                     {
-                        return settled(wholeAddress(block), STATUS_INVALID_PARAMETER, 0);
+                        return settled(block, STATUS_INVALID_PARAMETER, 0);
                     }
-                    const error = host.pipes.completionModes.set(handle >>> 0, flags);
-                    return settled(wholeAddress(block), error === 0 ? STATUS_SUCCESS
+                    const error = host.pipes.completionModes.set(handle, flags);
+                    return settled(block, error === 0 ? STATUS_SUCCESS
                         : error === ERROR_INVALID_PARAMETER ? STATUS_INVALID_PARAMETER
                             : STATUS_INVALID_HANDLE, 0);
                 }
@@ -5260,37 +5256,37 @@ export function createFileFunctions(host){
                 {
                     // FILE_COMPLETION_INFORMATION: the port and the key, each a
                     // pointer wide.
-                    if ((length >>> 0) < 2 * layout.word)
+                    if (length < 2 * layout.word)
                     {
-                        return settled(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
+                        return settled(block, STATUS_INFO_LENGTH_MISMATCH, 0);
                     }
-                    const held = host.handles.typeOf?.(handle >>> 0) ?? '';
+                    const held = host.handles.typeOf?.(handle) ?? '';
                     const fileObject = held === 'pipe' || FILE_OBJECT_KINDS.has(held);
-                    const bound = fileObject && host.ports?.bind?.(handle >>> 0,
-                        guest.u32(wholeAddress(from)), guest.ptr(wholeAddress(from) + layout.word));
+                    const bound = fileObject && host.ports?.bind?.(handle,
+                        guest.u32(from), guest.ptr(from + layout.word));
                     // A handle no port takes is refused before any I/O: the
                     // status block is left as it was.
                     return bound === 'synchronous' ? STATUS_INVALID_PARAMETER
-                        : settled(wholeAddress(block),
+                        : settled(block,
                             bound ? STATUS_SUCCESS : STATUS_INVALID_HANDLE, 0);
                 }
                 const open = fileOrDirectory(handle);
                 if (!open)
                 {
                     const held = heldKind(handle);
-                    return settled(wholeAddress(block), held !== null && held !== 'pipe'
+                    return settled(block, held !== null && held !== 'pipe'
                         && !FILE_OBJECT_KINDS.has(held) ? STATUS_OBJECT_TYPE_MISMATCH
                         : STATUS_INVALID_HANDLE, 0);
                 }
                 if ((kind >>> 0) === FILE_LINK_INFORMATION
                     || (kind >>> 0) === FILE_LINK_INFORMATION_EX)
                 {
-                    if ((length >>> 0) < renameLayout.size)
+                    if (length < renameLayout.size)
                     {
-                        return settled(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
+                        return settled(block, STATUS_INFO_LENGTH_MISMATCH, 0);
                     }
-                    const record = guestFields(guest, wholeAddress(from), length >>> 0);
-                    return settled(wholeAddress(block), linkError(open, record,
+                    const record = guestFields(guest, from, length);
+                    return settled(block, linkError(open, record,
                         (kind >>> 0) === FILE_LINK_INFORMATION_EX), 0);
                 }
                 const type = NATIVE_SET_CLASSES.get(kind >>> 0);
@@ -5301,20 +5297,20 @@ export function createFileFunctions(host){
                 {
                     host.divergence?.('NtSetInformationFile',
                         `information class ${kind >>> 0} is not kept`);
-                    return settled(wholeAddress(block), STATUS_INVALID_INFO_CLASS, 0);
+                    return settled(block, STATUS_INVALID_INFO_CLASS, 0);
                 }
                 const size = type !== undefined ? /** @type {number} */ (leastSize(type))
                     : (kind >>> 0) === FILE_MODE_SET ? 4 : 8;
-                if ((length >>> 0) < size)
+                if (length < size)
                 {
-                    return settled(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
+                    return settled(block, STATUS_INFO_LENGTH_MISMATCH, 0);
                 }
-                if (wholeAddress(from) === 0)
+                if (from === 0)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
                 // Read before the call answers: whatever it moves is done by then.
-                const view = guestFields(guest, wholeAddress(from), length >>> 0);
+                const view = guestFields(guest, from, length);
                 const { file, kind: what } = open;
                 switch (kind >>> 0)
                 {
@@ -5322,10 +5318,10 @@ export function createFileFunctions(host){
                         const at = view.getBigInt64(0, true);
                         if (at < 0n)
                         {
-                            return settled(wholeAddress(block), STATUS_INVALID_PARAMETER, 0);
+                            return settled(block, STATUS_INVALID_PARAMETER, 0);
                         }
                         file.position = Number(at);
-                        return settled(wholeAddress(block), STATUS_SUCCESS, 0);
+                        return settled(block, STATUS_SUCCESS, 0);
                     }
                     case FILE_MODE_SET: {
                         // Only the write-through and sequential hints change;
@@ -5340,15 +5336,15 @@ export function createFileFunctions(host){
                                 | FILE_SYNCHRONOUS_IO_NONALERT)
                             || (synchronous !== 0) !== (modeOf(file) & SYNCHRONOUS_MODES) > 0)
                         {
-                            return settled(wholeAddress(block), STATUS_INVALID_PARAMETER, 0);
+                            return settled(block, STATUS_INVALID_PARAMETER, 0);
                         }
                         file.mode = mode;
-                        return settled(wholeAddress(block), STATUS_SUCCESS, 0);
+                        return settled(block, STATUS_SUCCESS, 0);
                     }
                     case FILE_VALID_DATA_LENGTH_INFORMATION:
                         // Every byte of a file here is data written: there is
                         // no tail of unwritten allocation to declare valid.
-                        return settled(wholeAddress(block), what === 'file' && file.write
+                        return settled(block, what === 'file' && file.write
                             ? STATUS_SUCCESS : STATUS_ACCESS_DENIED, 0);
                     default:
                         break;
@@ -5361,9 +5357,9 @@ export function createFileFunctions(host){
                             ? { path: renameTarget(file.path, asked) }
                             : resolveNative(root, asked, true);
                     },
-                    handle >>> 0);
+                    handle);
                 /** @param {InformationError} code */
-                const answer = code=>settled(wholeAddress(block), typeof code !== 'number'
+                const answer = code=>settled(block, typeof code !== 'number'
                     ? code.status
                     : code === 0 ? STATUS_SUCCESS : NATIVE_FAILURES[code] ?? STATUS_UNSUCCESSFUL,
                 0);
@@ -5393,7 +5389,7 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_NO_MORE_FILES);
         }
-        text.findData(data >>> 0, search.entries[search.index]);
+        text.findData(data, search.entries[search.index]);
         search.index++;
         return 1;
     });
@@ -5405,7 +5401,7 @@ export function createFileFunctions(host){
      * @param {number} handle
      */
     const handlePath = handle=>{
-        const type = host.handles.typeOf?.(handle >>> 0);
+        const type = host.handles.typeOf?.(handle);
         if (type !== 'file' && type !== 'directory')
         {
             return null;
@@ -5435,8 +5431,8 @@ export function createFileFunctions(host){
                 return fail(ERROR_INVALID_HANDLE);
             }
             const path = files.finalPath?.(opened) ?? opened;
-            const volumeName = (flags >>> 0) & 0x7;
-            if (((flags >>> 0) & ~0xf) !== 0 || (volumeName !== VOLUME_NAME_DOS
+            const volumeName = flags & 0x7;
+            if ((flags & ~0xf) !== 0 || (volumeName !== VOLUME_NAME_DOS
                 && volumeName !== VOLUME_NAME_NT && volumeName !== VOLUME_NAME_NONE))
             {
                 return fail(ERROR_INVALID_PARAMETER);
@@ -5446,11 +5442,11 @@ export function createFileFunctions(host){
             const name = volumeName === VOLUME_NAME_DOS ? `\\\\?\\${path}`
                 : volumeName === VOLUME_NAME_NT
                     ? `\\Device\\HarddiskVolume${Math.max(index, 1)}${below}` : below;
-            if ((room >>> 0) < name.length + 1 || (buffer >>> 0) === 0)
+            if (room < name.length + 1 || buffer === 0)
             {
                 return name.length + 1;
             }
-            text.write(wholeAddress(buffer), room >>> 0, name);
+            text.write(buffer, room, name);
             return name.length;
         },
     });
@@ -5732,7 +5728,7 @@ export function createFileFunctions(host){
                 const deleting = type === FILE_INFO.DISPOSITION ? view.getUint8(0) !== 0
                     : (view.getUint32(0, true) & FILE_DISPOSITION_FLAG_DELETE) !== 0;
                 // Deletion is the file's, asked through a handle that may delete it.
-                if (!allows(host.handles.access?.(handle >>> 0) ?? null, DELETE))
+                if (!allows(host.handles.access?.(handle) ?? null, DELETE))
                 {
                     return ERROR_ACCESS_DENIED;
                 }
@@ -5804,7 +5800,7 @@ export function createFileFunctions(host){
                 // A rename is the file's deletion from its name: the handle
                 // must hold it for deletion, and then holds it against every
                 // other open already.
-                if (!allows(host.handles.access?.(handle >>> 0) ?? null, DELETE))
+                if (!allows(host.handles.access?.(handle) ?? null, DELETE))
                 {
                     return ERROR_ACCESS_DENIED;
                 }
@@ -5912,7 +5908,7 @@ export function createFileFunctions(host){
      * @param {number} handle
      */
     const fileOrDirectory = handle=>{
-        const kind = host.handles.typeOf?.(handle >>> 0);
+        const kind = host.handles.typeOf?.(handle);
         const file = kind === 'file' || kind === 'directory' ? object(handle, kind) : null;
         return file ? { file, kind: /** @type {string} */ (kind) } : null;
     };
@@ -6042,7 +6038,7 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_BAD_EXE_FORMAT);
         }
-        writeDwordIf(wholeAddress(out), kind);
+        writeDwordIf(out, kind);
         return 1;
     };
 
@@ -6056,7 +6052,7 @@ export function createFileFunctions(host){
      */
     const inheritable = open=>({ ...open, handler: (/** @type {number[]} */ args)=>{
         const handle = open.handler(args) >>> 0;
-        const attributes = pointerArg(args, 3);
+        const attributes = args[3];
         if (handle !== INVALID_HANDLE_VALUE && handle !== 0
             && host.handles.typeOf?.(handle) === 'file' && securityOf(attributes)?.inherit)
         {
@@ -6095,7 +6091,7 @@ export function createFileFunctions(host){
                 }
                 // Flags only: a file's attributes are its own, set when it was
                 // made, and ReOpenFile refuses any (the low word) asked of it.
-                if (((flags >>> 0) & 0xffff) !== 0)
+                if ((flags & 0xffff) !== 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
                 }
@@ -6104,8 +6100,8 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED, INVALID_HANDLE_VALUE);
                 }
-                const opened = openPath(path, { access: access >>> 0, share: share >>> 0,
-                    disposition: OPEN_EXISTING, flags: flags >>> 0 });
+                const opened = openPath(path, { access, share,
+                    disposition: OPEN_EXISTING, flags });
                 if ('error' in opened)
                 {
                     return fail(opened.error, INVALID_HANDLE_VALUE);
@@ -6121,10 +6117,10 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([name, access, share, disposition, parameters])=>{
                 let flags = 0;
-                if (wholeAddress(parameters) !== 0)
+                if (parameters !== 0)
                 {
-                    const at = wholeAddress(parameters);
-                    flags = (guest.u32(at + 4) | guest.u32(at + 8) | guest.u32(at + 12)) >>> 0;
+                    flags = (guest.u32(parameters + 4) | guest.u32(parameters + 8)
+                        | guest.u32(parameters + 12)) >>> 0;
                 }
                 return createFile.wide.handler([name, access, share, 0, disposition, flags, 0]);
             },
@@ -6149,8 +6145,8 @@ export function createFileFunctions(host){
             handler: ([handle, buffer, length, read, overlapped])=>{
                 // Zeroed before anything is checked, as Windows documents: a
                 // caller that reads the count after a failure reads 0.
-                writeDwordIf(wholeAddress(read), 0);
-                if (isStandardHandle(handle >>> 0))
+                writeDwordIf(read, 0);
+                if (isStandardHandle(handle))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
@@ -6171,19 +6167,18 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (bufferRefused(wholeAddress(buffer), length >>> 0, false) !== null)
+                if (bufferRefused(buffer, length, false) !== null)
                 {
                     return fail(ERROR_NOACCESS);
                 }
-                const pointer = wholeAddress(overlapped);
-                const at = pointer !== 0 && host.ports
-                    ? host.ports.offsetOf(pointer)
+                const at = overlapped !== 0 && host.ports
+                    ? host.ports.offsetOf(overlapped)
                     : file.position;
-                const count = length >>> 0;
+                const count = length;
                 // One a parked read still fills is not handed back: the next makes its own.
                 const to = idleTarget ?? guestTarget(guest);
                 idleTarget = null;
-                to.aim(wholeAddress(buffer));
+                to.aim(buffer);
                 let reading;
                 try
                 {
@@ -6200,11 +6195,10 @@ export function createFileFunctions(host){
                 }
                 if (typeof reading !== 'number')
                 {
-                    return readParked(reading, handle, file, at, count, wholeAddress(read),
-                        pointer);
+                    return readParked(reading, handle, file, at, count, read, overlapped);
                 }
                 idleTarget = to;
-                return transferred(handle, file, at, reading, wholeAddress(read), pointer,
+                return transferred(handle, file, at, reading, read, overlapped,
                     reading === 0 && count !== 0);
             },
         },
@@ -6219,13 +6213,12 @@ export function createFileFunctions(host){
                 + 'LPOVERLAPPED)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, written, overlapped])=>{
-                const count = length >>> 0;
-                writeDwordIf(wholeAddress(written), 0);
-                if (isStandardHandle(handle >>> 0))
+                writeDwordIf(written, 0);
+                if (isStandardHandle(handle))
                 {
-                    host.writeConsole(handle >>> 0,
-                        guest.text(wholeAddress(buffer), false, count, true));
-                    writeDwordIf(wholeAddress(written), count);
+                    host.writeConsole(handle,
+                        guest.text(buffer, false, length, true));
+                    writeDwordIf(written, length);
                     return 1;
                 }
                 for (const stream of streams)
@@ -6246,23 +6239,22 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (bufferRefused(wholeAddress(buffer), count, true) !== null)
+                if (bufferRefused(buffer, length, true) !== null)
                 {
                     return fail(ERROR_INVALID_USER_BUFFER);
                 }
-                const pointer = wholeAddress(overlapped);
                 const at = appendsOnly(handle) ? sizeOf(file)
-                    : pointer !== 0 && host.ports ? host.ports.offsetOf(pointer)
+                    : overlapped !== 0 && host.ports ? host.ports.offsetOf(overlapped)
                         : file.position;
-                const stored = storeFrom(file.node, at, wholeAddress(buffer), count);
+                const stored = storeFrom(file.node, at, buffer, length);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL);
                 }
                 return typeof stored === 'number'
-                    ? transferred(handle, file, at, stored, wholeAddress(written), pointer)
+                    ? transferred(handle, file, at, stored, written, overlapped)
                     : writeParked(/** @type {Promise<number>} */ (stored), handle, file, at,
-                        wholeAddress(written), pointer);
+                        written, overlapped);
             },
         },
 
@@ -6276,7 +6268,7 @@ export function createFileFunctions(host){
             /** @param {number[]} args */
             handler: ([handle, segments, length, , overlapped])=>{
                 const file = object(handle, 'file');
-                if (!file || wholeAddress(overlapped) === 0 || !host.ports)
+                if (!file || overlapped === 0 || !host.ports)
                 {
                     return fail(file ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
                 }
@@ -6284,21 +6276,20 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                const at = host.ports.offsetOf(wholeAddress(overlapped));
-                const total = length >>> 0;
+                const at = host.ports.offsetOf(overlapped);
                 let stored = 0;
-                for (let done = 0; done < total; done += PAGE_SIZE)
+                for (let done = 0; done < length; done += PAGE_SIZE)
                 {
-                    const page = guest.u32(wholeAddress(segments) + done / PAGE_SIZE * 8);
+                    const page = guest.u32(segments + done / PAGE_SIZE * 8);
                     const wrote = storeFrom(file.node, at + done, page,
-                        Math.min(PAGE_SIZE, total - done), false);
+                        Math.min(PAGE_SIZE, length - done), false);
                     if (wrote === DISK_FULL)
                     {
                         return fail(ERROR_DISK_FULL);
                     }
                     stored += /** @type {number} */ (wrote);
                 }
-                host.ports.completed(handle >>> 0, stored, wholeAddress(overlapped));
+                host.ports.completed(handle, stored, overlapped);
                 return 1;
             },
         },
@@ -6311,7 +6302,7 @@ export function createFileFunctions(host){
             handler: ([handle, segments, length, , overlapped])=>{
                 const file = object(handle, 'file');
                 const ports = host.ports;
-                if (!file || wholeAddress(overlapped) === 0 || !ports)
+                if (!file || overlapped === 0 || !ports)
                 {
                     return fail(file ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
                 }
@@ -6321,11 +6312,11 @@ export function createFileFunctions(host){
                 }
                 /** @param {number} count */
                 const deliver = count=>{
-                    ports.completed(handle >>> 0, count, wholeAddress(overlapped));
+                    ports.completed(handle, count, overlapped);
                     return 1;
                 };
                 /** @param {number} at */
-                const destination = at=>guest.u32(wholeAddress(segments)
+                const destination = at=>guest.u32(segments
                     + Math.floor(at / PAGE_SIZE) * 8) + at % PAGE_SIZE;
                 /** @param {Uint8Array} piece @param {number} offset */
                 const lay = (piece, offset)=>{
@@ -6343,7 +6334,7 @@ export function createFileFunctions(host){
                     copy: lay,
                 });
                 const reading = files.readInto(file.node,
-                    ports.offsetOf(wholeAddress(overlapped)), length >>> 0, put);
+                    ports.offsetOf(overlapped), length, put);
                 return typeof (/** @type {any} */ (reading))?.then === 'function'
                     ? /** @type {Promise<number>} */ (reading).then(deliver)
                     : deliver(/** @type {number} */ (reading));
@@ -6365,14 +6356,13 @@ export function createFileFunctions(host){
                 + 'LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
-                const pointer = wholeAddress(overlapped);
                 // A stream that keeps its own operations (a pipe end) queues
                 // the routine when its operation ends.
                 for (const stream of streams)
                 {
-                    const answer = pointer === 0 || !host.queueApc ? null
-                        : stream.readEx?.(handle, buffer, length, pointer,
-                            wholeAddress(routine)) ?? null;
+                    const answer = overlapped === 0 || !host.queueApc ? null
+                        : stream.readEx?.(handle, buffer, length, overlapped,
+                            routine) ?? null;
                     if (answer !== null)
                     {
                         return answer;
@@ -6387,14 +6377,14 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (pointer === 0 || !host.queueApc)
+                if (overlapped === 0 || !host.queueApc)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const thread = host.currentThread?.() ?? null;
                 /** @param {number} read */
                 const deliver = read=>{
-                    if (read === 0 && (length >>> 0) > 0)
+                    if (read === 0 && length > 0)
                     {
                         // On the thread that asked, which after a wait for
                         // the bytes is no longer the one running.
@@ -6408,11 +6398,11 @@ export function createFileFunctions(host){
                         }
                         return 0;
                     }
-                    return completeWith(thread, pointer, routine, read);
+                    return completeWith(thread, overlapped, routine, read);
                 };
                 const reading = files.readInto(file.node,
-                    overlappedPosition(guest.u32, layout, pointer), length >>> 0,
-                    guestPut(guest, wholeAddress(buffer)));
+                    overlappedPosition(guest.u32, layout, overlapped), length,
+                    guestPut(guest, buffer));
                 if (typeof (/** @type {any} */ (reading))?.then !== 'function')
                 {
                     return deliver(/** @type {any} */ (reading));
@@ -6433,12 +6423,11 @@ export function createFileFunctions(host){
                 + 'LPOVERLAPPED lpOverlapped, LPOVERLAPPED_COMPLETION_ROUTINE)',
             /** @param {number[]} args */
             handler: ([handle, buffer, length, overlapped, routine])=>{
-                const pointer = wholeAddress(overlapped);
                 for (const stream of streams)
                 {
-                    const answer = pointer === 0 || !host.queueApc ? null
-                        : stream.writeEx?.(handle, buffer, length, pointer,
-                            wholeAddress(routine)) ?? null;
+                    const answer = overlapped === 0 || !host.queueApc ? null
+                        : stream.writeEx?.(handle, buffer, length, overlapped,
+                            routine) ?? null;
                     if (answer !== null)
                     {
                         return answer;
@@ -6453,17 +6442,18 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (pointer === 0 || !host.queueApc)
+                if (overlapped === 0 || !host.queueApc)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const stored = storeFrom(file.node, overlappedPosition(guest.u32, layout, pointer),
-                    wholeAddress(buffer), length >>> 0, false);
+                const stored = storeFrom(file.node,
+                    overlappedPosition(guest.u32, layout, overlapped),
+                    buffer, length, false);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL);
                 }
-                return completeWith(host.currentThread?.() ?? null, pointer, routine,
+                return completeWith(host.currentThread?.() ?? null, overlapped, routine,
                     /** @type {number} */ (stored));
             },
         },
@@ -6489,21 +6479,20 @@ export function createFileFunctions(host){
                 }
                 // The high half is an in/out parameter: supplied, it carries
                 // the top 32 bits of the distance in and the new position out.
-                const moveHigh = wholeAddress(highPointer);
-                const wanted = moveHigh === 0
-                    ? (distance | 0)
-                    : int64(distance, guest.u32(moveHigh));
-                const position = seek(file, wanted, method >>> 0);
+                const wanted = highPointer === 0
+                    ? distance
+                    : int64(distance, guest.u32(highPointer));
+                const position = seek(file, wanted, method);
                 if (position === null)
                 {
                     return fail(
-                        (method >>> 0) > FILE_END ? ERROR_INVALID_PARAMETER : ERROR_NEGATIVE_SEEK,
+                        method > FILE_END ? ERROR_INVALID_PARAMETER : ERROR_NEGATIVE_SEEK,
                         INVALID_SET_FILE_POINTER);
                 }
                 file.position = position;
-                if (moveHigh !== 0)
+                if (highPointer !== 0)
                 {
-                    guest.set32(moveHigh, high(position));
+                    guest.set32(highPointer, high(position));
                 }
                 host.setLastError(ERROR_SUCCESS);
                 return low(position);
@@ -6526,17 +6515,17 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const position = seek(file, int64(distanceLow, distanceHigh), method >>> 0);
+                const position = seek(file, int64(distanceLow, distanceHigh), method);
                 if (position === null)
                 {
-                    return fail((method >>> 0) > FILE_END
+                    return fail(method > FILE_END
                         ? ERROR_INVALID_PARAMETER
                         : ERROR_NEGATIVE_SEEK);
                 }
                 file.position = position;
                 if (newPointer !== 0)
                 {
-                    guest.set64(wholeAddress(newPointer), position);
+                    guest.set64(newPointer, position);
                 }
                 return 1;
             },
@@ -6603,7 +6592,7 @@ export function createFileFunctions(host){
                     return fail(ERROR_INVALID_HANDLE, INVALID_FILE_SIZE);
                 }
                 const size = sizeOf(file);
-                writeDwordIf(wholeAddress(highPointer), high(size));
+                writeDwordIf(highPointer, high(size));
                 host.setLastError(ERROR_SUCCESS);
                 return low(size);
             },
@@ -6622,7 +6611,7 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set64(wholeAddress(pointer), sizeOf(file));
+                guest.set64(pointer, sizeOf(file));
                 return 1;
             },
         },
@@ -6636,7 +6625,7 @@ export function createFileFunctions(host){
             sig: 'BOOL CloseHandle(HANDLE)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const status = release(handle >>> 0);
+                const status = release(handle);
                 return status === STATUS.SUCCESS ? 1 : fail(toDosError(status));
             },
         },
@@ -6703,7 +6692,7 @@ export function createFileFunctions(host){
         GetTempPathA: {
             sig: 'DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer)',
             /** @param {number[]} args */
-            handler: ([size, buffer])=>writeStringTo(wholeAddress(buffer), size, tempPath()),
+            handler: ([size, buffer])=>writeStringTo(buffer, size, tempPath()),
         },
 
         /**
@@ -6716,12 +6705,12 @@ export function createFileFunctions(host){
             sig: 'DWORD GetTempPathW(DWORD nBufferLength, LPWSTR lpBuffer)',
             /** @param {number[]} args */
             handler: ([size, buffer])=>{
-                const count = Math.min(size >>> 0, MAX_WIDE_PATH);
-                if (wholeAddress(buffer) !== 0 && count > 0)
+                const count = Math.min(size, MAX_WIDE_PATH);
+                if (buffer !== 0 && count > 0)
                 {
-                    guest.fill(wholeAddress(buffer), 0, count * 2);
+                    guest.fill(buffer, 0, count * 2);
                 }
-                return writeWideStringTo(wholeAddress(buffer), size, tempPath());
+                return writeWideStringTo(buffer, size, tempPath());
             },
         },
 
@@ -6822,7 +6811,7 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                host.handles.close(handle >>> 0);
+                host.handles.close(handle);
                 return 1;
             },
         },
@@ -6861,27 +6850,26 @@ export function createFileFunctions(host){
                 // the rest left as the caller had it.
                 /** @param {number} code */
                 const tell = code=>{
-                    if (wholeAddress(reopen) === 0)
+                    if (reopen === 0)
                     {
                         return;
                     }
                     const fits = path.length < OFSTRUCT_PATH_MAX;
                     if (code === ERROR_SUCCESS)
                     {
-                        const at = wholeAddress(reopen);
-                        guest.fill(at, 0, OFSTRUCT_SIZE);
-                        guest.set8(at, OFSTRUCT_SIZE);
-                        guest.set8(at + 1, 1);
-                        guest.setText(at + OFSTRUCT_PATH, path, false, OFSTRUCT_PATH_MAX);
+                        guest.fill(reopen, 0, OFSTRUCT_SIZE);
+                        guest.set8(reopen, OFSTRUCT_SIZE);
+                        guest.set8(reopen + 1, 1);
+                        guest.setText(reopen + OFSTRUCT_PATH, path, false, OFSTRUCT_PATH_MAX);
                         return;
                     }
-                    guest.set16(wholeAddress(reopen) + 2, code);
+                    guest.set16(reopen + 2, code);
                     if (fits)
                     {
-                        guest.setText(wholeAddress(reopen) + OFSTRUCT_PATH, path, false);
+                        guest.setText(reopen + OFSTRUCT_PATH, path, false);
                     }
                 };
-                const answer = openFileStyle(path, style >>> 0);
+                const answer = openFileStyle(path, style);
                 if (typeof answer === 'object')
                 {
                     tell(answer.error);
@@ -6980,8 +6968,8 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED, HFILE_ERROR);
                 }
-                const reading = files.readInto(file.node, file.position, count >>> 0,
-                    guestPut(guest, wholeAddress(buffer)));
+                const reading = files.readInto(file.node, file.position, count,
+                    guestPut(guest, buffer));
                 // A bundle-backed volume can answer with a promise. This family
                 // has no overlapped form and no way to say "later", so the
                 // caller is parked exactly as the modern spelling parks it.
@@ -7011,8 +6999,8 @@ export function createFileFunctions(host){
                     host.setLastError(ERROR_SUCCESS);
                     return stored;
                 };
-                const stored = storeFrom(file.node, file.position, wholeAddress(buffer),
-                    count >>> 0);
+                const stored = storeFrom(file.node, file.position, buffer,
+                    count);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL, HFILE_ERROR);
@@ -7042,7 +7030,7 @@ export function createFileFunctions(host){
                 // The origins are the same three values SetFilePointer uses,
                 // and the offset is signed: seeking backwards from the end is
                 // how a program reads a trailer.
-                const position = seek(file, offset | 0, origin >>> 0);
+                const position = seek(file, offset, origin >>> 0);
                 if (position === null)
                 {
                     return fail(ERROR_NEGATIVE_SEEK, HFILE_ERROR);
@@ -7083,7 +7071,7 @@ export function createFileFunctions(host){
                 + 'DWORD nNumberOfBytesToLockLow, DWORD nNumberOfBytesToLockHigh)',
             /** @param {number[]} args */
             handler: ([handle, offsetLow, offsetHigh, lengthLow, lengthHigh])=>{
-                const answer = lockRange(handle >>> 0, pack64(offsetLow, offsetHigh),
+                const answer = lockRange(handle, pack64(offsetLow, offsetHigh),
                     pack64(lengthLow, lengthHigh), true);
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
@@ -7093,7 +7081,7 @@ export function createFileFunctions(host){
             sig: 'BOOL UnlockFile(HANDLE, DWORD, DWORD, DWORD, DWORD)',
             /** @param {number[]} args */
             handler: ([handle, offsetLow, offsetHigh, lengthLow, lengthHigh])=>{
-                const answer = unlockRange(handle >>> 0, pack64(offsetLow, offsetHigh),
+                const answer = unlockRange(handle, pack64(offsetLow, offsetHigh),
                     pack64(lengthLow, lengthHigh));
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
@@ -7119,10 +7107,10 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const at = wholeAddress(overlapped);
-                const answer = lockRange(handle >>> 0,
-                    pack64(guest.u32(at + layout.offset), guest.u32(at + layout.offsetHigh)),
-                    pack64(lengthLow, lengthHigh), ((flags >>> 0) & LOCKFILE_EXCLUSIVE_LOCK) !== 0);
+                const answer = lockRange(handle,
+                    pack64(guest.u32(overlapped + layout.offset),
+                        guest.u32(overlapped + layout.offsetHigh)),
+                    pack64(lengthLow, lengthHigh), (flags & LOCKFILE_EXCLUSIVE_LOCK) !== 0);
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
         },
@@ -7140,9 +7128,9 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const at = wholeAddress(overlapped);
-                const answer = unlockRange(handle >>> 0,
-                    pack64(guest.u32(at + layout.offset), guest.u32(at + layout.offsetHigh)),
+                const answer = unlockRange(handle,
+                    pack64(guest.u32(overlapped + layout.offset),
+                        guest.u32(overlapped + layout.offsetHigh)),
                     pack64(lengthLow, lengthHigh));
                 return answer === ERROR_SUCCESS ? 1 : fail(answer);
             },
@@ -7166,13 +7154,13 @@ export function createFileFunctions(host){
                 const opened = object(handle, 'file');
                 const folder = opened?.directory ? opened : object(handle, 'directory');
                 const holder = folder ?? opened;
-                if (holder && REPARSE_CONTROLS.has(code >>> 0))
+                if (holder && REPARSE_CONTROLS.has(code))
                 {
-                    const { status, information } = reparseControl(holder.path, code >>> 0,
-                        wholeAddress(input), inLength >>> 0, wholeAddress(output), outLength >>> 0);
-                    if (wholeAddress(returned) !== 0 && (status >>> 0) < 0xc0000000)
+                    const { status, information } = reparseControl(holder.path, code,
+                        input, inLength, output, outLength);
+                    if (returned !== 0 && (status >>> 0) < 0xc0000000)
                     {
-                        guest.set32(wholeAddress(returned), information);
+                        guest.set32(returned, information);
                     }
                     return status === STATUS_SUCCESS ? (host.setLastError(ERROR_SUCCESS), 1)
                         : fail(toDosError(status));
@@ -7183,9 +7171,9 @@ export function createFileFunctions(host){
                 }
                 const { status, information } = deviceControl(handle, code, input, inLength,
                     output, outLength);
-                if (wholeAddress(returned) !== 0 && (status >>> 0) < 0xc0000000)
+                if (returned !== 0 && (status >>> 0) < 0xc0000000)
                 {
-                    guest.set32(wholeAddress(returned), information);
+                    guest.set32(returned, information);
                 }
                 const error = {
                     [STATUS_SUCCESS]: ERROR_SUCCESS,
@@ -7215,8 +7203,8 @@ export function createFileFunctions(host){
                 {
                     return 1;
                 }
-                const kind = isStandardHandle(handle >>> 0) ? 'file'
-                    : host.handles.typeOf?.(handle >>> 0);
+                const kind = isStandardHandle(handle) ? 'file'
+                    : host.handles.typeOf?.(handle);
                 return kind && FILE_OBJECTS.has(kind) ? 1 : fail(ERROR_INVALID_HANDLE);
             },
         },
@@ -7232,14 +7220,14 @@ export function createFileFunctions(host){
             sig: 'BOOL CancelIoEx(HANDLE hFile, LPOVERLAPPED lpOverlapped)',
             /** @param {number[]} args */
             handler: ([handle, overlapped])=>{
-                const cancelled = host.pipes?.cancel(handle, wholeAddress(overlapped) === 0 ? {}
-                    : { overlapped: wholeAddress(overlapped) });
+                const cancelled = host.pipes?.cancel(handle, overlapped === 0 ? {}
+                    : { overlapped });
                 if (cancelled != null)
                 {
                     return cancelled > 0 ? 1 : fail(ERROR_NOT_FOUND);
                 }
-                const kind = isStandardHandle(handle >>> 0) ? 'file'
-                    : host.handles.typeOf?.(handle >>> 0);
+                const kind = isStandardHandle(handle) ? 'file'
+                    : host.handles.typeOf?.(handle);
                 return fail(kind && FILE_OBJECTS.has(kind) ? ERROR_NOT_FOUND
                     : ERROR_INVALID_HANDLE);
             },
@@ -7257,7 +7245,7 @@ export function createFileFunctions(host){
                 + 'FILE_INFO_BY_HANDLE_CLASS FileInformationClass, LPVOID, DWORD dwBufferSize)',
             /** @param {number[]} args */
             handler: ([handle, type, from, length])=>
-                setInformationByHandle(handle >>> 0, type >>> 0, wholeAddress(from), length >>> 0),
+                setInformationByHandle(handle, type >>> 0, from, length),
         },
 
         GetBinaryTypeA: {

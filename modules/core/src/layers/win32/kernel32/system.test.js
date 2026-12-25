@@ -860,7 +860,7 @@ test('a thread priority set is the one read back, for every value a normal proce
 
     for (const priority of [-15, -2, -1, 0, 1, 2, 15])
     {
-        assert.equal(fns.SetThreadPriority.handler([0x40, priority >>> 0]), 1, `set ${priority}`);
+        assert.equal(fns.SetThreadPriority.handler([0x40, priority]), 1, `set ${priority}`);
         assert.equal(worker.priority, priority, 'the kernel record is where it lives');
         assert.equal(fns.GetThreadPriority.handler([0x40]), priority, `read back ${priority}`);
     }
@@ -884,7 +884,7 @@ test('a priority outside the normal class is refused as a parameter', ()=>{
 
     for (const priority of [3, -3, 6, -7, 14, 0x10000])
     {
-        assert.equal(fns.SetThreadPriority.handler([0x40, priority >>> 0]), 0,
+        assert.equal(fns.SetThreadPriority.handler([0x40, priority]), 0,
             `refused ${priority}`);
     }
     assert.equal(worker.priority, 1, 'and the thread keeps the priority it had');

@@ -201,8 +201,8 @@ export function createProcessPolicyFunctions(host){
      *
      * @param {number} handle
      */
-    const processOf = handle=>((handle >>> 0) === CURRENT_PROCESS ? SELF
-        : host.objectOf(handle >>> 0, 'process'));
+    const processOf = handle=>(handle === CURRENT_PROCESS ? SELF
+        : host.objectOf(handle, 'process'));
     /** This process, as the jobs it is in record it. */
     const SELF = { self: true };
 
@@ -432,12 +432,12 @@ export function createProcessPolicyFunctions(host){
      * @returns {string | null}
      */
     const jobName = (namePointer, wideName)=>{
-        if ((namePointer >>> 0) === 0)
+        if (namePointer === 0)
         {
             return null;
         }
         let name = '';
-        for (let at = namePointer >>> 0, units = 0; units < 260; units++)
+        for (let at = namePointer, units = 0; units < 260; units++)
         {
             const code = wideName ? guest.u16(at) : guest.u8(at);
             if (code === 0)
@@ -737,20 +737,20 @@ export function createProcessPolicyFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                if (wholeAddress(block) === 0)
+                if (block === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.set32(wholeAddress(block), 0);
-                const status = (host.cancelSynchronous?.(thread, wholeAddress(request)) ?? 0) > 0
+                guest.set32(block, 0);
+                const status = (host.cancelSynchronous?.(thread, request) ?? 0) > 0
                     ? STATUS.SUCCESS : STATUS.NOT_FOUND;
                 // Status and Information, each a pointer wide.
-                guest.set32(wholeAddress(block), status);
-                guest.set32(wholeAddress(block) + 4, 0);
+                guest.set32(block, status);
+                guest.set32(block + 4, 0);
                 if (wide)
                 {
-                    guest.set32(wholeAddress(block) + 8, 0);
-                    guest.set32(wholeAddress(block) + 12, 0);
+                    guest.set32(block + 8, 0);
+                    guest.set32(block + 12, 0);
                 }
                 return status;
             },
@@ -764,7 +764,7 @@ export function createProcessPolicyFunctions(host){
             sig: 'NTSTATUS NtCreateJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -794,7 +794,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return STATUS.OBJECT_TYPE_MISMATCH;
                 }
-                guest.setPtr(wholeAddress(out), made.handle);
+                guest.setPtr(out, made.handle);
                 return made.reused ? STATUS.OBJECT_NAME_EXISTS : STATUS.SUCCESS;
             },
         },
@@ -802,7 +802,7 @@ export function createProcessPolicyFunctions(host){
             sig: 'NTSTATUS NtOpenJobObject(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([out, , attributes])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -828,7 +828,7 @@ export function createProcessPolicyFunctions(host){
                     return STATUS.OBJECT_NAME_NOT_FOUND;
                 }
                 host.namedObjects?.reference(found);
-                guest.setPtr(wholeAddress(out), kernel.handles.open('job', found));
+                guest.setPtr(out, kernel.handles.open('job', found));
                 return STATUS.SUCCESS;
             },
         },
@@ -865,7 +865,7 @@ export function createProcessPolicyFunctions(host){
                 sig: 'VOID RtlCaptureContext(PCONTEXT ContextRecord)',
                 /** @param {number[]} args */
                 handler: ([out])=>{
-                    captureContext(wholeAddress(out));
+                    captureContext(out);
                     return 0;
                 },
             },
@@ -879,19 +879,19 @@ export function createProcessPolicyFunctions(host){
                     + 'PVOID *BackTrace, PDWORD BackTraceHash)',
                 /** @param {number[]} args */
                 handler: ([skip, wanted, out, hash])=>{
-                    if (wholeAddress(out) === 0)
+                    if (out === 0)
                     {
                         return 0;
                     }
-                    const frames = backTrace(skip >>> 0, Math.min(wanted >>> 0, 0xffff));
+                    const frames = backTrace(skip, Math.min(wanted, 0xffff));
                     let sum = 0;
                     frames.forEach((address, index)=>{
-                        guest.setPtr(wholeAddress(out) + index * guest.pointerSize, address);
+                        guest.setPtr(out + index * guest.pointerSize, address);
                         sum = (sum + address) >>> 0;
                     });
-                    if (wholeAddress(hash) !== 0)
+                    if (hash !== 0)
                     {
-                        guest.set32(wholeAddress(hash), sum);
+                        guest.set32(hash, sum);
                     }
                     return frames.length;
                 },
@@ -955,12 +955,12 @@ export function createProcessPolicyFunctions(host){
             /** @param {number[]} args */
             handler: ([processHandle, handle, out])=>{
                 const process = processOf(processHandle);
-                if (!process || wholeAddress(out) === 0)
+                if (!process || out === 0)
                 {
                     return fail(!process ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER);
                 }
                 let inJob;
-                if ((handle >>> 0) === 0)
+                if (handle === 0)
                 {
                     inJob = jobsHolding(process).length > 0;
                 }
@@ -973,7 +973,7 @@ export function createProcessPolicyFunctions(host){
                     }
                     inJob = job.processes.has(process);
                 }
-                guest.set32(wholeAddress(out), inJob ? 1 : 0);
+                guest.set32(out, inJob ? 1 : 0);
                 return 1;
             },
         },
@@ -996,19 +996,19 @@ export function createProcessPolicyFunctions(host){
                 }
                 if ((type >>> 0) === JOB.ASSOCIATE_COMPLETION_PORT)
                 {
-                    return (length >>> 0) === 2 * guest.pointerSize
-                        ? associatePort(job, wholeAddress(from)) : fail(ERROR_BAD_LENGTH);
+                    return length === 2 * guest.pointerSize
+                        ? associatePort(job, from) : fail(ERROR_BAD_LENGTH);
                 }
                 const record = jobClass(job, type >>> 0);
                 if (!record)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((length >>> 0) !== record.length)
+                if (length !== record.length)
                 {
                     return fail(ERROR_BAD_LENGTH);
                 }
-                guest.snapshot(wholeAddress(from), record.length, record);
+                guest.snapshot(from, record.length, record);
                 return 1;
             },
         },
@@ -1023,36 +1023,34 @@ export function createProcessPolicyFunctions(host){
                 + 'DWORD cbLength, LPDWORD lpReturnLength)',
             /** @param {number[]} args */
             handler: ([handle, type, to, length, returned])=>{
-                const job = (handle >>> 0) === 0 ? jobsHolding(SELF)[0] ?? null : jobOf(handle);
+                const job = handle === 0 ? jobsHolding(SELF)[0] ?? null : jobOf(handle);
                 if (!job)
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                const room = length >>> 0;
-                const out = wholeAddress(to);
                 let lengthOut;
                 let more = false;
                 switch (type >>> 0)
                 {
                     case JOB.ASSOCIATE_COMPLETION_PORT: {
                         lengthOut = 2 * guest.pointerSize;
-                        if (room < lengthOut)
+                        if (length < lengthOut)
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
-                        guest.assertRange?.(out, lengthOut, 'write');
-                        guest.setPtr(out, job.port?.key ?? 0);
-                        guest.setPtr(out + guest.pointerSize, job.port?.handle ?? 0);
+                        guest.assertRange?.(to, lengthOut, 'write');
+                        guest.setPtr(to, job.port?.key ?? 0);
+                        guest.setPtr(to + guest.pointerSize, job.port?.handle ?? 0);
                         break;
                     }
                     case JOB.BASIC_ACCOUNTING:
                     case JOB.BASIC_AND_IO_ACCOUNTING: {
                         lengthOut = type === JOB.BASIC_ACCOUNTING ? 48 : 96;
-                        if (room < lengthOut)
+                        if (length < lengthOut)
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
-                        writeRecords(guest, out, lengthOut, bytes=>{
+                        writeRecords(guest, to, lengthOut, bytes=>{
                             bytes.fill(0);
                             const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
                             view.setUint32(36, job.total, true);
@@ -1063,16 +1061,16 @@ export function createProcessPolicyFunctions(host){
                     case JOB.BASIC_PROCESS_ID_LIST: {
                         // The structure is its two counts and one id.
                         const width = guest.pointerSize;
-                        if (room < 8 + width)
+                        if (length < 8 + width)
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
                         const total = activeCount(job);
-                        const fits = Math.min(total, Math.floor((room - 8) / width));
+                        const fits = Math.min(total, Math.floor((length - 8) / width));
                         lengthOut = 8 + fits * width;
-                        guest.assertRange?.(out, lengthOut, 'write');
-                        guest.set32(out, total);
-                        guest.set32(out + 4, fits);
+                        guest.assertRange?.(to, lengthOut, 'write');
+                        guest.set32(to, total);
+                        guest.set32(to + 4, fits);
                         let at = 8;
                         for (const process of job.processes)
                         {
@@ -1082,7 +1080,7 @@ export function createProcessPolicyFunctions(host){
                             }
                             if (running(process))
                             {
-                                guest.setPtr(out + at, idOf(process));
+                                guest.setPtr(to + at, idOf(process));
                                 at += width;
                             }
                         }
@@ -1096,16 +1094,16 @@ export function createProcessPolicyFunctions(host){
                             return fail(ERROR_INVALID_PARAMETER);
                         }
                         lengthOut = record.length;
-                        if (room < lengthOut)
+                        if (length < lengthOut)
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
-                        guest.setBytes(out, record);
+                        guest.setBytes(to, record);
                     }
                 }
-                if (wholeAddress(returned) !== 0)
+                if (returned !== 0)
                 {
-                    guest.set32(wholeAddress(returned), lengthOut);
+                    guest.set32(returned, lengthOut);
                 }
                 return more ? fail(ERROR_MORE_DATA) : 1;
             },
@@ -1130,12 +1128,12 @@ export function createProcessPolicyFunctions(host){
                 const ending = [...job.processes].filter(running);
                 for (const process of ending.filter(each=>each !== SELF))
                 {
-                    host.terminateProcess?.(process, code >>> 0);
+                    host.terminateProcess?.(process, code);
                 }
                 kernel.setEvent(job.waitable);
                 if (ending.includes(SELF))
                 {
-                    return host.terminateProcess?.(null, code >>> 0) ?? 1;
+                    return host.terminateProcess?.(null, code) ?? 1;
                 }
                 return 1;
             },
@@ -1157,18 +1155,18 @@ export function createProcessPolicyFunctions(host){
                 }
                 const which = wholeAddress(policy);
                 const size = which === DEP_POLICY ? 8 : 4;
-                if (which >= MITIGATION_POLICIES || (length >>> 0) !== size
-                    || wholeAddress(to) === 0)
+                if (which >= MITIGATION_POLICIES || length !== size
+                    || to === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 if (which === DEP_POLICY)
                 {
-                    guest.set32(wholeAddress(to), depFlags);
-                    guest.set32(wholeAddress(to) + 4, depPermanent ? 1 : 0);
+                    guest.set32(to, depFlags);
+                    guest.set32(to + 4, depPermanent ? 1 : 0);
                     return 1;
                 }
-                guest.set32(wholeAddress(to), mitigations.get(which) ?? 0);
+                guest.set32(to, mitigations.get(which) ?? 0);
                 return 1;
             },
         },
@@ -1185,15 +1183,15 @@ export function createProcessPolicyFunctions(host){
                 const which = wholeAddress(policy);
                 const size = which === DEP_POLICY ? 8 : 4;
                 if (which >= MITIGATION_POLICIES || which === ASLR_POLICY
-                    || (length >>> 0) !== size || wholeAddress(from) === 0)
+                    || length !== size || from === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const flags = guest.u32(wholeAddress(from));
+                const flags = guest.u32(from);
                 if (which === DEP_POLICY)
                 {
                     depFlags |= flags;
-                    depPermanent ||= guest.u32(wholeAddress(from) + 4) !== 0;
+                    depPermanent ||= guest.u32(from + 4) !== 0;
                     return 1;
                 }
                 mitigations.set(which, (mitigations.get(which) ?? 0) | flags);
@@ -1209,19 +1207,18 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL SetProcessDEPPolicy(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
-                const asked = flags >>> 0;
-                if ((asked & ~(PROCESS_DEP_ENABLE | PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION)) !== 0
-                    || (asked & PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION) !== 0
-                        && (asked & PROCESS_DEP_ENABLE) === 0)
+                if ((flags & ~(PROCESS_DEP_ENABLE | PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION)) !== 0
+                    || (flags & PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION) !== 0
+                        && (flags & PROCESS_DEP_ENABLE) === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (depPermanent && (asked & PROCESS_DEP_ENABLE) === 0)
+                if (depPermanent && (flags & PROCESS_DEP_ENABLE) === 0)
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                depFlags = asked;
-                depPermanent ||= (asked & PROCESS_DEP_ENABLE) !== 0;
+                depFlags = flags;
+                depPermanent ||= (flags & PROCESS_DEP_ENABLE) !== 0;
                 return 1;
             },
         },
@@ -1243,13 +1240,13 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(flags) !== 0)
+                if (flags !== 0)
                 {
-                    guest.set32(wholeAddress(flags), depFlags);
+                    guest.set32(flags, depFlags);
                 }
-                if (wholeAddress(permanent) !== 0)
+                if (permanent !== 0)
                 {
-                    guest.set32(wholeAddress(permanent), depPermanent ? 1 : 0);
+                    guest.set32(permanent, depPermanent ? 1 : 0);
                 }
                 return 1;
             },
@@ -1270,12 +1267,12 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const size = PROCESS_INFORMATION_SIZES.get(wholeAddress(type));
-                if (size === undefined || (length >>> 0) !== size || wholeAddress(from) === 0)
+                if (size === undefined || length !== size || from === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 processInformation.set(wholeAddress(type), Array.from({ length: size },
-                    (_, at)=>guest.u8(wholeAddress(from) + at)));
+                    (_, at)=>guest.u8(from + at)));
                 return 1;
             },
         },
@@ -1296,7 +1293,7 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const size = PROCESS_INFORMATION_SIZES.get(wholeAddress(type));
-                if (size === undefined || (length >>> 0) !== size || wholeAddress(into) === 0)
+                if (size === undefined || length !== size || into === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -1313,7 +1310,7 @@ export function createProcessPolicyFunctions(host){
                         bytes[0] = 1;
                     }
                 }
-                bytes.forEach((byte, at)=>guest.set8(wholeAddress(into) + at, byte));
+                bytes.forEach((byte, at)=>guest.set8(into + at, byte));
                 return 1;
             },
         },
@@ -1328,7 +1325,7 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const size = THREAD_INFORMATION_SIZES.get(type >>> 0);
-                return size === undefined || (length >>> 0) !== size || wholeAddress(from) === 0
+                return size === undefined || length !== size || from === 0
                     ? fail(ERROR_INVALID_PARAMETER) : 1;
             },
         },
@@ -1346,7 +1343,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                guest.set64(wholeAddress(out), cyclesOf(thread));
+                guest.set64(out, cyclesOf(thread));
                 return 1;
             },
         },
@@ -1365,7 +1362,7 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const ms = process === SELF ? kernel.processCpuMs() : 0;
-                guest.set64(wholeAddress(out), BigInt(Math.round(ms * PROCESSOR.mhz * 1000)));
+                guest.set64(out, BigInt(Math.round(ms * PROCESSOR.mhz * 1000)));
                 return 1;
             },
         },
@@ -1375,15 +1372,15 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetProcessHandleCount(HANDLE hProcess, PDWORD pdwHandleCount)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                if ((handle >>> 0) !== CURRENT_PROCESS)
+                if (handle !== CURRENT_PROCESS)
                 {
                     return fail(processOf(handle) ? ERROR_ACCESS_DENIED : ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(wholeAddress(out), handleCount());
+                guest.set32(out, handleCount());
                 return 1;
             },
         },
@@ -1421,7 +1418,7 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL CheckRemoteDebuggerPresent(HANDLE hProcess, PBOOL pbDebuggerPresent)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                if ((handle >>> 0) === 0 || wholeAddress(out) === 0)
+                if (handle === 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -1430,7 +1427,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                guest.set32(wholeAddress(out), (process === SELF ? host.debugged?.() === true
+                guest.set32(out, (process === SELF ? host.debugged?.() === true
                     : Boolean(process.debugged)) ? 1 : 0);
                 return 1;
             },
@@ -1439,7 +1436,7 @@ export function createProcessPolicyFunctions(host){
         PowerCreateRequest: {
             sig: 'HANDLE PowerCreateRequest(PREASON_CONTEXT Context)',
             /** @param {number[]} args */
-            handler: ([context])=>(wholeAddress(context) === 0 ? fail(ERROR_INVALID_PARAMETER)
+            handler: ([context])=>(context === 0 ? fail(ERROR_INVALID_PARAMETER)
                 : kernel.handles.open('power-request', { kind: 'power-request', types: 0 })),
         },
 
@@ -1448,7 +1445,7 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL PowerSetRequest(HANDLE PowerRequest, POWER_REQUEST_TYPE RequestType)',
             /** @param {number[]} args */
             handler: ([handle, type])=>{
-                const request = host.objectOf(handle >>> 0, 'power-request');
+                const request = host.objectOf(handle, 'power-request');
                 if (!request)
                 {
                     return fail(ERROR_INVALID_HANDLE);
@@ -1465,7 +1462,7 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL PowerClearRequest(HANDLE, POWER_REQUEST_TYPE)',
             /** @param {number[]} args */
             handler: ([handle, type])=>{
-                const request = host.objectOf(handle >>> 0, 'power-request');
+                const request = host.objectOf(handle, 'power-request');
                 if (!request)
                 {
                     return fail(ERROR_INVALID_HANDLE);
@@ -1505,16 +1502,16 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL QueryMemoryResourceNotification(HANDLE, PBOOL ResourceState)',
             /** @param {number[]} args */
             handler: ([handle, out])=>{
-                const event = host.objectOf(handle >>> 0, 'event');
+                const event = host.objectOf(handle, 'event');
                 if (!event)
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(wholeAddress(out), event.signalled ? 1 : 0);
+                guest.set32(out, event.signalled ? 1 : 0);
                 return 1;
             },
         },
@@ -1527,11 +1524,11 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetNumaNodeProcessorMask(UCHAR Node, PULONGLONG ProcessorMask)',
             /** @param {number[]} args */
             handler: ([node, out])=>{
-                if ((node & 0xff) !== 0 || wholeAddress(out) === 0)
+                if ((node & 0xff) !== 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set64(wholeAddress(out), BigInt(nodeMask() >>> 0));
+                guest.set64(out, BigInt(nodeMask() >>> 0));
                 return 1;
             },
         },
@@ -1541,13 +1538,13 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetNumaNodeProcessorMaskEx(USHORT Node, PGROUP_AFFINITY ProcessorMask)',
             /** @param {number[]} args */
             handler: ([node, out])=>{
-                if ((node & 0xffff) !== 0 || wholeAddress(out) === 0)
+                if ((node & 0xffff) !== 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const record = new Uint8Array(wide ? 16 : 12);
                 new DataView(record.buffer).setUint32(0, nodeMask(), true);
-                guest.setBytes(wholeAddress(out), record);
+                guest.setBytes(out, record);
                 return 1;
             },
         },
@@ -1561,12 +1558,12 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetNumaProcessorNode(UCHAR Processor, PUCHAR NodeNumber)',
             /** @param {number[]} args */
             handler: ([processor, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const known = (processor & 0xff) < processorCount();
-                guest.set8(wholeAddress(out), known ? 0 : 0xff);
+                guest.set8(out, known ? 0 : 0xff);
                 return known ? 1 : fail(ERROR_INVALID_PARAMETER);
             },
         },
@@ -1579,13 +1576,13 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetNumaProcessorNodeEx(PPROCESSOR_NUMBER Processor, PUSHORT NodeNumber)',
             /** @param {number[]} args */
             handler: ([processor, out])=>{
-                if (wholeAddress(processor) === 0 || wholeAddress(out) === 0)
+                if (processor === 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const named = wholeAddress(processor);
-                const known = guest.u16(named) === 0 && guest.u8(named + 2) < processorCount();
-                guest.set16(wholeAddress(out), known ? 0 : 0xffff);
+                const known = guest.u16(processor) === 0
+                    && guest.u8(processor + 2) < processorCount();
+                guest.set16(out, known ? 0 : 0xffff);
                 return known ? 1 : fail(ERROR_INVALID_PARAMETER);
             },
         },
@@ -1598,11 +1595,11 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetNumaHighestNodeNumber(PULONG HighestNodeNumber)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(wholeAddress(out), 0);
+                guest.set32(out, 0);
                 return 1;
             },
         },
@@ -1612,11 +1609,11 @@ export function createProcessPolicyFunctions(host){
             sig: 'BOOL GetFirmwareType(PFIRMWARE_TYPE FirmwareType)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(wholeAddress(out), FIRMWARE_TYPE_UEFI);
+                guest.set32(out, FIRMWARE_TYPE_UEFI);
                 return 1;
             },
         },
@@ -1668,7 +1665,7 @@ export function createProcessPolicyFunctions(host){
             sig: 'HRESULT WerSetFlags(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
-                werFlags = flags >>> 0;
+                werFlags = flags;
                 return 0;
             },
         },
@@ -1676,11 +1673,11 @@ export function createProcessPolicyFunctions(host){
             sig: 'HRESULT WerGetFlags(HANDLE hProcess, PDWORD pdwFlags)',
             /** @param {number[]} args */
             handler: ([process, out])=>{
-                if (processOf(process) !== SELF || wholeAddress(out) === 0)
+                if (processOf(process) !== SELF || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(wholeAddress(out), werFlags);
+                guest.set32(out, werFlags);
                 return 0;
             },
         },
