@@ -22,6 +22,7 @@ and the JavaScript emits it.
 | `region.rs` | the function around the instructions: entries, exits, state, calls |
 | `integer.rs`, `rest.rs`, `flags.rs` | the integer instructions, and those written less often |
 | `simd.rs`, `packed.rs` | SSE: the vectors and the low lanes held apart, the floats and the conversions; the packed integers and the shuffles |
+| `locked.rs` | those no other executor may come between, as the host's atomics |
 
 ## Adding a layer
 

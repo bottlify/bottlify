@@ -130,7 +130,9 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             | (context.checkReads === true ? 1 << 16 : 0)
             | (context.watchWrites === true ? 1 << 17 : 0) | (layout.shared === true ? 1 << 18 : 0)
             | (context.features.armHost === true ? 1 << 19 : 0)
-            | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0),
+            | (context.features.armHost ?? !context.features.defaultNaNNegative ? 1 << 20 : 0)
+            | (frameFallback & FrameFallback.CLOSED ? 1 << 24 : 0)
+            | (options.ownWindows === true ? 1 << 25 : 0),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -141,7 +143,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         context.remainder, math.sin, math.cos, math.tan, math.atan2, math.exp2m1, math.log2,
         math.log1p, context.trapPort ?? 0,
         context.trap ?? 0, context.rdtsc,
-        layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs],
+        layout.interrupt === undefined ? 0 : layout.interrupt - layout.regs,
+        context.frameEntry, layout.lockWord ?? 0],
         config);
     };
 
@@ -270,9 +273,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
     /** Emits a region into the module, or says why not.
      * @param {any} context @param {Region} region @param {EmitOptions} options */
     const emit = (context, region, options)=>{
-        const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false } = options;
-        const why = ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames'
-            : leftFor(context);
+        const { entryTop = 0, copies = true } = options;
+        const why = leftFor(context);
         if (why !== null)
         {
             return why;
