@@ -460,8 +460,8 @@ export function createPipelineState(services){
      * @param {any[]} old @param {readonly any[]} values @param {number} [start]
      */
     const replaced = (old, values, start = 0)=>{
-        const slots = leftSlots.get(old.length) ?? emptySlots(old.length);
-        leftSlots.delete(old.length);
+        const slots = leftSlots[old.length] ?? emptySlots(old.length);
+        leftSlots[old.length] = null;
         writeSlots(slots, start, values);
         if (keeps)
         {
@@ -469,11 +469,11 @@ export function createPipelineState(services){
         }
         old.fill(null);
         /** @type {Slots} */ (old).used = 0;
-        leftSlots.set(old.length, /** @type {Slots} */ (old));
+        leftSlots[old.length] = /** @type {Slots} */ (old);
         return slots;
     };
-    /** @type {Map<number, Slots>} */
-    const leftSlots = new Map();
+    /** By how many they are: a map would be made anew as they come and go. @type {(Slots | null)[]} */
+    const leftSlots = [];
 
     /**
      * Whether a shader resource view reads what is bound as a target: a
