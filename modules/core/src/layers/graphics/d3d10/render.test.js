@@ -1753,6 +1753,48 @@ test('GenerateMips draws a volume\'s levels slice by slice, and a texture\'s of 
         assert.deepEqual(h.divergences, []);
     });
 
+test('levels made and targets resolved every frame make no view and no bind group after the first',
+    async()=>{
+        const h = harness();
+        const { device } = h;
+        bindTriangle(h, TRIANGLE, [0, 1, 0, 1]);
+        /** @type {any} */
+        const out = {};
+        const made = { ...TEXTURE_2X2, Width: 16, Height: 16, MipLevels: 5,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE | D3D10_BIND.RENDER_TARGET,
+            MiscFlags: D3D10_RESOURCE_MISC.GENERATE_MIPS };
+        const mips = ['CreateTexture2D', 'CreateTexture3D'].map(create=>{
+            assert.equal(device[create]({ ...made, ArraySize: 2, Depth: 4 }, null, out), S_OK);
+            assert.equal(device.CreateShaderResourceView(out.resource, null, out), S_OK);
+            return out.view;
+        });
+        const [RGBA8, SRGB] = [DXGI_FORMAT.R8G8B8A8_UNORM, DXGI_FORMAT.R8G8B8A8_UNORM_SRGB];
+        const sampled = sampledTarget(h, DXGI_FORMAT.R8G8B8A8_TYPELESS, 4);
+        const resolved = sampledTarget(h, DXGI_FORMAT.R8G8B8A8_TYPELESS);
+        assert.equal(device.CreateRenderTargetView(sampled, { Format: RGBA8, ViewDimension: 6 },
+            out), S_OK);
+        device.OMSetRenderTargets([out.view], null);
+        /** @type {number[][]} */
+        const counts = [];
+        for (let frame = 0; frame < 6; frame++)
+        {
+            device.Draw(3, 0);
+            mips.forEach(view=>device.GenerateMips(view));
+            // One texture seen in two formats: a view of each, both kept.
+            device.ResolveSubresource(resolved, 0, sampled, 0, RGBA8);
+            device.ResolveSubresource(resolved, 0, sampled, 0, SRGB);
+            await h.present();
+            counts.push([h.gpu.count('createView'), h.gpu.count('createBindGroup')]);
+        }
+        const formats = h.gpu.of('beginRenderPass').filter((/** @type {any} */ { descriptor })=>
+            descriptor.label === 'pass:d3d10:resolve').map((/** @type {any} */ { descriptor })=>
+            descriptor.colorAttachments[0].view.viewDescriptor.format);
+        assert.deepEqual(formats.slice(-2), ['rgba8unorm', 'rgba8unorm-srgb']);
+        assert.ok(counts[0][0] >= 19 && counts[0][1] >= 14, `${counts[0]}: some were made`);
+        assert.deepEqual(counts, counts.map(()=>counts[0]), 'and none after');
+        assert.deepEqual(h.divergences, []);
+    });
+
 test('GenerateMips on the processor filters a texture made for it and leaves any other alone',
     ()=>{
         // Without a GPU the host copy is the texture, and the filter runs there.
