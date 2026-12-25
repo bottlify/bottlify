@@ -25,7 +25,7 @@
  */
 
 import { LONG_WIDE, registerLocal } from './width.js';
-import { CF, OF, PF, SF, ZF, AF } from '../decode/table.js';
+import { CF, OF, PF, SF, ZF, AF } from '../decode/flag-bits.js';
 import { EMPTY } from '../wasm/encoder.js';
 import { SIMD } from '../wasm/simd.js';
 import { I32, I64 } from './flags.js';

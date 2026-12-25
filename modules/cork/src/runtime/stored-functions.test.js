@@ -18,7 +18,7 @@ import { random } from '../testing/sequences.js';
 import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { packRegion, unpackRegion } from './cache.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
-import { relinkJob } from './emit-jobs.js';
+import { relinkJob } from './relink-forming.js';
 import { frame, plain, unframe } from './record-frame.js';
 import { storedFunctions } from './stored-functions.js';
 import { cacheSpace } from '../../../core/src/layers/cache/module.js';

@@ -28,7 +28,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { ZF } from './decode/table.js';
+import { ZF } from './decode/flag-bits.js';
 import { Kind, kindOf } from './emit/flags.js';
 import { MODE_64, decode } from './decode/decoder.js';
 import { Fault } from './ir.js';

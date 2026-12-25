@@ -29,7 +29,7 @@ import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js
 import { BASES, CLOSED, CUT, ENTRY_TOP, EXPORT, FALLBACK, FLAGS, FROM, HASH, HEADER, INSTRUCTIONS,
     KEY, LABELS, LINKED, OPTIONS, PRIVATE, SHAPED, STOPS, TARGETS, VERSION, WORDS, WordPage,
     exportNameOf, lengthOf, numbersOf, pairsOf, placeOf } from './record-words.js';
-import { wholeSummary } from './summary.js';
+import { wholeSummary } from './summary-words.js';
 
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or

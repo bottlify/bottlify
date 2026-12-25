@@ -17,7 +17,7 @@ import { CLOSED as RECORD_CLOSED, LABELS as RECORD_LABELS, countOf, placeOf }
     from './record-words.js';
 import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, holdsIn, listOf, one, pagesBy,
     partAt, spansOf } from './region-words.js';
-import { SUMMARY_PARTS } from './summary.js';
+import { SUMMARY_PARTS } from './summary-words.js';
 import { createWordRuns } from './word-runs.js';
 
 /** The header past the shared parts' places (`region-words.js`), how many of each: LABELS, a

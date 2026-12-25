@@ -14,11 +14,11 @@
 import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { imageEntries, images, IMAGE_BASE, RUN_OPTIONS } from '../../../tools/lib/emit-corpus.mjs';
-import { rustEmitter } from './emit-rust-regions.js';
+import { rustEmitter } from './emit-rust-told.js';
 import { emitFirstBy } from './emit/region.js';
 import { formRegion, formedWith } from './region.js';
 import { relinkBatch } from './runtime/emit-built.js';
-import { relinkJob } from './runtime/emit-jobs.js';
+import { relinkJob } from './runtime/relink-forming.js';
 import { formOptionsOf } from './runtime/form-options.js';
 import { DEFAULTS } from './runtime/settings.js';
 import { ALONE, batchOptions, LEAST, memory } from './testing/emit-rust.fixture.js';

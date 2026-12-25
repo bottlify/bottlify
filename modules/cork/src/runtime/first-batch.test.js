@@ -18,7 +18,8 @@ import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded
 import { moduleDigest } from './cache.js';
 import { PATIENCE_MS, createClaims, ticketOf } from './claims.js';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { eachKey, formBatch } from './first-batch.js';
+import { eachKey } from './first-batch.js';
+import { formBatch } from './first-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { summaryOf } from './summary.js';
 import { relinkBatch } from './emit-built.js';

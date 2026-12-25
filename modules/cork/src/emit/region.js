@@ -47,7 +47,7 @@
 
 import { Local, Exit, FrameFallback, STATE_PARAMS, MMX_TOP, storeIp, MMX_HELD, offStack,
     MMX_WRITTEN_SHIFT, looseInRun } from './module.js';
-import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
+import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/flag-bits.js';
 import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
     from '../decode/flag-word.js';
 import { EMPTY, LocalTypes, RANGE_GLOBAL, ValType, leb128Length, signedLength, tableEnd,

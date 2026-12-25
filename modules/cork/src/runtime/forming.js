@@ -19,7 +19,8 @@
 import { instructionCount, releaseBlocks } from '../region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { KeySet } from './key-set.js';
-import { eachCall, startAt, startsOf, summaryOf, usesX87 } from './summary.js';
+import { startAt, startsOf, summaryOf, usesX87 } from './summary.js';
+import { eachCall } from './summary-words.js';
 import { reachesOf } from './block-profile.js';
 
 /**

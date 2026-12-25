@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { decode } from '../decode/decoder.js';
 import { createState, evaluate } from '../ir.js';
-import { CF, OF, PF, SF, ZF } from '../decode/table.js';
+import { CF, OF, PF, SF, ZF } from '../decode/flag-bits.js';
 import { BRAND } from '../cpuid.js';
 import { apicWord } from '../runtime/layout.js';
 

@@ -8,9 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flagWordOf, flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined,
     flagsWritten } from './flag-word.js';
+import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from './flag-bits.js';
 import * as table from './table.js';
 
-const { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, TF, ZF } = table;
+const { TF } = table;
 const SEVEN = [CF, PF, AF, ZF, SF, OF, DF];
 
 test('every set of the seven flags comes back from the word as it went in, in each place', ()=>{

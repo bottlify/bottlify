@@ -21,7 +21,7 @@
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
-import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
+import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region-limits.js';
 
 /**
  * @typedef {Object} Setting
@@ -402,7 +402,7 @@ export const SETTINGS = {
         value: /** @type {boolean | 'counted' | 'layers' | 'alone'} */ (false),
         doc: 'The trial emitter in Rust asked first for each region a translation worker emits,'
             + ' the JavaScript taking what it leaves: the same modules (`emitters` in the'
-            + ' diagnostics). Each worker takes 1 MiB of the run\'s memory for it, touched as'
+            + ' diagnostics). Each worker takes 8 MiB of the run\'s memory for it, touched as'
             + ' far as a region needs. `\'counted\'`: the JavaScript alone, counted as with it;'
             + ' `\'layers\'`: what the regions left need counted too, which makes garbage;'
             + ' `\'alone\'`: a worker with no emitter in JavaScript loaded, 32-bit code'

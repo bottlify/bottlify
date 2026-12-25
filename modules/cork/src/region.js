@@ -18,11 +18,13 @@
  * shape the emitter turns into one wasm function.
  */
 
+import { LEAF_BLOCKS, LEAF_BYTES, REGION_BLOCKS, REGION_BYTES, COLD_REACH, FORM_DEPTH }
+    from './region-limits.js';
+import { startLanes, mixBytes, mixWord, mixLanes, laneText } from './region-hash.js';
 import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32Table,
     workspaceTranslation }
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
-import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
 import { flagsWritten } from './decode/flag-word.js';
 import { KeptList } from './kept-list.js';
@@ -148,18 +150,6 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
 /** Exits that end a block and are not followed into another block of this region. */
 const TERMINAL = new Set(['ret', 'indirect', 'call', 'trap', 'hlt', 'refused', 'fault']);
 
-/** The blocks of a region, at most, unless forming says otherwise (the runtime's
- * `maxRegionBlocks`). */
-export const REGION_BLOCKS = 128;
-const REGION_BYTES = 8192;
-/** The callee a direct call is formed into its caller with, at most: a leaf,
- * or one with direct calls of its own (formed one level deep; the runtime's
- * `leafBytes`). */
-const LEAF_BLOCKS = 16;
-export const LEAF_BYTES = 512;
-/** Levels of callees formed in that may keep direct calls of their own (the
- * runtime's `formDepth`). */
-export const FORM_DEPTH = 1;
 /** How large a callee formed into its caller may be, unless forming says otherwise. */
 const LEAF_LIMITS = Object.freeze({ blocks: LEAF_BLOCKS, bytes: LEAF_BYTES });
 /**
@@ -200,9 +190,6 @@ const DECODING = Object.freeze(new Exit(0));
  * them and left for the rest. */
 const PREDICTED_ROOM = Object.freeze({ blocks: 32 * LEAF_BLOCKS, bytes: 32 * LEAF_BYTES });
 const NO_ROOM = Object.freeze({ blocks: 0, bytes: 0 });
-/** How far a callee's conditional branch may reach and still be followed (`coldBranch`;
- * the runtime's `coldReach`). */
-export const COLD_REACH = 4096;
 
 /**
  * Leaf tests and forming must follow the same branches. A far error path can
@@ -2365,7 +2352,6 @@ export function formRegion(read, entry, options = {}){
 /** The formings no region holds. @type {ReturnType<typeof newForming>[]} */
 const IDLE = [];
 
-
 /** Keep the callbacks between walks, releasing their tables even if a reader throws. */
 function newForming(){
     const scratch = new FormScratch();
@@ -3921,22 +3907,6 @@ function hashBlocks(read, blocks, tables, helpers){
     return laneText(2) + laneText(0);
 }
 
-/** @param {(address: number) => number} read @param {number} start @param {number} end */
-export function mixBytes(read, start, end){
-    for (let address = start; address < end; address++)
-    {
-        mixLanes(read(address));
-    }
-}
-
-/** @param {number} word */
-export function mixWord(word){
-    for (let shift = 0; shift < 32; shift += 8)
-    {
-        mixLanes(word >>> shift & 0xff);
-    }
-}
-
 /**
  * What a region's hash is taken over, with no instruction of it: the spans of
  * its blocks in address order, the callees its predictions name (0 for a
@@ -4008,66 +3978,6 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
     }
     return laneText(2) + laneText(0);
 }
-
-/**
- * `hashOfPlan`'s two lanes, FNV-1a's (0, 1) and the positioned one's (2, 3), each as
- * its high and low 16 bits, and the bytes mixed (4): a 32-bit lane held whole passes
- * a small integer's 31 bits, and every step of it was a number made anew where the
- * hashing is not optimised (a Chrome or Electron tab).
- */
-const LANES = new Int32Array(5);
-
-export function startLanes(){
-    LANES[0] = FNV_OFFSET >>> 16;
-    LANES[1] = FNV_OFFSET & 0xffff;
-    LANES[2] = POSITION_OFFSET >>> 16;
-    LANES[3] = POSITION_OFFSET & 0xffff;
-    LANES[4] = 0;
-}
-
-/**
- * `fnv1aStep` on lane `at`, in halves: times FNV_PRIME, 2^24 + 0x193, each part
- * under 2^26.
- * @param {number} at @param {number} unit  a byte
- */
-function stepLane(at, unit){
-    const high = LANES[at];
-    const low = LANES[at + 1] ^ unit;
-    const lowTimes = low * 0x193;
-    LANES[at + 1] = lowTimes & 0xffff;
-    LANES[at] = ((lowTimes >>> 16) + high * 0x193 + ((low & 0xff) << 8)) & 0xffff;
-}
-
-/** @param {number} byte */
-export function mixLanes(byte){
-    stepLane(0, byte);
-    // `positionStep`: the byte with its place's low byte.
-    stepLane(2, byte ^ LANES[4] & 0xff);
-    LANES[4] = LANES[4] + 1 & 0x3fffffff;
-}
-
-/** @param {number} at @returns {string} */
-export function laneText(at){
-    return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
-}
-
-/** Whether the lanes are those of a hash's text (`laneText` of the second, then the first): one
- * compared for every region met is made no text for. @param {string} hash @returns {boolean} */
-export function lanesAre(hash){
-    for (let k = 0; k < 16; k++)
-    {
-        const digit = LANES[(k >> 2) + 2 & 3] >>> 12 - 4 * (k & 3) & 15;
-        if (hash.charCodeAt(k) !== (digit < 10 ? 48 : 87) + digit)
-        {
-            return false;
-        }
-    }
-    return hash.length === 16;
-}
-
-/** The lanes as one number, 52 bits of their 64: what a look is told from a later one by. */
-export const lanesNumber = ()=>((LANES[2] << 4 | LANES[0] >>> 12) * 2 ** 32)
-    + ((LANES[3] << 16 | LANES[1]) >>> 0);
 
 /**
  * How an instruction ends a block, or null when it does not.

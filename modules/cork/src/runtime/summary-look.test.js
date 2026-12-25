@@ -13,8 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
-import { formRegion, hashRegion, laneText, lanesAre, lanesNumber, mixLanes, startLanes }
-    from '../region.js';
+import { formRegion, hashRegion } from '../region.js';
+import { laneText, lanesAre, lanesNumber, mixLanes, startLanes } from '../region-hash.js';
 import { machine, piece, random } from '../testing/seeded-pieces.js';
 import { createCodeWrites } from './code-writes.js';
 import { FRAME_CHECK } from '@bottlify/cellar';

@@ -19,7 +19,7 @@ import { MODE_64 } from './decode/decoder.js';
 import { formRegion, formedWith } from './region.js';
 import { regionModule } from './region-module.js';
 import { relinkBatch } from './runtime/emit-built.js';
-import { relinkJob } from './runtime/emit-jobs.js';
+import { relinkJob } from './runtime/relink-forming.js';
 import { ownLayout } from './runtime/layout.js';
 import { createCorkHost } from '../../core/src/layers/cpu/internal/cork-host.js';
 import { random } from './testing/sequences.js';

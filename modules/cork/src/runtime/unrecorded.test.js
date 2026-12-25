@@ -28,7 +28,7 @@ import { NO_FACTS } from './region-facts.js';
 import { afterBlock, isX87, stackUse, stackUseRecord } from '../emit/x87-stack.js';
 import { step } from '../emit/x87.js';
 import { emitBatch } from './emit-built.js';
-import { relinkJob } from './emit-jobs.js';
+import { relinkJob } from './relink-forming.js';
 import { ownLayout } from './layout.js';
 import { features } from '../wasm/features.js';
 import { stopsOf } from './translated-once.js';

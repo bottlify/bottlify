@@ -28,11 +28,12 @@ import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { decode, MODE_64 } from './decode/decoder.js';
 import { placeWorkspace, releaseWorkspace } from './emit/workspace.js';
-import { formRegion, formShared, instructionCount, REGION_BLOCKS, releaseBlocks }
-    from './region.js';
+import { formRegion, formShared, instructionCount, releaseBlocks } from './region.js';
+import { REGION_BLOCKS } from './region-limits.js';
 import { emitBatch, relinkBatch } from './runtime/emit-built.js';
-import { relinkJob, relinkPages } from './runtime/emit-jobs.js';
-import { formBatch } from './runtime/first-batch.js';
+import { relinkPages } from './runtime/emit-jobs.js';
+import { relinkJob } from './runtime/relink-forming.js';
+import { formBatch } from './runtime/first-forming.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { summaryOf, trackedAt } from './runtime/summary.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';

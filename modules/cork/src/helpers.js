@@ -32,7 +32,7 @@
  */
 
 import { decode, MODE_64 } from './decode/decoder.js';
-import { ARITH_FLAGS } from './decode/table.js';
+import { ARITH_FLAGS } from './decode/flag-bits.js';
 import { CRT_DICTIONARY } from './crt-dictionary.js';
 import { FNV_OFFSET, FNV_PRIME, POSITION_OFFSET } from './hash.js';
 import { flagWordOf } from './decode/flag-word.js';

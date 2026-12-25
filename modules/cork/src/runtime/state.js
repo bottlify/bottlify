@@ -378,7 +378,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
 /** @typedef {{ fresh: any, request: { jobs: Uint32Array, count: number }
- *     & Pick<Parameters<typeof import('./first-batch.js').formBatch>[0], 'ram' | 'around'>
+ *     & Pick<Parameters<typeof import('./first-batch.js').formBatchBy>[1], 'ram' | 'around'>
  *     }} FirstAsk
  *     fresh: how a region the translator adds is compiled; jobs: `first-rows.js` */
 
@@ -387,9 +387,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
  * last one is back and its scan of an image (`scanning`) over.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
- *     workspace: number | null, words?: Float64Array | null, rust: number | null,
- *     progress?: Int32Array, asked: Map<number, (answer: any) => void>, stored?: object,
- *     pending: Pending | null, leaving: boolean, scanning?: boolean,
+ *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
+ *     rust: { at: number, bytes: number } | null, asked: Map<number, (answer: any) => void>,
+ *     stored?: object, pending: Pending | null, leaving: boolean, scanning?: boolean,
  *     toldCache?: boolean }} Translator
  */
 

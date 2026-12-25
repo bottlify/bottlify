@@ -14,7 +14,8 @@ import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
-import { relinkJob, relinkPages } from './emit-jobs.js';
+import { relinkPages } from './emit-jobs.js';
+import { relinkJob } from './relink-forming.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';

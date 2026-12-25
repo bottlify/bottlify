@@ -7,16 +7,22 @@
 /**
  * translator-rust.worker - a translator that emits by the Rust alone (`emitRust: 'alone'`): the
  * emitter in JavaScript is not loaded. What the Rust has no code for is a failure said with its
- * reason, and the interpreter's to run.
+ * reason, and the interpreter's to run. What it does not form is formed here as elsewhere.
  */
 
-import { rustEmitter } from '../emit-rust-regions.js';
+import { rustEmitter } from '../emit-rust-told.js';
+import { FORMING } from './first-forming.js';
+import { relinkForming } from './relink-forming.js';
+import { createScanJobs } from './scan-job.js';
 import { translate } from './translating.js';
 
 /** @type {import('../emit/region.js').Emitter | null} */
 let rust = null;
 
 await translate({
+    relinkForming,
+    firstForming: FORMING,
+    scanJobs: createScanJobs,
     load: async()=>({ rustEmitter }),
     first(emitter){
         rust = emitter;
