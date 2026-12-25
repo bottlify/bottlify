@@ -13,7 +13,8 @@ import {
     STREAMS, MIXED_FRAMES, POSITION, LAPS, ENDS, HELD, ENDED, SOUGHT, GAVE_UP, FREED, OWNER_RUN,
     OWNER_BESIDE, ENGINE_WORDS, PLACER, SLOTS,
     TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
-    BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
+    BLOCKS, STARVED_BLOCKS, STARVED_FRAMES, QUEUE_GAPS, QUEUE_GAP_FRAMES, STREAM_GAPS,
+    STREAM_GAP_FRAMES, LONGEST_GAP, PAUSES, LONGEST_PAUSE,
     FLOAT_SAMPLES, sampleBytes, tableViews, createTable, writerOf,
     WHOLE,
 } from './mix.js';
@@ -44,6 +45,9 @@ const SETTLE_MS = 100;
  * between the bursts of a device that plays.
  */
 const STANDS_MS = 500;
+
+/** How many of the sound's gaps the report tells of one by one, the last of them. */
+const GAPS_KEPT = 32;
 
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
@@ -174,6 +178,8 @@ export function outputMemory(run){
  * @param {() => number} [options.now]  the program's clock in ms, `performance.now` by default
  * @param {() => number} [options.deviceNow]  the host's clock in ms, which says whether the
  *     device stands; the program's where not given
+ * @param {(ms: number) => string} [options.ranIn]  which threads held this one in the last so
+ *     many ms, for a gap in the sound
  * @param {(detail: string, severity?: 'loss') => void} [options.divergence]
  */
 export function createMixer(options){
@@ -196,11 +202,13 @@ export function createMixer(options){
  *     the other's slots are left as they are.
  * @param {() => number} [options.now]
  * @param {() => number} [options.deviceNow]
+ * @param {(ms: number) => string} [options.ranIn]
  * @param {(detail: string, severity?: 'loss') => void} [options.divergence]
  */
 function createSharedMixer(options){
     const { sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, made, beside = false,
-        now: clock = ()=>performance.now(), deviceNow = clock, divergence } = options;
+        now: clock = ()=>performance.now(), deviceNow = clock, ranIn,
+        divergence } = options;
     const run = options.run ?? made?.run;
     const isFresh = !memory?.table;
     const kept = memory?.table ? memory : made;
@@ -392,8 +400,8 @@ function createSharedMixer(options){
      * the host's clock, as the program's catches up in leaps: a device that played on through
      * one was taken for dead, and 140 ms of sound was lost.
      */
-    const standing = ()=>{
-        const blocks = counts.look()[BLOCKS];
+    const standing = (words = counts.look())=>{
+        const blocks = words[BLOCKS];
         if (blocks !== blocksSeen)
         {
             blocksSeen = blocks;
@@ -427,6 +435,43 @@ function createSharedMixer(options){
     let refusedVoices = 0;
     let pumps = 0;
     let idlePumps = 0;
+    /** The last pump's time; the longest between two, of the run and since the last gap; and
+     * the first pump's time. */
+    const pumpTimes = new Float64Array(4);
+    /** The gaps the device told of, as this thread came to know. @type {string[]} */
+    const gapsTold = [];
+    let gapsSeen = 0;
+    let gapFramesSeen = 0;
+    /** What the device ran short of since the last pump, and what this thread did meanwhile:
+     * from the device's counts as the pump read them. */
+    const noteGaps = (/** @type {Int32Array} */ words)=>{
+        const at = deviceNow();
+        if (pumps === 0)
+        {
+            pumpTimes[0] = at;
+            pumpTimes[3] = at;
+        }
+        const since = at - pumpTimes[0];
+        pumpTimes[0] = at;
+        pumpTimes[1] = Math.max(pumpTimes[1], since);
+        pumpTimes[2] = Math.max(pumpTimes[2], since);
+        const gaps = words[QUEUE_GAPS] + words[STREAM_GAPS];
+        if (gaps === gapsSeen)
+        {
+            return;
+        }
+        const ms = msOf(words[QUEUE_GAP_FRAMES] + words[STREAM_GAP_FRAMES] - gapFramesSeen);
+        gapFramesSeen += words[QUEUE_GAP_FRAMES] + words[STREAM_GAP_FRAMES] - gapFramesSeen;
+        const seconds = (at - pumpTimes[3]) / 1000;
+        gapsTold.push(`${seconds.toFixed(1)} s: ${gaps - gapsSeen} of ${ms} ms, ${
+            Math.round(pumpTimes[2])} ms the longest unpumped; ran ${
+            ranIn?.(ms + since) ?? 'not measured'}`);
+        gapsTold.length > GAPS_KEPT && gapsTold.shift();
+        gapsSeen = gaps;
+        pumpTimes[2] = 0;
+    };
+    /** @param {number} frames  output frames */
+    const msOf = frames=>Math.round(frames * 1000 / sampleRate);
     const arenaFree = ()=>{
         const { bytes, usedBytes } = spans.figures();
         return bytes - usedBytes;
@@ -728,7 +773,7 @@ function createSharedMixer(options){
         settle,
 
         /** Whether the device takes nothing: what plays then plays by the program's clock. */
-        standing,
+        standing: ()=>standing(),
 
         /** Not meaningful for a table with no single output cursor. */
         consumed: ()=>counts.look()[BLOCKS],
@@ -739,11 +784,13 @@ function createSharedMixer(options){
          * does all of that now, on the audio thread, from this same table.
          */
         pump(){
-            standing();
+            const words = counts.look();
+            standing(words);
+            noteGaps(words);
             fill?.();
             settleDue();
             pumps++;
-            if (openTracks.size === 0)
+            if (openTracks.size === 0 && openVoices.size === 0)
             {
                 idlePumps++;
             }
@@ -763,6 +810,19 @@ function createSharedMixer(options){
             starvedBlocks: counts.look()[STARVED_BLOCKS],
             starvedFrames: counts.look()[STARVED_FRAMES],
             shortfall: 0,
+            // Sounds that ran out while they played and went on, by kind and in ms; a second
+            // or more is a pause, as it cannot be told from a sound that had ended. The rest
+            // of the starved blocks is silence: nothing was playing. The gaps told are by the
+            // seconds since the first pump.
+            queueGaps: counts.look()[QUEUE_GAPS],
+            queueGapMs: msOf(counts.look()[QUEUE_GAP_FRAMES]),
+            streamGaps: counts.look()[STREAM_GAPS],
+            streamGapMs: msOf(counts.look()[STREAM_GAP_FRAMES]),
+            longestGapMs: msOf(counts.look()[LONGEST_GAP]),
+            pauses: counts.look()[PAUSES],
+            longestPauseMs: msOf(counts.look()[LONGEST_PAUSE]),
+            longestUnpumpedMs: Math.round(pumpTimes[1]),
+            gapsTold: [...gapsTold],
             perTrack: [...openTracks].map(t=>`slot=${t.slot} pending=${t.pending()}`
                 + ` played=${t.played()}`),
             idlePumps,

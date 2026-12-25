@@ -773,6 +773,63 @@ test('a device that plays is not taken for one that stands where the program\'s 
     assert.equal(track.silent, true);
 });
 
+test('a queue that runs dry and goes on is a gap, told with who held the thread; silence, an end'
+    + ' and a pause are none', ()=>{
+    let host = 1000;
+    const mixer = createMixer({ made: soundMemory(), now: ()=>host, deviceNow: ()=>host,
+        ranIn: ms=>`main:${Math.round(ms)}` });
+    const played = playedTable(mixer.table);
+    const block = new Float32Array(480 * 2);
+    /** @param {number} blocks  10 ms each @param {boolean} [pumped] */
+    const device = (blocks, pumped = true)=>{
+        for (let at = 0; at < blocks; at++)
+        {
+            host += 10;
+            mixBlock(played, block, 480);
+            pumped && mixer.pump();
+        }
+    };
+    const told = ()=>{
+        const { queueGaps, queueGapMs, longestGapMs, pauses, longestPauseMs, longestUnpumpedMs,
+            gapsTold } = mixer.diagnostics();
+        return { queueGaps, queueGapMs, longestGapMs, pauses, longestPauseMs, longestUnpumpedMs,
+            gapsTold };
+    };
+    const sound = (/** @type {number} */ ms)=>new Uint8Array(ms * 48 * 4).fill(1);
+    const none = { queueGaps: 0, queueGapMs: 0, longestGapMs: 0, pauses: 0, longestPauseMs: 0,
+        longestUnpumpedMs: 10, gapsTold: [] };
+    device(20);
+    const track = mixer.open(DIRECT);
+    device(20);
+    // Its first sound, and the end of it.
+    track.write(sound(100));
+    device(30);
+    assert.deepEqual(told(), none, 'silence, a lead waited for, and an end');
+    assert.ok(mixer.diagnostics().starvedBlocks > 50, 'which the starved blocks count');
+    track.reset();
+    track.write(sound(100));
+    device(5);
+    // Held for 300 ms: 50 of them are queued, and the lead is there at once.
+    device(30, false);
+    track.write(sound(200));
+    device(1);
+    assert.deepEqual(told(), { ...none, queueGaps: 1, queueGapMs: 250, longestGapMs: 250,
+        longestUnpumpedMs: 310, gapsTold: ['1.1 s: 1 of 250 ms, 310 ms the longest unpumped; ran'
+            + ' main:560'] });
+    // Paused by the program with nothing left, and gone for longer than a gap.
+    device(19);
+    track.paused = true;
+    device(10);
+    track.paused = false;
+    track.write(sound(100));
+    device(10);
+    assert.equal(told().queueGaps, 1);
+    device(120);
+    track.write(sound(100));
+    device(2);
+    assert.deepEqual([told().queueGaps, told().pauses, told().longestPauseMs], [1, 1, 1200]);
+});
+
 test('a slot closed before the device has begun is free at once, and never the device\'s to free'
     + ' once another holds it', ()=>{
     const mixer = createMixer({ made: soundMemory() });
