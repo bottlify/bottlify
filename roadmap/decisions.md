@@ -3586,3 +3586,10 @@ session reads it whole, over the network it may be, and stopped half way parts a
 two; and a run on XP still finds them. A folder inside another linked one has no link of its own,
 so a walk of either tree meets a file once; one of the whole disk that does not skip reparse
 points meets it twice. `GetFinalPathNameByHandle` answers the old name. *2026-12-25.*
+
+**A363. A rich edit's formats are kept and answered, and not drawn.** What a program sets of
+characters and paragraphs (EM_SETCHARFORMAT, EM_SETPARAFORMAT, EM_SETFONTSIZE) follows the text and is
+answered back as Windows answers it, and the links of EM_AUTOURLDETECT are found; the control still
+draws all its text in its one font, from the left. What an RTF stream says of formats is read past.
+Each is said as a divergence. Drawing them takes lines of more than one height in the edit both
+controls share. *2026-12-25.*

@@ -1767,6 +1767,18 @@ test('a face Windows has no measurement for is measured as the engine draws it',
     'and without an engine the estimate stands');
 });
 
+test('a font is described as it was made, with its characters\' height', ()=>{
+    const { gdi, fns } = withDC();
+    const { faceName, weight, em, dpi } = /** @type {any} */ (gdi.draw.describeFont(0));
+    assert.deepEqual({ faceName, weight, em, dpi },
+        { faceName: 'System', weight: 700, em: 13, dpi: 96 }, 'a cell of 16 less its leading');
+    const font = gdi.draw.createFont(
+        { pointSize: 12, faceName: 'Tahoma', weight: 400, italic: 1, charSet: 0 });
+    const made = /** @type {any} */ (gdi.draw.describeFont(font));
+    assert.deepEqual([made.faceName, made.italic, Math.round(made.em)], ['Tahoma', 1, 16]);
+    assert.equal(gdi.draw.describeFont(fns.GetStockObject.handler([0])), null, 'a brush');
+});
+
 test('a dialog\'s font is made from its point size and measured like the base units', ()=>{
     const { gdi, asked, fns, hdc } = withEngine();
     const font = gdi.draw.createFont(
