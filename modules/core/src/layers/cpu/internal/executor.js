@@ -59,6 +59,11 @@ export const NO_EXECUTOR_ROOM = 'NO_EXECUTOR_ROOM';
 
 /** How long a worker whose loop has ended is given to let go of the run. Chosen, generously. */
 const LEAVE_MS = 2000;
+/** The regions an executor takes at once ahead of its first thread (`warm`): each is some reads of
+ * the store that a turn of the process's executor answers. */
+const WARM_AT_ONCE = 16;
+/** The part of them that is waited for: all are asked for, some take long to be made anew. */
+const WARM_PART = 0.95;
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 /** An executor may be stopped on a memory access inside a guest critical section. */
@@ -628,6 +633,39 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             link.pump(ACCOUNT_ONLY);
         }
     }, { bell: bell.memory });
+    /**
+     * What the executor answers to a call between its slices, when nothing else pumps its link:
+     * this does, woken by the bell every send to it rings.
+     *
+     * @template T @param {Promise<T>} asked @returns {Promise<T>}
+     */
+    const answerOf = async asked=>{
+        const quit = { asleep: false, ended: false };
+        let settled = false;
+        const done = ()=>{
+            settled = true;
+            bell.quit(quit);
+        };
+        asked.then(done, done);
+        for (;;)
+        {
+            if (settled)
+            {
+                return asked;
+            }
+            if (lost !== null || closing)
+            {
+                throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
+            }
+            const seen = bell.rung();
+            if (!running)
+            {
+                link.pump();
+            }
+            quit.ended = false;
+            await bell.waitAsync(seen, Infinity, quit);
+        }
+    };
     const loans = translatorSender(link, worker);
     const executor = {
         index,
@@ -812,39 +850,40 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         retired: ()=>taken.retired + executor.retiredSoFar(),
         /**
          * Its translator's diagnostics, asked on its link and answered between its runs of
-         * guest code. A slice out has its side pumped by `step`; between slices nothing
-         * else does, so this pumps it, woken by the bell every send to it rings.
+         * guest code.
          *
          * @param {boolean} [whole]  with what its regions are walked for, else its counts
          * @returns {Promise<Record<string, any> | null>}
          */
-        async diagnostics(whole = true){
-            const asked = link.call('worker', 'diagnostics', [whole]);
-            const quit = { asleep: false, ended: false };
-            let settled = false;
-            const done = ()=>{
-                settled = true;
-                bell.quit(quit);
-            };
-            asked.then(done, done);
-            for (;;)
+        diagnostics: (whole = true)=>answerOf(link.call('worker', 'diagnostics', [whole])),
+        /**
+         * Has it take the code at `list` (`enteredLately`) before a thread runs there, some at
+         * a time: the process answers its reads of the store, and no turn of it more than those
+         * of `WARM_AT_ONCE` regions. Ends once all were asked for and `WARM_PART` of them is
+         * here or not to be had, or in `mostMs`.
+         *
+         * @param {number[]} list @param {number} mostMs
+         * @returns {Promise<{ listed: number, taken: number, refused: number }>}
+         */
+        async warm(list, mostMs){
+            const until = performance.now() + mostMs;
+            const told = { listed: list.length / 2, taken: 0, refused: 0 };
+            const late = ()=>performance.now() > until;
+            for (let rest = list; !late()
+                && told.taken + told.refused < told.listed * WARM_PART;)
             {
-                if (settled)
+                const left = [];
+                for (let at = 0; at < rest.length && !late(); at += WARM_AT_ONCE * 2)
                 {
-                    return asked;
+                    const some = await answerOf(link.call('worker', 'warm',
+                        [rest.slice(at, at + WARM_AT_ONCE * 2)]));
+                    told.taken += some.taken;
+                    told.refused += some.refused;
+                    left.push(...some.left);
                 }
-                if (lost !== null || closing)
-                {
-                    throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
-                }
-                const seen = bell.rung();
-                if (!running)
-                {
-                    link.pump();
-                }
-                quit.ended = false;
-                await bell.waitAsync(seen, Infinity, quit);
+                rest = left;
             }
+            return told;
         },
         lendTranslator: loans.lend,
         recallTranslator: loans.recall,

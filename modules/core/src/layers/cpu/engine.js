@@ -1023,6 +1023,10 @@ export function engineContractProblem(engineModule, url){
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
  * @property {() => number} [newCodeBytes]  Bytes made for code that had none before, all told.
+ * @property {() => number[]} [enteredLately]  Each region the program entered lately: its
+ *     address and x87 top, one after the other.
+ * @property {(eip: number, top: number) => boolean | null} [warm]  Asks for a region ahead of
+ *     running it: true once it is here, false where it is not to be had, null till then.
  * @property {() => number} [readyCodeBytes]  Bytes taken ready from the store or a neighbour.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
