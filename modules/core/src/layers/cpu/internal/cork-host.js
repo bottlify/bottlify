@@ -92,11 +92,14 @@ const BYTEWISE_COPY = 256;
 const PAGE_WATCHED = 4 | 64;
 /** cork's NO_EXECUTE: a page that reads and runs nothing. */
 const PAGE_NO_EXECUTE = 16;
+/** cork's AWAY: a page code flat over a space's run does not find there. */
+const PAGE_AWAY = 128;
 /**
- * A page closed only while another thread reads it where it lies
- * (`holdPages`): the translator has no use for the bit, past its own flags'.
+ * A page closed only while another thread reads it where it lies (`holdPages`): closed, and
+ * told from one the program closed by the mark of what runs nothing, which only the pages below
+ * `runsFrom` have beside. All of it in one byte, as one look must tell the two apart.
  */
-const PAGE_HELD = 128;
+const PAGE_HELD = PAGE_INACCESSIBLE | PAGE_NO_EXECUTE;
 /** `Frames.windowStateAt`'s word: every frame of the space in its run has its page, one may be
  * away (its pages' flags say so), or the space's frames lie in one run no more. */
 const RUN_WHOLE = 0;
@@ -177,7 +180,7 @@ const UNTIERED_KEPT = 16;
  */
 const WASM_AFTER = 8192;
 
-/** Instructions interpreted with esp off the run and no memory under it (`stackPastRun`) before
+/** Instructions interpreted with esp off its stack and no memory under it (`stackLeft`) before
  * the process's stacks are tested instead: a program that counts in esp is no slower for it. */
 const ESP_ASTRAY = 2 ** 16;
 /**
@@ -204,6 +207,7 @@ const ENGINE_EXPORTS = Object.freeze([
     'interpret', 'blockState', 'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
     'sharedCodeBytes', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
+    'HOT_SLOTS',
 ]);
 
 /**
@@ -515,6 +519,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
  *     waited a second for a page of the run (`roomLater`)
+ * @property {(detail: string) => void} [onStacksTested]  Told once why stores through esp are
+ *     tested from then on (`looseStacks`), which costs translated code some speed
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -1323,9 +1329,9 @@ export function createCorkHost(config){
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
-        // memory under it told translated code by the flag a held page has.
+        // memory under it told translated code by a flag.
         window: corkConfig?.flatSpace !== false && entryWords === 1
-            ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
+            ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_AWAY } } : false });
     if (frames !== null && executor === 0)
     {
         config.onSpace?.(framesAt, /** @type {number} */ (stateAt) / 65536, slotBytes / 65536);
@@ -1406,8 +1412,7 @@ export function createCorkHost(config){
     const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
         ()=>isUnmapped(frameTable(), frame, nullAt));
     /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
-     * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
-     * @param {number} frame */
+     * Past there it leaves by the address. @param {number} frame */
     const runFlagged = frame=>spaceRun !== null && frame < 2 ** 32 / 0x10000;
     /** Whether the space's frame has a page outside its run. @param {number} frame */
     const elsewhere = frame=>runFlagged(frame) && !inRunNow(frame)
@@ -1438,13 +1443,11 @@ export function createCorkHost(config){
     };
     /**
      * Whether a page whose flags were `found` is held for another thread's read
-     * (`holdPages`): with a run, the bit says so only of a page in it, elsewhere that flat
-     * code does not find the page. One look at the flags: another thread may move them.
+     * (`holdPages`). One look at the flags: another thread may move them.
      *
      * @param {number} found @param {number} page
      */
-    const isHeld = (found, page)=>(found & PAGE_HELD) !== 0
-        && (!runFlagged(page >>> 4) || inRunNow(page >>> 4));
+    const isHeld = (found, page)=>(found & PAGE_HELD) === PAGE_HELD && page * 4096 >= runsFrom;
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1970,7 +1973,7 @@ export function createCorkHost(config){
                 pastRun = true;
                 if (runFlagged(frame))
                 {
-                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_AWAY);
                 }
             }
             for (let small = frame * 16; small < frame * 16 + 16; small++)
@@ -3176,31 +3179,41 @@ export function createCorkHost(config){
     /** How many bytes of the space's one run its memory reaches, as last seen. */
     const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
         .bytes : topSeen * 0x10000);
-    /** Instructions interpreted while esp was a number off the run (`stackPastRun`). */
+    /** Instructions interpreted while esp was a number off its stack (`stackLeft`). */
     let espAstray = 0;
-    /** Whether esp lies in what the run's memory reaches, by the top last looked at. */
-    const espInRun = ()=>(!long || blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) === 0)
-        && engine.runReaches(blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true),
-            runEnd());
+    /** Whether esp lies on the thread's stack, as `writeStackBounds` names it - or, with none
+     * named, in what the run's memory reaches, by the top last looked at. */
+    const espOnStack = ()=>{
+        if (long && blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) !== 0)
+        {
+            return false;
+        }
+        const esp = blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true);
+        const { stackLo, stackHi } = inBlock;
+        const high = stackHi === undefined ? 0 : blockView.getUint32(stackHi, true);
+        return high === 0 || stackLo === undefined ? engine.runReaches(esp, runEnd())
+            : esp >= blockView.getUint32(stackLo, true) && esp <= high;
+    };
     /**
-     * What to do where esp lies off the space's one run, whose code makes plain accesses
-     * through it: 0, nothing, it does not or they are tested by now. 2, they are from here on:
-     * memory of the program's lies there, so it is a stack of its own. 1, interpret: no memory
-     * does, so it is a number for a while, or for so long that it is taken for a stack.
+     * What to do where esp lies off the thread's stack while a run's code makes plain accesses
+     * through it, which see neither a closed page nor the code they write over: 0, nothing, it
+     * does not or they are tested by now. 2, they are from here on: memory of the program's
+     * lies there. 1, interpret: no memory does, so it is a number for a while, or for so long
+     * that it is taken for a pointer.
      *
      * @returns {0 | 1 | 2}
      */
-    const stackPastRun = ()=>{
+    const stackLeft = ()=>{
         if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE)
         {
             return 0;
         }
-        if (espInRun())
+        if (espOnStack())
         {
             return 0;
         }
         followTop();
-        if (espInRun() || !runtime.stacksLoose())
+        if (espOnStack() || !runtime.stacksLoose())
         {
             return 0;
         }
@@ -3214,7 +3227,10 @@ export function createCorkHost(config){
         {
             return 1;
         }
-        runtime.stackOffRun();
+        const named = [inBlock.stackLo, inBlock.stackHi].map(field=>
+            `0x${(field === undefined ? 0 : blockView.getUint32(field, true)).toString(16)}`);
+        runtime.stackOff(`esp 0x${esp.toString(16)} off its thread's stack, ${named.join('..')},`
+            + ` at 0x${eip().toString(16)}`);
         return 2;
     };
 
@@ -3242,7 +3258,7 @@ export function createCorkHost(config){
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
         // past the run, and one whose thread is to be stepped from here (TF).
-        const off = stackPastRun() !== 0;
+        const off = stackLeft() !== 0;
         return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
     };
 
@@ -3438,6 +3454,9 @@ export function createCorkHost(config){
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
         writeWatch: trace?.report,
+        // Slower code from here on, by one word in the process's life: a slow title says why.
+        onStackChecks: (/** @type {string} */ _why, /** @type {string} */ said)=>
+            config.onStacksTested?.(`every store through esp is tested from now on: ${said}`),
         memory,
         layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
@@ -3482,10 +3501,12 @@ export function createCorkHost(config){
             rdtsc: putTsc,
         },
         // One that ran stays one that ran (`seenWith`).
-        onPublished: (/** @type {ArrayLike<number>} */ labels)=>{
-            for (let i = 0; i < labels.length; i += 2)
+        onPublished: (/** @type {Uint32Array} */ words, /** @type {number} */ from,
+            /** @type {number} */ to)=>
+        {
+            for (let i = from; i < to; i += 2)
             {
-                const slot = (labels[i] >>> 2) & HOT_MASK;
+                const slot = (words[i] >>> 2) & HOT_MASK;
                 hotCounts[slot] = Math.min(hotCounts[slot], 1);
             }
         },
@@ -3685,24 +3706,19 @@ export function createCorkHost(config){
     // The runtime drains its queue hottest first: the count keeps growing while a
     // candidate waits and is handed over at every power of two.
     const hotThreshold = hotThresholdOf(corkConfig);
-    // The counts live in a flat array rather than a map: one byte per four
-    // bytes of the first sixteen megabytes of address space, wrapping there.
-    // A map grew an entry for every instruction a straight-line loader ran
-    // once and never again, which a real route's loading code is millions of;
-    // a slot two addresses share only makes the count reach the threshold a
-    // visit early, and a candidate noted for an address that is not hot is a
-    // translation the runtime declines for nothing.
-    const HOT_SLOTS = 1 << 22;
-    const HOT_MASK = HOT_SLOTS - 1;
-    const hotCounts = wasmTier?.hotCounts.length === HOT_SLOTS
-        ? wasmTier.hotCounts : new Uint8Array(HOT_SLOTS);
+    // One table for this loop and the wasm tier, whose size it is: with two, code each
+    // ran was hot in neither. A map grew an entry for every instruction a loader ran
+    // once; a slot two addresses share only brings a count to the threshold early.
+    const hotCounts = wasmTier?.hotCounts ?? new Uint8Array(engine.HOT_SLOTS);
+    const HOT_MASK = hotCounts.length - 1;
     // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
     // halve, so a start's count says how often it ran lately. Code a load meets in a
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
     const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
-    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
+    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset,
+        hotCounts.length >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
         const since = totals[HOT] - totals[DECAYED_AT];
@@ -3722,7 +3738,9 @@ export function createCorkHost(config){
     };
     // A region is formed of the code that ran: what these counts have seen a jump to,
     // which their halving keeps (`halveCounts`).
-    runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0,
+    const translateFirst = corkConfig?.translateFirst === true;
+    // Where code is translated before it runs, none has: a region has all it reaches.
+    translateFirst || runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0,
         hotCounts === wasmTier?.hotCounts ? { at: hotCounts.byteOffset, mask: HOT_MASK } : null);
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
@@ -4549,7 +4567,7 @@ export function createCorkHost(config){
                 }
                 continue;
             }
-            const astray = stackPastRun() === 1;
+            const astray = stackLeft() === 1;
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0 && astray)
             {
@@ -4679,12 +4697,34 @@ export function createCorkHost(config){
                         // Its window of accesses lies on such a page, or on code just written.
                         noteStray(at);
                     }
+                    if (translateFirst)
+                    {
+                        runtime.refusedFirst(at, forced, `its region left there: ${exit.kind}`);
+                    }
                     remaining -= forced;
                     ran += forced;
                     if (forced === 0 && eip() === at)
                     {
                         break;
                     }
+                }
+                continue;
+            }
+            if (translateFirst && !exact)
+            {
+                if (runtime.translateAt(at, x87Top()) >= 0)
+                {
+                    continue;
+                }
+                const refused = interpretRange(at, 1, true);
+                runtime.refusedFirst(at, refused);
+                interpreted += refused;
+                remaining -= refused;
+                ran += refused;
+                jumpedIn = false;
+                if (refused === 0 && eip() === at || now() - wallAt >= sliceMs)
+                {
+                    break;
                 }
                 continue;
             }
@@ -5227,7 +5267,7 @@ export function createCorkHost(config){
             {
                 for (let page = pageOf(start); page < Math.ceil(end / 4096); page++)
                 {
-                    if (runtime.pages.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD | PAGE_WATCHED))
+                    if (runtime.pages.get(page) & (PAGE_INACCESSIBLE | PAGE_WATCHED))
                     {
                         return null;
                     }
@@ -5656,28 +5696,20 @@ export function createCorkHost(config){
                 const to = Math.min(range.from, inside);
                 if (to > from)
                 {
-                    if (open)
-                    {
-                        runtime.pages.clearRange(from, to - from, PAGE_INACCESSIBLE);
-                    }
-                    else
-                    {
-                        runtime.pages.markRange(from, to - from, PAGE_INACCESSIBLE);
-                    }
                     // A held page the program closes stays closed when the hold
                     // ends; one it opens stays held until then.
                     for (let page = from >>> 12; page < Math.ceil(to / 4096); page++)
                     {
-                        if ((runtime.pages.get(page) & PAGE_HELD) !== 0)
+                        const holding = isHeld(runtime.pages.get(page), page);
+                        if (!open)
                         {
-                            if (open)
-                            {
-                                runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
-                            }
-                            else
-                            {
-                                runtime.pages.clearRange(page * 4096, 4096, PAGE_HELD);
-                            }
+                            runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
+                            holding && runtime.pages.clearRange(page * 4096, 4096,
+                                PAGE_NO_EXECUTE);
+                        }
+                        else if (!holding)
+                        {
+                            runtime.pages.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                         }
                     }
                 }
@@ -5694,7 +5726,7 @@ export function createCorkHost(config){
          * Translated reads, which do not test their page, read it as before.
          * A page held already stays as it is. Answers whether it held them: not
          * where any page is closed by the program, the engine's, past the RAM held,
-         * below `closedBelow`, or one whose stores go untested (a thread's stack
+         * below `runsFrom`, or one whose stores go untested (a thread's stack
          * while stores through esp test no page).
          *
          * @param {number} address @param {number} length  page-aligned
@@ -5717,7 +5749,7 @@ export function createCorkHost(config){
                         // A page the program closed meanwhile stays closed.
                         const shut = mapped && keptClosed !== null && keptShut(page);
                         flags.clearRange(page * 4096, 4096,
-                            shut ? PAGE_HELD : PAGE_HELD | PAGE_INACCESSIBLE);
+                            shut ? PAGE_NO_EXECUTE : PAGE_HELD);
                         frames?.release(page * 4096, 4096);
                     }
                 }
@@ -5725,17 +5757,15 @@ export function createCorkHost(config){
             }
             // In a space the range is the program's where its frames are backed;
             // elsewhere where the memory holds it.
-            if (start < closedBelow || (!mapped && end > held))
+            if (start < runsFrom || (!mapped && end > held))
             {
                 return false;
             }
             for (let page = pageOf(start); page < end / 4096; page++)
             {
                 const pageFlags = flags.get(page);
-                // One flat code finds elsewhere has no flag of its own to be held by.
                 if (!isHeld(pageFlags, page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
-                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))
-                    || elsewhere(page >>> 4)))
+                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))))
                 {
                     return false;
                 }
@@ -5794,8 +5824,7 @@ export function createCorkHost(config){
                 const to = earlier?.[i + 1] ?? high;
                 if (success)
                 {
-                    flags.markRange(from * 4096, (to - from) * 4096,
-                        PAGE_INACCESSIBLE | PAGE_HELD);
+                    flags.markRange(from * 4096, (to - from) * 4096, PAGE_HELD);
                 }
                 else
                 {
@@ -6060,6 +6089,9 @@ export function createCorkHost(config){
             }
             return runs.length > 0;
         },
+        /** Names the stack the running thread is on from here, as a switched context does its
+         * own (`writeStackBounds`). @param {number} low @param {number} high */
+        nameStack: (low, high)=>engine.writeStackBounds?.(blockView, inBlock, low, high),
         /**
          * Pins a stack or engine block [low, high) until its frames are unbacked
          * (`rangePins`); nothing where the memory is no space. False where the frames
@@ -6483,12 +6515,22 @@ function twoBlockRuntime(image, low){
             return exit;
         },
         noteHot: byRip('noteHot'),
+        translateAt: (/** @type {number} */ at, /** @type {number} */ top)=>{
+            if (!below(at))
+            {
+                return image.translateAt(at, top);
+            }
+            const entry = low.translateAt(at, top);
+            return entry < 0 ? entry : entry + LOW_ENTRY;
+        },
+        refusedFirst: byRip('refusedFirst'),
         missAt: byRip('missAt'),
         runMissed: byRip('runMissed'),
         stacksLoose: ()=>image.stacksLoose() || low.stacksLoose(),
-        stackOffRun: ()=>{
-            image.stackOffRun();
-            low.stackOffRun();
+        /** @param {string} said */
+        stackOff: said=>{
+            image.stackOff(said);
+            low.stackOff(said);
         },
         storesTested,
         untestedFrom,
@@ -6554,6 +6596,7 @@ function twoBlockRuntime(image, low){
         },
         /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
         diagnostics: kindOf=>({ ...image.diagnostics(kindOf), belowBlock: low.diagnostics() }),
+        figures: ()=>({ ...image.figures(), belowBlock: low.figures() }),
         // Into one record kept, as each runtime's own: asked at every slice.
         counters: ()=>{
             const first = /** @type {Record<string, any>} */ (image.counters());
@@ -6588,7 +6631,7 @@ function codeBlockRuntime(runtime, codeBase){
     }
     /** @param {number} at */
     const inside = at=>at >= codeBase && at - codeBase < 2 ** 32;
-    const byRip = new Set(['noteHot', 'missAt', 'forcedStep', 'interpretedAt']);
+    const byRip = new Set(['noteHot', 'missAt', 'forcedStep', 'interpretedAt', 'refusedFirst']);
     // Each method made once: run is asked for at every slice.
     /** @type {Map<string | symbol, any>} */
     const made = new Map();
@@ -6610,7 +6653,7 @@ function codeBlockRuntime(runtime, codeBase){
     /** @param {Record<string, any>} target @param {string | symbol} key */
     function wrap(target, key){
         const value = target[/** @type {string} */ (key)];
-        if (key === 'entryOf')
+        if (key === 'entryOf' || key === 'translateAt')
         {
             return (/** @type {number} */ at, /** @type {number} */ top)=>(inside(at)
                 ? value.call(target, at - codeBase, top) : -1);

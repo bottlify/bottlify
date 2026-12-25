@@ -847,8 +847,8 @@ PAGE_GUARD) has every read tested from that call on. The gap left is memory neve
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
 A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
-itself is held to the run where it is moved there, so led into the null range or past the run's
-end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+itself is held to its thread's stack where it is moved, so led into the null range or past the
+run's end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
 the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
 alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
 table, flat and interpreted. *2026-12-23, 2026-12-24.*
@@ -2864,8 +2864,13 @@ whose esp is by chance such a number is stopped too. A stack the program made it
 memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
 thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
 an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
-so one written over fails with an error rather than holding the thread.
-*2026-11-21; a number in esp 2026-12-24.*
+so one written over fails with an error rather than holding the thread. Code flat over a run
+compares esp with the thread's named stack wherever it is moved anywhere, and so do the wasm
+interpreter and the host before translated code goes on: off it, in memory of the program's, every
+store through esp is tested from then on, for the process, as one there may write over code or into a
+closed page. A fiber's stack is named at the switch; a stack a program's own code switches to is not,
+and such a program runs with its stores tested.
+*2026-11-21; a number in esp 2026-12-24; esp in other memory 2026-12-25.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid

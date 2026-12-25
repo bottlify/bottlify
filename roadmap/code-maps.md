@@ -89,8 +89,9 @@ games' functions are larger; the value is theirs to give, and 0 stands until the
 - Hot code at another depth in a function on the x87 stack stays as it was formed without a map:
   all 128 such blocks of `entities` and all 4 of `containers` lie in one. Its start formed at an
   empty stack instead did not pay ([negative-results.md](negative-results.md)); games may differ.
-- What a second start gains: its map is there from the first region, its store was filled by a run
-  whose map came late.
+- What a second start gains: its map is there from the first region. What the first formed before it
+  is kept as a run without the rules keeps it, and is not taken (24 seeded programs: 1243 KB held
+  by a second start that took it, 1049 now, 1062 with the map there from the first).
 - What the scans of a game's many libraries cost at its start, and whether 16 regions is the right
   mark of one worth a scan.
 - Whether forming 6 to 8 callees in pays at a call with no main callee (Lua's calls of C functions).

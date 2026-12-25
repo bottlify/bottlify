@@ -27,12 +27,15 @@ import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { decode, MODE_64 } from './decode/decoder.js';
+import { placeWorkspace, releaseWorkspace } from './emit/workspace.js';
 import { formRegion, formShared, instructionCount, REGION_BLOCKS, releaseBlocks }
     from './region.js';
 import { emitBatch, relinkBatch, relinkJob, relinkPages } from './runtime/emit-built.js';
 import { formBatch } from './runtime/first-batch.js';
 import { ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { summaryOf, trackedAt } from './runtime/summary.js';
+import { placeTestWorkspace } from './testing/workspace.fixture.js';
+import { rowOk } from './runtime/batch-rows.js';
 
 const BASE = 0x400000;
 const IMAGE_BYTES = 0x40000;
@@ -46,8 +49,8 @@ const EMITTED = 4 * BATCH;
  * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, first: 51, form: 345, emit: 206, relink: 243, scout: 53 },
-    x64: { decode: 265, first: 59, form: 360, emit: 263, relink: 269, scout: 58 },
+    x87: { decode: 204, first: 51, form: 328, emit: 110, relink: 135, scout: 53 },
+    x64: { decode: 210, first: 59, form: 345, emit: 126, relink: 159, scout: 58 },
 };
 
 /**
@@ -137,6 +140,39 @@ function batchesOf(read, wide, regions){
                 frameFallback: undefined, ownWindows: false } } });
     return { ask, entries };
 }
+
+// First of the file: lists an earlier test's emitter filled would hide one not emptied.
+test('an emitter kept for the next region holds no memory of a run that is over', async()=>{
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc');
+    // call F; ret; F: add eax, 1; ret - a region with a guest call in it.
+    const code = [0xe8, 1, 0, 0, 0, 0xc3, 0x83, 0xc0, 1, 0xc3];
+    const ran = ()=>{
+        const memory = new SharedArrayBuffer(1 << 20);
+        placeWorkspace(memory, 0, memory.byteLength, ()=>{
+            throw new Error('grew');
+        }, ()=>{});
+        const region = formRegion(address=>code[address - 0x1000] ?? 0, 0x1000, {});
+        emitBatch([{ region, entryTop: 0 }], ownLayout({ ramSize: 1 << 20 }), FEATURES,
+            { hash: true, callReturn: true });
+        releaseWorkspace();
+        return new WeakRef(memory);
+    };
+    try
+    {
+        const memory = ran();
+        for (let round = 0; round < 10 && memory.deref() !== undefined; round++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+            collect();
+        }
+        assert.equal(memory.deref(), undefined);
+    }
+    finally
+    {
+        await placeTestWorkspace();
+    }
+});
 
 for (const variant of /** @type {const} */ (['x87', 'x64']))
 {
@@ -265,10 +301,13 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
         let next = 0;
         // As the emitting above, a batch collects garbage within itself.
         const bytes = await heapPerCall(()=>{
-            const { results } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
+            const { rows } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
                 pages, form }, layout, FEATURES,
             { hash: true, trapPort: 0xb077, resume: true, callReturn: true });
-            assert.ok(results.every(({ ok })=>ok));
+            for (let row = 0; row < rows.count; row++)
+            {
+                assert.ok(rowOk(rows, row));
+            }
             next = next + 1 === batches ? 0 : next + 1;
         }, { calls: batches });
         const perRelinked = bytes * batches / countOf(regions.slice(0, batches * BATCH));
@@ -361,3 +400,29 @@ test('a region done with holds none of the memory it was formed over', async()=>
     }
     assert.equal(held.deref(), undefined);
 });
+
+/** Vector code as a compiler writes it: moves, loads, a store, arithmetic whole and of one lane,
+ * shuffles, a word out. The images above have next to none. */
+const VECTORS = [0x0f, 0x28, 0xc1, 0x0f, 0x58, 0xc2, 0x0f, 0x59, 0xcb, 0x0f, 0x10, 0x03,
+    0x0f, 0x11, 0x43, 0x10, 0xf3, 0x0f, 0x10, 0x4b, 0x04, 0xf3, 0x0f, 0x59, 0xc8,
+    0x66, 0x0f, 0xfe, 0xc1, 0x0f, 0xc6, 0xc0, 0x1b, 0x66, 0x0f, 0x6f, 0xd1, 0x0f, 0x57, 0xdb,
+    0x66, 0x0f, 0x70, 0xe0, 0x4e, 0x66, 0x0f, 0x7e, 0xc0, 0x66, 0x0f, 0xd4, 0xc1];
+
+for (const [bits, most] of /** @type {const} */ ([[32, 244], [64, 244]]))
+{
+    test(`emitting ${bits}-bit vector code makes at most ${most} bytes an instruction`, async t=>{
+        const code = [...VECTORS, ...VECTORS, ...VECTORS, ...VECTORS, 0xc3];
+        const wide = bits === 64;
+        const regions = Array.from({ length: BATCH }, (_, k)=>formRegion(
+            address=>code[address - BASE - k * 0x1000] ?? 0, BASE + k * 0x1000,
+            { mode: wide ? MODE_64 : undefined }));
+        const layout = ownLayout({ ramSize: 64 << 20, ...wide ? { ramBase: 0, bits } : {} });
+        const heap = await heapPerCall(()=>{
+            emitBatch(regions.map(region=>({ region, entryTop: 0 })), layout, FEATURES,
+                { hash: true, callReturn: true });
+        }, { calls: 20 });
+        const each = heap / countOf(regions);
+        t.diagnostic(`${each.toFixed(0)} bytes an instruction`);
+        assert.ok(each <= most, `${each.toFixed(0)} bytes an instruction`);
+    });
+}

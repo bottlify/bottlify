@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
+import { flagsChanged, flagsDefined, flagsRead } from '../decode/flag-word.js';
 import { random } from '../testing/sequences.js';
 import { instructionsOf } from '../../../../tools/lib/wasm-code.mjs';
 import { formRegion, inlineReturns } from '../region.js';
@@ -23,7 +24,8 @@ import {
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
 import { describeAccesses } from './memory.js';
-import { closeTables, openTables } from './workspace.js';
+import { closeTables, listOf, openTables } from './workspace.js';
+import { mapOf } from '../runtime/transfer-checks.js';
 
 /**
  * Runs the interpreter from the state a machine holds to its halt.
@@ -49,7 +51,7 @@ test('a countdown loop runs to its halt and retires exactly its instructions', (
     const m = createTestMachine();
     m.write(CODE, COUNTDOWN);
     const unit = m.translate(CODE);
-    assert.deepEqual(unit.translation.labels.map(([start])=>start), [CODE, CODE + 5, CODE + 8]);
+    assert.deepEqual([...mapOf(unit.translation.labels).keys()], [CODE, CODE + 5, CODE + 8]);
     const exit = unit.run(CODE, 1000);
     assert.equal(exit.kind, Exit.HALT);
     assert.equal(m.reg('eax'), 42);
@@ -204,8 +206,8 @@ test('a block compiled for the stack in another shape than the entry gets no ent
     m.setReg('esp', 0x80000);
     const u = m.translate(CODE);
     const view = new DataView(m.memory.buffer);
-    assert.ok(new Map(u.translation.labels).has(B), 'B is a block');
-    assert.ok(u.translation.cut.has(/** @type {number} */ (new Map(u.translation.labels).get(B))),
+    assert.ok(mapOf(u.translation.labels).has(B), 'B is a block');
+    assert.ok(u.translation.cut.has(/** @type {number} */ (mapOf(u.translation.labels).get(B))),
         'no entry at B');
     assert.deepEqual(u.run(CODE), { kind: 3, vector: 0 });
     assert.equal(view.getUint8(m.layout.x87Top), 6, 'two pushes from the entry');
@@ -220,7 +222,7 @@ test('a block compiled for the stack in another shape than the entry gets no ent
     const t = n.translate(CODE);
     const nview = new DataView(n.memory.buffer);
     nview.setUint8(n.layout.x87Top, 5);
-    assert.ok(new Map(t.translation.labels).has(C), 'C is a block');
+    assert.ok(mapOf(t.translation.labels).has(C), 'C is a block');
     assert.deepEqual(t.run(C), { kind: 0, vector: 0 }, 'leaves before the fld1');
     assert.equal(n.eip(), C);
     assert.equal(nview.getUint8(n.layout.x87Top), 5, 'the top as the machine had it');
@@ -304,7 +306,7 @@ test('a region formed at a two-top join compiles its entry for its own top', ()=
         m.write(CODE, program);
         m.setReg('esp', 0x80000);
         const t = m.translate(J, { entryTop: top });
-        const entryLabel = /** @type {number} */ (new Map(t.translation.labels).get(J));
+        const entryLabel = /** @type {number} */ (mapOf(t.translation.labels).get(J));
         assert.ok(!t.translation.cut.has(entryLabel),
             `top ${top}: the entry is not cut (${JSON.stringify([...t.translation.cut])})`);
         assert.deepEqual([...t.translation.refusals.keys()], [], `top ${top}`);
@@ -324,7 +326,7 @@ test('a call return is compiled for the top the call is taken to leave, and test
     const t = m.translate(CODE);
     assert.deepEqual([...t.translation.refusals.keys()], [],
         JSON.stringify([...t.translation.refusals.keys()]));
-    const label = /** @type {number} */ (new Map(t.translation.labels).get(RA));
+    const label = /** @type {number} */ (mapOf(t.translation.labels).get(RA));
     assert.ok(!t.translation.cut.has(label), 'an entry at the return block, at the entry\'s top');
     const view = new DataView(m.memory.buffer);
     // Entered with the top it was compiled for: it runs to the halt.
@@ -725,20 +727,20 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (let k = instructions.length - 1; k >= 0; k--)
                 {
                     const ins = instructions[k];
-                    const { flagsWritten, flagsUndefined, flagsRead, op, prefixes } = ins;
+                    const { op, prefixes } = ins;
                     after[i][k] = flags;
                     const count = op === 'shl' ? ins.operands.at(-1) : undefined;
                     if (count?.kind === 'imm' && (Number(count.value) & 31) === 0)
                     {
                         continue;
                     }
-                    const writes = flagsWritten | flagsUndefined;
+                    const writes = flagsChanged(ins);
                     live[i][k] = Number((writes & flags) !== 0);
                     if (count?.kind !== 'reg' && !(op === 'cmps' && prefixes.rep))
                     {
-                        flags &= ~(precise ? flagsWritten & ~flagsUndefined : writes);
+                        flags &= ~(precise ? flagsDefined(ins) : writes);
                     }
-                    flags |= flagsRead | (ins.faults === 'divide' ? 0x8d5 : 0);
+                    flags |= flagsRead(ins) | (ins.faults === 'divide' ? 0x8d5 : 0);
                 }
                 if (flags !== liveIn[i])
                 {
@@ -775,7 +777,8 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (const precise of [false, true])
                 {
                     const plan = planFlags(blocks, edges, startOf, precise);
-                    assert.deepEqual({ liveIn: [...plan.liveIn], out: [...plan.out],
+                    assert.deepEqual({ liveIn: listOf(plan.liveIn, blocks.length),
+                        out: listOf(plan.out, blocks.length),
                         after: Array.from(plan.after, flags=>flags & 0x7fff),
                         live: Array.from(plan.after, flags=>flags >>> 15) },
                     walked(blocks, precise));
@@ -813,11 +816,12 @@ test('a call, return, trap and switch pass different facts in emitting order', (
         for (const callReturn of [false, true])
         {
             const edges = new BlockEdges(blocks, new Map([[40, [30]]]), callReturn);
-            edges.order.set([0, 1, 3, 2, 4, 5]);
-            edges.placed.set(edges.order);
+            [0, 1, 3, 2, 4, 5].forEach((at, i)=>{
+                edges.order[i] = edges.placed[i] = at;
+            });
             const lists = (/** @type {number} */ mask, reverse = false)=>{
                 const { first, to } = edges.lists(mask, reverse);
-                return blocks.map((_, i)=>Array.from(to.subarray(first[i], first[i + 1])));
+                return blocks.map((_, i)=>listOf(to, first[i + 1]).slice(first[i]));
             };
             assert.deepEqual(lists(JUMP, true), [[], callReturn ? [0, 4] : [4], [1, 5],
                 [2], [3], []]);
@@ -843,11 +847,12 @@ test('a shared callee returns to its callers in the order the x87 tracker sees',
         shaped(30, 'call', [50], 40), shaped(40, 'hlt', [], 50), shaped(50, 'ret', [], 60)];
     const original = inlineReturns(regionOf(blocks));
     const edges = new BlockEdges(blocks, original, false);
-    edges.order.set([2, 4, 3, 0, 1]);
-    edges.order.forEach((at, i)=>{
+    const order = [2, 4, 3, 0, 1];
+    order.forEach((at, i)=>{
+        edges.order[i] = at;
         edges.placed[at] = i;
     });
-    const emitted = regionOf(Array.from(edges.order, at=>blocks[at]));
+    const emitted = regionOf(order.map(at=>blocks[at]));
     assert.deepEqual(inlineReturns(emitted, edges).get(50), [40, 20]);
     assert.deepEqual(original.get(50), [20, 40]);
 });
@@ -999,9 +1004,9 @@ test('a block inside a loop is entered by its copy, which goes on into the loop 
         // The copy leaves at the head through the entry hash, as any transfer does.
         const unit = m.translate(CODE, { hash: true });
         const count = unit.region.blocks.length;
-        assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(S)) >= 2 * count,
+        assert.ok(/** @type {number} */ (mapOf(unit.translation.labels).get(S)) >= 2 * count,
             'the copy\'s label');
-        assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(HEAD)) < count,
+        assert.ok(/** @type {number} */ (mapOf(unit.translation.labels).get(HEAD)) < count,
             'the head\'s own');
         // From S with ecx 3: dec, jnz; add, cmp, jl taken; twice; then dec, jnz not taken, hlt.
         m.setReg('ecx', 3);
@@ -1016,8 +1021,8 @@ test('without its copies, a block inside a loop has no entry, and the region run
     const unit = m.translate(CODE, { copies: false });
     assert.equal(unit.translation.copiesIndex, -1, 'no function of copies');
     assert.deepEqual([...unit.translation.closed].sort(), [CODE + 0x0d, S]);
-    assert.ok(unit.translation.cut.has(/** @type {number} */ (new Map(unit.translation.labels).get(S))));
-    assert.ok(!unit.translation.cut.has(/** @type {number} */ (new Map(unit.translation.labels).get(HEAD))));
+    assert.ok(unit.translation.cut.has(/** @type {number} */ (mapOf(unit.translation.labels).get(S))));
+    assert.ok(!unit.translation.cut.has(/** @type {number} */ (mapOf(unit.translation.labels).get(HEAD))));
     assert.equal(unit.run(CODE, 1000).kind, Exit.HALT);
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [10, 0, 3]);
 });
@@ -1123,7 +1128,7 @@ test('only the blocks a way in from outside reaches before a loop\'s head are co
         { hash: true, callReturn: true });
     const translation = emitRegion(context, region, { entryTop: 0, checked: false, copies: false });
     assert.ok(translation.copiesIndex >= 0, 'R has its copy');
-    assert.ok(/** @type {number} */ (new Map(translation.labels).get(CODE + 0x1c))
+    assert.ok(/** @type {number} */ (mapOf(translation.labels).get(CODE + 0x1c))
         >= 2 * region.blocks.length, 'R entered by its copy');
     assert.deepEqual([...translation.closed].sort((a, b)=>a - b),
         [CODE + 0x0a, CODE + 0x0b, CODE + 0x19, CODE + 0x1a],
@@ -1137,7 +1142,7 @@ test('a nested loop\'s head is entered through the head of the loop around it', 
     m.setReg('ecx', 2);
     m.setReg('edx', 3);
     const unit = m.translate(CODE);
-    assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(I)) < unit.region.blocks.length);
+    assert.ok(/** @type {number} */ (mapOf(unit.translation.labels).get(I)) < unit.region.blocks.length);
     assert.equal(unit.run(I, 1000).kind, Exit.HALT);
     // Three inner turns, then one more outer turn of four.
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [7, 0, 0]);
@@ -1175,7 +1180,7 @@ test('every block start of a structured region runs as the interpreter runs it',
                 const m = createTestMachine();
                 begin(m);
                 const unit = m.translate(entry, { hash: true });
-                if (!new Map(unit.translation.labels).has(start))
+                if (!mapOf(unit.translation.labels).has(start))
                 {
                     continue;
                 }

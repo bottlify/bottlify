@@ -117,6 +117,20 @@ test('code past 4 GiB: calls, returns and switches as interpreted', ()=>{
     }
 });
 
+test('code past 4 GiB: a region that begins with its `ret`, as a call the host made waits and'
+    + ' goes on, is entered', ()=>{
+    // lea rax, [rip + 5]; push rax; movaps xmm0, xmm0; ret, to the end. The move is left to the
+    // interpreter, so that the `ret` is where translated code goes on.
+    const cases = Array.from({ length: 6 }, ()=>({ ...CORPUS.cases[0], text: 'ret',
+        code: '488d0505000000500f28c0c3' }));
+    const { failures, exits, stats } = compare(cases, { budget: 100, ...PAST,
+        config: { leaveOut: ['sse'] } });
+    assert.deepEqual(failures, []);
+    assert.equal(exits, cases.length);
+    // Each move, and one start as it is first met.
+    assert.equal(stats.interpreted, cases.length + 1, JSON.stringify(stats));
+});
+
 test('code past 4 GiB: seeded programs and loops as interpreted', ()=>{
     const instructions = pool();
     const straight = Array.from({ length: 200 },

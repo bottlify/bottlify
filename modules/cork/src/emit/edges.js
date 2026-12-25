@@ -5,8 +5,9 @@
  */
 
 import { blockIndex, callsOut } from '../region.js';
-import { i32Table, u8Table } from './workspace.js';
+import { u8Table, wordTable } from './workspace.js';
 
+/** @typedef {import('./workspace.js').Words} Words */
 // A call jumps to a formed callee, but flags are observable at every call.
 // A trap or a switch can enter a block without carrying its memory checks.
 export const JUMP = 1;
@@ -16,7 +17,8 @@ export const RESET = 8;
 export const TEST = 16;
 export const HINT = 32;
 
-/** @typedef {{ first: Int32Array, to: Int32Array }} Paths */
+/** By block, the first of its ways in `to`; `first[count]` past the last's.
+ * @typedef {{ count: number, first: Words, to: Words }} Paths */
 
 /**
  * Edges stay in the original order. Only the two permutations change when
@@ -29,13 +31,13 @@ export class BlockEdges {
      * @param {boolean} callReturn
      */
     constructor(blocks, returns, callReturn){
-        const count = blocks.length;
+        const count = this.count = blocks.length;
         /** @type {Paths | null} */
         this.incoming = null;
         this.original = blockIndex(blocks);
-        this.placed = i32Table(count);
-        this.order = i32Table(count);
-        this.first = i32Table(count + 1);
+        this.placed = wordTable(count);
+        this.order = wordTable(count);
+        this.first = wordTable(count + 1);
         this.exposed = u8Table(count);
         let bound = 0;
         for (let i = 0; i < count; i++)
@@ -44,7 +46,7 @@ export class BlockEdges {
             bound += exit.targets.length + 1 + (exit.table?.entries.length ?? 0)
                 + (returns.get(start)?.length ?? 0);
         }
-        this.to = i32Table(bound);
+        this.to = wordTable(bound);
         this.use = u8Table(bound);
         let end = 0;
         for (let i = 0; i < count; i++)
@@ -148,9 +150,9 @@ export class BlockEdges {
 
     /** @param {number} mask @param {boolean} [reverse] */
     lists(mask, reverse = false){
-        const count = this.order.length;
-        const first = i32Table(count + 1);
-        const to = i32Table(this.first[count]);
+        const { count } = this;
+        const first = wordTable(count + 1);
+        const to = wordTable(this.first[count]);
         let end = 0;
         // Predecessors must stay in emitting order. Count them first, then
         // fill each row backwards so its cursor becomes its start again.
@@ -195,7 +197,7 @@ export class BlockEdges {
         }
         // A branch and its fallthrough can name the same block.
         end = 0;
-        const seen = i32Table(count);
+        const seen = wordTable(count);
         for (let i = 0; i < count; i++)
         {
             let at = first[i];
@@ -211,6 +213,6 @@ export class BlockEdges {
             }
         }
         first[count] = end;
-        return { first, to };
+        return { count, first, to };
     }
 }

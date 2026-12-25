@@ -359,19 +359,21 @@ function putCrt(blocks){
 }
 
 /** Where a part past the shared ones begins; FLAGS: where all end.
- * @param {RegionSummary} summary @param {number} part */
-function placeOf(summary, part){
-    let place = partAt(summary, 0, HEADER, SHARED);
+ * @param {Uint32Array} summary @param {number} part
+ * @param {number} [at]  where it begins in a record's words */
+function placeOf(summary, part, at = 0){
+    let place = partAt(summary, at, at + HEADER, SHARED);
     for (let before = SOURCES; before < part; before++)
     {
-        place += summary[before] * PAST[before - SOURCES];
+        place += summary[at + before] * PAST[before - SOURCES];
     }
     return place;
 }
 
-/** Whether words read from a record are a whole summary. @param {Uint32Array} words */
-export const wholeSummary = words=>words.length >= HEADER
-    && placeOf(words, FLAGS) === words.length;
+/** Whether a record's words from `at` on are a whole summary. @param {Uint32Array} words
+ * @param {number} at */
+export const wholeSummary = (words, at)=>words.length >= at + HEADER
+    && placeOf(words, FLAGS, at) === words.length;
 
 /** Where the parts a region's facts share begin. */
 export const SUMMARY_PARTS = HEADER;
@@ -402,9 +404,16 @@ export function emptyAt(summary, start){
     return 0;
 }
 
+/** @type {[string, number][]} */
+const NO_CRT = [];
+
 /** The C runtime functions formed into a region, and how often each.
  * @param {RegionSummary} summary @returns {[string, number][]} */
 export function crtOf(summary){
+    if (summary[CRT] === 0)
+    {
+        return NO_CRT;
+    }
     /** @type {[string, number][]} */
     const crt = [];
     const end = placeOf(summary, CRT) + summary[CRT];

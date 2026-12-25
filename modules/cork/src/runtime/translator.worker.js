@@ -18,6 +18,7 @@ import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
+import { readJobs, writeFirsts } from './first-rows.js';
 import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 import { createScanJobs } from './scan-job.js';
@@ -170,7 +171,7 @@ function connection(send, loan = null){
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
-     *     first?: Omit<Parameters<typeof formBatch>[0], 'form' | 'maps'>, storeVersion?: number,
+     *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
@@ -245,8 +246,9 @@ function connection(send, loan = null){
                 keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                     raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
-                : formBatch({ ...data.first, form: setup.form, maps },
-                    index=>began(asked.jobs.length + index));
+                : formBatch({ ...data.first, jobs: readJobs(data.first.jobs, data.first.count),
+                    form: setup.form, maps },
+                index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)
             {
@@ -263,7 +265,7 @@ function connection(send, loan = null){
             // Of the regions it asked for, those that were formed again are fewer.
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
                 ? aheadHere(compiled, workspace.memory, layout, features,
-                    data.ahead.slice(0, batch.results.length)) : {};
+                    data.ahead.slice(0, batch.rows.count)) : {};
             // Those of its functions a first call would be felt of: the engine's thread asks for
             // each apart (`publishCompiled`), so what is small does not wait for them here.
             const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
@@ -291,12 +293,12 @@ function connection(send, loan = null){
             const packMs = started + busyMs - packAt;
             send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
                 packMs, ...formed === null ? {}
-                    : { formed: { firsts: formed.firsts, stops: formed.stops } },
+                    : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));
-                loan.add(REGIONS, batch.results.length);
+                loan.add(REGIONS, batch.rows.count);
                 loan.store(BEGAN, 0);
             }
         }

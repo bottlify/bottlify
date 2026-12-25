@@ -24,6 +24,7 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
+import { flagsWritten } from './decode/flag-word.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -1432,7 +1433,7 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
             continue;
         }
         let at = looked.length - 2;
-        while (at >= 0 && looked[at].flagsWritten === 0)
+        while (at >= 0 && flagsWritten(looked[at]) === 0)
         {
             at--;
         }

@@ -3243,7 +3243,6 @@ static u32 sse(const u8 *p)
         u32 isDouble = key == 1 || key == 3, scalar = key >= 2;
         getXmm(&a, reg);
         LOAD_W(b, scalar ? (isDouble ? 8 : 4) : 16);
-        imm = p[len];
         len += 1;
         for (u32 i = 0; i < (scalar ? 1 : isDouble ? 2 : 4); i++)
         {
@@ -3260,7 +3259,6 @@ static u32 sse(const u8 *p)
             u32 v;
             if (mem) { X_READ(ea, 2); v = guest16(ea); }
             else v = regs[rm];
-            imm = p[len];
             len += 1;
             getXmm(&a, reg);
             a.h[imm & 7] = (u16)v;
@@ -3280,7 +3278,6 @@ static u32 sse(const u8 *p)
         if (key > 1) { code = X_LEAVE; break; }
         getXmm(&a, reg);
         LOAD_W(b, 16);
-        imm = p[len];
         len += 1;
         V128 r;
         if (key == 0)

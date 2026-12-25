@@ -426,6 +426,54 @@ export function createRelink(state){
     };
 
     /**
+     * The running regions queued, in chunks, to be relinked. Apart from `relinkStep`, which every
+     * turn asks: its closures would have the engine make their scope at each.
+     * @param {any} store
+     * @returns {boolean} whether there is a queue: not where another's modules are taken first
+     */
+    const relinkBegins = store=>{
+        if (store !== null && !settings.relinkUnrun)
+        {
+            const unentered = [...regions].filter(({ linked, entry })=>!linked
+                && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
+            rt.letGoUnrun(unentered);
+            counts.unrunLetGo += unentered.length;
+        }
+        // A single visit during load should not pin code to a busy loop.
+        const waiting = [...regions].filter(record=>!record.linked);
+        foldHeat(waiting, false);
+        const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
+            .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
+        const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
+        const each = Math.min(settings.relinkCold, settings.relinkRegions);
+        // What ran lately apart from what did not: a module goes whole or stays, and one
+        // region entered now and then kept a load's code with it.
+        const lately = (/** @type {RegionRecord} */ { entry })=>rt.entered.lately(entry);
+        /** @param {(record: RegionRecord) => boolean} left */
+        const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
+            ...chunksOf(byModule(cold.filter(record=>left(record) && lately(record))), each),
+            ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
+                each)];
+        waveBegins(hot, cold);
+        rt.modulesSinceRelink = 0;
+        quietElsewhere = false;
+        adoptionLeft = false;
+        counts.relinks++;
+        // Two executors running the same code held two relinked copies of it, of
+        // different bytes: what another relinked is taken as it made it.
+        if (adopt(waiting, store, left=>{
+            const rest = new Set(left);
+            relinkQueue = queue(record=>rest.has(record));
+            bringBack(relinkQueue[0], store);
+        }))
+        {
+            return false;
+        }
+        relinkQueue = queue(()=>true);
+        return true;
+    };
+
+    /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
      * of translated code, the running regions go in chunks of `relinkRegions` to be
@@ -476,52 +524,19 @@ export function createRelink(state){
                 }
                 claimed = true;
             }
-            if (store !== null && !settings.relinkUnrun)
-            {
-                const unentered = [...regions].filter(({ linked, entry })=>!linked
-                    && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
-                rt.letGoUnrun(unentered);
-                counts.unrunLetGo += unentered.length;
-            }
-            // A single visit during load should not pin code to a busy loop.
-            const waiting = [...regions].filter(record=>!record.linked);
-            foldHeat(waiting, false);
-            const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
-                .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
-            const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
-            const each = Math.min(settings.relinkCold, settings.relinkRegions);
-            // What ran lately apart from what did not: a module goes whole or stays, and one
-            // region entered now and then kept a load's code with it.
-            const lately = (/** @type {RegionRecord} */ { entry })=>rt.entered.lately(entry);
-            /** @param {(record: RegionRecord) => boolean} left */
-            const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
-                ...chunksOf(byModule(cold.filter(record=>left(record) && lately(record))), each),
-                ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
-                    each)];
-            waveBegins(hot, cold);
-            rt.modulesSinceRelink = 0;
-            quietElsewhere = false;
-            adoptionLeft = false;
-            counts.relinks++;
-            // Two executors running the same code held two relinked copies of it, of
-            // different bytes: what another relinked is taken as it made it.
-            if (adopt(waiting, store, left=>{
-                const rest = new Set(left);
-                relinkQueue = queue(record=>rest.has(record));
-                bringBack(relinkQueue[0], store);
-            }))
+            if (!relinkBegins(store))
             {
                 return false;
             }
-            relinkQueue = queue(()=>true);
         }
         // Each chunk waits for its functions on the run's disk, else emitted again.
-        if (waitsStored(relinkQueue[0], store))
+        const left = /** @type {RegionRecord[][]} */ (relinkQueue);
+        if (waitsStored(left[0], store))
         {
             return false;
         }
-        const chunk = (relinkQueue.shift() ?? []).filter(record=>regions.has(record));
-        if (relinkQueue.length === 0)
+        const chunk = (left.shift() ?? []).filter(record=>regions.has(record));
+        if (left.length === 0)
         {
             relinkQueue = null;
         }
@@ -789,8 +804,9 @@ export function createRelink(state){
     // taken in - every call of it left the region (vcall: 569 k transfers in place of 74,
     // by the order the workloads ran in).
     const REFORMS = 3;
-    /** The blocks up to which a region is formed again only for a call to be sampled no more. */
-    const QUIET_BLOCKS = 16;
+    /** The blocks up to which a region is formed again only for a call to be sampled no more: an
+     * eighth of the most one may have, and no fewer than a loop round one call with room beside. */
+    const QUIET_BLOCKS = Math.max(8, settings.maxRegionBlocks / 8);
     // Readings a call's samples are kept for unless it is due by then: a
     // region formed again is built, compiled and run on the baseline tier
     // again, which only a call hot now pays back, not one that gathers its
@@ -976,7 +992,8 @@ export function createRelink(state){
         noteFormedAnew(as);
         return { region, entryTop, stamp: stamp(region.pages), cached: null,
             ...precisionFlags(region, entryTop), loose: rt.loose, wrapped: !rt.readsChecked,
-            flat: !rt.mapped, checked: record.checked === true, ...as };
+            flat: !rt.mapped, byMap: record.byMap === true, checked: record.checked === true,
+            ...as };
     };
     /** One formed again is counted, for its calls or with copies.
      * @param {{ copying?: boolean, quiet?: number }} of */

@@ -31,6 +31,7 @@ import { emitBatch, relinkJob } from './emit-built.js';
 import { ownLayout } from './layout.js';
 import { features } from '../wasm/features.js';
 import { stopsOf } from './translated-once.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 const IMAGE_BASE = 0x401000;
 const REGIONS = 40;
@@ -200,7 +201,7 @@ function copied({ name, read, form }, entry){
         form?.mode ? LAYOUT_64 : LAYOUT, FEATURES);
     const made = module(standing(full, 0, read, ()=>full));
     assert.deepEqual(made, module(full), `${where}: emitted otherwise`);
-    const [one] = made.results;
+    const [one] = resultsOf(made);
     return one.ok && Array.from(one.region.labels).some((at, i, all)=>
         i > 1 && i % 2 === 0 && at < all[i - 2]);
 }

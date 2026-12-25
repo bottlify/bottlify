@@ -19,6 +19,7 @@ import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayo
 import { PageFlag } from './pages.js';
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { RANGE_IMPORT } from '../wasm/encoder.js';
+import { resultsOf } from '../testing/batch-results.fixture.js';
 
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 const OPTIONS = { hash: true, place: true, trapPort: 0xb077, profileCalls: true };
@@ -79,10 +80,10 @@ test('a region whose bytes changed is formed again and answered changed', ()=>{
     // The entry's own first instruction, rewritten as a `nop`.
     first[BASE & 0xfff] = 0x90;
     const changed = relinkBatch({ ...relink, pages }, layout, FEATURES, OPTIONS);
-    assert.deepEqual(changed.results[0], { ok: false, message: 'changed' });
+    assert.deepEqual(resultsOf(changed)[0], { ok: false, message: 'changed' });
     // Its arm of the module is left empty: every other job keeps its place, the one its
     // table index is taken from (the last region holds the entry's block too).
-    assert.deepEqual(changed.results.map(one=>(one.ok ? one.region.exportName : one.message)),
+    assert.deepEqual(resultsOf(changed).map(one=>(one.ok ? one.region.exportName : one.message)),
         ['changed', 'r1', 'r2', 'changed']);
     const exported = WebAssembly.Module.exports(new WebAssembly.Module(changed.module.slice()));
     assert.ok(exported.some(({ name })=>name === 'arms'));
@@ -113,7 +114,7 @@ test('a region formed through an import slot is formed the same on the worker', 
         [page, /** @type {Uint8Array} */ (memory.get(page)).slice()]));
     const built = relinkBatch({ jobs: [{ entry: code, entryTop: 0, hash: region.hash }], pages,
         formable: [...region.pages], form: FORM }, layout, FEATURES, OPTIONS);
-    assert.equal(built.results[0].ok, true, JSON.stringify(built.results[0]));
+    assert.equal(resultsOf(built)[0].ok, true, JSON.stringify(resultsOf(built)[0]));
 });
 
 test('every region is formed the same on the worker from its own pages alone', ()=>{
@@ -134,7 +135,7 @@ test('every region is formed the same on the worker from its own pages alone', (
                     all.get(page))]));
             const built = relinkBatch({ jobs: [job], pages: own, formable: [...region.pages],
                 form: FORM }, layout, FEATURES, OPTIONS);
-            assert.equal(built.results[0].ok, true, `${name} at ${job.entry.toString(16)}`);
+            assert.equal(resultsOf(built)[0].ok, true, `${name} at ${job.entry.toString(16)}`);
         }
     }
 });
@@ -171,9 +172,9 @@ test('a region formed again on a worker is the region the runtime formed, wherev
             /** @type {Uint8Array} */ (pages.get(page))]),
         formable, form,
     }, layout, FEATURES, OPTIONS);
-    assert.deepEqual(relink([...(region.formable ?? [])]).results.map(one=>one.ok), [true],
+    assert.deepEqual(resultsOf(relink([...(region.formable ?? [])])).map(one=>one.ok), [true],
         'told every page forming was told it may form on');
-    assert.deepEqual(relink([...region.pages]).results.map(one=>one.ok), [true],
+    assert.deepEqual(resultsOf(relink([...region.pages])).map(one=>one.ok), [true],
         'told only the pages of its code');
     // With room for the callee it is formed in, and its page is the region's.
     const roomy = formRegion(read, 0x401000, { ...FORM,
@@ -208,7 +209,7 @@ test('regions of one batch are formed on the worker over each one\'s own pages, 
             { entry: 0x402000, entryTop: 0, hash: stub.hash, formable: [...stub.pages] }],
         pages: [...pages], form: FORM,
     }, layout, FEATURES, OPTIONS);
-    assert.deepEqual(built.results.map(one=>(one.ok ? 'ok' : one.message)), ['ok', 'ok']);
+    assert.deepEqual(resultsOf(built).map(one=>(one.ok ? 'ok' : one.message)), ['ok', 'ok']);
 });
 
 test('a relink formed where the pages lie in the guest\'s memory makes the module copies of'
@@ -235,9 +236,9 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
         const ram = relinkPages(memory.buffer, { ...layout, ramBase: at },
             pages.map(([page])=>page));
         const inPlace = relinkBatch({ ...rest, ram }, layout, FEATURES, OPTIONS);
-        assert.ok(inPlace.results.length > 0);
-        assert.deepEqual(inPlace.results.map(result=>result.ok),
-            copied.results.map(result=>result.ok), name);
+        assert.ok(resultsOf(inPlace).length > 0);
+        assert.deepEqual(resultsOf(inPlace).map(result=>result.ok),
+            resultsOf(copied).map(result=>result.ok), name);
         assert.deepEqual(inPlace.module, copied.module, `${name}: the same bytes`);
     }
 });
@@ -291,13 +292,13 @@ test('a relink reads mapped code through the live tables even for a placed emiss
         const direct = relinkBatch({ ...request, ram }, emit, FEATURES);
         const copied = relinkBatch({ ...request, pages: [[page,
             bytes.subarray(frame, frame + 4096)]] }, emit, FEATURES);
-        assert.equal(direct.results[0].ok, true);
+        assert.equal(resultsOf(direct)[0].ok, true);
         assert.deepEqual(direct.module, copied.module);
     }
     bytes[pageFlagsAt(live) + page] = PageFlag.INACCESSIBLE;
     markFrameClosed(table, empty, 3, true);
     const closed = relinkBatch({ ...request, ram }, placedLayout(live), FEATURES);
-    assert.equal(closed.results[0].ok, false);
+    assert.equal(resultsOf(closed)[0].ok, false);
 });
 
 for (const bits of /** @type {const} */ ([32, 64]))
@@ -323,7 +324,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const run = built=>{
             bytes.fill(0);
             bytes.set(code, state.ramBase + entry);
-            const result = built.results[0];
+            const result = resultsOf(built)[0];
             assert.ok(result.ok);
             const instance = new WebAssembly.Instance(new WebAssembly.Module(built.module.slice()),
                 { env });
@@ -349,7 +350,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const fresh = relinkBatch(batch, state, FEATURES);
             const owned = emitBatch([{ region, entryTop: 0, copies: job.copies }], state, FEATURES);
             assert.deepEqual(fresh.module, owned.module);
-            assert.deepEqual(fresh.results, owned.results);
+            assert.deepEqual(resultsOf(fresh), resultsOf(owned));
             const ram = relinkPages(shared, state, [page]);
             new Uint8Array(shared).set(code, state.ramBase + entry);
             const live = { jobs: [job], form, ram };
@@ -360,7 +361,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             for (const one of [taken, reply])
             {
                 assert.deepEqual(one.module, fresh.module);
-                assert.deepEqual(one.results, fresh.results);
+                assert.deepEqual(resultsOf(one), resultsOf(fresh));
             }
             assert.deepEqual(run(taken), run(fresh));
         }
@@ -391,9 +392,9 @@ test('regions formed in shared memory see the same bytes as copied pages across 
         const copied = relinkBatch({ jobs, form, pages: pages.map(page=>
             [page, memory.slice(page * 4096, (page + 1) * 4096)]) }, state, FEATURES, OPTIONS);
         const shared = relinkBatch({ jobs, form, ram }, state, FEATURES, OPTIONS);
-        assert.ok(shared.results.every(r=>r.ok));
+        assert.ok(resultsOf(shared).every(r=>r.ok));
         assert.deepEqual(shared.module, copied.module);
-        assert.deepEqual(shared.results, copied.results);
+        assert.deepEqual(resultsOf(shared), resultsOf(copied));
 
         // A writer may change the same address between two jobs of one batch.
         const entry = jobs[0].entry;
@@ -411,7 +412,7 @@ test('regions formed in shared memory see the same bytes as copied pages across 
                 }
             },
         });
-        assert.ok(mixed.results[0].ok && mixed.results[1].ok);
+        assert.ok(resultsOf(mixed)[0].ok && resultsOf(mixed)[1].ok);
     }
 });
 

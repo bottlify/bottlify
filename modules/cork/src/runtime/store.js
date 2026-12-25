@@ -20,7 +20,7 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { REGION_BLOCKS, formRegion, formShared, formationOf, formedWith } from '../region.js';
+import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { observedBytes } from './live-bytes.js';
 import { stopKinds } from './block-profile.js';
 import { formFirst } from './first-form.js';
@@ -53,7 +53,7 @@ const NO_MODULE = new Uint8Array(0);
  */
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
+    const { cacheVersion, emitLayout, entries, formHere, formedAs, found, leaveOut, profiling,
         guestBytes, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
@@ -62,7 +62,7 @@ export function createStore(state){
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
-    const { batchInstances, checkedAt, counts, formableFrom, inFlight, precisionAt, precisionFlags,
+    const { batchInstances, checkedAt, counts, formableFrom, precisionAt, precisionFlags,
         precisionOf, refused, regions, sharedModule, stamp, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
@@ -85,25 +85,29 @@ export function createStore(state){
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
-        + (settings.crossTailCalls === false ? 'X' : '')
+        // 'X' was the same with tail calls left that could go into another instance.
+        + (settings.crossTailCalls === false ? 'Y' : '')
         // Cut otherwise, the same code would be taken for the other's.
         + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
         // The same code cut otherwise: right for each other, but not what is asked for.
-        + (settings.functionStarts === true ? 'B' : '')
-        + (settings.functionStops === true ? `E${settings.functionStopBytes || ''}` : '')
-        // Named where it is not the usual one, as stores have none for that.
-        + (settings.maxRegionBlocks === REGION_BLOCKS ? '' : `b${settings.maxRegionBlocks}`)
+        + formedAs
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
     const keyAt = cacheKeys(namespace);
+    /** Of a region formed by its image's functions, by which rules. One formed as its image's
+     * map was not there yet is any run's without them, and is kept as that: the next start,
+     * its map ready, forms by it rather than take what was cut without. */
+    const cutByMap = `-m${settings.functionStarts === true ? 'B' : ''}`
+        + (settings.functionStops === true ? `E${settings.functionStopBytes || ''}` : '');
     /** @param {number} entry @param {number} top @param {boolean} any
-     * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat] */
-    const keyFor = (entry, top, any, loose, wrapped, flat)=>keyAt(entry,
+     * @param {boolean} [loose] @param {boolean} [wrapped] @param {boolean} [flat]
+     * @param {boolean} [byMap] */
+    const keyFor = (entry, top, any, loose, wrapped, flat, byMap)=>keyAt(entry,
         `${any ? 'x' : top}${loose ? '-s' : ''}${wrapped === false ? '-q' : ''}`
-        + (flat ? '-f' : ''));
+        + (flat ? '-f' : '') + (byMap ? cutByMap : ''));
     /**
      * The store key of one formed region: its entry, its top, and the run's modes its
      * code is made for -- what a run knows before it forms the region. The region stored
@@ -113,12 +117,13 @@ export function createStore(state){
      * (`anyTop`): of a warm Far Cry run's 2 072 misses, 362 were at another top.
      * @param {{ region: { entry: number, blocks?: import('../region.js').Block[] },
      *     entryTop: number, loose?: boolean, wrapped?: boolean, flat?: boolean,
-     *     anyTop?: boolean }} one */
+     *     byMap?: boolean, anyTop?: boolean }} one */
     const regionKey = one=>{
         // A candidate not formed yet is named by its entry alone, and asked at both.
         one.anyTop ??= ('summary' in one.region || one.region.blocks !== undefined)
             && !usesX87(/** @type {import('../region.js').Region} */ (one.region));
-        return keyFor(one.region.entry, one.entryTop, one.anyTop, one.loose, one.wrapped, one.flat);
+        return keyFor(one.region.entry, one.entryTop, one.anyTop, one.loose, one.wrapped, one.flat,
+            one.byMap);
     };
     /**
      * Where a region's record is put: under its key, or beside the record there under its
@@ -137,7 +142,7 @@ export function createStore(state){
      * The key to ask for a formed region's own version (`storeKey`) where the record under
      * its key is of other bytes, or null.
      * @param {{ region: { hash: string } }} one @param {string} key  its `regionKey`
-     * @param {import('./cache.js').CachedRegion | null | undefined} cached  the record there
+     * @param {import('./cache.js').StoredRegion | null | undefined} cached  the record there
      */
     const besideKey = (one, key, cached)=>(cached?.shape !== undefined
         && cached.shape.hash !== one.region.hash ? `${key}/${one.region.hash}` : null);
@@ -180,7 +185,7 @@ export function createStore(state){
         entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
         floats: record.floats, checked: record.checked, copies: record.copies,
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
-        loose: record.loose, wrapped: record.wrapped, flat: record.flat,
+        loose: record.loose, wrapped: record.wrapped, flat: record.flat, byMap: record.byMap,
         targets: record.targets, anyTop: record.anyTop, byHash: record.byHash });
     /** Whether a running region's summary is read from its record in the store, which every
      * executor reads in place, rather than kept beside it on the heap. */
@@ -229,7 +234,7 @@ export function createStore(state){
                     ? cached : null), ()=>null);
         }));
         /** @type {Map<string, { record: import('./state.js').RegionRecord,
-         *     cached: import('./cache.js').CachedRegion }[]>} */
+         *     cached: import('./cache.js').StoredRegion }[]>} */
         const byModule = new Map();
         const left = [];
         for (const [i, record] of records.entries())
@@ -259,7 +264,7 @@ export function createStore(state){
             }
             for (const { record, cached } of ones)
             {
-                waiting.push({ one: record, built: cached, instance,
+                waiting.push({ one: record, words: cached.words, at: 0, instance,
                     source: taken instanceof Cut ? taken : key,
                     bytes: taken instanceof Cut ? taken.bytes : taken,
                     relink: { store: null, key } });
@@ -404,9 +409,9 @@ export function createStore(state){
      * the record was made of. A record of other bytes is passed over for the one kept
      * beside it under the formed region's hash (`beside`, `storeKey`).
      *
-     * @param {any} one @param {import('./cache.js').CachedRegion | null} cached
-     * @param {import('./cache.js').CachedRegion | null} [beside]  the record at `besideKey`
-     * @returns {import('./cache.js').CachedRegion | null}
+     * @param {any} one @param {import('./cache.js').StoredRegion | null} cached
+     * @param {import('./cache.js').StoredRegion | null} [beside]  the record at `besideKey`
+     * @returns {import('./cache.js').StoredRegion | null}
      */
     const accepted = (one, cached, beside = null)=>{
         const stood = one.region.summary === undefined ? null : one.region;
@@ -730,7 +735,7 @@ export function createStore(state){
         const at = Math.floor(owner / 16);
         // Its start may be a block of another region that lacks this one.
         if (rt.recordOf.get(entries.entryOf(at, owner % 16))?.entry === at
-            || inFlight.has(owner) || !translatable(at)
+            || rt.candidates.flying(Math.floor(owner / 16), owner % 16) || !translatable(at)
             || sentToOwner.has(keyOf(eip, top)))
         {
             return -1;
@@ -794,7 +799,7 @@ export function createStore(state){
      * are gone.
      *
      * @param {any} one  a formed region
-     * @param {import('./cache.js').CachedRegion | null} cached
+     * @param {import('./cache.js').StoredRegion | null} cached
      * @param {import('./state.js').StoredModule | Cut | null} [moduleBytes]  compiled
      *     already where a runtime sharing the store compiled it
      */
@@ -892,7 +897,7 @@ export function createStore(state){
      * with a module of its own or a batch this run has an instance of. What
      * `lookUpOn` and `lookUpLater` both settle a hit by.
      *
-     * @param {import('./cache.js').CachedRegion | null | undefined} cached
+     * @param {import('./cache.js').StoredRegion | null | undefined} cached
      * @returns {string | undefined}
      */
     const moduleWanted = cached=>{
@@ -908,8 +913,9 @@ export function createStore(state){
     /** The same for the choice between a cut and the whole: one another executor of the process
      * runs whole is had whole for next to nothing, so a cut of it is never worth it, up to the
      * size a thread may walk at a time (`sharedWholeBytes`). @param {string} key */
-    const spentOn = key=>(rt.codeShared?.moduleElsewhere(key) === true
-        ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
+    const spentOn = key=>(settings.cutStored === false ? Infinity
+        : rt.codeShared?.moduleElsewhere(key) === true
+            ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
     /** A cut of so many regions was taken, or the batch whole (`cut` null).
      * @param {string} key @param {number} count @param {number | null} cut  its bytes
      * @param {number} bytes  the batch's */
@@ -931,7 +937,7 @@ export function createStore(state){
      * (`cutWorth`), or all of it.
      * @template {Uint8Array | WebAssembly.Module} M
      * @param {string} key @param {M | null} module  compiled: on this thread already, and taken
-     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
+     * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
      * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
      * @returns {import('./state.js').StoredModule | Cut | null}  null for no module
      */
@@ -945,7 +951,7 @@ export function createStore(state){
         noteCut(key, names.size, cut?.length ?? null, module.length);
         return cut === null ? keep(module) : new Cut(cut);
     };
-    /** @param {(import('./cache.js').CachedRegion | null)[]} wanted */
+    /** @param {(import('./cache.js').StoredRegion | null)[]} wanted */
     const namesOf = wanted=>new Set(wanted.map(one=>one?.exportName ?? 'r0'));
     /**
      * A stored batch's regions made a module by a translator, which reads the store itself: on
@@ -954,7 +960,7 @@ export function createStore(state){
      * is done here as without one (`storedModule`).
      *
      * @param {any} store @param {string} key
-     * @param {(import('./cache.js').CachedRegion | null)[]} wanted
+     * @param {(import('./cache.js').StoredRegion | null)[]} wanted
      */
     const madeApart = (store, key, wanted)=>{
         const names = namesOf(wanted);
@@ -1032,7 +1038,7 @@ export function createStore(state){
      * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
      *
      * @param {any} store @param {string} key
-     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
+     * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
      *     [bytes]
      * @returns {import('./state.js').StoredModule | Cut | null | undefined
@@ -1104,10 +1110,12 @@ export function createStore(state){
         {
             answer = take ? take(key) : store.getNow(key);
         }
-        if (answer === undefined || answer === null)
+        if (answer === undefined)
         {
             return answer;
         }
+        // None is an answer too: asked again by the next look of the same batch, it was the
+        // half of what an empty store was asked.
         const cached = decoded(answer);
         known.set(key, cached);
         return cached;
@@ -1125,7 +1133,7 @@ export function createStore(state){
     /** A candidate's store key at the top it is entered at, or at any top.
      * @param {number} eip @param {number} entryTop @param {boolean} anyTop */
     const candidateKey = (eip, entryTop, anyTop)=>keyFor(eip, entryTop, anyTop,
-        rt.loose, !rt.readsChecked, !rt.mapped);
+        rt.loose, !rt.readsChecked, !rt.mapped, rt.formsByMap(eip));
     /**
      * The keys of the batch's candidates from `from` on, both of each (its top's and
      * any top's), that the step has no answer for yet.
@@ -1147,20 +1155,20 @@ export function createStore(state){
         let keys = null;
         for (let at = from; at < step.batch.length; at++)
         {
-            const key = step.batch[at][0];
-            const eip = step.batch[at][1];
+            const key = step.batch[at];
+            const eip = Math.floor(key / 16);
             const owner = storedOwner(eip, key % 16);
+            const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             if (asked)
             {
-                // Publication can change the owner or the run's modes between turns.
-                const request = owner >= 0 ? owner : key;
+                // Between turns the owner can change, the run's modes, and an image's map come.
+                const request = 2 * (owner >= 0 ? owner : key) + (rt.formsByMap(entry) ? 1 : 0);
                 if (asked[at] === request)
                 {
                     continue;
                 }
                 asked[at] = request;
             }
-            const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             const top = owner >= 0 ? owner % 16 : key % 16;
             for (let choice = 0; choice < 2; choice++)
             {
@@ -1471,7 +1479,7 @@ export function createStore(state){
         // A batch module is read once for every record naming it.
         /** @type {Map<string, Promise<import('./state.js').StoredModule | Cut | null>>} */
         const modules = new Map();
-        /** @param {string} key @param {(import('./cache.js').CachedRegion | null)[]} wanted */
+        /** @param {string} key @param {(import('./cache.js').StoredRegion | null)[]} wanted */
         const moduleOf = (key, wanted)=>{
             let pending = modules.get(key);
             if (pending === undefined)

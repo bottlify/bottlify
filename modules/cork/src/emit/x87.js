@@ -66,10 +66,11 @@ import { helperMemory } from './bases.js';
 import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
-import { closeTables, i32Table, openTables, u8Table } from './workspace.js';
+import { closeTables, fillWords, openTables, u8Table, wordTable } from './workspace.js';
 import { IDENTITY, afterBlock, hasMm, isX87, slotOf, stackUse, stackUseRecord, stepPacked,
     withTop } from './x87-stack.js';
 
+/** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../decode/decoder.js').Instruction} Instruction */
 /** @typedef {import('../decode/decoder.js').Operand} Operand */
@@ -262,10 +263,12 @@ function interned(kept, key, make){
 const KEPT = 4096;
 /** @type {Map<number, StackState>} */
 const STATES = new Map();
-/** @param {number} packed @returns {StackState} */
-const unpackState = packed=>interned(STATES, packed, at=>({ top: at & 7,
+/** @param {number} at @returns {StackState} */
+const stateOf = at=>({ top: at & 7,
     slot: Object.freeze([at >> 3 & 7, at >> 6 & 7, at >> 9 & 7, at >> 12 & 7, at >> 15 & 7,
-        at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) }));
+        at >> 18 & 7, at >> 21 & 7, at >> 24 & 7]) });
+/** @param {number} packed @returns {StackState} */
+const unpackState = packed=>interned(STATES, packed, stateOf);
 /** @param {StackState} a @param {StackState} b */
 export function sameState(a, b){
     if (a.top !== b.top)
@@ -323,13 +326,13 @@ export function topAfterCall(block, top){
 function successorTable(region, index){
     const { blocks } = region;
     const returns = inlineReturns(region, index);
-    const first = i32Table(blocks.length + 1);
+    const first = wordTable(blocks.length + 1);
     let bound = 0;
     for (let i = 0; i < blocks.length; i++)
     {
         bound += blocks[i].exit.targets.length + 1 + (returns.get(blocks[i].start)?.length ?? 0);
     }
-    const to = i32Table(bound);
+    const to = wordTable(bound);
     let count = 0;
     for (let i = 0; i < blocks.length; i++)
     {
@@ -406,8 +409,8 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     const entry = index.get(region.entry) ?? 0;
     // By call block, its return address's block when the call is a wasm call, or -1; by
     // block, the call block whose return address it is, or -1.
-    const returnOf = i32Table(count).fill(-1);
-    const callerOf = i32Table(count).fill(-1);
+    const returnOf = wordTable(count, -1);
+    const callerOf = wordTable(count, -1);
     for (let i = 0; i < count; i++)
     {
         const block = blocks[i];
@@ -427,8 +430,8 @@ function trackTables(region, entryTop, callReturn, guess, paths){
      * became seeds: the entry, and every block guarded. None of them is cut by an edge
      * that arrives with another top.
      */
-    const seed = i32Table(count).fill(-1);
-    const seeds = i32Table(count);
+    const seed = wordTable(count, -1);
+    const seeds = wordTable(count);
     seed[entry] = withTop(IDENTITY, entryTop);
     seeds[0] = entry;
     /** @type {Map<number, number>} */
@@ -436,8 +439,8 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     /** @type {Set<number>} */
     const cut = new Set();
     const tables = { blocks, first, to, returnOf, seed, seeds, seedCount: 1, cut, guarded,
-        pending: i32Table(count), ends: i32Table(count), seen: u8Table(count),
-        work: i32Table(2 * count) };
+        pending: wordTable(count), ends: wordTable(count), seen: u8Table(count),
+        work: wordTable(2 * count) };
     // A block met with two tops is guarded as the propagation meets it. What
     // no tracked edge reaches is guessed after, and the propagation run again
     // from it: a pass for each such block in a chain of them, at most.
@@ -494,10 +497,10 @@ function trackTables(region, entryTop, callReturn, guess, paths){
 }
 
 /**
- * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Int32Array,
- *     to: Int32Array, returnOf: Int32Array, seed: Int32Array, seeds: Int32Array,
+ * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Words,
+ *     to: Words, returnOf: Words, seed: Words, seeds: Words,
  *     seedCount: number, cut: Set<number>, guarded: Map<number, number>,
- *     pending: Int32Array, ends: Int32Array, seen: Uint8Array, work: Int32Array }} Tracking
+ *     pending: Words, ends: Words, seen: Uint8Array, work: Words }} Tracking
  *     `pending`: by block, its packed state, -1 for none (a cut block), -2 not reached
  */
 
@@ -528,9 +531,9 @@ function propagate(t, guess){
     // block, since every round that does not stop the loop adds a cut.
     for (let round = 0; round <= count; round++)
     {
-        pending.fill(-2);
+        fillWords(pending, -2, 0, count);
         seen.fill(0);
-        ends.fill(-1);
+        fillWords(ends, -1, 0, count);
         let head = 0;
         let tail = 0;
         for (let s = 0; s < t.seedCount; s++)
@@ -632,9 +635,10 @@ const WRITTEN = [0, 0];
 const packShape = shape=>shape.held | shape.empty << 8 | (shape.c1 ? 1 << 16 : 0);
 /** @type {Map<number, Shape>} */
 const SHAPES = new Map([[0, NOTHING]]);
+/** @param {number} at @returns {Shape} */
+const shapeOf = at=>({ held: at & 0xff, empty: at >> 8 & 0xff, c1: (at & 1 << 16) !== 0 });
 /** @param {number} packed @returns {Shape} */
-const unpackShape = packed=>interned(SHAPES, packed, at=>({ held: at & 0xff,
-    empty: at >> 8 & 0xff, c1: (at & 1 << 16) !== 0 }));
+const unpackShape = packed=>interned(SHAPES, packed, shapeOf);
 /** Everything known: held, empty and C1 clear. */
 const EVERYTHING = 0x1ffff;
 
@@ -700,7 +704,7 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     const count = blocks.length;
     const { index, first, to } = paths;
     // The tracker's states packed, -1 for none.
-    const packed = i32Table(count);
+    const packed = wordTable(count);
     for (let i = 0; i < count; i++)
     {
         const state = states[i];
@@ -710,10 +714,10 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     // By block, its predecessors (`before[from[i]]` up to `before[from[i + 1]]`), then the
     // calls made as wasm calls whose return comes back to it (up to `from[i + 1]` in
     // `returned`, from `returnedFrom[i]`).
-    const from = i32Table(count + 1);
-    const before = i32Table(to.length);
-    const returnedFrom = i32Table(count + 1);
-    const returned = i32Table(count);
+    const from = wordTable(count + 1);
+    const before = wordTable(first[count]);
+    const returnedFrom = wordTable(count + 1);
+    const returned = wordTable(count);
     for (let e = 0; e < first[count]; e++)
     {
         from[to[e] + 1]++;
@@ -755,10 +759,10 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     returnedFrom[0] = 0;
     // What each block reads or pushes into that it has not set itself, what it sets, and
     // the state it ends in (`walkOwn`).
-    const needHeld = i32Table(count);
-    const needEmpty = i32Table(count);
-    const set = i32Table(count);
-    const end = i32Table(count);
+    const needHeld = wordTable(count);
+    const needEmpty = wordTable(count);
+    const set = wordTable(count);
+    const end = wordTable(count);
     for (let i = 0; i < count; i++)
     {
         walkOwn(blocks[i].instructions, packed[i]);
@@ -784,8 +788,8 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
         // at each place, so what one path from a place needs every run
         // through it has, and a branch that does no x87 on one side does not
         // take the need away from the other.
-        const aheadHeld = i32Table(count);
-        const aheadEmpty = i32Table(count);
+        const aheadHeld = wordTable(count);
+        const aheadEmpty = wordTable(count);
         for (let changed = true; changed;)
         {
             changed = false;
@@ -847,8 +851,8 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     }
     // What is known at each block's start: the greatest fixed point, every
     // block starting from everything, so a loop keeps what its body keeps.
-    const known = i32Table(count).fill(EVERYTHING);
-    const after = i32Table(count).fill(EVERYTHING);
+    const known = wordTable(count, EVERYTHING);
+    const after = wordTable(count, EVERYTHING);
     for (let changed = true; changed;)
     {
         changed = false;
@@ -898,8 +902,8 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
  * Whether a block that runs and gets to its end comes to block i along `list`, from
  * `starts[i]` up to `starts[i + 1]`.
  *
- * @param {Int32Array} starts @param {Int32Array} list @param {number} i
- * @param {Uint8Array} runs @param {Int32Array} end
+ * @param {Words} starts @param {Words} list @param {number} i
+ * @param {Uint8Array} runs @param {Words} end
  */
 function reached(starts, list, i, runs, end){
     for (let e = starts[i]; e < starts[i + 1]; e++)
@@ -1125,13 +1129,15 @@ function planCarried(region, states, cut, guarded, shapes, paths){
             mask &= Math.max(takes[to[e]], 0);
             top &= takes[to[e]] >= 0 ? 1 : 0;
         }
-        keeps[i] = interned(KEEPS, mask | top << 8, at=>({ mask: at & 0xff, top: at > 0xff }));
+        keeps[i] = interned(KEEPS, mask | top << 8, keepOf);
     }
     return { takes, keeps };
 }
 
 /** @type {Map<number, { mask: number, top: boolean }>} */
 const KEEPS = new Map();
+/** @param {number} at */
+const keepOf = at=>({ mask: at & 0xff, top: at > 0xff });
 
 /**
  * The emitter's x87 state for one region.
@@ -1447,7 +1453,7 @@ function planFloats(region, analysis, returns){
     const { blocks } = region;
     const count = blocks.length;
     const indexOf = analysis.paths.index;
-    const packed = i32Table(count);
+    const packed = wordTable(count);
     for (let index = 0; index < count; index++)
     {
         const state = states[index];
@@ -1461,8 +1467,8 @@ function planFloats(region, analysis, returns){
         bound += blocks[from].exit.targets.length + 1
             + (returns.get(blocks[from].start)?.length ?? 0);
     }
-    const first = i32Table(count + 1);
-    const edgeTo = i32Table(bound);
+    const first = wordTable(count + 1);
+    const edgeTo = wordTable(bound);
     const carries = u8Table(bound);
     // Whether any edge of the region comes into the block.
     const entered = u8Table(count);
@@ -1510,9 +1516,9 @@ function planFloats(region, analysis, returns){
     first[count] = edges;
     // Only a register the plan knows held at the block's start (`planStack`) is a float
     // there: an empty one's double is whatever was last in it.
-    const holds = i32Table(count);
-    const held = i32Table(count);
-    const numeric = i32Table(count);
+    const holds = wordTable(count);
+    const held = wordTable(count);
+    const numeric = wordTable(count);
     for (let index = 0; index < count; index++)
     {
         const shape = shapes[index] ?? NOTHING;
@@ -1531,11 +1537,11 @@ function planFloats(region, analysis, returns){
         }
     }
     // By block, what it ends with (`floatsAcross`), and what its edges in leave.
-    const endHeld = i32Table(count);
-    const endNumeric = i32Table(count);
-    const endState = i32Table(count);
-    const inHeld = i32Table(count);
-    const inNumeric = i32Table(count);
+    const endHeld = wordTable(count);
+    const endNumeric = wordTable(count);
+    const endState = wordTable(count);
+    const inHeld = wordTable(count);
+    const inNumeric = wordTable(count);
     for (let changed = true, passes = 0; changed && passes < count * 16 + 16; passes++)
     {
         changed = false;
@@ -1797,8 +1803,8 @@ export function x87EntryCheck(e){
     const x = e.x87;
     const count = e.region.blocks.length;
     // The labels tested, in order, and by label its test's place or -1.
-    const labels = i32Table(count);
-    const testOf = i32Table(count).fill(-1);
+    const labels = wordTable(count);
+    const testOf = wordTable(count, -1);
     let tests = 0;
     for (let label = 0; label < count; label++)
     {
@@ -2732,6 +2738,41 @@ export function emitX87(e, instruction, flagsLive){
     }
 }
 
+/** The top stored, or the indefinite the guard found. @param {X87Context} cx @param {Operand} dst */
+function storeTop(cx, dst){
+    storeFloat(cx.e, dst, ()=>{
+        cx.b.localGet(st(cx, 0));
+        orIndefinite(cx);
+    });
+}
+
+/** Whether a quadword `fild` loaded is what is stored: no fault, and the top no NaN.
+ * @param {X87Context} cx @param {boolean} checkNaN */
+function pushExactHeld(cx, checkNaN){
+    const { b } = cx;
+    if (!cx.clear)
+    {
+        b.localGet(Local.t1).op(I32.eqz);
+    }
+    if (checkNaN)
+    {
+        b.localGet(st(cx, 0)).localGet(st(cx, 0)).op(F64.eq);
+        if (!cx.clear)
+        {
+            b.op(I32.and);
+        }
+    }
+}
+
+/** Whether a local's double is a signalling NaN: the all-ones exponent, quiet bit clear, a
+ * fraction. @param {E['b']} b @param {number} local */
+function pushSignals(b, local){
+    b.localGet(local).op(I64.reinterpretF64).i64const(0x7ff8000000000000n).op(I64.and)
+        .i64const(0x7ff0000000000000n).op(I64.eq);
+    b.localGet(local).op(I64.reinterpretF64).i64const(0xfffffffffffffn).op(I64.and)
+        .i64const(0n).op(I64.ne).op(I32.and);
+}
+
 /**
  * The lowering of one x87 instruction (`emitX87`), from its context.
  *
@@ -2879,10 +2920,7 @@ function emitForm(cx){
             }
             else
             {
-                storeFloat(e, dst, ()=>{
-                    b.localGet(st(cx, 0));
-                    orIndefinite(cx);
-                });
+                storeTop(cx, dst);
             }
             if (op === 'fstp')
             {
@@ -2899,33 +2937,19 @@ function emitForm(cx){
                 // that came with the value -- that is stored instead, as the
                 // rounding path does.
                 const checkNaN = (x.exactNaN & 1 << localOf(cx, 0)) !== 0;
-                const exact = ()=>{
-                    if (!cx.clear)
-                    {
-                        b.localGet(Local.t1).op(I32.eqz);
-                    }
-                    if (checkNaN)
-                    {
-                        b.localGet(st(cx, 0)).localGet(st(cx, 0)).op(F64.eq);
-                        if (!cx.clear)
-                        {
-                            b.op(I32.and);
-                        }
-                    }
-                };
                 prepare(e, dst);
                 noteStore(e, 8);
                 b.localGet(Local.addr).localGet(x.shadow[localOf(cx, 0)]);
                 if (!cx.clear || checkNaN)
                 {
                     b.i64const(-0x8000000000000000n);
-                    exact();
+                    pushExactHeld(cx, checkNaN);
                     b.select();
                 }
                 b.store('i64', ram(e));
                 if (!cx.clear || checkNaN)
                 {
-                    exact();
+                    pushExactHeld(cx, checkNaN);
                     b.op(I32.eqz);
                     e.openGuard('indefinite', EMPTY);
                     setStatus(cx, Status.IE);
@@ -3342,15 +3366,8 @@ function emitForm(cx){
             b.localGet(x.temp2).localGet(x.temp2).op(F64.ne).op(I32.or);
             pushFault(cx).op(I32.eqz).op(I32.and);
             e.openIf('nanOperand', EMPTY);
-            /** A signalling NaN in the local: the all-ones exponent, quiet bit clear, a fraction. */
-            const signals = (/** @type {number} */ local)=>{
-                b.localGet(local).op(I64.reinterpretF64).i64const(0x7ff8000000000000n).op(I64.and)
-                    .i64const(0x7ff0000000000000n).op(I64.eq);
-                b.localGet(local).op(I64.reinterpretF64).i64const(0xfffffffffffffn).op(I64.and)
-                    .i64const(0n).op(I64.ne).op(I32.and);
-            };
-            signals(x.temp);
-            signals(x.temp2);
+            pushSignals(b, x.temp);
+            pushSignals(b, x.temp2);
             b.op(I32.or);
             e.openIf('signalling', EMPTY);
             setStatus(cx, Status.IE);
@@ -4226,6 +4243,19 @@ function clearC1(cx){
     }
 }
 
+/** Which region met a stack fault first, entered at which top, and the stack as it found it.
+ * @param {X87Context} cx */
+function noteFault(cx){
+    const { e, b } = cx;
+    const at = cx.nanAt + NanRecord.FAULT_REGION;
+    noteFirst(cx, NanRecord.FAULT, ()=>{
+        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
+        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
+        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
+        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
+    });
+}
+
 /**
  * The stack-fault check: t1 (`pushFault`) is set when a source ST(i) is empty or a
  * push finds its register held, and IE and SF are raised. The
@@ -4243,7 +4273,7 @@ function clearC1(cx){
  * @param {boolean} [fill]
  */
 function guard(cx, fill = false){
-    const { e, x, b, precise, state, use, known, nanAt } = cx;
+    const { e, x, b, precise, state, use, known } = cx;
     const { sources, pushes } = use;
     cx.clear = false;
     let read = 0;
@@ -4275,10 +4305,14 @@ function guard(cx, fill = false){
     x.guards++;
     // A page an operand lies on faults before the stack does: the processor leaves the x87 as
     // it was, and the instruction is run again on it once the page is there.
-    const operand = e.current.operands.find(one=>one.kind === 'mem');
-    if (operand !== undefined)
+    const { operands } = e.current;
+    for (let k = 0; k < operands.length; k++)
     {
-        prepare(e, operand);
+        if (operands[k].kind === 'mem')
+        {
+            prepare(e, operands[k]);
+            break;
+        }
     }
     if (((read | (overflowChecked ? into : 0)) & known.stale) !== 0)
     {
@@ -4302,14 +4336,10 @@ function guard(cx, fill = false){
     b.localGet(Local.t1);
     e.openGuard('fault', EMPTY);
     setStatus(cx, Status.IE | Status.SF);
-    // Which region, entered at which top, and the stack as it found it.
-    noteFirst(cx, NanRecord.FAULT, ()=>{
-        const at = nanAt + NanRecord.FAULT_REGION;
-        atState(e.context, b).i32const(e.region.entry).storeAt('i32', at);
-        atState(e.context, b).i32const(e.entryTop).storeAt('i32', at + 4);
-        atState(e.context, b).localGet(Local.x87Empty).storeAt('i32', at + 8);
-        atState(e.context, b).localGet(Local.x87Top).storeAt('i32', at + 12);
-    });
+    if (cx.nanAt >= 0)
+    {
+        noteFault(cx);
+    }
     if (overflowChecked)
     {
         // An underflow of a source comes first: C1 says nothing of the push then.
@@ -4725,7 +4755,12 @@ function loadFloat(e, operand, mode = 'checked'){
     {
         return;
     }
-    // A NaN hunt's record of a NaN read from memory, and the address it was read from.
+    noteLoaded(e, at);
+}
+
+/** A NaN hunt's record of a NaN read from memory, and the address it was read from.
+ * @param {E} e @param {number} at */
+function noteLoaded(e, at){
     const { b } = e;
     const value = e.x87.temp3;
     b.localTee(value).localGet(value).op(F64.ne);
@@ -4839,74 +4874,100 @@ function loadFloatValue(e, operand, mode = 'checked'){
  * @param {E} e @param {Operand} operand @param {() => void} pushValue
  */
 function storeFloat(e, operand, pushValue){
-    const { b } = e;
     prepare(e, operand, throughOf(e, operand));
     noteStore(e, operand.size);
-    const at = e.context.precise === true ? e.layout.nanFirst ?? -1 : -1;
-    if (at >= 0)
+    if (e.context.precise === true)
     {
-        // A NaN hunt's record of a NaN stored, and the address it went to.
-        const value = e.x87.temp3;
-        pushValue();
-        b.localTee(value).localGet(value).op(F64.ne);
-        b.if(EMPTY);
-        noteEvent(e, NanRecord.STORE, ()=>{
-            atState(e.context, b).localGet(Local.addr)
-                .storeAt('i32', at + NanRecord.STORE + 8);
-        });
-        b.end();
-        pushValue = ()=>b.localGet(value);
+        storePrecise(e, operand, pushValue);
+        return;
     }
     if (operand.size === 10)
     {
-        pushValue();
-        b.localGet(Local.addr);
-        placedAddress(e);
-        b.call(/** @type {number} */ (e.context.f64ToF80));
-        return;
-    }
-    if (e.context.precise === true)
-    {
-        // A signalling NaN stored to a single or a double raises IE and goes
-        // out quiet (the SDM's FST); the extended format takes it as it is.
-        const value = e.x87.temp;
-        pushValue();
-        b.localSet(value);
-        b.localGet(value).op(I64.reinterpretF64).i64const(0x7ff8000000000000n).op(I64.and)
-            .i64const(0x7ff0000000000000n).op(I64.eq);
-        b.localGet(value).op(I64.reinterpretF64).i64const(0xfffffffffffffn).op(I64.and)
-            .i64const(0n).op(I64.ne).op(I32.and);
-        e.openGuard('signalling', EMPTY);
-        b.localGet(Local.x87Status).i32const(Status.IE).op(I32.or).localSet(Local.x87Status);
-        b.localGet(value).op(I64.reinterpretF64).i64const(0x0008000000000000n).op(I64.or)
-            .op(F64.reinterpretI64).localSet(value);
-        e.close();
-        pushValue = ()=>b.localGet(value);
-    }
-    if (operand.size === 4 && e.context.precise === true)
-    {
-        // A nonzero value below the smallest normal single underflows: UE
-        // (masked: the store still happens, denormal or zero).
-        pushValue();
-        b.localSet(e.x87.temp);
-        b.localGet(e.x87.temp).op(F64.abs).f64const(2 ** -126).op(F64.lt);
-        b.localGet(e.x87.temp).f64const(0).op(F64.ne).op(I32.and);
-        e.openGuard('underflow', EMPTY);
-        b.localGet(Local.x87Status).i32const(Status.UE).op(I32.or).localSet(Local.x87Status);
-        e.close();
-        b.localGet(Local.addr).localGet(e.x87.temp).op(F32.demoteF64)
-            .store('f32', ram(e));
+        storeExtended(e, pushValue);
         return;
     }
     // Off esp, the displacement the store's own offset, as an integer store's.
     const offset = accessAddress(e, operand);
     pushValue();
+    storeValue(e, operand, offset);
+}
+
+/** @param {E} e @param {Operand} operand @param {number} offset */
+function storeValue(e, operand, offset){
     if (operand.size === 4)
     {
-        b.op(F32.demoteF64).store('f32', ramAt(offset));
+        e.b.op(F32.demoteF64).store('f32', ramAt(offset));
         return;
     }
-    b.store('f64', ramAt(offset));
+    e.b.store('f64', ramAt(offset));
+}
+
+/** @param {E} e @param {() => void} pushValue */
+function storeExtended(e, pushValue){
+    pushValue();
+    e.b.localGet(Local.addr);
+    placedAddress(e);
+    e.b.call(/** @type {number} */ (e.context.f64ToF80));
+}
+
+/** A NaN hunt's record of a NaN stored, and the address it went to; what pushes the value again.
+ * @param {E} e @param {number} at @param {() => void} pushValue @returns {() => void} */
+function noteStored(e, at, pushValue){
+    const { b } = e;
+    const value = e.x87.temp3;
+    pushValue();
+    b.localTee(value).localGet(value).op(F64.ne);
+    b.if(EMPTY);
+    noteEvent(e, NanRecord.STORE, ()=>{
+        atState(e.context, b).localGet(Local.addr).storeAt('i32', at + NanRecord.STORE + 8);
+    });
+    b.end();
+    return ()=>b.localGet(value);
+}
+
+/** `storeFloat` where nothing is relaxed: the exceptions a store raises, a NaN hunt's record.
+ * @param {E} e @param {Operand} operand @param {() => void} pushValue */
+function storePrecise(e, operand, pushValue){
+    const { b } = e;
+    const at = e.layout.nanFirst ?? -1;
+    if (at >= 0)
+    {
+        pushValue = noteStored(e, at, pushValue);
+    }
+    if (operand.size === 10)
+    {
+        storeExtended(e, pushValue);
+        return;
+    }
+    // A signalling NaN stored to a single or a double raises IE and goes
+    // out quiet (the SDM's FST); the extended format takes it as it is.
+    const quieted = e.x87.temp;
+    pushValue();
+    b.localSet(quieted);
+    pushSignals(b, quieted);
+    e.openGuard('signalling', EMPTY);
+    b.localGet(Local.x87Status).i32const(Status.IE).op(I32.or).localSet(Local.x87Status);
+    b.localGet(quieted).op(I64.reinterpretF64).i64const(0x0008000000000000n).op(I64.or)
+        .op(F64.reinterpretI64).localSet(quieted);
+    e.close();
+    if (operand.size === 4)
+    {
+        // A nonzero value below the smallest normal single underflows: UE
+        // (masked: the store still happens, denormal or zero).
+        // Changes nothing: goes with the next version of the stored code (`CACHE_VERSION`).
+        b.localGet(quieted).localSet(quieted);
+        b.localGet(quieted).op(F64.abs).f64const(2 ** -126).op(F64.lt);
+        b.localGet(quieted).f64const(0).op(F64.ne).op(I32.and);
+        e.openGuard('underflow', EMPTY);
+        b.localGet(Local.x87Status).i32const(Status.UE).op(I32.or).localSet(Local.x87Status);
+        e.close();
+        b.localGet(Local.addr).localGet(quieted).op(F32.demoteF64)
+            .store('f32', ram(e));
+        return;
+    }
+    const offset = accessAddress(e, operand);
+    b.localGet(quieted);
+    storeValue(e, operand, offset);
 }
 
 /**

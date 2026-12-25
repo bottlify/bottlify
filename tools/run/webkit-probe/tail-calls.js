@@ -143,7 +143,7 @@ const CODE = 0x1000;
  * dec ecx; jnz L; hlt; F: inc edx; ret. With `split` the callee is translated
  * first, alone, so it and the loop are two modules and every call and return
  * transfers between instances; without, one module. `cross` false is the
- * engine's workaround for iOS 27 (crossTailCalls: false with dispatch): a
+ * engine's workaround for iOS 27 (crossTailCalls: false; here with dispatch): a
  * transfer out of a module returns to this loop, one inside it stays a tail call.
  *
  * @param {{ cross: boolean, split: boolean, shared?: boolean, n?: number }} spec

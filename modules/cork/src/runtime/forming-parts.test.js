@@ -21,6 +21,8 @@ import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { callingLoop, machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
+import { Candidates } from './candidates.js';
+import { heldTranslator } from '../testing/held-translator.fixture.js';
 
 /** Why a test of the entry hash cannot run here. */
 const NO_TAIL_CALLS = 'this host\'s wasm has no tail calls: every region leaves for the host'
@@ -227,41 +229,6 @@ test('a batch left half formed is formed on with no further ask', async()=>{
         await m.runtime.flush();
     }
 });
-
-/**
- * A translator lent as a pool lends one, which says it is ready and then holds
- * every batch it is given: busy for as long as a test wants.
- */
-function heldTranslator(){
-    /** @type {any[]} */
-    const held = [];
-    /** @type {((data: any) => void) | null} */
-    let answer = null;
-    /** @type {((reason: string) => void) | null} */
-    let lost = null;
-    return {
-        held,
-        ready: ()=>answer?.({ ready: true }),
-        lose: ()=>lost?.('gone'),
-        /** Answers the last batch with none. */
-        fail: ()=>answer?.({ id: held.at(-1).id, message: 'failed' }),
-        adapter: {
-            post: (/** @type {any} */ message)=>{
-                if (message?.ready !== true)
-                {
-                    held.push(message);
-                }
-            },
-            onMessage: (/** @type {(data: any) => void} */ handler)=>{
-                answer = handler;
-            },
-            onLost: (/** @type {(reason: string) => void} */ handler)=>{
-                lost = handler;
-            },
-            terminate: ()=>{},
-        },
-    };
-}
 
 const turn = ()=>new Promise(resolve=>setTimeout(resolve, 5));
 
@@ -744,8 +711,8 @@ test('an idle feed checks the workers and hot buckets in place', async()=>{
         settings: { translate: true }, profileAt: 0, sampleCalls(){}, readModules(){},
         translators: [translator], freeTranslator: ()=>translator, batchesOut: ()=>false,
         toPublish: [], uncompiled: new Set(),
-        leaveOut: new Set(), copiesWanted: new Set(), queue: new Map(),
-        buckets: Array.from({ length: 16 }, ()=>new Map()), HOT_BUCKET: 10,
+        leaveOut: new Set(), copiesWanted: new Set(), candidates: new Candidates(undefined),
+        HOT_BUCKET: 3,
         reformStep: ()=>false, relinkStep: ()=>false,
     });
     const bytes = await bytesPerCall(translateNow);
