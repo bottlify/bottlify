@@ -45,7 +45,7 @@ const LOSSES = 3;
  */
 export function createUnpacker({ memory, place, give, open = openWorker, idleMs = IDLE_MS }){
     const counts = { blocks: 0, bytes: 0, requests: 0, opened: 0, lost: 0 };
-    /** @typedef {Packed & { done: (length: number | null) => void, fail: (e: Error) => void }} Job */
+    /** @typedef {Packed & { done: (length: number | null) => void }} Job */
     /** @type {Job[]} */
     const queue = [];
     /** What the worker has, by its slot. @type {Map<number, Job>} */
@@ -96,7 +96,7 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
         }
     };
     const restIfEmpty = ()=>{
-        if (out.size === 0 && lines.size === 0)
+        if (out.size === 0 && queue.length === 0 && lines.size === 0)
         {
             emptied?.();
         }
@@ -309,8 +309,8 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
             {
                 return Promise.resolve(null);
             }
-            return new Promise((done, fail)=>{
-                queue.push({ ...packed, done, fail });
+            return new Promise(done=>{
+                queue.push({ ...packed, done });
                 hand();
             });
         },
@@ -342,15 +342,15 @@ export function createUnpacker({ memory, place, give, open = openWorker, idleMs 
         },
         /** `requests`: ranges brought; `opened`: workers started; `lost`: those that ended by themselves. */
         counts: ()=>({ ...counts }),
-        /** Settles once no thread writes into the run's memory; what was not begun is not done. */
+        /** Settles once no thread writes into the run's memory: the requests are let go of, and
+         * what came already is checked and unpacked, or left to the caller. */
         async close(){
             closed = true;
-            queue.splice(0).forEach(job=>job.fail(new Error('the bundle was closed')));
             for (const at of lines.keys())
             {
                 worker?.raw?.post({ line: at, say: 'stop' });
             }
-            if (out.size > 0 || lines.size > 0)
+            if (out.size > 0 || queue.length > 0 || lines.size > 0)
             {
                 await /** @type {Promise<void>} */ (new Promise(resolve=>{
                     emptied = resolve;
