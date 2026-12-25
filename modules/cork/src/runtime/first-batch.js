@@ -112,9 +112,7 @@ function eachStart(summary, top, each){
  * The regions of `jobs` and the callees they bring, in order; and of those formed, the jobs a
  * batch emits them by (`from`: which of `firsts` each is) and the pages it reads.
  * @param {{ jobs: FirstJob[], ram: import('./emit-built.js').RelinkPages,
- *     form: Parameters<typeof formRegion>[2], around: Around,
- *     maps?: import('@bottlify/cellar').Reader | null,
- *     former?: Former | null }} request  `maps`: reads the images'; `former`: asked first
+ *     form: Parameters<typeof formRegion>[2], around: Around } & Helped} request
  * @param {(index: number) => void} [progress]
  * @returns {Formed & { jobs: import('./emit-built.js').RelinkJob[], from: number[],
  *     pages: number[], over: import('./emit-built.js').FormedOver }}

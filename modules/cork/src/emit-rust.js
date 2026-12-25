@@ -25,12 +25,12 @@ export const Answer = Object.freeze({
     RELAXED_LENGTH: 13, BLOCKS: 14, BLOCKS_LENGTH: 15, BYTES: 16, FULL: 17, HASH: 18,
     PAGES: 20, PAGES_LENGTH: 21, READS: 22, READS_LENGTH: 23, GRANTED: 24, GRANTED_LENGTH: 25,
     SOURCES: 26, SOURCES_LENGTH: 27, SOURCE_BYTES: 28, SOURCE_BYTES_LENGTH: 29,
-    FUSED: 38, REFUSALS: 39, REFUSALS_LENGTH: 40,
+    FUSED: 38, PRIVATE: 39, PRIVATE_LENGTH: 40, REFUSALS: 41, REFUSALS_LENGTH: 42,
 });
 
 /** What it takes of the memory besides its statics: a stack, and room for a region's tables, of
  * which only what the largest region met has used is ever written. */
-const STACK = 64 << 10;
+const STACK = 128 << 10;
 const TABLES = 32 << 20;
 /** What an instance takes before its tables. */
 const BEFORE = Math.ceil(STATICS / 16) * 16 + STACK;
@@ -72,10 +72,10 @@ export function createRustEmitter(memory, at, module = compileRustEmitter(), roo
         __table_base: pointer(0),
     } }).exports);
     exports.__wasm_apply_data_relocs();
-    exports.place(stack + STACK, room - BEFORE);
+    exports.place(stack + STACK, room - BEFORE, STACK);
     const bytes = new Uint8Array(buffer);
-    const words = new Uint32Array(buffer, exports.answer_at(), 41);
-    const formed = new Uint32Array(buffer, exports.formed_at(), 41);
+    const words = new Uint32Array(buffer, exports.answer_at(), 43);
+    const formed = new Uint32Array(buffer, exports.formed_at(), 43);
     /** @param {Uint32Array} of */
     const refusal = (of = words)=>`${WHY[of[0]]}${of[0] === 1 || of[0] === 5
         ? `: ${OPERATIONS[of[1]]}` : ` at ${of[1].toString(16)}`}`;

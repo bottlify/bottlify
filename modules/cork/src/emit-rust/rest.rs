@@ -7,12 +7,12 @@
 //! rest - the integer instructions compilers write less often: a condition's value, wide products
 //! and quotients, rotates, bits, exchanges, and a frame let go.
 
-use crate::body::{op, EMPTY, LOAD, LOAD_F64, STORE};
-use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, ZF};
+use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_F64, STORE};
+use crate::decode::{Ins, Operand, CF, DF, IMM, MEM, NONE, OF, REG, TF, USER_FLAGS, ZF};
 use crate::flags;
 use crate::integer::load_of;
 use crate::memory::{PLAIN, THROUGH};
-use crate::region::{exit, local, name, Emitter, TSC};
+use crate::region::{exit, local, name, Emitter, RARE, TSC};
 use crate::tables::*;
 
 impl Emitter<'_> {
@@ -151,6 +151,76 @@ impl Emitter<'_> {
                 self.b.get(local::T2);
                 self.write_own(2, 4, false);
                 self.close();
+            }
+            PUSHF => {
+                self.materialise();
+                self.b.get(local::FLAGS).i32(2).op(op::OR);
+                self.push(size);
+            }
+            POPF => {
+                let writable = (USER_FLAGS & if size == 2 { 0xffff } else { u32::MAX }) as i32;
+                self.materialise();
+                self.stack_access(size);
+                // No translated code runs with TF set: one that sets it is the interpreter's.
+                self.b.get(local::ADDR);
+                self.load_guest(LOAD_16U, self.cfg.ram_base);
+                self.b.i32(TF as i32).op(op::AND);
+                self.open_guard(name::ANY);
+                self.exit_before(exit::UNTRANSLATED, RARE);
+                self.close();
+                self.b.get(local::ADDR);
+                self.load_guest(load_of(size), self.cfg.ram_base);
+                self.b.i32(writable).op(op::AND).get(local::FLAGS).i32(!writable).op(op::AND)
+                    .op(op::OR).i32(2).op(op::OR).set(local::FLAGS);
+                self.add_stack(size as i32);
+            }
+            PUSHAD => {
+                // The pointer as it was goes in its slot; the whole span is tested first.
+                let esp = self.register(4);
+                self.b.get(esp).set(local::T1).get(esp).i32(8 * size as i32).op(op::SUB)
+                    .set(local::ADDR);
+                self.check_access(8 * size, false);
+                for r in 0..8 {
+                    let from = if r == 4 { local::T1 } else { self.register(r) };
+                    self.b.get(from);
+                    self.push(size);
+                }
+            }
+            POPAD => {
+                self.stack_access(8 * size);
+                let esp = self.register(4);
+                for r in (0..8).rev() {
+                    self.b.get(esp);
+                    self.load_guest(load_of(size), self.cfg.ram_base);
+                    if r == 4 {
+                        self.b.drop();
+                    } else {
+                        self.write_own(r, size, false);
+                    }
+                    self.add_stack(size as i32);
+                }
+            }
+            LAHF => {
+                self.materialise();
+                self.b.get(local::FLAGS).i32(0xd5).op(op::AND).i32(2).op(op::OR);
+                self.write_reg(&Operand { kind: REG, reg: 0, size: 1, high: true, ..NONE }, false);
+            }
+            SAHF | CLC | STC | CMC if !live => {}
+            SAHF => {
+                self.eager_write(0xd5);
+                self.push_register(0);
+                self.b.i32(8).op(op::SHR_U).i32(0xd5).op(op::AND).get(local::FLAGS).op(op::OR)
+                    .set(local::FLAGS);
+            }
+            CLC => self.eager_write(CF),
+            STC => {
+                self.eager_write(CF);
+                self.b.i32(1);
+                self.or_flag(CF);
+            }
+            CMC => {
+                self.materialise();
+                self.b.get(local::FLAGS).i32(CF as i32).op(op::XOR).set(local::FLAGS);
             }
             CLD | STD => {
                 self.b.get(local::FLAGS);

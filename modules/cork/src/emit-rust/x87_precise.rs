@@ -12,8 +12,8 @@ use crate::body::{op, Access, EMPTY, LOAD, LOAD_I64, STORE, STORE_16, STORE_I64}
 use crate::decode::Operand;
 use crate::memory::PLAIN;
 use crate::region::{local, name, Emitter};
-use crate::x87::{f64s, i64s, status, Form, INFINITY, LOAD_F32, LOAD_F64, QUIET, STORE_F32,
-    STORE_F64};
+use crate::x87::{f64s, i64s, status, Form, INFINITY, LOAD_F32, LOAD_F64, QUIET, STORE_F32};
+use crate::body::STORE_F64;
 use crate::x87_plan::c1_clear;
 
 /// A NaN hunt's record in the state page, and each event in it: its first instruction, how often

@@ -34,8 +34,9 @@ const RUN_LIMIT: i32 = 4096;
 /// The locals the strings of a function ask for, or -1.
 #[derive(Clone, Copy)]
 pub struct StringLocals {
-    /// By pointer, the delta of the frame taken for it.
-    deltas: [i32; 8],
+    /// The delta of the frame taken for a pointer, by the pointer's local.
+    deltas: [(u32, u32); 6],
+    pointers: usize,
     to: i32,
     from: i32,
     away: i32,
@@ -45,7 +46,7 @@ pub struct StringLocals {
 
 impl StringLocals {
     pub const NONE: StringLocals =
-        StringLocals { deltas: [-1; 8], to: -1, from: -1, away: -1, at: -1, end: -1 };
+        StringLocals { deltas: [(0, 0); 6], pointers: 0, to: -1, from: -1, away: -1, at: -1, end: -1 };
 }
 
 /// The pointers a string instruction moves, and whether it stores through each.
@@ -96,20 +97,26 @@ impl Emitter<'_> {
 
     // --- The frames of the runs.
 
-    /// The delta of the frame taken for a pointer.
-    fn pointer_delta(&mut self, pointer: i8) -> u32 {
-        self.string_local(|locals| &mut locals.deltas[pointer as usize])
+    /// The delta of the frame taken for the pointer in a local.
+    fn pointer_delta(&mut self, pointer: u32) -> u32 {
+        let count = self.strings.pointers;
+        if let Some(held) = self.strings.deltas[..count].iter().find(|held| held.0 == pointer) {
+            return held.1;
+        }
+        let made = self.new_local(I32);
+        self.strings.deltas[count] = (pointer, made);
+        self.strings.pointers += 1;
+        made
     }
 
     /// Takes the frame a pointer lies in, and pushes whether it is away.
-    fn take_frame(&mut self, pointer: i8) {
+    pub fn take_frame(&mut self, pointer: u32) {
         if self.cfg.flat {
             self.b.i32(0);
             return;
         }
         let entry = self.pointer_delta(pointer);
-        let r = self.register(pointer);
-        self.b.get(r);
+        self.b.get(pointer);
         self.frame_slot();
         self.load_mmu();
         self.b.tee(entry).i32(AWAY).op(op::AND);
@@ -117,7 +124,7 @@ impl Emitter<'_> {
     }
 
     /// The same for the bytes from it on: whether a frame they reach is away or lies elsewhere.
-    fn take_frames(&mut self, pointer: i8, bytes: u32) {
+    pub fn take_frames(&mut self, pointer: u32, bytes: u32) {
         self.take_frame(pointer);
         if self.cfg.flat {
             return;
@@ -125,9 +132,8 @@ impl Emitter<'_> {
         let away = self.string_local(|locals| &mut locals.away);
         let at = self.string_local(|locals| &mut locals.at);
         let last = self.string_local(|locals| &mut locals.end);
-        let r = self.register(pointer);
-        self.b.set(away).get(r).i32(16).op(op::SHR_U).set(at);
-        self.b.get(r).get(bytes).op(op::ADD).i32(1).op(op::SUB).i32(16).op(op::SHR_U).set(last);
+        self.b.set(away).get(pointer).i32(16).op(op::SHR_U).set(at);
+        self.b.get(pointer).get(bytes).op(op::ADD).i32(1).op(op::SUB).i32(16).op(op::SHR_U).set(last);
         self.b.block(EMPTY).loops();
         self.b.get(at).get(last).op(op::GE_U).br_if(1);
         self.b.get(at).i32(1).op(op::ADD).tee(at).i32(2).op(op::SHL);
@@ -138,14 +144,14 @@ impl Emitter<'_> {
         self.b.end().end().get(away);
     }
 
-    fn arm_pointer(&mut self, pointer: i8) {
+    pub fn arm_pointer(&mut self, pointer: u32) {
         if !self.cfg.flat {
             self.armed = self.pointer_delta(pointer) as i32;
         }
     }
 
     /// The address on the stack, in a pointer's frame, made its place in the memory.
-    fn placed_in(&mut self, pointer: i8) {
+    pub fn placed_in(&mut self, pointer: u32) {
         self.arm_pointer(pointer);
         self.placed_address();
         self.armed = -1;
@@ -157,7 +163,8 @@ impl Emitter<'_> {
             let r = self.register(pointer);
             self.b.get(r);
             if !self.cfg.flat {
-                self.placed_in(pointer);
+                let held = self.register(pointer);
+                self.placed_in(held);
             }
         }
         self.b.op(op::SUB);
@@ -344,7 +351,8 @@ impl Emitter<'_> {
         self.b.get(r).i32(12).op(op::SHR_U);
         self.page_flags_apart(LOAD_8U);
         self.b.i32(bits).op(op::AND);
-        self.take_frame(pointer);
+        let held = self.register(pointer);
+        self.take_frame(held);
         self.b.op(op::OR);
     }
 
@@ -354,7 +362,8 @@ impl Emitter<'_> {
         self.b.get(r).get(r).i32(size).op(op::ADD).get(local::T1).op(op::SUB);
         self.goes_up(size);
         self.b.op(op::SELECT);
-        self.placed_in(pointer);
+        let held = self.register(pointer);
+        self.placed_in(held);
     }
 
     /// `rep movs` and `rep stos`: what lies on the pointers' pages, by a copy or a fill. What
@@ -446,13 +455,15 @@ impl Emitter<'_> {
         self.open_loop(name::STRING_PASS);
         let (load, base) = (load_of(one.size), self.cfg.ram_base);
         if cmps {
-            self.arm_pointer(ESI);
+            let held = self.register(ESI);
+            self.arm_pointer(held);
             self.b.get(local::ADDR).get(local::T1).op(op::ADD);
             self.load_guest(load, base);
         } else {
             self.b.get(local::COUNT);
         }
-        self.arm_pointer(EDI);
+        let held = self.register(EDI);
+        self.arm_pointer(held);
         self.b.get(local::ADDR);
         self.load_guest(load, base);
         self.armed = -1;
@@ -585,7 +596,8 @@ impl Emitter<'_> {
     fn place_pointer(&mut self, pointer: i8, into: u32) {
         let r = self.register(pointer);
         self.b.get(r);
-        self.placed_in(pointer);
+        let held = self.register(pointer);
+        self.placed_in(held);
         self.b.set(into);
     }
 
@@ -622,8 +634,10 @@ impl Emitter<'_> {
         self.range_flags(edi, bytes);
         self.b.i32(self.cfg.shut | STORE_FLAGS).op(op::AND).op(op::OR);
         self.branch_if(name::COPY_LOOP);
-        self.take_frames(ESI, bytes);
-        self.take_frames(EDI, bytes);
+        let held = self.register(ESI);
+        self.take_frames(held, bytes);
+        let held = self.register(EDI);
+        self.take_frames(held, bytes);
         self.b.op(op::OR);
         self.lead_of(EDI, ESI);
         self.b.i32(1).op(op::SUB).i32(7).op(op::LT_U).op(op::OR);
@@ -692,10 +706,12 @@ impl Emitter<'_> {
         let [esi, edi] = [ESI, EDI].map(|r| self.register(r));
         let base = self.cfg.ram_base;
         self.b.get(edi).get(at).op(op::ADD);
-        self.arm_pointer(ESI);
+        let held = self.register(ESI);
+        self.arm_pointer(held);
         self.b.get(esi).get(at).op(op::ADD);
         self.load_guest(Access(load.0, 0), base);
-        self.arm_pointer(EDI);
+        let held = self.register(EDI);
+        self.arm_pointer(held);
         self.store_guest(Access(store.0, 0), base);
         self.armed = -1;
     }

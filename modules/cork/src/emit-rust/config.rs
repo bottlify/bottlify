@@ -7,11 +7,13 @@
 //! config - what a module is emitted under (`prepareModule` of `emit/region.js`): how it reaches
 //! the guest's memory and the state, and the functions it calls. JavaScript writes the words.
 
+use crate::decode::{Ins, MM, XMM};
 use crate::module::IMPORTED;
 use crate::x87::math;
+use crate::x87_stack::is_x87;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 42;
+pub const WORDS: usize = 45;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -31,6 +33,8 @@ pub struct Config {
     pub watch_writes: bool,
     /// The region left windows of several accesses too often: each has its own.
     pub own_windows: bool,
+    /// Left to the interpreter by the run's settings: the x87's instructions, MMX's, SSE's.
+    pub leaves: [bool; 3],
     /// A frame may have a closed page: its entry is then asked for (`frame_entry`).
     pub closed: bool,
     /// The state and the tables lie where the instance is told, the pages' flags in a range
@@ -69,6 +73,9 @@ pub struct Config {
     pub span_hit: u32,
     pub window_hit: u32,
     pub frame_entry: u32,
+    /// Told of every transfer between regions, and the global that says whose; 0 unless checked.
+    pub check: u32,
+    pub caller: u32,
     pub transfer: u32,
     pub guest_call: u32,
     /// The call that notes where it went, and where notes go in the state block, or 0.
@@ -110,6 +117,8 @@ pub struct Config {
     /// Raises the invalid operation of a NaN's operands, and notes it for a NaN hunt.
     pub x87_invalid: u32,
     pub math: [u32; math::COUNT],
+    /// The host's own functions, by `does`.
+    pub libm: u32,
 }
 
 const TABLES: u32 = 65536;
@@ -121,22 +130,25 @@ impl Config {
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
             flat: false, hash: false, loose: false, by_table: false, check_reads: false, precise: false,
-            watch_writes: false, own_windows: false, closed: false, placed: false, moved: false, shared: false,
+            watch_writes: false, own_windows: false, leaves: [false; 3], closed: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
             run_top: 0, interrupt: 0, lock_word: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
-            span_hit: 17, window_hit: 18, frame_entry: 19, transfer: 0, guest_call: 0, sampled_call: 0,
+            span_hit: 17, window_hit: 18, frame_entry: 19, check: 0, caller: 0,
+            transfer: 0, guest_call: 0, sampled_call: 0,
             profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
             f80_to_f64: 0, f64_to_f80: 0, f64_to_bcd: 0,
-            x87_round: 0, remainder: 0, x87_invalid: 0, math: [0; math::COUNT],
+            x87_round: 0, remainder: 0, x87_invalid: 0, math: [0; math::COUNT], libm: 0,
         }
     }
 
     pub fn of(words: &[u32; WORDS]) -> Self {
         let flag = |bit: u32| words[0] >> bit & 1 != 0;
+        // Nothing relaxed: every read is tested, a closed page's too.
+        let precise = flag(29);
         Config {
             flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
             moved: flag(7), shared: flag(18),
@@ -154,12 +166,19 @@ impl Config {
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
-            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16) || flag(26),
-            precise: flag(26), x87_invalid: words[41],
+            tail_calls: flag(14), roomy: flag(15), check_reads: flag(16) || precise,
+            precise, x87_invalid: words[44],
             watch_writes: flag(17), interrupt: words[38],
-            closed: flag(24) || flag(26), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
+            closed: flag(24) || precise, own_windows: flag(25), leaves: [flag(26), flag(27), flag(28)], frame_entry: words[39], lock_word: words[40],
+            check: words[41], caller: words[42], libm: words[43],
             arm_host: flag(19),
         }
+    }
+
+    /// Whether an instruction is of a class the run leaves out, the first it is of: x87, MMX, SSE.
+    pub fn leaves_out(&self, one: &Ins) -> bool {
+        let class = if is_x87(one) { 0 } else if one.names(MM) { 1 } else { 2 };
+        self.leaves[class] && (class < 2 || one.names(XMM))
     }
 
     /// A guest register's local: a placed function's parameter for ebx carries the range.

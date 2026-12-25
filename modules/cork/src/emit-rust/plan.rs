@@ -141,9 +141,19 @@ impl Values {
                 self.bump(2);
                 return;
             }
-            CLD | STD => return,
+            CLD | STD | CLC | STC | CMC | SAHF => return,
+            CRT => {
+                let routine = &ROUTINES[one.routine().kind as usize];
+                (0..REGS as i8).filter(|r| routine.writes >> r & 1 != 0).for_each(|r| self.bump(r));
+                self.delta[4] += routine.pops as i64;
+                return;
+            }
+            PUSHF | POPF if !one.narrow => {
+                self.delta[4] += if one.op == PUSHF { -4 } else { 4 };
+                return;
+            }
             // What the planner has no word for may have done anything.
-            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B
+            _ if matches!(one.op, SAL | HLT | OUT | LEAVE | XCHG | XADD | CMPXCHG | CMPXCHG8B | PUSHF | POPF | PUSHAD | POPAD | LAHF
                 | BTS | BTR | BTC)
                 || (SIMD.contains(&one.op) || MMX.contains(&one.op)) && !simd::is_followed(one) => {
                 (0..REGS as i8).for_each(|r| self.bump(r));
@@ -374,8 +384,16 @@ impl<E: Copy> Rows<E> {
     }
 }
 
-/// The windows' ids fit the 13 bits a slot gives one.
+/// The windows' ids fit the 13 bits a slot gives one: `PLAN_WORDS` ends a plan before them.
 const WINDOWS: usize = 1 << 13;
+
+/// The words a plan's rows may come to in the JavaScript's tables, past which a region goes
+/// without one (`PLAN_WORDS` of `memory.js`), and those of each kind of row.
+const PLAN_WORDS: usize = 65536;
+const WINDOW_WORDS: usize = 12;
+const SPAN_WORDS: usize = 6;
+const ALIAS_WORDS: usize = 8;
+const GROUP_WORDS: usize = 14;
 
 #[derive(Clone, Copy)]
 pub struct WindowPlan {
@@ -393,8 +411,9 @@ pub struct WindowPlan {
     /// Of the block being emitted.
     start: usize,
     pub slot: u32,
-    /// Too many windows for the slots.
-    pub past: bool,
+    /// What is left of `PLAN_WORDS`, and whether it did not do.
+    words_left: usize,
+    past: bool,
 }
 
 impl WindowPlan {
@@ -413,6 +432,7 @@ impl WindowPlan {
             span_count: 0,
             start: 0,
             slot: 0,
+            words_left: PLAN_WORDS,
             past: false,
         }
     }
@@ -459,13 +479,15 @@ impl WindowPlan {
         if self.slot & CHECKS == 0 { 0 } else { (self.slot >> GROUP) as i32 }
     }
 
+    fn charge(&mut self, words: usize) {
+        self.past |= words > self.words_left;
+        self.words_left = self.words_left.saturating_sub(words);
+    }
+
     fn add(&mut self, arena: &mut Arena, base: i32, index: i32, scale: i32, origin: i32,
         low: i64, moved: [i64; 2]) -> i32
     {
-        if self.count as usize + 1 >= WINDOWS {
-            self.past = true;
-            return self.count;
-        }
+        self.charge(WINDOW_WORDS);
         self.count += 1;
         let id = self.count;
         let reads = if origin != 0 { self.row(origin).form & READS_ONLY } else { 0 };
@@ -506,10 +528,7 @@ impl WindowPlan {
                 return;
             }
         }
-        if self.span_count as usize + 2 >= WINDOWS * 4 {
-            self.past = true;
-            return;
-        }
+        self.charge(SPAN_WORDS);
         self.span_count += 1;
         let span = self.span_count;
         self.spans.put(arena, span,
@@ -519,6 +538,7 @@ impl WindowPlan {
 
     /// Marks the bytes a window's stores reach.
     pub fn cover(&self, bits: &mut [u32; 4096 / 32], mut head: i32, shift: i64) {
+        crate::deeper();
         while head != 0 {
             let span = *self.span(head.abs());
             let low = shift + span.low;
@@ -682,6 +702,7 @@ impl Planner<'_> {
     fn split(&mut self, t: usize) {
         for r in 1..REGS {
             if (0..r).any(|q| self.values.sym[q] == self.values.sym[r]) {
+                self.plan.charge(ALIAS_WORDS);
                 let own = self.values.next;
                 self.values.next += 1;
                 self.aliases.push(Alias { own, of: self.values.sym[r], by: self.values.delta[r],
@@ -725,6 +746,7 @@ impl Planner<'_> {
     }
 
     fn walk(&mut self, t: usize, fork: i32) {
+        crate::deeper();
         let mark = self.groups.n;
         let old = self.aliases.n;
         if self.plan.inherit[t] >= 0 {
@@ -733,6 +755,9 @@ impl Planner<'_> {
         let mut a = self.first[t];
         let block = self.region.blocks[t];
         for i in 0..block.count {
+            if self.plan.past {
+                return;
+            }
             let one = self.region.ins[block.first + i];
             let n = self.plan.start_of[t] + i as i32;
             let descriptor = self.descriptors[n];
@@ -841,6 +866,7 @@ impl Planner<'_> {
                 g = reuse;
                 self.groups[g] = group;
             } else {
+                self.plan.charge(GROUP_WORDS);
                 g = self.groups.push(group) as i32;
                 self.buckets[bucket] = g;
             }
@@ -919,12 +945,16 @@ impl Planner<'_> {
     /// Lists the windows from before `s` that `s` and the blocks under it use, by the registers
     /// as `s` is entered.
     fn visit(&mut self, t: usize, fork: i32) {
+        crate::deeper();
         let block = self.region.blocks[t];
         let mut a = self.first[t];
         for i in 0..block.count {
             let one = self.region.ins[block.first + i];
             let n = self.plan.start_of[t] + i as i32;
             let descriptor = self.descriptors[n];
+            if self.plan.past {
+                return;
+            }
             let begin = a;
             for k in 0..access_count(descriptor) {
                 let joined = if k > 0 { a += 1; self.extra[a - 1] } else { self.plan.slots[n] };
@@ -1057,7 +1087,9 @@ impl Planner<'_> {
 
     fn run(&mut self) {
         let count = self.region.blocks.len();
+        self.plan.charge(16 * count + self.plan.start_of[count] as usize);
         let saves = self.tree();
+        self.plan.charge((self.forks + saves) as usize * REGS * 3 + self.first[count] as usize);
         for t in 0..count {
             self.least[t] = self.depth[t];
         }
@@ -1068,6 +1100,9 @@ impl Planner<'_> {
                 self.values.fresh();
                 self.walk(t, 0);
             }
+        }
+        if self.plan.past {
+            return;
         }
         let origins = self.plan.count;
         for g in 1..=origins {
@@ -1093,6 +1128,9 @@ impl Planner<'_> {
             }
         }
         self.entries(count);
+        if self.plan.past {
+            return;
+        }
         for g in 1..=origins {
             let row = self.plan.row_mut(g);
             row.origin = g;
@@ -1200,6 +1238,7 @@ impl Planner<'_> {
 /// Plans the accesses of a region's blocks, or of one block alone.
 pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowPlan {
     let count = region.blocks.len();
+    let kept = arena.mark();
     let mut plan = WindowPlan::new(arena, asked.sources.start_of);
     if asked.alone {
         return plan;
@@ -1241,6 +1280,10 @@ pub fn plan_windows(arena: &mut Arena, region: &Region, asked: Asked) -> WindowP
     planner.run();
     let plan = planner.plan;
     arena.aside_to(mark);
+    if plan.past {
+        arena.back_to(kept);
+        return WindowPlan::new(arena, asked.sources.start_of);
+    }
     plan
 }
 

@@ -25,7 +25,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../../tools/lib/common.mjs';
 import * as table from '../src/decode/table.js';
-import { QUICK_BYTES, RUNTIME_HELPERS } from '../src/helpers.js';
+import { CRT_EFFECTS, QUICK_BYTES, RUNTIME_HELPERS, routineKinds } from '../src/helpers.js';
+import { LIBM } from '../src/emit/region.js';
 import { SIMD } from '../src/wasm/simd.js';
 
 const SOURCES = new URL('../src/emit-rust/', import.meta.url);
@@ -45,7 +46,9 @@ const LAYERS = {
         'pop', 'nop', 'call', 'ret', 'jmp', 'hlt', 'jcc', 'out'],
     rest: ['setcc', 'cmovcc', 'cdq', 'cwde', 'leave', 'mul', 'div', 'idiv', 'rol', 'ror', 'shld',
         'shrd', 'bsf', 'bsr', 'bt', 'bts', 'btr', 'btc', 'bswap', 'xchg', 'cmpxchg', 'xadd', 'cld',
-        'std', 'rdtsc', 'cmpxchg8b'],
+        'std', 'rdtsc', 'cmpxchg8b', 'pushf', 'popf', 'pushad', 'popad', 'lahf', 'sahf', 'clc',
+        'stc', 'cmc'],
+    calls: ['crt'],
     strings: ['movs', 'cmps', 'stos', 'lods', 'scas'],
     x87: ['fld', 'fild', 'fld1', 'fldz', 'fldpi', 'fldl2e', 'fldln2', 'fldlg2', 'fldl2t', 'fst',
         'fstp', 'fist', 'fistp', 'fisttp', 'fbstp', 'fbld', 'fxch', 'ffree', 'ffreep', 'fincstp',
@@ -192,6 +195,41 @@ function helperLooks(){
     return [...looks.values()];
 }
 
+/**
+ * The runtime routines a call is made as, by the number JavaScript tells a region's by, and what
+ * each does: those of the host's own functions first, in `libm`'s order.
+ */
+function routineLines(){
+    const kinds = [...routineKinds(RUNTIME_HELPERS).values()];
+    const does = [...new Set([...LIBM, ...kinds.flatMap(kind=>kind.does ?? [])])];
+    const bytes = (/** @type {readonly number[]} */ list = [])=>`&[${list.join(', ')}]`;
+    return [
+        '/// What a routine does.',
+        'pub mod does {',
+        ...does.map((name, at)=>`    pub const ${name.toUpperCase()}: u8 = ${at};`),
+        `    /// Those below it are the host's own functions, by their number.`,
+        `    pub const LIBM: usize = ${LIBM.length};`,
+        '    /// Nothing but its body.', '    pub const NONE: u8 = 255;', '}', '',
+        '/// A runtime routine a call is made as: the instructions formed before and after it, the',
+        '/// registers it writes as bits, and what it takes off the stack.',
+        'pub struct Kind {',
+        '    pub does: u8, pub precise: bool, pub lead: &\'static [u8], pub body: &\'static [u8],',
+        '    pub writes: u8, pub pops: u8,', '}',
+        `pub static ROUTINES: [Kind; ${kinds.length}] = [`,
+        ...kinds.map(kind=>{
+            const effects = kind.does === undefined ? { writes: [], esp: 0 }
+                : CRT_EFFECTS[kind.does];
+            // One that moves the stack by a count it reads leaves a pointer not known.
+            const writes = [...effects.writes, ...effects.esp === null ? [4] : []]
+                .reduce((all, r)=>all | 1 << r, 0);
+            return `    Kind { does: ${kind.does === undefined ? 'does::NONE'
+                : `does::${kind.does.toUpperCase()}`}, precise: ${kind.precise === true}, lead: ${
+                bytes(kind.lead)}, body: ${bytes(kind.body)}, writes: ${writes}, pops: ${
+                effects.esp ?? 0} },`;
+        }), '];', '',
+    ];
+}
+
 /** `tables.rs`, and the operations' names by the number the Rust gives each. */
 export function tablesOf(){
     const names = [...MINE, ...FLOW];
@@ -289,6 +327,7 @@ export function tablesOf(){
         ...Object.entries(LAYERS).slice(1).map(([name, ops])=>`pub const ${name.toUpperCase()}: `
             + `core::ops::Range<u16> = ${MINE.indexOf(ops[0])}..${
                 MINE.indexOf(ops[0]) + ops.length};`),
+        ...routineLines(),
         `/// The operations below this one are emitted here.\npub const MINE: u16 = ${MINE.length};`,
         '',
         "/// The vector operations by their number after wasm's prefix (`wasm/simd.js`).",

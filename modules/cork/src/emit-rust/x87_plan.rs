@@ -71,16 +71,19 @@ pub struct Facts {
 
 pub fn facts_of(region: &Region) -> Facts {
     let mut out = Facts { active: false, control_written: false, exact: false, mixed: false };
-    let (mut load, mut store) = (false, false);
     for one in region.ins.items() {
         out.active |= is_x87(one);
         out.mixed |= one.names(MM);
         out.control_written |= writes_control(one);
-        load |= one.op == FILD && one.ops[1].size == 8;
-        store |= matches!(one.op, FISTP | FISTTP) && one.ops[0].size == 8;
     }
-    out.exact = load && store && !out.mixed;
+    out.exact = !out.mixed && moves_quadwords(region);
     out
+}
+
+pub fn moves_quadwords(region: &Region) -> bool {
+    let any = |is: fn(&Ins) -> bool| region.ins.items().iter().any(is);
+    any(|one| one.op == FILD && one.ops[1].size == 8)
+        && any(|one| matches!(one.op, FISTP | FISTTP) && one.ops[0].size == 8)
 }
 
 pub fn writes_control(one: &Ins) -> bool {

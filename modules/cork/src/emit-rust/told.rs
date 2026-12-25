@@ -9,7 +9,7 @@
 //! here (`form.rs`), written for JavaScript.
 
 use crate::arena::{Arena, Vek, T};
-use crate::decode::{decode, Decoded, Ins};
+use crate::decode::{decode, Decoded, Ins, Routine};
 use crate::form::outside;
 use crate::shape::{Block, Exit, Kind, Region, Table};
 use crate::sites::SITE_BLOCKS;
@@ -34,11 +34,14 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
     let mut tables: Vek<Table> = arena.list(64);
     let mut table_entries: Vek<u32> = arena.list(words.len());
     // The last, given back past what the code has.
-    let mut ins: Vek<Ins> = arena.list(code.len() + 1);
+    let mut ins: Vek<Ins> = arena.list(code.len() + 2 * words.len() + 1);
     let mut from = 0;
     for k in 0..count {
-        let (start, end) = (next(), next());
+        let (start, end, told, after) = (next(), next(), next(), next());
         let first = ins.n as u32;
+        // The routines its calls are made as, by the call's address, in order.
+        let mut routines = if told & ROUTINE != 0 { next() } else { 0 };
+        let mut routine_at = if routines > 0 { next() } else { 0 };
         let mut eip = start;
         while eip != end {
             let read = &mut |address: u32| {
@@ -55,13 +58,20 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
                 return Err((Why::Form, one.op as u32));
             }
             eip = one.next();
+            if routines > 0 && one.eip == routine_at {
+                let routine = Routine { kind: next() as u8, lead: 0, word: next(), slot: next(),
+                    target: next() };
+                expand(&mut ins, &one, routine)?;
+                routines -= 1;
+                routine_at = if routines > 0 { next() } else { 0 };
+                continue;
+            }
             if eip.wrapping_sub(start) > end.wrapping_sub(start) {
                 return Err((Why::Forming, one.eip));
             }
             ins.push(one);
         }
         from += end.wrapping_sub(start) as usize;
-        let told = next();
         let kind = match told & 0xff {
             1 => Kind::Fallthrough,
             2 => Kind::Jcc,
@@ -74,7 +84,6 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
             9 => Kind::Trap,
             _ => return Err((Why::Forming, start)),
         };
-        let after = next();
         if told & STUB != 0 {
             // The call as it is made: through the slot, at its own address and of its length.
             let slot = next();
@@ -124,10 +133,46 @@ pub fn read_formed(arena: &mut Arena, words: T<u32>, code: T<u8>) -> Result<Regi
         sources: Vek::none(), source_bytes: T::none() })
 }
 
+/// The instructions a call to a runtime routine is formed as, at the call's address, the last of
+/// the call's length.
+fn expand(ins: &mut Vek<Ins>, call: &Ins, told: Routine) -> Result<(), (Why, u32)> {
+    let from = ins.n;
+    let kind = &ROUTINES[told.kind as usize];
+    formed(ins, call, kind.lead)?;
+    if kind.does != does::NONE {
+        let lead = (ins.n - from) as u8;
+        ins.push(Ins::of_routine(call, 0, Routine { lead, ..told }));
+    }
+    formed(ins, call, kind.body)?;
+    let last = ins.n - 1;
+    ins[last] = Ins { length: call.length, ..ins[last] };
+    Ok(())
+}
+
+fn formed(ins: &mut Vek<Ins>, call: &Ins, bytes: &[u8]) -> Result<(), (Why, u32)> {
+    let mut from = 0;
+    while from < bytes.len() {
+        let read = &mut |address: u32| {
+            bytes.get(address.wrapping_sub(call.eip) as usize + from).copied().unwrap_or(0)
+        };
+        let Decoded::One(one) = decode(read, call.eip) else {
+            return Err((Why::Undecodable, call.eip));
+        };
+        if one.op >= MINE || one.odd || outside(&one) {
+            return Err((Why::Form, one.op as u32));
+        }
+        from += one.length as usize;
+        ins.push(Ins { length: 0, ..one });
+    }
+    Ok(())
+}
+
 /// Beside an exit's kind: what the run was seen to do there.
 const PREDICTED: u32 = 0x100;
 const QUIET: u32 = 0x200;
 const STUB: u32 = 0x400;
+/// Calls of it are made as routines, which the words tell after the exit's next.
+const ROUTINE: u32 = 0x800;
 
 /// The words `read_formed` reads, of a region formed here.
 pub fn tell(arena: &mut Arena, region: &Region) -> Vek<u32> {
