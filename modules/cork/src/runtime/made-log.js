@@ -7,7 +7,8 @@
 /**
  * What a run goes on making, for a run under observation (`madeLog`): every region published, by
  * why and by the minute, and the addresses met most often under each reason. In a level that no
- * longer changes, anything but nothing is a rule that does not come to rest.
+ * longer changes, anything but nothing is a rule that does not come to rest. And each of them with
+ * its time, for what one executor of a process made that another had made (`tools/lib/made-twice.mjs`).
  */
 
 import { keyOf } from './entries.js';
@@ -26,7 +27,14 @@ const TOLD = 12, REMEMBERED = 1 << 16;
  */
 
 /** @typedef {{ entry: number, entryTop: number, hash: string, form: string, copying?: boolean,
- *     calls?: boolean, again: boolean, returned: boolean, guest: number, stored: boolean }} Made */
+ *     calls?: boolean, again: boolean, returned: boolean, guest: number, stored: boolean,
+ *     spans?: [number, number][] }} Made */
+/**
+ * A region made, not taken from the store: its address, top, bytes' hash and how it is compiled;
+ * why; its code's spans; when the store had none for it last (0: not asked) and when it was
+ * published, in milliseconds of the wall clock, which executors share.
+ * @typedef {{ entry: number, top: number, hash: string, form: string, why: Why,
+ *     spans: [number, number][], missedAt: number, at: number }} MadeRow */
 
 /** @param {() => number} nowMs */
 export function createMadeLog(nowMs){
@@ -44,6 +52,10 @@ export function createMadeLog(nowMs){
     const askedFor = new Set();
     /** By address, why its region was published last, and what for. @type {Map<number, string>} */
     const causes = new Map();
+    /** @type {MadeRow[]} */
+    const rows = [];
+    /** By address, when the store had no record for it last. @type {Map<number, number>} */
+    const missed = new Map();
 
     /** @param {Why} why @param {number} entry @param {number} guest @param {boolean} stored */
     const add = (why, entry, guest, stored)=>{
@@ -76,6 +88,11 @@ export function createMadeLog(nowMs){
             const { entry, entryTop, hash, form, guest, stored } = one;
             const why = whyOf(one);
             add(why, entry, guest, stored);
+            if (!stored && rows.length < REMEMBERED)
+            {
+                rows.push({ entry, top: entryTop, hash, form, why, spans: one.spans ?? [],
+                    missedAt: missed.get(entry) ?? 0, at: Date.now() });
+            }
             if (causes.size < REMEMBERED || causes.has(entry))
             {
                 causes.set(entry, `${why}, ${askedFor.has(entry) ? 'asked for' : 'taken along'}${
@@ -89,6 +106,13 @@ export function createMadeLog(nowMs){
         },
         /** @param {number} entry @param {number} guest */
         relinked: (entry, guest)=>add('relinked', entry, guest, false),
+        /** The store had no record for an address, which is formed. @param {number} entry */
+        missed(entry){
+            if (missed.size < REMEMBERED || missed.has(entry))
+            {
+                missed.set(entry, Date.now());
+            }
+        },
         /** @param {number} entry */
         asked(entry){
             if (askedFor.size < REMEMBERED)
@@ -99,7 +123,7 @@ export function createMadeLog(nowMs){
         /** Why a held region is here: what `published` said of its address last, and whether
          * the program asked for it or a region calling it took it along. @param {number} entry */
         causeOf: entry=>causes.get(entry) ?? 'not known',
-        report: ()=>({ minutes: Object.fromEntries(minutes),
+        report: ()=>({ rows, minutes: Object.fromEntries(minutes),
             // Those met more than once.
             again: Object.fromEntries([...met].map(([why, times])=>[why, [...times]
                 .filter(([, count])=>count > 1).sort((a, b)=>b[1] - a[1]).slice(0, TOLD)
