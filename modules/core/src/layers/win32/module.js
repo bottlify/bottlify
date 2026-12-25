@@ -2095,8 +2095,8 @@ export function createWin32Module(){
             };
             const viewOwner = Symbol('file view');
             const guestHeap = createGuestHeap({
-                allocator: createHeapAllocator({ ...arena, alignment, back: arenaBack,
-                    unback: arenaUnback, returning,
+                allocator: createHeapAllocator({ ...arena, alignment, run: config?.run,
+                    back: arenaBack, unback: arenaUnback, returning,
                     // A gone process's bytes under a block handed out, zeroed as
                     // fresh arena is; not before the machine has its memory.
                     clean: (/** @type {number} */ address, /** @type {number} */ length)=>{
