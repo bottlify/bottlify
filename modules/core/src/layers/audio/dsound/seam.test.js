@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { synthesiseModule } from '../../loader/internal/synth.js';
 import { IUNKNOWN_METHODS, IID_IUNKNOWN } from '../../win32/ole32/objects.js';
@@ -663,6 +665,28 @@ test('GetStatus reports playing, and a null pointer is refused', ()=>{
     f.bridge.call(buffer, 'GetStatus', [status]);
     assert.equal(f.memory.u32(status) & DSBSTATUS_PLAYING, DSBSTATUS_PLAYING);
     assert.equal(f.bridge.call(buffer, 'GetStatus', [0]), DSERR_INVALIDPARAM);
+});
+
+test('a call answered at once makes nothing to wait by', async t=>{
+    // As a program's few calls a frame are run: optimised, V8 leaves out what nothing keeps.
+    setFlagsFromString('--no-opt');
+    setFlagsFromString('--no-maglev');
+    t.after(()=>{
+        setFlagsFromString('--opt');
+        setFlagsFromString('--maglev');
+    });
+    const CALLS = 4000;
+    const f = createRoot();
+    const buffer = createBuffer(f);
+    /** @type {number[]} */
+    const args = [];
+    const made = await bytesMadeIn('dsound/seam.js', ()=>{
+        for (let call = 0; call < CALLS; call++)
+        {
+            f.bridge.call(buffer, 'Restore', args);
+        }
+    });
+    assert.ok(made / CALLS < 8, `${made / CALLS} bytes a call`);
 });
 
 test('Lock hands back guest addresses, and the wrap as a second range', ()=>{
