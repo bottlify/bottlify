@@ -815,6 +815,7 @@
      "account modules/core/src/layers/kernel/internal/threads.js": 0.138,
      "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 25.1,
      "backRange modules/core/src/layers/cpu/internal/cork-host.js": 42.3,
+     "byBackslashes modules/core/src/layers/win32/kernel32/path-text.js": 104,
      "close modules/core/src/layers/filesystem/internal/handles.js": 86.4,
      "decode modules/core/src/system/text.js": 236,
      "deviceOf modules/core/src/layers/win32/kernel32/vfs.js": 142,
