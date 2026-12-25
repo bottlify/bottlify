@@ -34,6 +34,8 @@ import { Line } from '../../system/line.js';
  * report keeps.
  */
 const DETAILED_IN_TABLE = 256;
+/** What a trap whose EAX is not the answer's is made with. */
+const PRESERVES = Object.freeze({ preserveResult: true });
 
 /** The hooks the published table (`bridge.hooks`) has rows for; a sidecar binds a few. */
 const HOOK_ROWS = 64;
@@ -622,7 +624,8 @@ export function createBridgeModule(){
                 // in the table that gets written into guest memory.
                 state.callbacks.reserve();
                 const { id, address } = cpu.registerTrap(
-                    name, calleeCleanup(convention, argBytes), { preserveResult });
+                    name, calleeCleanup(convention, argBytes),
+                    preserveResult ? PRESERVES : undefined);
                 state.dispatcher.place(id, address, library, name, spec);
                 return address;
             };

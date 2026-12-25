@@ -9,12 +9,13 @@ import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
-import { createDispatcher } from './dispatch.js';
+import { createDispatcher, placedBytes } from './dispatch.js';
 import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { RoomRefused, createTableMemory, openTable } from '@bottlify/cellar';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 import { heapGrownBy } from '../../../system/heap-grown.fixture.js';
+import { uncompiled } from '../../../system/uncompiled.fixture.js';
 
 /**
  * A CPU and an address space stood in for, so these tests are about marshalling
@@ -2547,4 +2548,19 @@ test('a report\'s string whose page cannot be brought back is no string, the rep
     assert.deepEqual([call.name, call.strings], ['X!Named', [null]]);
     error = new Error('of the host');
     assert.throws(()=>dispatcher.peekString(0x5000), /of the host/);
+});
+
+test('an export placed makes nothing beside its place', async t=>{
+    uncompiled(t);
+    const { dispatcher } = machine();
+    const spec = { sig: 'DWORD GetTickCount(VOID)', handler: ()=>0 };
+    // Rows of 256 for four lists: 33 bytes a place, and none again as they grow.
+    const EXPORTS = 8192;
+    let id = 100;
+    const bytes = await bytesPerCall(()=>{
+        placedBytes('GetTickCount', spec);
+        dispatcher.place(id, 0x10000 + id * 16, 'KERNEL32.dll', 'GetTickCount', spec);
+        id++;
+    }, { calls: EXPORTS });
+    assert.ok(bytes < 60, `${bytes} bytes an export`);
 });

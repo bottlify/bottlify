@@ -853,6 +853,20 @@ function factsOf(param){
 const WIDE = new RegExp(`\\b(?:(?:${[...QUAD, ...STRUCT.keys()].join('|')})\\b(?!\\s*\\*)|(?:${
     [...DOUBLE].join('|')})\\b)`);
 
+/** Whether `void` stands in a text there, in either case. @param {string} sig @param {number} at */
+function saysVoid(sig, at){
+    for (let i = 0; i < VOID.length; i++)
+    {
+        // An ASCII letter's bit 5 is its case.
+        if ((sig.charCodeAt(at + i) | 0x20) !== VOID.charCodeAt(i))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+const VOID = 'void';
+
 /**
  * The bytes a signature's arguments take of a 32-bit stack, `this` apart: `declarationOf`'s,
  * counted by the commas where no type is wider than a dword. All that placing an export needs,
@@ -881,8 +895,8 @@ export function stackBytesOf(sig){
             {
                 return words * 4;
             }
-            words += from < 0 || (ends && words === 0 && length === 4
-                && sig.slice(from, to + 1).toLowerCase() === 'void') ? 0 : 1;
+            words += from < 0 || (ends && words === 0 && length === 4 && saysVoid(sig, from))
+                ? 0 : 1;
             from = -1;
             if (ends)
             {
@@ -1039,8 +1053,18 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
 
 /** Whether a spec names a place among its arguments itself, beside its signature or for one.
  * @param {Record<string, unknown>} spec */
-export const placesByHand = spec=>SHAPE_FIELDS.some(field=>field !== 'argBytes'
-    && field !== 'returns' && spec[field] !== undefined);
+export function placesByHand(spec){
+    // Asked of thousands as a process starts: a loop, as `some` would make its function for each.
+    for (let i = 0; i < SHAPE_FIELDS.length; i++)
+    {
+        const field = SHAPE_FIELDS[i];
+        if (field !== 'argBytes' && field !== 'returns' && spec[field] !== undefined)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** @param {Record<string, unknown>} derived @param {Record<string, unknown>} spec */
 function applyFields(derived, spec){

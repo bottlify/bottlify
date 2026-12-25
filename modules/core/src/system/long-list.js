@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
-const PLACES = 256;
+/** A row's places, by the bits of a number that say which: a quotient is an object in V8. */
+const BITS = 8;
+const PLACES = 1 << BITS;
 
 /**
  * Thousands of values by number, put one after another: in rows made as they are reached, where
@@ -22,13 +24,13 @@ export class LongList {
 
     /** @param {number} at @returns {T | undefined} */
     get(at){
-        return this.rows[at / PLACES | 0]?.[at % PLACES];
+        return this.rows[at >>> BITS]?.[at & PLACES - 1];
     }
 
     /** @param {number} at @param {T | undefined} value */
     put(at, value){
-        const row = this.rows[at / PLACES | 0] ??= new Array(PLACES).fill(undefined);
-        row[at % PLACES] = value;
+        const row = this.rows[at >>> BITS] ??= new Array(PLACES).fill(undefined);
+        row[at & PLACES - 1] = value;
         this.length = Math.max(this.length, at + 1);
     }
 

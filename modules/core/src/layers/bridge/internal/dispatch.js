@@ -501,9 +501,13 @@ export const qualified = (library, exported)=>library === '' ? exported
  *
  * @param {string} name @param {any} spec
  */
-export const placedBytes = (name, spec)=>argBytesOf(spec, {
-    thiscall: spec.convention === Convention.THISCALL,
-    name: spec.sig === undefined ? name.slice(name.indexOf('!') + 1) : undefined });
+export const placedBytes = (name, spec)=>{
+    const thiscall = spec.convention === Convention.THISCALL;
+    return argBytesOf(spec, spec.sig === undefined
+        ? { thiscall, name: name.slice(name.indexOf('!') + 1) } : thiscall ? THISCALL : undefined);
+};
+/** A declared method's form, one for all: thousands are placed as a process starts. */
+const THISCALL = Object.freeze({ thiscall: true });
 
 /** An export placed as the function `register` takes. @param {string} name @param {any} spec */
 const functionOf = (name, spec)=>{
