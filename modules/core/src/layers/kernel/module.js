@@ -29,7 +29,14 @@ const TURN_MS = 0.25;
  * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
  * long, a renderer beside a thread that computes misses frames.
  */
-const QUANTUM_MS = 5;
+const QUANTUM_MS = 3;
+
+/**
+ * Host ms a thread may have had more than the one that had the least and still go before its
+ * equals when its wait ends (`leadMs`, A311). As short as the quantum, two to four times as many
+ * waits ended late.
+ */
+const LEAD_MS = 5;
 
 /**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
@@ -392,6 +399,7 @@ export function createKernelModule(){
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
                 quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                leadMs: config?.quantum === undefined ? LEAD_MS : undefined,
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
@@ -459,6 +467,14 @@ export function createKernelModule(){
              * rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+            /**
+             * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
+             * thread that has ended, whose last call another executor may still be answering. None
+             * is a poll of the host's own, of handles that answer any thread alike.
+             *
+             * @param {any} thread
+             */
+            const waits = thread=>live() && thread?.state !== ThreadState.TERMINATED;
             // Per-consumer notifications, not a new waiter for each thread.
             /** @type {((thread: any) => void)[]} */
             const endListeners = [];
@@ -1153,7 +1169,7 @@ export function createKernelModule(){
                  *   to expire in guest time like any other.
                  */
                 block: (thread, reason, timed)=>{
-                    if (live())
+                    if (waits(thread))
                     {
                         state.scheduler.block(thread, reason, timed);
                     }
@@ -1283,9 +1299,9 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 wait: (object, thread, timed)=>
-                    live() ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
                 /** @param {any} object @param {any} thread */
-                poll: (object, thread)=>(live()
+                poll: (object, thread)=>(waits(thread)
                     ? state.sync.poll(object, thread) : WaitResult.FAILED),
 
                 /**
@@ -1298,7 +1314,7 @@ export function createKernelModule(){
                  * @param {any} thread @param {number} milliseconds
                  */
                 sleep(thread, milliseconds){
-                    if (!live())
+                    if (!waits(thread))
                     {
                         return;
                     }
@@ -1315,16 +1331,16 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 waitAll: (objects, thread, timed)=>
-                    live() ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
                 /**
                  * @param {any[]} objects @param {any} thread
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
-                waitAny: (objects, thread, timed)=>live()
+                waitAny: (objects, thread, timed)=>waits(thread)
                     ? state.sync.waitAny(objects, thread, timed)
                     : { index: -1, result: WaitResult.FAILED },
                 /** @param {any[]} objects @param {any} thread */
-                pollAny: (objects, thread)=>(live()
+                pollAny: (objects, thread)=>(waits(thread)
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
                 setEvent: (/** @type {any} */ object)=>{

@@ -18,7 +18,8 @@
  * input layer is a stub in this build, and saying "no key is down" is true.
  */
 
-import { varargsSlots, variadicSlots } from '../msvcrt/format.js';
+import { variadic } from '../msvcrt/cdecl.js';
+import { varargsSlots } from '../msvcrt/format.js';
 import { formatWsprintf } from './wsprintf.js';
 import {
     ANSI_PAGE, LANGID_EN_US, OEM_PAGE, ansiCaseByte, decodeAnsi, decodeOem, encodeAnsi,
@@ -4893,22 +4894,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * and the count is whatever it pushed. Declaring it stdcall would have
          * the stub pop a fixed number and leave the guest's stack wrong, with
          * the failure appearing somewhere else entirely.
-         *
-         * argBytes here says how many stack slots to *read*, not how many to
-         * pop -- a cdecl callee pops none. It has to cover the widest format a
-         * program might use, because a slot not read is a conversion that gets
-         * nothing, and the format string is what decides how many are actually
-         * consumed. Reading past what the caller pushed is safe for the same
-         * reason: those slots are never looked at. The same over-declaration
-         * under stdcall would corrupt the stack, which is why this one is
-         * spelled out rather than left to look like a mistake.
          */
         wsprintf: {
+            ...variadic('int wsprintf(LPTSTR lpOut, LPCTSTR lpFmt, ...)',
+                ([out, format], rest, text)=>storeFormatted(out, format, rest.slots(), text)),
             text: true,
-            sig: 'int wsprintf(LPTSTR lpOut, LPCTSTR lpFmt, ...)',
-            convention: 'cdecl',
-            argBytes: 8 + 4 * 32,
-            handler: (args, text)=>storeFormatted(args[0], args[1], variadicSlots(args, 2), text),
         },
 
         /**

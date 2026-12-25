@@ -1155,5 +1155,16 @@ for (const bits of WIDTHS)
         assert.equal(syncs(), before);
         assert.equal(call('#2', 'context', 'PSGetConstantBuffers', [0, 1, 'out']).out, made);
         assert.ok(syncs() > before, 'and one that reads the bindings plays them');
+        // What a report says of whose time a host call's was, and of the maps that came to it.
+        const said = m.libraries.diagnostics().direct3d10;
+        assert.deepEqual(Object.keys(said.playedFor), ['PSGetConstantBuffers']);
+        assert.equal(said.playedFor.PSGetConstantBuffers.calls, 1);
+        assert.deepEqual(said.hostMaps, {});
+        const staging = /** @type {string} */ (call('#0', 'device11', 'CreateBuffer',
+            [{ words: [64, D3D10_USAGE.STAGING, 0, D3D10_CPU_ACCESS.WRITE, 0, 0] }, 0,
+                'out']).out);
+        call('#2', 'context', 'Map', [staging, 0, D3D10_MAP.WRITE, 0, 'out']);
+        assert.deepEqual(m.libraries.diagnostics().direct3d10.hostMaps,
+            { 'buffer staging WRITE': { maps: 1, bytes: 64 } });
     });
 }

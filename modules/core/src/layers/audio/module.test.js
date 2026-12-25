@@ -19,7 +19,7 @@ import { audioModule } from './module.js';
 import { DSBPLAY_LOOPING } from './dsound/buffers.js';
 import {
     RATE as SLOT_RATE, resampleInto, mixBlock, KIND, KIND_DMA, BASE, LENGTH, PLAY, LOOPING,
-    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, ARENA_BYTES, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
+    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
     BLOCKS, tableViews, playedTable,
 } from './output/mix.js';
 import {
@@ -32,6 +32,7 @@ import { LAYER3_STATE_BYTES, decodeLayer3Frame } from './asi/layer3.js';
 import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
+import { reservedOf } from '../../system/reserved.js';
 
 /**
  * A run's memory with room for one sound output (its table and arena, 21 MiB)
@@ -275,7 +276,7 @@ test('the sound output is placed in the run\'s memory: its table and its arena\'
     assert.equal(table.buffer, run.memory.buffer, 'in the run\'s memory');
     assert.equal(placed(run), 2, 'the table and its arena, each a place of the run\'s');
     const { arenaAt } = tableViews(table);
-    assert.equal(run.spansAt(arenaAt).bytes, ARENA_BYTES, 'an arena of 16 MiB of spans');
+    assert.equal(run.spansAt(arenaAt).bytes, reservedOf(run), 'an arena, the bottle\'s share');
     f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
     f.api.pump();
     assert.deepEqual(playingVoices(f), [BUFFER_BYTES], 'a voice in it, read where it lies');
@@ -324,7 +325,7 @@ test('with no room for the sound output in the run\'s memory the machine starts,
     + ' devices answer that there is none, as Windows does without one', async()=>{
     /** @type {string[]} */
     const said = [];
-    const f = await bare(await createMemory({ memory: { hot: 16 << 20 }, threads: 4 }),
+    const f = await bare(await createMemory({ memory: { hot: 8 << 20 }, threads: 4 }),
         { divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) });
     const DSERR_NODRIVER = 0x88780078 | 0;

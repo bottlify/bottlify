@@ -628,8 +628,9 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
  *     the callee, so the runtime's loop never enters it, only the loop's tail calls do
  * @param {number} [idleMs]  then the clock moved on so far with nothing run, the
  *     translator's turn given, and one frame more
+ * @param {(m: ReturnType<typeof machine>) => void} [halfway]  called between two frames
  */
-async function loadThenLoop(config, frames, budget = 200, idleMs = 0){
+async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = undefined){
     let clock = 0;
     const DRIVER = 0x2000;
     const LOOP = 0x2800;
@@ -678,6 +679,10 @@ async function loadThenLoop(config, frames, budget = 200, idleMs = 0){
         for (let at = 0; at < frames; at++)
         {
             await frame();
+            if (at === frames >> 1)
+            {
+                halfway?.(m);
+            }
         }
         if (idleMs > 0)
         {
@@ -717,6 +722,21 @@ test('the modules of code the engine has not entered for `coldMs` are let go, th
     const early = await loadThenLoop({ coldMs: 3 }, 10);
     assert.equal(early.d.evictedCold, 0);
 });
+
+test('every module let go at once comes back from the store, and the program runs as before',
+    async()=>{
+        /** @type {any} */
+        let gone = null;
+        const once = await loadThenLoop({ coldMs: 0 }, 20, 200, 0, m=>{
+            const held = diagnostics(m).heldModules;
+            gone = { held, went: m.runtime.letGoModules?.(), left: diagnostics(m).heldModules };
+        });
+        const kept = await loadThenLoop({ coldMs: 0 }, 20);
+        assert.ok(gone.held > 0);
+        assert.deepEqual(gone, { held: gone.held, went: gone.held, left: 0 });
+        assert.deepEqual(once.state, kept.state);
+        assert.ok(once.d.heldModules > 0, 'the loop is held again');
+    });
 
 test('a runtime left idle far past `coldMs` of the clock lets nothing go for it: its code ages'
     + ' by its own work, and the frame after runs on what it held', async()=>{

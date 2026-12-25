@@ -878,19 +878,18 @@ export function withSystemLibraries(real, libraries, where = {}){
     const system = foldName(SYSTEM_DIRECTORY);
     /** @param {string} path @returns {string | null} the library's own spelling */
     const libraryAt = path=>{
-        const lower = foldName(path);
-        const cut = lower.lastIndexOf('\\');
-        const name = lower.slice(cut + 1);
-        const library = libraries().find(each=>foldName(each) === name);
-        if (library === undefined)
+        const cut = path.lastIndexOf('\\');
+        const home = where.homeOf?.(path.slice(cut + 1)) ?? null;
+        const folder = foldName(path.slice(0, cut));
+        // The folder first: a program asks after thousands of files, few of them there.
+        // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
+        if (home !== null ? folder !== foldName(home)
+            : folder !== system && !(where.wow64 && folder === WOW64_FOLDER))
         {
             return null;
         }
-        const homeOf = where.homeOf?.(library);
-        const home = homeOf ? foldName(homeOf) : system;
-        // A 64-bit machine keeps the 32-bit system libraries in SysWOW64 too.
-        const homes = home === system && where.wow64 ? [system, WOW64_FOLDER] : [home];
-        return homes.includes(lower.slice(0, cut)) ? library : null;
+        const name = foldName(path.slice(cut + 1));
+        return libraries().find(each=>foldName(each) === name) ?? null;
     };
     /**
      * The program this build runs in place of a system one there (`SYSTEM_PROGRAMS`):
@@ -1444,6 +1443,10 @@ export function createFileFunctions(host){
     const pathArgument = pointer=>fullPath(
         pointer === 0 ? '' : readName(wholeAddress(pointer), MAX_PATH_LIST));
 
+    /** An absolute path with nothing to turn: a drive's, by backslashes alone, no name empty or
+     * ending in a dot or a space. */
+    const PLAIN_PATH = /^[A-Za-z]:(?:\\[^\\/]*[^\\/. ])+$/;
+
     /**
      * Turns what the guest wrote into the absolute path the filesystem takes.
      * Forward slashes are accepted because Windows accepts them, `.` and `..`
@@ -1454,9 +1457,9 @@ export function createFileFunctions(host){
      * @param {string} given
      */
     function fullPath(given){
-        if (given === '')
+        if (given === '' || PLAIN_PATH.test(given))
         {
-            return '';
+            return given;
         }
         // A volume's own name is its drive's root, `\\?\` and all.
         const volume = onVolume(given);
@@ -3464,8 +3467,10 @@ export function createFileFunctions(host){
         + 'DWORD dwShareMode, LPSECURITY_ATTRIBUTES, DWORD dwCreationDisposition, '
         + 'DWORD dwFlagsAndAttributes, '
         + 'HANDLE hTemplateFile)', ([name, access, share, attributes, disposition, flags], text)=>{
+        // Read once: each reading is a string made of the program's bytes.
+        const given = name === 0 ? '' : text.raw(name);
         // The one device opened by name: the mount manager, whatever was asked of it.
-        if (name !== 0 && text.raw(name).toLowerCase() === MOUNT_MANAGER.toLowerCase())
+        if (name !== 0 && given.toLowerCase() === MOUNT_MANAGER.toLowerCase())
         {
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'mountmgr' });
@@ -3474,23 +3479,24 @@ export function createFileFunctions(host){
         // any directory or as \\.\CONIN$): the console's own handles, the ones
         // GetStdHandle answers for a process that was handed none.
         const consoleDevice = name === 0 ? null
-            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(text.raw(name));
+            : /^(?:\\\\\.\\|.*\\)?(CONIN|CONOUT)\$$/i.exec(given);
         if (consoleDevice)
         {
             host.setLastError(ERROR_SUCCESS);
             return consoleDevice[1].toUpperCase() === 'CONIN' ? HANDLE_STDIN : HANDLE_STDOUT;
         }
+        const path = fullPath(given);
         // The null device, by its name in any directory or as \\.\NUL: what
         // is written to it goes nowhere, and reading it is the end at once.
-        if (name !== 0 && (/^\\\\\.\\nul$/i.test(text.raw(name))
-            || files.deviceOf?.(text.path(name)) === 'NUL'))
+        if (name !== 0 && (/^\\\\\.\\nul$/i.test(given)
+            || files.deviceOf?.(path) === 'NUL'))
         {
             host.setLastError(ERROR_SUCCESS);
             return host.handles.open('device', { device: 'nul' });
         }
         // The pipe device by its Win32 name, `\\.\pipe` (its root with a
         // separator after), opens as the native name of it does.
-        const deviceName = name === 0 ? null : /^\\\\[.?]\\pipe(\\?)$/i.exec(text.raw(name));
+        const deviceName = name === 0 ? null : /^\\\\[.?]\\pipe(\\?)$/i.exec(given);
         if (deviceName && host.pipes)
         {
             const device = host.pipes.nativeOpen({ root: 0, name: `\\??\\pipe${deviceName[1]}` },
@@ -3504,11 +3510,11 @@ export function createFileFunctions(host){
             }
         }
         // A pipe's name opens a client end of an instance that listens.
-        if (name !== 0 && host.pipes && isPipeName(text.raw(name)))
+        if (name !== 0 && host.pipes && isPipeName(given))
         {
             // CreateFile asks the native open for the attributes and a wait
             // on the handle beside what the caller asked, as for any file.
-            const client = host.pipes.open(text.raw(name),
+            const client = host.pipes.open(given,
                 (access | SYNCHRONIZE | FILE_READ_ATTRIBUTES) >>> 0, flags, attributes);
             if ('error' in client)
             {
@@ -3518,9 +3524,9 @@ export function createFileFunctions(host){
             return client.handle;
         }
         // A mailslot's name opens its client end.
-        if (name !== 0 && host.mailslots && isMailslotName(text.raw(name)))
+        if (name !== 0 && host.mailslots && isMailslotName(given))
         {
-            const client = host.mailslots.open(text.raw(name), access);
+            const client = host.mailslots.open(given, access);
             if ('error' in client)
             {
                 return fail(client.error, INVALID_HANDLE_VALUE);
@@ -3528,7 +3534,7 @@ export function createFileFunctions(host){
             host.setLastError(ERROR_SUCCESS);
             return client.handle;
         }
-        const refusal = nameRefusal(text.raw(name), text.path(name),
+        const refusal = nameRefusal(given, path,
             disposition !== OPEN_EXISTING && disposition !== TRUNCATE_EXISTING, flags);
         if (refusal !== 0)
         {
@@ -3536,7 +3542,7 @@ export function createFileFunctions(host){
         }
         // CreateFile asks, beside what it was asked, to wait on the handle and
         // to read the file's attributes, as Windows' does.
-        const opened = openPath(text.path(name), { access, share, disposition, flags },
+        const opened = openPath(path, { access, share, disposition, flags },
             FILE_IMPLIED);
         if ('error' in opened)
         {
@@ -3552,7 +3558,7 @@ export function createFileFunctions(host){
         // does not take one.
         if (!opened.existed)
         {
-            host.recordFileSecurity?.(text.path(name), securityDescriptorOf(attributes));
+            host.recordFileSecurity?.(path, securityDescriptorOf(attributes));
         }
         return opened.handle;
     }, INVALID_HANDLE_VALUE);

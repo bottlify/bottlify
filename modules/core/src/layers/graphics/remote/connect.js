@@ -31,7 +31,8 @@ import { createShares } from '../internal/sharing.js';
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
  *     place: (bytes: number) => number, give: (at: number) => void,
- *     entryBytes?: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
+ *     entryBytes?: number,
+ *     hot: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
 /**
