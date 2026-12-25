@@ -1928,7 +1928,8 @@ export function createScheduler(options){
     let needOpening = 0;
     /** What the report says of it: the last openings and closings, and the threads that spin. */
     const needs = {
-        changes: /** @type {{ at: number, index: number, opened: boolean, lostMs: number }[]} */ ([]),
+        changes: /** @type {{ at: number, index: number, opened: boolean, lostMs: number,
+         *     heldOff: number }[]} */ ([]),
         soonAgain: 0,
         /** What was lost as each window ended, in tenths of a second. @type {number[]} */
         lost: [],
@@ -1944,7 +1945,8 @@ export function createScheduler(options){
         {
             needs.soonAgain++;
         }
-        needs.changes.push({ at, index, opened, lostMs: Math.round(need.lost()) });
+        needs.changes.push({ at, index, opened, lostMs: Math.round(need.lost()),
+            heldOff: need.heldOff() });
         if (needs.changes.length > NEEDS_KEPT)
         {
             needs.changes.shift();
@@ -2102,7 +2104,8 @@ export function createScheduler(options){
             noteWindow(at - needLooked);
         }
         needLooked = at;
-        need.look(at, remotes, needOpening !== 0);
+        need.look(at, remotes, needOpening !== 0, byNeed ? cpu.newCodeBytes() : 0,
+            byNeed ? cpu.readyCodeBytes() : 0);
         if (byNeed && needs.lost.push(Math.round(need.lost() / 100)) > NEED_SECONDS)
         {
             needs.lost.shift();
@@ -4558,9 +4561,11 @@ export function createScheduler(options){
                 fills: { thread: dweller?.name ?? null, on: dwellsOn, moves: dwellerMoves,
                     crowd: need.crowd() },
                 executorNeed: { share: need.share(), lostMs: Math.round(need.lost()),
+                    newCode: need.newCode(), heldOff: need.heldOff(),
                     lost: needs.lost.join(' '), soonAgain: needs.soonAgain,
-                    changes: needs.changes.map(({ at, index, opened, lostMs })=>
-                        ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs })),
+                    changes: needs.changes.map(({ at, index, opened, lostMs, heldOff })=>
+                        ({ atMs: Math.round(at - together.first * 1000), index, opened, lostMs,
+                            heldOff })),
                     spun: Object.fromEntries(needs.spun) },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),

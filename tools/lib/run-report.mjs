@@ -315,7 +315,8 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
  * one that spins looks like one that computes, and may have had an executor for nothing.
  *
  * @param {{ soonAgain: number, changes: { atMs: number, index: number, opened: boolean,
- *     lostMs: number }[], spun: Record<string, number>, lost?: string } | null | undefined} need
+ *     lostMs: number, heldOff?: number }[], heldOff?: number, newCode?: number,
+ *     spun: Record<string, number>, lost?: string } | null | undefined} need
  *     The scheduler's `executorNeed`.
  * @param {{ bytes: number, refused: number } | null} [room]  The cpu layer's `executorRoom`.
  * @returns {string[]}
@@ -326,11 +327,16 @@ export function describeNeed(need, room = null){
         return ['executors by need: not measured'];
     }
     const spun = Object.entries(need.spun).sort(([, left], [, right])=>right - left).slice(0, 4);
-    const changes = need.changes.map(({ atMs, index, opened, lostMs })=>{
+    const changes = need.changes.map(({ atMs, index, opened, lostMs, heldOff = 0 })=>{
         const at = `at ${(atMs / 1000).toFixed(1)} s`;
-        const lost = `${(lostMs / 1000).toFixed(1)} s lost for want of it`;
+        const lost = `${(lostMs / 1000).toFixed(1)} s lost for want of it${
+            heldOff === 0 ? '' : `, ${heldOff} s held off by new code`}`;
         return opened ? `${index} asked for ${at}, ${lost}` : `${index} let go ${at}`;
     });
+    if (need.heldOff)
+    {
+        changes.push(`one more waits: ${Math.round((need.newCode ?? 0) * 100)} % new code`);
+    }
     return [`executors by need: ${changes.join('; ') || 'none asked for or let go'}; ${
         need.soonAgain} back within a minute${room === null ? '' : `; their pages ${
         Math.round(room.bytes / 1048576)} MiB, none free for one ${room.refused} times`}`,

@@ -117,7 +117,10 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                 const { metrics } = tables.find(table=>table.name === 'kernel');
                 const scheduler = metrics.scheduler ?? metrics;
                 assert.equal(scheduler.executorSlices, 0, 'all of it on the process\'s own');
-                assert.ok(scheduler.switches >= ROUNDS, `${scheduler.switches} switches`);
+                // The one that spins gives way at its quantum's end: a switch a wait, 11 turns.
+                assert.ok(scheduler.switches >= ROUNDS && scheduler.switches <= ROUNDS * 1.5,
+                    `${scheduler.switches} switches for ${ROUNDS} waits`);
+                assert.ok(scheduler.turns <= ROUNDS * 25, `${scheduler.turns} turns`);
             }
             finally
             {
