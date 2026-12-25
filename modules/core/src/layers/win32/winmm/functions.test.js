@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setFlagsFromString } from 'node:v8';
+import { uncompiled } from '../../../system/uncompiled.fixture.js';
 import { playedIn, ringOf, soundMemory } from '../../audio/output/sound.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -555,14 +555,7 @@ test('a turn with no device open, or one with nothing queued, makes nothing', as
 });
 
 test('a notice told at once makes nothing to wait by', async t=>{
-    // As a program that plays has it, some hundred notices a second: run ten thousand at a time
-    // `tell` is compiled at once, and V8's last compiler leaves out what it need not make.
-    setFlagsFromString('--no-opt');
-    setFlagsFromString('--no-maglev');
-    t.after(()=>{
-        setFlagsFromString('--opt');
-        setFlagsFromString('--maglev');
-    });
+    uncompiled(t);
     const TURNS = 2000;
     const m = machine();
     let told = 0;

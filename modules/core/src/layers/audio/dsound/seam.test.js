@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { setFlagsFromString } from 'node:v8';
+import { uncompiled } from '../../../system/uncompiled.fixture.js';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { synthesiseModule } from '../../loader/internal/synth.js';
@@ -668,13 +668,7 @@ test('GetStatus reports playing, and a null pointer is refused', ()=>{
 });
 
 test('a call answered at once makes nothing to wait by', async t=>{
-    // As a program's few calls a frame are run: optimised, V8 leaves out what nothing keeps.
-    setFlagsFromString('--no-opt');
-    setFlagsFromString('--no-maglev');
-    t.after(()=>{
-        setFlagsFromString('--opt');
-        setFlagsFromString('--maglev');
-    });
+    uncompiled(t);
     const CALLS = 4000;
     const f = createRoot();
     const buffer = createBuffer(f);
