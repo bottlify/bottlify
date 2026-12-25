@@ -685,6 +685,23 @@ test('overlapping compilations keep separate rooms and release them even on reje
     assert.equal(store.stats().broken, false);
 });
 
+test('a record read inside another\'s read leaves each its own reader', async t=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'nested', recordFrames);
+    t.after(async()=>{
+        await store.close();
+        run.close();
+    });
+    await store.put('small', SMALL.slice());
+    await store.put('large', LARGE.slice());
+    const inner = ()=>store.withRecord('small', bytes=>`inner ${bytes.length}`);
+    const outer = (/** @type {string} */ key)=>store.withRecord(key, bytes=>[inner(),
+        store.withRecord('none', ()=>assert.fail('no such record')), `outer ${bytes.length}`]);
+    assert.deepEqual(outer('large'), ['inner 3', null, 'outer 8000']);
+    assert.deepEqual(outer('small'), ['inner 3', null, 'outer 3']);
+    assert.equal(inner(), 'inner 3');
+});
+
 test('no inflation room is a temporary miss and leaves the compressed record intact', async t=>{
     const run = await runOn(null);
     const store = createCacheTranslationStore(run, 'pressure', recordFrames);

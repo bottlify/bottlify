@@ -749,6 +749,32 @@ test('while the device takes nothing its tracks play by the clock, from there on
     assert.ok(block.some(sample=>sample !== 0), 'heard');
 });
 
+test('a device that plays is not taken for one that stands where the program\'s clock leaps', ()=>{
+    // The clock catches up in one step with what it was not credited, as the program idles.
+    const time = { at: 1000 };
+    let host = 50;
+    /** @type {string[]} */
+    const said = [];
+    const mixer = createMixer({ made: soundMemory(), now: ()=>time.at, deviceNow: ()=>host,
+        divergence: detail=>said.push(detail) });
+    const played = playedTable(mixer.table);
+    const block = new Float32Array(240 * 2);
+    mixBlock(played, block, 240);
+    const track = mixer.open(DIRECT);
+    mixer.pump();
+    track.write(new Uint8Array(4800 * 4).fill(1));
+    time.at += 600;
+    mixer.pump();
+    assert.equal(track.silent, false);
+    assert.equal(track.pending(), 4800, 'what was queued is there to be heard');
+    assert.deepEqual(said, []);
+    // By the host's clock it stands: half a second without a block.
+    host += 600;
+    mixer.pump();
+    track.pending();
+    assert.equal(track.silent, true);
+});
+
 test('a slot closed before the device has begun is free at once, and never the device\'s to free'
     + ' once another holds it', ()=>{
     const mixer = createMixer({ made: soundMemory() });
