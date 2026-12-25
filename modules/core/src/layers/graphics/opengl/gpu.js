@@ -6654,6 +6654,57 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Client indices the device needs in another format than the program's, reordered or of
+     * bytes, written straight into the ring. Apart from the draw, which would make a scope for
+     * the closure whatever its indices are.
+     *
+     * @param {GuestSpan} bytes @param {number} start @param {number} type
+     * @param {number} given  how many the draw names @param {Uint32Array | null} order
+     * @param {CheckedRange[] | null} checks
+     */
+    const rewrittenIndices = (bytes, start, type, given, order, checks)=>{
+        const count = order?.length ?? given;
+        const size = count * (order ? 4 : 2);
+        const compare = checks && { size: Math.min(size, CHECKED_BYTES),
+            expected: /** @type {Uint32Array | null} */ (null) };
+        const bound = scratchIndices.putNow(size, into=>{
+            if (order)
+            {
+                const fields = sourceFields(bytes);
+                const out = new DataView(into.buffer, into.byteOffset, into.length);
+                for (let i = 0; i < count; i++)
+                {
+                    const at = order[i];
+                    const index = type === GL.UNSIGNED_INT
+                        ? fields.getUint32(start + at * 4, true)
+                        : type === GL.UNSIGNED_SHORT
+                            ? fields.getUint16(start + at * 2, true)
+                            : fields.getUint8(start + at);
+                    out.setUint32(i * 4, index, true);
+                }
+            }
+            else
+            {
+                const out = new Uint16Array(into.buffer, into.byteOffset, count);
+                bytes.guest.foldBytes(bytes.address + start, count, (written, at, part)=>{
+                    out.set(part, at);
+                    return written + part.length;
+                }, 0);
+            }
+            if (compare)
+            {
+                compare.expected = blockHashes(into.subarray(0, compare.size));
+            }
+        });
+        if (checks && compare?.expected)
+        {
+            checks.push({ buffer: bound.gpu, offset: bound.offset, name: 'client indices',
+                size: compare.size, expected: compare.expected });
+        }
+        return boundIndices(bound, order ? 'uint32' : 'uint16', count);
+    };
+
+    /**
      * @param {object} context
      * @param {DrawRequest} request
      * @param {() => import('./pipeline.js').Scene} scene
@@ -6804,51 +6855,7 @@ export function createGpuRenderer(services){
             }
             else
             {
-                // A reordered list or byte indices need a different format.
-                // Write it straight into the ring, without a second index array.
-                const count = expanded?.length ?? request.count;
-                const format = expanded ? 'uint32' : 'uint16';
-                const size = count * (expanded ? 4 : 2);
-                const compare = checks && { size: Math.min(size, CHECKED_BYTES),
-                    expected: /** @type {Uint32Array | null} */ (null) };
-                // Its own name for the order, so that the closure keeps nothing the
-                // function's other draws would make a context for.
-                const reorder = expanded;
-                const bound = scratchIndices.putNow(size, into=>{
-                    if (reorder)
-                    {
-                        const fields = sourceFields(bytes);
-                        const out = new DataView(into.buffer, into.byteOffset, into.length);
-                        for (let i = 0; i < count; i++)
-                        {
-                            const at = reorder[i];
-                            const index = type === GL.UNSIGNED_INT
-                                ? fields.getUint32(start + at * 4, true)
-                                : type === GL.UNSIGNED_SHORT
-                                    ? fields.getUint16(start + at * 2, true)
-                                    : fields.getUint8(start + at);
-                            out.setUint32(i * 4, index, true);
-                        }
-                    }
-                    else
-                    {
-                        const out = new Uint16Array(into.buffer, into.byteOffset, count);
-                        bytes.guest.foldBytes(bytes.address + start, count, (written, at, part)=>{
-                            out.set(part, at);
-                            return written + part.length;
-                        }, 0);
-                    }
-                    if (compare)
-                    {
-                        compare.expected = blockHashes(into.subarray(0, compare.size));
-                    }
-                });
-                if (checks && compare?.expected)
-                {
-                    checks.push({ buffer: bound.gpu, offset: bound.offset, name: 'client indices',
-                        size: compare.size, expected: compare.expected });
-                }
-                indices = boundIndices(bound, format, count);
+                indices = rewrittenIndices(bytes, start, type, request.count, expanded, checks);
             }
         }
         else if (scanned && list)
