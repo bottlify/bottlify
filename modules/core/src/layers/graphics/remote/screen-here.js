@@ -65,11 +65,14 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     /** @type {ReturnType<typeof windowsReader> | null} */
     let windows = null;
     /**
-     * Each process's newest frame presented and not shown yet.
+     * Each process's newest frame presented and not shown yet, null once it is shown: its place
+     * stays, as a map emptied at every frame is made anew.
      *
-     * @type {Map<number | undefined, any>}
+     * @type {Map<number | undefined, { frame: any }>}
      */
     const newest = new Map();
+    /** How many of them wait to be shown. */
+    let waiting = 0;
     /** When the newest frame of each process was presented, on its own thread's clock. */
     const newestAt = /** @type {Map<number | undefined, number>} */ (new Map());
     /** The processes that ended: a frame of one played late is not to bring it back. */
@@ -85,15 +88,20 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         lostFrames += count;
         tell('lost', [lostFrames]);
     };
-    const show = ()=>{
-        const frames = [...newest.values()];
-        newest.clear();
-        for (const frame of frames)
+    /** @param {{ frame: any }} one */
+    const showOne = one=>{
+        const { frame } = one;
+        if (frame !== null)
         {
+            one.frame = null;
             screen?.show(frame);
             watch?.shown(device, { surface: screen?.standing()?.surface ?? frame.surface,
                 frameIndex: frame.frameIndex });
         }
+    };
+    const show = ()=>{
+        waiting = 0;
+        newest.forEach(showOne);
     };
     /**
      * Whether a picture is not to be shown: its process ended, or one presented later came before
@@ -110,7 +118,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
      * A frame presented on this thread, taken as it is now: on the canvas as the task ends, where
      * of several drawn in one task only the last would be seen.
      *
-     * @param {{ surface: any, frameIndex: number, source?: number }} frame
+     * @param {{ surface: any, frameIndex: number, source?: number, lent?: boolean }} frame
+     *     `lent`: its drawer tells before the surface changes (`wrote` and those after it)
      * @param {number} at  when the program presented it
      * @param {any} [on]  the device it is on: a lost one's is no picture
      */
@@ -128,12 +137,19 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         newestAt.set(source, at);
         screen.take(frame);
         watch?.presented(frame.frameIndex);
-        if (newest.size === 0)
+        if (waiting === 0)
         {
             queueMicrotask(show);
         }
-        unseen += Number(newest.has(source));
-        newest.set(source, frame);
+        let one = newest.get(source);
+        if (one === undefined)
+        {
+            one = { frame: null };
+            newest.set(source, one);
+        }
+        unseen += Number(one.frame !== null);
+        waiting += Number(one.frame === null);
+        one.frame = frame;
     };
     /**
      * Where each process with a link of its own hands its pictures over, and says it is done.
@@ -173,7 +189,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         let own = uploads.get(source);
         if (!own)
         {
-            own = framePresenter(device, frame=>put({ ...frame }, uploading), ()=>{});
+            // Written again only as the next picture, which is then put here at once.
+            own = framePresenter(device, frame=>put({ ...frame, lent: true }, uploading), ()=>{});
             uploads.set(source, own);
         }
         uploading = at;
@@ -242,9 +259,10 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         making = new Promise(resolve=>{
             made = resolve;
         });
-        if (newest.size > 0)
+        if (waiting > 0)
         {
-            lose(newest.size);
+            lose(waiting);
+            waiting = 0;
             newest.clear();
         }
         uploads.clear();
@@ -280,6 +298,13 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     return {
         put,
         lost,
+        /** What the backend that draws tells of the surfaces it presented (`run-screen.js`).
+         * @param {any} texture */
+        wrote: texture=>screen?.wrote(texture),
+        /** @param {number | null} presents */
+        submitting: presents=>screen?.submitting(presents),
+        /** @param {any} [texture] */
+        overwriting: texture=>screen?.overwriting(texture),
         /**
          * The run is over here: what waits is shown, everything of the run let go of, and the
          * canvas answered for the next, null where this worker has none.
@@ -409,6 +434,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             /** @param {number} source */
             forgetPicture(source){
                 ended.add(source);
+                waiting -= Number((newest.get(source)?.frame ?? null) !== null);
                 newest.delete(source);
                 newestAt.delete(source);
                 uploads.get(source)?.dispose();

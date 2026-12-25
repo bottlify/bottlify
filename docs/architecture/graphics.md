@@ -110,7 +110,12 @@ flowchart TB
   indices and vertex ranges are kept by the renderer in buffers of its own, by their range
   (`opengl/kept-ranges.js`): the recording lends one again only where the engine's write watch
   finds it written since its last lend, and the worker binds its copy otherwise; both sides keep
-  the same ranges, walking one list in the order the draws read them. A range that could not be
+  the same ranges, walking one list in the order the draws read them, and let go of what no draw
+  read for 60 frames at the same swap (`KEPT_FRAMES`), or past 32 MB. What the engine counts
+  as kept the worker has taken before anything may leave the draw: a ring's record at its turn,
+  any other draw before what its programs are is asked. Should one be missing all the same (a room
+  refused), the worker says so (`unkept`, `rangesLacked` in the report) and every range is handed
+  again. A range that could not be
   lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. Held pages
   (`holdPages`, `memory/internal/page-holds.js`) keep no lend: which lends read a page in place
   is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
@@ -284,6 +289,14 @@ flowchart TB
   read them back from the device (`readBlocks`, the caller waiting as for `glReadPixels`), and a
   `glCompressedTexSubImage2D` rectangle goes up as blocks of its own (`blockWrites`). ASTC
   transcoded from DXT1 keeps them: it would not read back as the program's blocks.
+  A level asked for in an S3TC format and given whole as texels (`glTexImage2D`) is compressed on
+  the way up, as a driver does it: a compute pass (`webgpu/internal/block-encoder.js`) reads the
+  texels where the upload staged them and writes BC blocks into one small buffer, copied from
+  there into the texture; from then on it is a level whose blocks the device alone holds. Its
+  blocks are the ones `media/internal/s3tc.js` makes, byte for byte
+  (`tools/gates/block-encoder-gate.mjs`). A texture stays texels where the device takes no BC, its
+  base is no whole number of blocks or it makes its own levels, and goes back to texels, for good,
+  once one of its levels is written in part or drawn into (decision A348).
   An S3TC level a device takes decoded (a base level of no whole blocks, levels a draw makes,
   texels written into it) or a read decodes goes into one room the context holds there and
   reuses (`decodeInRoom`), not into memory made for each level; a level made with no data
@@ -344,7 +357,12 @@ flowchart TB
   batch while more than 24 MB is submitted and not done; one texture larger than that still goes
   whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
   of the next frame, of a texture's destruction, and of a direct write that would overtake
-  them. `game.mjs` prints the most that was under way.
+  them. `game.mjs` prints the most that was under way. A submit with uploads in it goes under an
+  error scope, and its buffers and copies are kept until the device answers
+  (`webgpu/internal/upload-batch.js`): refused, it would leave all its textures empty for the run,
+  so each copy is made again in a submit of its own. A bad one is lost alone, said with its
+  texture, place and rows; none goes over what was written since. `uploadFigures` counts the
+  submits refused, the copies made again and those lost.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and
@@ -445,6 +463,12 @@ flowchart TB
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
   until the program writes the indices again.
+  A program parameter given the four words it holds makes no record: the routine keeps in the
+  block what its records gave each, the environment's and the bound program's own
+  (`seam/routines/repeat.js`), and a write by any other road makes all of it unknown
+  (`GL_REPEATS`); `openglRepeats` in the report counts both.
+  A function that answers nothing and is still the host's says why in
+  `opengl/host-calls.test.js`, which fails for one that does not.
   A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
@@ -619,7 +643,10 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  not copied to be kept: the surface it was drawn into is that picture until the backend says it is
+  about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
+  is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. What the device still
   owes when it is lost (a pipeline, a shader's messages, a buffer mapped) is refused there and then,

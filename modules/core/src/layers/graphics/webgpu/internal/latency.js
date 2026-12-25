@@ -21,6 +21,8 @@
  * thread parks on it, and the scheduler runs the others meanwhile.
  */
 
+import { lossOf } from '../loss.js';
+
 /** The frames the device may still be working on when a presenting call answers. */
 export const DEFAULT_MAX_FRAME_LATENCY = 3;
 
@@ -33,17 +35,15 @@ export const DEFAULT_MAX_FRAME_LATENCY = 3;
  */
 
 /**
- * @param {{ queue?: any, limit?: number, lost?: PromiseLike<unknown> | null,
- *     now?: () => number }} [options]
- *     `queue` is the device's; one without `onSubmittedWorkDone` -- no GPU,
- *     a recording double -- counts and bounds nothing. A `limit` of zero
- *     bounds nothing and still counts, so how far behind the device falls is
- *     there to read. Once `lost` settles nothing is counted or held any more:
- *     a lost device may never say it finished, and a program waiting on it
- *     would wait for ever.
+ * @param {{ queue?: any, limit?: number, device?: any,
+ *     now?: () => number, ends?: () => import('./device-answers.js').Asks | null }} [options]
+ *     A `queue` without `onSubmittedWorkDone` (no GPU, a recording double) counts and bounds
+ *     nothing; a `limit` of zero bounds nothing and still counts. Once `device` is lost nothing
+ *     is counted or held: it may never say it finished. `ends`, asked for once a frame is
+ *     queued, counts each end the device owes.
  */
 export function createFrameLatency(options = {}){
-    const { queue = null, lost = null, now = ()=>performance.now() } = options;
+    const { queue = null, device = null, now = ()=>performance.now() } = options;
     const wanted = options.limit ?? DEFAULT_MAX_FRAME_LATENCY;
     const limit = Number.isFinite(wanted) && wanted > 0 ? Math.floor(wanted) : 0;
     let open = typeof queue?.onSubmittedWorkDone === 'function';
@@ -65,6 +65,13 @@ export function createFrameLatency(options = {}){
     let gpuMs = 0;
     let lastDoneAt = -Infinity;
     /**
+     * When each frame on the queue and not done was queued and submitted, the oldest at
+     * `oldestAt`: the queue ends them in their order, so what hears an end is made once.
+     */
+    let times = new Float64Array(16);
+    let oldestAt = 0;
+    let timesHeld = 0;
+    /**
      * Calls waiting, oldest first, each until the frames ahead of its own
      * are down to the bound.
      *
@@ -82,35 +89,68 @@ export function createFrameLatency(options = {}){
             due.release();
         }
     };
+    /** @type {import('./device-answers.js').Asks | null} */
+    let ends = null;
+    const timesGone = ()=>{
+        oldestAt = (oldestAt + 1) % (times.length / 2);
+        timesHeld--;
+    };
+    const ended = ()=>{
+        timesGone();
+        ends?.answered();
+        done();
+    };
+    const finishedOne = ()=>{
+        const doneAt = now();
+        const onQueueAt = times[oldestAt * 2 + 1];
+        timedFrames++;
+        toQueueMs += onQueueAt - times[oldestAt * 2];
+        gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
+        lastDoneAt = Math.max(lastDoneAt, doneAt);
+        ended();
+    };
+    /** @param {number} queuedAt @param {number} onQueueAt */
+    const timesKept = (queuedAt, onQueueAt)=>{
+        const room = times.length / 2;
+        if (timesHeld === room)
+        {
+            const wider = new Float64Array(times.length * 2);
+            wider.set(times.subarray(oldestAt * 2));
+            wider.set(times.subarray(0, oldestAt * 2), times.length - oldestAt * 2);
+            times = wider;
+            oldestAt = 0;
+        }
+        const at = (oldestAt + timesHeld++) % (times.length / 2) * 2;
+        times[at] = queuedAt;
+        times[at + 1] = onQueueAt;
+    };
     const done = ()=>{
         finished++;
         releaseDue();
     };
-    const close = ()=>{
+    const shut = ()=>{
         open = false;
         releaseDue();
     };
-    if (lost)
-    {
-        Promise.resolve(lost).then(close, close);
-    }
+    const leave = device && lossOf(device).watch(shut);
+    /** The device outlives whoever draws on it, and is left. */
+    const close = ()=>{
+        leave?.();
+        shut();
+    };
 
     // The device fence covers only work already submitted when it is asked.
-    // The two times belong to this fence until it finishes. Its failure or
-    // a failed replay releases the ticket without crediting GPU time.
+    // Its failure or a failed replay releases the ticket without crediting GPU time.
     /** @param {number} queuedAt */
     const submittedAt = queuedAt=>{
         const onQueueAt = now();
         try
         {
-            queue.onSubmittedWorkDone().then(()=>{
-                const doneAt = now();
-                timedFrames++;
-                toQueueMs += onQueueAt - queuedAt;
-                gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
-                lastDoneAt = Math.max(lastDoneAt, doneAt);
-                done();
-            }, done);
+            const asked = queue.onSubmittedWorkDone();
+            ends ??= options.ends?.() ?? null;
+            ends?.asked();
+            timesKept(queuedAt, onQueueAt);
+            asked.then(finishedOne, ended);
         }
         catch {
             done();

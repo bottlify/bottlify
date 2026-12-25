@@ -1786,6 +1786,7 @@ function describe(result, context, calls, symbols){
                 + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms`
                 + ` for ${unlent ?? 'not measured'} bytes that could not be lent,`
                 + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
+            say(`      fenced for: ${graphics.fencedForWorker ?? 'not measured'}`);
             const ring = graphics.sentToWorker;
             say(`      ring: ${ring.waited ?? 'not measured'} waits,`
                 + ` ${ring.waitedMs?.toFixed(1) ?? 'not measured'} ms, the longest`
@@ -1941,7 +1942,13 @@ function describe(result, context, calls, symbols){
         // What the graphics worker's device holds at the end, by label: a
         // run that made and let go of several devices should hold one's.
         const gpuHeld = graphics.gpuMemory;
-        if (gpuHeld)
+        if (gpuHeld?.names)
+        {
+            say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${gpuHeld.buffers.bytes} bytes),`
+                + ` textures ${gpuHeld.textures.count} (${gpuHeld.textures.bytes} bytes);`
+                + ` by name ${gpuHeld.names}`);
+        }
+        else if (gpuHeld)
         {
             const mb = (/** @type {number} */ bytes)=>(bytes / 2 ** 20).toFixed(1);
             say(`    GPU holds: buffers ${gpuHeld.buffers.count} (${mb(gpuHeld.buffers.bytes)} MB),`
