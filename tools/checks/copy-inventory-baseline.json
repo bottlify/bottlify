@@ -105,7 +105,7 @@
   "src/layers/cpu/internal/translation-store.js": {
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 8
+   "block into block (.set)": 7
   },
   "src/layers/filesystem/internal/bundle/cache.js": {
    "block copied (.slice)": 1,

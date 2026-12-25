@@ -419,26 +419,114 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     };
 
     /**
-     * Append before the link can reuse the incoming bytes. Lay a previous record
-     * directly into the new body, inflating there if needed.
+     * A record made longer, laid in a new body straight from the old, inflated there if needed;
+     * made of the rest alone where there was none, or none that reads.
+     *
+     * @param {string} recordName @param {number} more  by how many bytes
+     * @param {(into: Uint8Array) => void} write  the rest of it
+     */
+    const grow = (recordName, more, write)=>{
+        const longer = laidBy(frames, (length, old)=>keepWith(recordName, 1 + length + more, view=>{
+            view[0] = 0;
+            old(view.subarray(1, 1 + length));
+            write(view.subarray(1 + length));
+        }));
+        const answer = reader.with(bodyOf(recordName), longer, { wait: true });
+        return answer === undefined || answer === UNREAD
+            ? keepWith(recordName, 1 + more, view=>{
+                view[0] = 0;
+                write(view.subarray(1));
+            }) : answer;
+    };
+
+    /** A record's length as it reads, 0 where it is none. @param {string} recordName */
+    const lengthOf = recordName=>{
+        let length = 0;
+        reader.with(bodyOf(recordName), laidBy(frames, now=>{
+            length = now;
+            return true;
+        }), { wait: true });
+        return length;
+    };
+
+    /** The records that grew: their pieces' names, and how many are there.
+     * @type {Map<string, { names: string[], count: number }>} */
+    const grown = new Map();
+    /** @param {string} key */
+    const piecesOf = key=>{
+        let pieces = grown.get(key);
+        if (pieces === undefined)
+        {
+            const names = frames.pieceKeys(key).map(fileNameOf);
+            // Past the last there is, as one before it may have been let go for room.
+            let count = names.length;
+            while (count > 0 && reader.look(bodyOf(names[count - 1])) === null)
+            {
+                count--;
+            }
+            pieces = { names, count };
+            grown.set(key, pieces);
+        }
+        return pieces;
+    };
+
+    /**
+     * The pieces laid together, into the first of them, or into the record once they are as long
+     * as it: an addition is written a few times over in all, however long the record. Those laid
+     * go last: a run cut off between reads them twice, which says the same.
+     *
+     * @param {string} recordName @param {{ names: string[], count: number }} pieces
+     */
+    const join = (recordName, pieces)=>{
+        const lengths = pieces.names.slice(0, pieces.count).map(lengthOf);
+        const all = lengths.reduce((sum, length)=>sum + length, 0);
+        const whole = all >= lengthOf(recordName);
+        const from = whole ? 0 : 1;
+        const joined = grow(whole ? recordName : pieces.names[0], all - (whole ? 0 : lengths[0]),
+            into=>{
+                for (let i = from, at = 0; i < lengths.length; at += lengths[i++])
+                {
+                    const room = into.subarray(at, at + lengths[i]);
+                    lengths[i] > 0 && reader.with(bodyOf(pieces.names[i]),
+                        laidBy(frames, (_, write)=>{
+                            write(room);
+                            return true;
+                        }), { wait: true });
+                }
+            });
+        if (joined)
+        {
+            pieces.names.slice(from, pieces.count).forEach(piece=>
+                reader.drop(bodyOf(piece)));
+            pieces.count = from;
+        }
+        return joined;
+    };
+
+    /**
+     * An addition is a piece of its own beside the record (`pieceKeys`): laid behind it, 240
+     * bytes had the disk given the map of a large store's blocks whole, some 2.4 MB every three
+     * seconds. Read before the link can reuse the incoming bytes.
      *
      * @param {string} key @param {Uint8Array} bytes
      */
     const appendNow = (key, bytes)=>{
         const recordName = fileNameOf(key);
-        const grow = laidBy(frames, (length, write)=>keepWith(recordName, 1 + length + bytes.length,
-            view=>{
-                view[0] = 0;
-                write(view.subarray(1, 1 + length));
-                view.set(bytes, 1 + length);
-            }));
-        const previous = reader.with(bodyOf(recordName), grow, { wait: true });
-        if (previous === undefined || previous === UNREAD)
+        const lay = (/** @type {Uint8Array} */ into)=>into.set(bytes);
+        const there = reader.look(bodyOf(recordName)) !== null;
+        if (bytes.length === 0 && there)
         {
-            keepWith(recordName, 1 + bytes.length, view=>{
-                view[0] = 0;
-                view.set(bytes, 1);
-            });
+            return;
+        }
+        const pieces = piecesOf(key);
+        if (!there && pieces.count === 0)
+        {
+            grow(recordName, bytes.length, lay);
+            return;
+        }
+        if (pieces.count < pieces.names.length || join(recordName, pieces))
+        {
+            pieces.count += grow(pieces.names[pieces.count], bytes.length, lay) ? 1 : 0;
         }
     };
 
@@ -633,7 +721,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
             return Promise.resolve();
         },
         /**
-         * Adds bytes to the end of a record, or makes one of them.
+         * Adds bytes to a record, as a piece beside it, or makes one of them.
          *
          * @param {string} key @param {Uint8Array} bytes
          */

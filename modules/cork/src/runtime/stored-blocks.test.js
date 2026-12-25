@@ -6,6 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { openRunCache } from '../../../core/src/process/run-cache.js';
+import { createCacheTranslationStore }
+    from '../../../core/src/layers/cpu/internal/translation-store.js';
+import { machine, piece as pieceOfCode, translateUntil } from '../testing/seeded-pieces.js';
+import * as recordFrames from './record-frame.js';
+import { pieceKeys } from './record-frame.js';
 import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
 
@@ -134,4 +140,51 @@ test('an aligned owned record is the block table, a loan or unaligned record is 
     const blocks = StoredBlocks.fromBytes(offset.subarray(1), true);
     assert.notEqual(blocks.words.buffer, offset.buffer);
     assert.equal(blocks.get(keyOf(1, 0)), keyOf(2, 0));
+});
+
+test('the blocks a store keeps in pieces beside its map are met by the next start', async t=>{
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const settle = ()=>new Promise(resolve=>setImmediate(resolve));
+    const run = await openRunCache({ budget: 16 << 20 });
+    const store = createCacheTranslationStore(run, 'pieces', recordFrames);
+    let mapKey = '';
+    const seen = { ...store, append: (/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+        mapKey = key;
+        return store.append(key, bytes);
+    } };
+    const starts = Array.from({ length: 24 }, (_, i)=>0x2000 + i * 0x40);
+    const program = ()=>{
+        const m = machine({ store: seen, bundleId: 'test', batchRegions: 1 });
+        starts.forEach(at=>m.write(at, pieceOfCode(at, 20, 3).code));
+        return m;
+    };
+    const first = program();
+    await settle();
+    for (const at of starts)
+    {
+        first.runtime.noteHot(at, 0, 9);
+        await translateUntil(first, ()=>first.runtime.entryOf(at) >= 0);
+        // Each region a send of its own.
+        t.mock.timers.tick(3000);
+        await settle();
+    }
+    const there = pieceKeys(mapKey).filter(key=>store.getNow(key) !== null).length;
+    assert.ok(there > 0, 'nothing lies in pieces');
+    const second = program();
+    await settle();
+    // Its loops alone, met before their regions' entries.
+    for (const at of starts)
+    {
+        second.runtime.noteHot(at + 10, 0, 9);
+    }
+    for (let turns = 0; turns < 100; turns++)
+    {
+        await second.runtime.translatePending();
+        await settle();
+    }
+    assert.deepEqual(starts.filter(at=>second.runtime.entryOf(at) < 0), []);
+    const figures = /** @type {any} */ (second.runtime.diagnostics());
+    assert.deepEqual([figures.toStoredRegion, figures.cacheMisses], [starts.length, 0]);
+    await Promise.all([first.runtime.flush(), second.runtime.flush()]);
+    run.close();
 });
