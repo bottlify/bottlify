@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-//! packed - SSE's packed integers, its shuffles and what SSSE3 and SSE4.1 add
+//! packed - SSE's and MMX's packed integers, its shuffles and what SSSE3 and SSE4.1 add
 //! (`emit/simd.js`).
 
 use crate::body::op;
@@ -83,7 +83,7 @@ fn single_extension(op: u16) -> Option<u32> {
 }
 
 /// The shuffle of the lanes of `size` bytes that `of` picks out of two vectors' for each.
-fn lanes(size: usize, of: impl Fn(usize) -> usize) -> [u8; 16] {
+pub fn lanes(size: usize, of: impl Fn(usize) -> usize) -> [u8; 16] {
     core::array::from_fn(|k| (of(k / size) * size + k % size) as u8)
 }
 
@@ -230,14 +230,14 @@ impl Emitter<'_> {
     }
 
     /// The two operands in scratches: the second's in the first of them.
-    fn hold_pair(&mut self, dst: &Operand, src: &Operand) -> [u32; 2] {
+    pub fn hold_pair(&mut self, dst: &Operand, src: &Operand) -> [u32; 2] {
         let [b, a] = [self.scratch(0), self.scratch(1)];
         self.read_pair(dst, src);
         self.b.set(b).set(a);
         [b, a]
     }
 
-    fn shuffle_one(&mut self, src: &Operand, bytes: &[u8; 16]) {
+    pub fn shuffle_one(&mut self, src: &Operand, bytes: &[u8; 16]) {
         self.read_v(src, 16);
         let held = self.scratch(0);
         self.b.set(held).get(held).get(held).shuffle(bytes);
@@ -274,9 +274,7 @@ impl Emitter<'_> {
                 self.read_v(count, 16);
                 self.b.lane(v::I64X2_EXTRACT_LANE, 0);
             } else {
-                self.prepare(count, PLAIN);
-                self.b.get(local::ADDR);
-                self.load_guest(crate::body::Access(0x29, 3), self.cfg.ram_base);
+                self.read_mm(count);
             }
             self.b.set(local::T64).get(local::T64).i64(limit).get(local::T64).i64(limit)
                 .op(LT_U_64).op(op::SELECT).op(op::WRAP);
@@ -307,7 +305,7 @@ impl Emitter<'_> {
         match one.op {
             PSHUFB => {
                 self.read_pair(dst, src);
-                self.b.v128(&[0x8f; 16]).simd(v::AND).simd(v::SWIZZLE);
+                self.b.v128(&[if one.mmx { 0x87 } else { 0x8f }; 16]).simd(v::AND).simd(v::SWIZZLE);
             }
             PHADDW..=PHSUBSW => {
                 let (size, opcode) = match one.op {
@@ -319,8 +317,13 @@ impl Emitter<'_> {
                     _ => (2, v::I16X8_SUB_SAT_S),
                 };
                 self.pair_up(dst, src, [t0, t1]);
+                // The second's pairs follow the first's: past an MMX register's four bytes.
+                let half = if one.mmx { 4 / size } else { 16 / size };
+                let pair = |k: usize| {
+                    if k < half { 2 * k } else { (16 / size + 2 * (k - half)) % (32 / size) }
+                };
                 for odd in [0, 1] {
-                    self.b.get(t0).get(t1).shuffle(&lanes(size, |k| 2 * k + odd));
+                    self.b.get(t0).get(t1).shuffle(&lanes(size, |k| pair(k) + odd));
                 }
                 self.b.simd(opcode);
             }
@@ -366,10 +369,13 @@ impl Emitter<'_> {
             PALIGNR => {
                 let shift = how as usize & 0xff;
                 self.pair_up(dst, src, [t0, t1]);
-                self.b.get(t1).get(t0).shuffle(&lanes(1, |k| {
-                    if k + shift < 32 { k + shift } else { 0 }
+                let width = if one.mmx { 8 } else { 16 };
+                self.b.get(t1).get(t0).shuffle(&lanes(1, |k| match k + shift {
+                    at if at < width => at,
+                    at if at < 2 * width => 16 + at - width,
+                    _ => 0,
                 }));
-                self.b.v128(&core::array::from_fn(|k| if k + shift < 32 { 0xff } else { 0 }))
+                self.b.v128(&core::array::from_fn(|k| if k + shift < 2 * width { 0xff } else { 0 }))
                     .simd(v::AND);
             }
             PBLENDVB | BLENDVPS | BLENDVPD => {

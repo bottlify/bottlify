@@ -82,7 +82,7 @@ function coldProgram(){
 }
 
 const calling = ()=>Array.from({ length: HOSTED }, (_, seed)=>{
-    const code = hostedProgram(seed, IMAGE_BASE, seed % 2 * 0.5);
+    const code = hostedProgram(seed, IMAGE_BASE, seed % 2 * 0.5, seed % 3 === 0 ? 0.3 : 0);
     return { file: `hosted ${seed}`, code, entries: imageEntries(code, 32, 12) };
 });
 

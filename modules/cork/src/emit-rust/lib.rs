@@ -27,6 +27,7 @@ mod flags;
 mod form;
 mod integer;
 mod memory;
+mod mmx;
 mod module;
 mod packed;
 mod plan;

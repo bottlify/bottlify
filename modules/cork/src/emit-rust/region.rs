@@ -18,6 +18,7 @@ use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, 
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
 use crate::memory::{reads_alone, stores_any};
 use crate::integer::StackRun;
+use crate::mmx::Mmx;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
     Selected, Sources, Values, WindowPlan};
@@ -103,6 +104,8 @@ pub mod call_stack {
 pub mod exit {
     pub const UNTRANSLATED: u32 = 0;
     pub const BUDGET: u32 = 1;
+    /// Out to the host past a write to its port.
+    pub const TRAP: u32 = 2;
     pub const HALT: u32 = 3;
     pub const FAULT: u32 = 4;
     pub const STALE: u32 = 5;
@@ -499,6 +502,10 @@ pub struct Emitter<'a> {
     pub streams: LoopPlan,
     pub x87: X87State,
     pub simd: SimdState,
+    pub mmx: Mmx,
+    /// A call out of the region is a wasm call it goes on after: under the entry hash, and with
+    /// no MMX state to carry across one.
+    pub comes_back: bool,
 
     // The summary.
     instructions: u32,
@@ -941,8 +948,10 @@ impl<'a> Emitter<'a> {
         copied: bool) -> Self
     {
         let returns = returns_of(arena, &sited, &index);
-        let edges = Edges::over(arena, &sited, index, &returns, cfg.hash);
-        let layout = lay_out(arena, &sited, edges, cfg.hash);
+        let mmx = Mmx::of(arena, &sited);
+        let comes_back = cfg.hash && !mmx.any();
+        let edges = Edges::over(arena, &sited, index, &returns, comes_back);
+        let layout = lay_out(arena, &sited, edges, comes_back);
         let count = sited.blocks.len();
         let mut region = sited;
         if layout.reordered {
@@ -953,7 +962,7 @@ impl<'a> Emitter<'a> {
         }
         // Their locals are in the order of the code as it was formed.
         let simd = SimdState::of(&sited);
-        let x87 = X87State::of(x87::plan_of(arena, &region, &cfg));
+        let x87 = X87State::of(x87::plan_of(arena, &region, &cfg, comes_back));
         let sources = describe_accesses(arena, &region);
         let heads = if layout.looped { layout.loops } else { T::none() };
         let plan = plan_windows(arena, &region,
@@ -966,7 +975,7 @@ impl<'a> Emitter<'a> {
             .flat_map(|one| &one.ops[from..one.n.max(from as u8) as usize])
             .filter(|operand| operand.kind == MEM && operand.base < 0 && operand.index < 0).count();
         let has_fixed = !cfg.fixed_loose && if cfg.flat { !cfg.check_reads && fixed(1) >= 3 } else { fixed(0) > 0 };
-        let (copy_index, copies) = copies_of(arena, &region, &layout, copied, cfg.hash);
+        let (copy_index, copies) = copies_of(arena, &region, &layout, copied, comes_back);
         let leaving = arena.list(region.blocks.len());
         let why = if plan.past { (Why::Room, 0) } else { (Why::Emitted, 0) };
         Emitter {
@@ -1067,6 +1076,8 @@ impl<'a> Emitter<'a> {
             streams: LoopPlan { slots: T::none(), streams: Vek::none(), turns: 0 },
             x87,
             simd,
+            mmx,
+            comes_back,
             instructions: 0,
             loops: 0,
             folds: 0,
@@ -1087,7 +1098,7 @@ impl<'a> Emitter<'a> {
     fn begin(&mut self, copies: bool) {
         let count = self.region.blocks.len();
         let units = units_of(&self.region, self.cfg.roomy);
-        let bytes = if self.x87.plan.is_some() { 192 } else { 64 };
+        let bytes = if self.x87.plan.is_some() || self.mmx.any() { 192 } else { 64 };
         self.copy_function = copies;
         self.b = Body::new(self.arena, bytes * units, units);
         self.locals = self.arena.list(256 + units / 2);
@@ -1097,6 +1108,7 @@ impl<'a> Emitter<'a> {
             self.locals.push(I32);
         }
         self.begin_simd();
+        self.begin_mmx();
         self.begin_x87(copies);
         self.bit_local = -1;
         self.lazy = [-1; lazy::COUNT];
@@ -1417,7 +1429,8 @@ impl<'a> Emitter<'a> {
         self.defer(Fix::Tails);
         if self.cfg.hash {
             self.store_wide(-1);
-            self.defer(Fix::Store { regs: Regs::Uncarried, chained: true, site: -1, point: -1 });
+            let chained = self.comes_back;
+            self.defer(Fix::Store { regs: Regs::Uncarried, chained, site: -1, point: -1 });
             self.transfer(function);
             self.defer(Fix::Store { regs: Regs::All, chained: true, site: -1, point: -1 });
             self.store_ip();
@@ -1474,7 +1487,7 @@ impl<'a> Emitter<'a> {
         self.x87_normalise();
         self.store_wide(-1);
         self.b.place();
-        let point = self.note_point(Stores::Return, false);
+        let point = if self.comes_back { self.note_point(Stores::Return, false) } else { -1 };
         self.defer(Fix::Store { regs: Regs::Uncarried, chained: false, site: -1, point });
         self.pass_on();
     }
@@ -1525,6 +1538,7 @@ impl<'a> Emitter<'a> {
         self.at_state(call_stack::BUDGET).set(local::BUDGET);
         self.defer(Fix::Load { regs: Regs::None, record: true, site });
         self.load_vectors();
+        self.mmx_load();
         self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::All, record: false, site });
         if !self.cfg.flat {
@@ -1725,7 +1739,7 @@ impl<'a> Emitter<'a> {
     /// Stores the vectors and the x87 where the state goes back to its block, at a call's `site`
     /// those written before it.
     fn store_wide(&mut self, site: i32) {
-        if self.x87.active {
+        if self.x87.active && !self.mixed() {
             self.defer(Fix::X87);
         } else {
             self.b.place();
@@ -1738,6 +1752,7 @@ impl<'a> Emitter<'a> {
         if self.x87.active {
             self.x87_epilogue();
         }
+        self.mmx_store();
     }
 
     fn prologue(&mut self) {
@@ -1756,6 +1771,7 @@ impl<'a> Emitter<'a> {
         self.b.i32(1).global_set(self.cfg.entered);
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
         self.load_vectors();
+        self.mmx_load();
         self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::Uncarried, record: false, site: -1 });
         if !self.cfg.flat {
@@ -1863,8 +1879,8 @@ impl<'a> Emitter<'a> {
 
     fn fill_deferred(&mut self) {
         let mut main = self.b;
-        let on_entry = if self.cfg.hash { self.written_on_entry() } else { T::none() };
-        let kinds = if self.cfg.hash { self.plan_paths(&main, on_entry) } else { Vek::none() };
+        let on_entry = if self.comes_back { self.written_on_entry() } else { T::none() };
+        let kinds = if self.comes_back { self.plan_paths(&main, on_entry) } else { Vek::none() };
         let tails = self.exit_tails();
         let shared = if tails.n > 0 { tails.n as u32 + 1 } else { 0 };
         let windows = self.plan_fixup_locals();
@@ -1888,9 +1904,9 @@ impl<'a> Emitter<'a> {
                     continue;
                 }
                 if let Some(code) = out.code {
-                    self.exit_code(code, out.emptied && self.cfg.hash);
+                    self.exit_code(code, out.emptied && self.comes_back);
                 }
-                self.b.br(if !self.cfg.hash && out.emptied { out.depth - 1 }
+                self.b.br(if !self.comes_back && out.emptied { out.depth - 1 }
                     else if out.entry == 0 { out.depth }
                     else { out.depth + shared + out.entry as u32 });
                 continue;
@@ -2012,7 +2028,7 @@ impl<'a> Emitter<'a> {
     }
 
     fn record_here(&mut self) {
-        if self.cfg.hash {
+        if self.comes_back {
             self.b.touch(local::KIND, 1);
             self.defer(Fix::Record);
         }
@@ -2037,7 +2053,7 @@ impl<'a> Emitter<'a> {
         if !record {
             return;
         }
-        if self.cfg.hash && !self.record_mixed {
+        if self.comes_back && !self.record_mixed {
             if RECORD.iter().any(|&(local, _)| wanted(local)) {
                 self.b.i32(RECORD_ABSENT).set(local::KIND);
             }
@@ -2285,7 +2301,7 @@ impl<'a> Emitter<'a> {
     /// Begins code with one way in: a block's, its entry's tests (`entry`), or what follows the
     /// call `after`.
     fn open_segment(&mut self, block: usize, after: i32, entry: bool) {
-        if !self.cfg.hash {
+        if !self.comes_back {
             return;
         }
         self.close_segment();
@@ -2648,7 +2664,7 @@ impl<'a> Emitter<'a> {
             let ways = self.layout.successors;
             // A call that came back leaves the pointer as its callee had it: proved anew.
             let own = &self.region.blocks[at];
-            let returned = if self.cfg.hash && calls_out(&self.region, own,
+            let returned = if self.comes_back && calls_out(&self.region, own,
                 &self.layout.edges.original) { own.exit.next } else { u64::MAX };
             for m in ways.of(at as usize) {
                 let index = ways.to[m];
@@ -2753,7 +2769,7 @@ impl<'a> Emitter<'a> {
         self.b.i32(CARRY_IN_WORD).get(T2).op(op::SHR_U).i32(1).op(op::AND).op(op::EQZ);
         self.open_if(name::ANY, EMPTY);
         self.b.get(T2).i32(flags::FCMP as i32)
-            .op(if self.cfg.hash { op::GE_U } else { op::EQ });
+            .op(if self.comes_back { op::GE_U } else { op::EQ });
         self.open_if(name::ANY, EMPTY);
         self.record_here();
         self.push_record();
@@ -3945,10 +3961,16 @@ impl<'a> Emitter<'a> {
     /// goes on past the instruction unless the host put the program elsewhere.
     pub fn call_host(&mut self) {
         let next = self.current().next();
+        if self.mixed() {
+            // Past it: the host's loop answers the write the same.
+            self.exit_at(next as u64, exit::TRAP, 0);
+            self.dead = true;
+            return;
+        }
         self.charge();
         self.b.i32(next as i32).set(local::EIP);
         self.x87_normalise();
-        let point = if self.cfg.hash { self.note_point(Stores::Full, false) } else { -1 };
+        let point = if self.comes_back { self.note_point(Stores::Full, false) } else { -1 };
         self.defer(Fix::Store { regs: Regs::All, chained: false, site: -1, point });
         self.store_ip();
         self.store_wide(-1);
@@ -3960,6 +3982,7 @@ impl<'a> Emitter<'a> {
         self.defer(Fix::Load { regs: Regs::None, record: true, site: -1 });
         self.pending = None;
         self.load_vectors();
+        self.mmx_load();
         self.x87_prologue();
         self.defer(Fix::Load { regs: Regs::All, record: false, site: -1 });
         if !self.cfg.flat {
@@ -4089,14 +4112,14 @@ impl<'a> Emitter<'a> {
         }
         let code = kind | vector << 8;
         let known = !self.stale_check && pushed == Pushed::Nothing;
-        if emptied && self.cfg.hash && !known {
+        if emptied && self.comes_back && !known {
             self.clear_record();
         }
         // The block's way on still owes them.
         self.settle_lows(false);
         self.pay_bytes();
         if known {
-            if emptied && self.cfg.hash {
+            if emptied && self.comes_back {
                 RECORD.iter().for_each(|&(local, _)| self.b.touch(local, 3));
             }
             self.b.touch(local::T0, 3);
@@ -4122,7 +4145,7 @@ impl<'a> Emitter<'a> {
             self.b.get(local::STALE).op(op::SELECT);
         }
         self.b.set(local::T0);
-        if self.cfg.hash {
+        if self.comes_back {
             self.note_exit(None, emptied);
             return;
         }
@@ -4131,7 +4154,7 @@ impl<'a> Emitter<'a> {
 
     /// Puts off a way out till it is known what its code and its stores are shared with.
     fn note_exit(&mut self, code: Option<u32>, emptied: bool) {
-        let point = if self.cfg.hash { self.note_point(Stores::Way, emptied) } else { -1 };
+        let point = if self.comes_back { self.note_point(Stores::Way, emptied) } else { -1 };
         let at = self.b.place() as u32;
         let depth = self.depth_of(name::OUT);
         let row = self.exits.push(Out { at, depth, code, emptied, point, entry: 0, link: 0 });

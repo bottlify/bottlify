@@ -83,6 +83,9 @@ const LAYERS = {
     'pmuldq', 'pcmpeqq', 'pcmpgtq', 'packusdw', 'pminsb', 'pminsd', 'pminuw', 'pminud', 'pmaxsb',
     'pmaxsd', 'pmaxuw', 'pmaxud', 'pmulld', 'phminposuw', 'dpps', 'dppd', 'mpsadbw', 'pextrb',
     'pextrd', 'extractps', 'pinsrb', 'pinsrd', 'insertps'],
+    // Those of MMX's that no XMM register has too: `one.mmx` tells the rest.
+    mmx: ['emms', 'movntq', 'maskmovq', 'pshufw', 'cvtps2pi', 'cvttps2pi', 'cvtpd2pi', 'cvttpd2pi',
+        'cvtpi2ps', 'cvtpi2pd', 'movq2dq', 'movdq2q'],
 };
 export const MINE = Object.values(LAYERS).flat();
 /** Those the decoder names for the flow of a leaf it only looks through. */
