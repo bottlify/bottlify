@@ -36,13 +36,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { playedIn, soundMemory } from '../output/sound.fixture.js';
+import { soundMemory } from '../output/sound.fixture.js';
 import { createMemory } from '@bottlify/cellar';
 import { createAudioModule } from '../module.js';
 import { createMixer } from '../output/mixer.js';
 import { DSBPLAY_LOOPING, DSBSTATUS_PLAYING, DSBSTATUS_LOOPING } from './buffers.js';
 import { WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundBuffer8 } from './seam.js';
-import { STATE, STATE_OPEN, mixBlock } from '../output/mix.js';
+import { STATE, STATE_OPEN, mixBlock, playedTable } from '../output/mix.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testWin32 } from '../win32.fixture.js';
 
@@ -210,7 +210,7 @@ async function machine(){
         });
     };
 
-    const played = playedIn(mixer.table, run);
+    const played = playedTable(mixer.table);
     const { slots } = played;
     const block = new Float32Array(BLOCK_FRAMES * 2);
     /** One device block, as the worklet's `process` makes it. */
@@ -442,7 +442,7 @@ test('a voice that does not loop plays once, whichever block its end falls in', 
     // One table for all of them, as the device has one: each voice closed
     // and its slot freed by the device before the next is opened.
     const mixer = createMixer({ made: soundMemory(), sampleRate: DEVICE_RATE });
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(BLOCK_FRAMES * 2);
     const deviceBlock = ()=>mixBlock(played, block, BLOCK_FRAMES);
     /** @type {string[]} */

@@ -6,14 +6,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { playedIn, ringOf, soundMemory, soundRun, spanOf } from './sound.fixture.js';
+import { soundMemory, soundRun } from './sound.fixture.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 import { createMixer } from './mixer.js';
 import {
     DROP_TO, STATE, GENERATION, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, resampleInto, FRESH,
-    mixBlock, STREAM, RING_BYTES,
-    STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, writerOf,
+    mixBlock, STREAM, BASE,
+    STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, playedTable, writerOf,
 } from './mix.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
@@ -34,7 +34,7 @@ const pcm16 = samples=>{
  * @template T @param {T} mixer @returns {T}
  */
 const begun = mixer=>{
-    mixBlock(playedIn(/** @type {any} */ (mixer).table), new Float32Array(2), 1);
+    mixBlock(playedTable(/** @type {any} */ (mixer).table), new Float32Array(2), 1);
     return mixer;
 };
 
@@ -45,18 +45,14 @@ const begun = mixer=>{
  */
 const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
     const parts = tableViews(mixer.table).slots[slot];
-    const device = playedIn(mixer.table);
+    const device = playedTable(mixer.table);
     return {
         engine: copyOf(parts.engine),
-        get ring(){
-            return ringOf(mixer.table, slot).ring;
-        },
-        get pcm(){
-            return ringOf(mixer.table, slot).pcm;
-        },
+        ring: parts.ring,
+        pcm: parts.pcm,
         device: writerOf(parts.device),
-        play: ()=>resampleInto(device.slots[slot], device.ram, new Float32Array(2), 1,
-            mixer.sampleRate),
+        play: ()=>resampleInto(device.slots[slot], device.claims, new Float32Array(2), 1,
+            device.arena, mixer.sampleRate),
     };
 };
 
@@ -405,11 +401,11 @@ test('a voice written whole again and again while it plays is no stream', ()=>{
  * @param {any} mixer
  */
 const arenaOf = mixer=>{
-    const { arenaAt } = tableViews(mixer.table);
+    const { arenaAt, arenaStart } = tableViews(mixer.table);
     return {
         spans: soundRun.spansAt(arenaAt),
         /** @param {any} owner @param {{ slot: number }} voice */
-        at: (owner, voice)=>spanOf(owner.table, voice.slot),
+        at: (owner, voice)=>arenaStart + slotView(owner, voice.slot).engine.look()[BASE],
     };
 };
 
@@ -435,6 +431,7 @@ test('the arena is Cellar spans: the run\'s spans where the table names them see
     {
         assert.equal(arena.spans.holds(at), true, 'a voice\'s mirror is a span of the arena');
         assert.equal(arena.spans.ownerOf(at), soundRun.identity.id, 'this thread\'s');
+        assert.ok(arena.spans.lengthOf(at) >= voice.bytes, 'as long as the buffer');
     }
     assert.ok(childAt >= parentAt + voice.bytes || childAt + voice.bytes <= parentAt,
         'the child\'s mirror nowhere in the parent\'s');
@@ -460,7 +457,8 @@ test('the arena is Cellar spans: the run\'s spans where the table names them see
  */
 const playAlone = (played, slot)=>{
     const block = new Float32Array(128 * 2);
-    const produced = resampleInto(played.slots[slot], played.ram, block, 128, 48000);
+    const produced = resampleInto(played.slots[slot], played.claims, block, 128, played.arena,
+        48000);
     return { produced, heard: block.some(sample=>sample !== 0) };
 };
 
@@ -474,15 +472,15 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
         const voice = { ...DIRECT, bytes: 4096 };
         const old = begun(createMixer({ made: soundMemory() }));
         const arena = arenaOf(old);
-        const played = playedIn(old.table);
+        const played = playedTable(old.table);
         const before = arena.spans.figures().usedBytes;
-        const sounding = /** @type {any} */ (old.openVoice(voice));
-        sounding.writeMade(0, voice.bytes, filled(0x10));
-        sounding.play(true);
-        assert.equal(playAlone(played, sounding.slot).heard, true, 'it plays');
-        const at = arena.at(old, sounding);
+        const playing = /** @type {any} */ (old.openVoice(voice));
+        playing.writeMade(0, voice.bytes, filled(0x10));
+        playing.play(true);
+        assert.equal(playAlone(played, playing.slot).heard, true, 'it plays');
+        const at = arena.at(old, playing);
 
-        end(old, sounding);
+        end(old, playing);
         const other = createMixer({ memory: old.memory, run: soundRun, beside: true });
         const early = /** @type {any} */ (other.openVoice(voice));
         assert.equal(arena.spans.holds(at), true, 'its mirror still placed: the device reads it');
@@ -491,7 +489,7 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
             'a voice placed meanwhile lies elsewhere');
         early.close();
 
-        assert.deepEqual(playAlone(played, sounding.slot), { produced: 0, heard: false },
+        assert.deepEqual(playAlone(played, playing.slot), { produced: 0, heard: false },
             'the device finds its slot closed, and frees it');
         playAlone(played, early.slot);
         other.settle();
@@ -501,9 +499,9 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
         assert.equal(arena.at(other, next), at, 'the next voice placed in its bytes');
         next.writeMade(0, voice.bytes, filled(0x70));
         next.play(true);
-        if (next.slot !== sounding.slot)
+        if (next.slot !== playing.slot)
         {
-            assert.deepEqual(playAlone(played, sounding.slot), { produced: 0, heard: false },
+            assert.deepEqual(playAlone(played, playing.slot), { produced: 0, heard: false },
                 'and never read through the old slot');
         }
         assert.equal(playAlone(played, next.slot).heard, true, 'only through its own');
@@ -517,7 +515,7 @@ test('a mixer replaced writes no slot its successor swept: those are no longer i
     const voices = [0, 1].map(()=>/** @type {any} */ (replaced.openVoice(voice)));
     // The successor stands first, sweeps them, and the device frees them.
     createMixer({ memory: replaced.memory, run: soundRun });
-    const played = playedIn(replaced.table);
+    const played = playedTable(replaced.table);
     const words = ()=>voices.map(one=>slotView(replaced, one.slot).engine.look()[GENERATION]);
     for (const one of voices)
     {
@@ -556,7 +554,7 @@ t=>{
     const mixer = begun(createMixer({ made: soundMemory() }));
     const other = createMixer({ memory: mixer.memory, run: soundRun, beside: true });
     const arena = arenaOf(mixer);
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const before = arena.spans.figures().usedBytes;
     const used = ()=>arena.spans.figures().usedBytes - before;
     const mine = /** @type {any} */ (mixer.openVoice(voice));
@@ -679,7 +677,7 @@ test('a track with no slot plays by the clock, says it is not heard, and takes a
     const said = [];
     const mixer = createMixer({ made: soundMemory(), now: ()=>time.at,
         divergence: (detail, severity)=>said.push(`${severity}: ${detail}`) });
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(240 * 2);
     // A device that runs, 5 ms a step.
     const device = ()=>{
@@ -730,7 +728,7 @@ test('while the device takes nothing its tracks play by the clock, from there on
     const said = [];
     const mixer = createMixer({ made: soundMemory(), now: ()=>time.at,
         divergence: (detail, severity)=>said.push(`${severity}: ${detail}`) });
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(240 * 2);
     const track = mixer.open(DIRECT);
     assert.ok(track.slot >= 0);
@@ -757,7 +755,7 @@ test('a device that plays is not taken for one that stands where the program\'s 
     const said = [];
     const mixer = createMixer({ made: soundMemory(), now: ()=>time.at, deviceNow: ()=>host,
         divergence: detail=>said.push(detail) });
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(240 * 2);
     mixBlock(played, block, 240);
     const track = mixer.open(DIRECT);
@@ -790,7 +788,7 @@ test('a slot closed before the device has begun is free at once, and never the d
     assert.equal(mixer.diagnostics().arenaFree, whole, 'the voices\' copies given back');
     held.forEach(track=>track.write(new Uint8Array(4800 * 4).fill(1)));
     // The device begins: it finds slots closed and opened again, and frees none of them.
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(240 * 2);
     mixBlock(played, block, 240);
     assert.equal(mixer.diagnostics().slotsHeld, SLOTS);
@@ -811,7 +809,7 @@ test('a program that opened and closed as many tracks as there are slots while t
     const track = mixer.open(DIRECT);
     assert.equal(track.slot, -1, 'the device alone frees a slot it may be reading');
     assert.deepEqual([mixer.diagnostics().tracks, mixer.diagnostics().slotsHeld], [1, SLOTS]);
-    const played = playedIn(mixer.table);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(240 * 2);
     writesAsRoomComes(track, time, 500, ()=>{
         mixBlock(played, block, 240);
@@ -820,43 +818,4 @@ test('a program that opened and closed as many tracks as there are slots while t
     assert.ok(track.slot >= 0 && !track.silent);
     assert.ok(block.some(sample=>sample !== 0));
     assert.equal(mixer.diagnostics().slotsHeld, 1);
-});
-
-test('a queue\'s ring is a span while it plays, given back once the device freed its slot', ()=>{
-    const mixer = begun(createMixer({ made: soundMemory() }));
-    const spans = soundRun.spansAt(tableViews(mixer.table).ringsAt);
-    const before = spans.figures().usedBytes;
-    const track = mixer.open(DIRECT);
-    const at = spanOf(mixer.table, track.slot);
-    assert.equal(spans.holds(at), true);
-    assert.ok(spans.figures().usedBytes - before >= RING_BYTES);
-    track.write(new Uint8Array(4800).fill(1));
-    track.close();
-    mixer.settle();
-    assert.equal(spans.holds(at), true, 'the device may be reading it');
-    slotView(mixer, track.slot).play();
-    mixer.settle();
-    assert.equal(spans.figures().usedBytes, before);
-});
-
-test('every slot has room for a ring though copies of buffers took all they may', ()=>{
-    /** @type {string[]} */
-    const said = [];
-    const mixer = createMixer({ made: soundMemory(), divergence: detail=>said.push(detail) });
-    const voices = [];
-    for (;;)
-    {
-        const voice = mixer.openVoice({ ...DIRECT, bytes: 1 << 20 });
-        if (!voice)
-        {
-            break;
-        }
-        voices.push(voice);
-    }
-    assert.ok(voices.length >= 3 && voices.length < SLOTS / 2, `${voices.length} copies of 1 MiB`);
-    // One by one the copies' slots go to queues too.
-    const tracks = Array.from({ length: SLOTS - voices.length }, ()=>mixer.open(DIRECT));
-    assert.ok(tracks.every(track=>track.slot >= 0), `every slot left plays: ${said}`);
-    voices.forEach(voice=>voice.close());
-    assert.ok(voices.every(()=>mixer.open(DIRECT).slot >= 0), `every slot plays: ${said}`);
 });

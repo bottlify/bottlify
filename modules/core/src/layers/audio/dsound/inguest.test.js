@@ -16,8 +16,8 @@ import { readFile } from 'node:fs/promises';
 import { compiledAt } from '../../../system/guest-code.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { createMixer } from '../output/mixer.js';
-import { mixBlock } from '../output/mix.js';
-import { playedIn, soundMemory } from '../output/sound.fixture.js';
+import { mixBlock, playedTable } from '../output/mix.js';
+import { soundMemory } from '../output/sound.fixture.js';
 import { TEB, TEB64 } from '../../win32/kernel32/teb.js';
 import { createSoundBuffer, DSBPLAY_LOOPING } from './buffers.js';
 import { ROW, createBufferRows } from './buffer-rows.js';
@@ -149,7 +149,7 @@ function played({ ahead = 0 } = {}){
         return was;
     };
     const mixer = createMixer({ made: soundMemory() });
-    const device = playedIn(mixer.table);
+    const device = playedTable(mixer.table);
     const format = { channels: 2, sampleRate: 44100, bitsPerSample: 16, blockAlign: 4 };
     const bytes = 17640;
     const buffer = createSoundBuffer({ bytes, address: SAMPLES, format, now: ()=>time,

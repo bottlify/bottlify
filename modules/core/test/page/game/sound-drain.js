@@ -23,15 +23,13 @@ const DRAIN_CAP_FRAMES = 16384;
  * timer on the page's own thread instead of the audio-rendering thread. See
  * `drainSound` in `harness.js`.
  *
- * @param {Uint8Array} table  the track table, a view of where it lies
- * @param {{ buffer: ArrayBufferLike }} ram  the run's memory, which the sounds lie in
- * @param {number} sampleRate
+ * @param {Uint8Array} table  the track table, a view of where it lies @param {number} sampleRate
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} capture
  */
-export function drainTable(table, ram, sampleRate, capture){
+export function drainTable(table, sampleRate, capture){
     // The table as the worklet opens it: its slots, and the voices' mirrors a
     // playing buffer is read from as a device reads its DMA region.
-    const played = playedTable(table, ram);
+    const played = playedTable(table);
     const block = new Float32Array(DRAIN_CAP_FRAMES * 2);
     const started = performance.now();
     let readAt = started;

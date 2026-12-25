@@ -17,7 +17,6 @@ import { decodeLayer3Frame, LAYER3_STATE_BYTES } from '../asi/layer3.js';
 import { WaveStore } from './waves.js';
 import { ascii, chunk, dmsgSegment, wavFile, segmentWithWave } from './test-fixtures.js';
 import * as ids from './ids.js';
-import { liesIn } from '../../../system/buffer-now.js';
 
 const OBJECTDESC = ids.DMUS_OBJECTDESC.at(4);
 const NOTIFICATION = ids.DMUS_NOTIFICATION_PMSG.at(4);
@@ -810,7 +809,7 @@ test('a downloaded wave stays in the run across play, unload and segment replace
     const iid = ids.IID_DIRECTMUSIC_SEGMENT8;
     assert.equal(await call(api.object, iid, 'Download', []), S_OK);
     const { samples } = (await api.resolve()).items[0];
-    assert.ok(liesIn(samples, soundRun.memory));
+    assert.equal(samples.buffer, soundRun.memory.buffer);
     assert.equal(samples.length, 4000);
     wave.fill(255, wave.length - 4);
     assert.equal(samples.at(-1), 0, 'the file has gone back to its owner');
@@ -882,7 +881,7 @@ test('MPEG writes the same samples straight into the run and returns its scratch
     assert.ok(wave);
     assert.equal(allocations.size, 1, 'only PCM remains');
     const { samples } = wave;
-    assert.ok(liesIn(samples, soundRun.memory));
+    assert.equal(samples.buffer, soundRun.memory.buffer);
     let at = samples.byteOffset;
     for (const { frame, header } of frames)
     {
@@ -964,7 +963,7 @@ test('a borrowed PCM file leaves only its samples in the run until the last rele
     const wave = store.read(file, detail=>assert.fail(detail))?.wave;
     assert.ok(wave);
     file.fill(0);
-    assert.ok(liesIn(wave.samples, soundRun.memory));
+    assert.equal(wave.samples.buffer, soundRun.memory.buffer);
     assert.equal(store.bytes, 8);
     assert.deepEqual([...wave.samples], [1, 0, 254, 255, 3, 0, 252, 255]);
     wave.keep();

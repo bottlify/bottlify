@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory, soundRun } from './sound.fixture.js';
+import { soundMemory } from './sound.fixture.js';
 
 import {
     resampleInto, createTable, tableViews, playedTable, writerOf,
@@ -15,7 +15,6 @@ import {
     LENGTH, LOOPING, PLAY, PLAYS,
     FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
     FLOAT_SAMPLES, WHOLE, LEFT_CUT, RIGHT_CUT, mixBlock, sampleBytes,
-    ARENA_UNIT, RING_BYTES, layRing, ringIn,
 } from './mix.js';
 import { createMixer } from './mixer.js';
 import { convert, pcmSample, sideOf } from './reference.fixture.js';
@@ -30,38 +29,23 @@ const pcm16 = samples=>{
 };
 
 /**
- * A new table and a span of its arena for one sound, gone with the output.
- *
- * @param {number} bytes
- */
-function tableWith(bytes){
-    const { table, arenas = { arenaAt: 0, ringsAt: 0 } } = soundMemory();
-    const { arenaAt } = arenas;
-    createTable(table, 48000, arenas, 1);
-    const at = soundRun.spansAt(arenaAt).place(bytes);
-    return { table, at, arenaAt };
-}
-
-/**
  * Slot 0 of a new table, open, as the engine writes it (`engine`) and the
  * device plays it (`played`, `mix`).
  */
 function slot(){
-    const { table, at, arenaAt } = tableWith(RING_BYTES);
-    layRing(soundRun.memory, at);
-    const { ring } = ringIn(soundRun.memory, at);
+    const { table, arena } = soundMemory();
+    createTable(table, 48000, /** @type {{ at: number, start: number, bytes: number }} */ (arena), 1);
     const parts = tableViews(table).slots[0];
-    const played = playedTable(table, soundRun.memory);
+    const played = playedTable(table);
     const engine = writerOf(parts.engine);
     engine.begin();
     engine.put(STATE, STATE_OPEN);
     engine.put(OPENING, 1);
-    engine.put(BASE, at / ARENA_UNIT);
     engine.put(GAIN, GAIN_SCALE);
     engine.end();
     /** @param {Float32Array} block @param {number} frames */
-    const device = (block, frames)=>resampleInto(played.slots[0], played.ram, block, frames,
-        48000);
+    const device = (block, frames)=>resampleInto(played.slots[0], played.claims, block, frames,
+        played.arena, 48000);
     /** A block with the queue's lead waited out (`hasLead`): most tests feed a few frames. */
     const mix = (/** @type {Float32Array} */ block, /** @type {number} */ frames)=>{
         const heard = device(block, frames);
@@ -72,7 +56,7 @@ function slot(){
         played.slots[0].waited = Infinity;
         return device(block, frames);
     };
-    return { engine, ring, played: played.slots[0], arenaAt, mix, device };
+    return { engine, ring: parts.ring, played: played.slots[0], arena: played.arena, mix, device };
 }
 
 /** @param {ReturnType<typeof slot>} s @param {Uint8Array} bytes */
@@ -255,44 +239,38 @@ test('a mixer over the table stays within TABLE_BYTES', ()=>{
     assert.equal(mixer.table.byteLength, TABLE_BYTES);
 });
 
-test('a sound placed in a step the memory grew by since the device took its table is heard', ()=>{
+test('a table placed before its memory grew is opened with an arena past what the view of it'
+    + ' reaches', ()=>{
     const PAGE = 65536;
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: 64, shared: true });
-    const table = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
-    createTable(table, 48000, { arenaAt: ARENA_UNIT, ringsAt: ARENA_UNIT }, 1);
-    const alone = playedTable(table, { buffer: memory.buffer });
-    const played = playedTable(table, memory);
-    memory.grow(8);
-    const at = 7 * PAGE;
-    new Int16Array(memory.buffer, at, 2).fill(0x4000);
-    const engine = writerOf(tableViews(table).slots[0].engine);
-    for (const [field, value] of [[KIND, KIND_DMA], [BASE, at / ARENA_UNIT], [LENGTH, 4],
-        [RATE, 48000], [CHANNELS, 1], [BITS, 16], [GAIN, GAIN_SCALE], [LOOPING, 1], [PLAYS, 1],
-        [PLAY, 1], [OPENING, 1], [STATE, STATE_OPEN]])
-    {
-        engine.words[field] = value;
-    }
-    engine.publish();
-    const block = new Float32Array(8);
-    assert.throws(()=>mixBlock(alone, block, 4), RangeError, 'the buffer it began with is short');
-    assert.equal(mixBlock(played, block, 4), 4);
-    assert.deepEqual([...block], new Array(8).fill(0.5));
+    const ARENA_BYTES = 4 << 20;
+    const tablePages = Math.ceil(TABLE_BYTES / PAGE);
+    const memory = new WebAssembly.Memory({ initial: tablePages, maximum: 4096, shared: true });
+    // What the audio thread's look at the memory still is once another thread grew it.
+    const early = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
+    memory.grow(1 + ARENA_BYTES / PAGE);
+    const at = tablePages * PAGE;
+    createTable(new Uint8Array(memory.buffer, 0, TABLE_BYTES), 48000, { at, start: at + PAGE,
+        bytes: ARENA_BYTES }, 1);
+    tableViews(new Uint8Array(memory.buffer, 0, TABLE_BYTES)).arena[ARENA_BYTES - 1] = 7;
+    assert.throws(()=>playedTable(early), RangeError, 'the view of it alone does not reach');
+    assert.equal(playedTable(early, memory).arena[ARENA_BYTES - 1], 7);
 });
 
 /**
  * A DMA voice over a whole table: slot 0's words, and `samples` (signed
- * 16-bit mono) as its mirror, playing.
+ * 16-bit mono) as its mirror at the start of the table's arena, playing.
  *
  * @param {number[]} samples
  * @param {{ looping?: boolean, rate?: number, channels?: number }} [options]
  */
 function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
-    const { table, at } = tableWith(Math.max(ARENA_UNIT, samples.length * 2));
-    new Uint8Array(soundRun.memory.buffer).set(pcm16(samples), at);
-    const played = playedTable(table, soundRun.memory);
+    const { table, arena } = soundMemory();
+    createTable(table, 48000, /** @type {{ at: number, start: number, bytes: number }} */ (arena), 1);
+    tableViews(table).arena.set(pcm16(samples), 0);
+    const played = playedTable(table);
     const engine = writerOf(tableViews(table).slots[0].engine);
     for (const [field, value] of /** @type {[number, number][]} */ ([
-        [KIND, KIND_DMA], [BASE, at / ARENA_UNIT], [LENGTH, samples.length * 2], [RATE, rate],
+        [KIND, KIND_DMA], [BASE, 0], [LENGTH, samples.length * 2], [RATE, rate],
         [CHANNELS, channels], [BITS, 16], [GAIN, GAIN_SCALE], [LOOPING, looping ? 1 : 0],
         [PLAYS, 1], [PLAY, 1], [OPENING, 1], [STATE, STATE_OPEN],
     ]))
@@ -304,10 +282,10 @@ function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
     /** @param {number} frames */
     const mix = frames=>{
         const block = new Float32Array(frames * 2);
-        const produced = resampleInto(played.slots[0], played.ram, block, frames,
-            48000);
-        const left = [...block].filter((_, k)=>k % 2 === 0).map(v=>Math.round(v * 32768));
-        const right = [...block].filter((_, k)=>k % 2 === 1).map(v=>Math.round(v * 32768));
+        const produced = resampleInto(played.slots[0], played.claims, block, frames,
+            played.arena, 48000);
+        const left = [...block].filter((_, at)=>at % 2 === 0).map(v=>Math.round(v * 32768));
+        const right = [...block].filter((_, at)=>at % 2 === 1).map(v=>Math.round(v * 32768));
         return { produced, left, right };
     };
     const playing = ()=>engine.words[PLAY] !== 0 && device[ENDED] !== engine.words[PLAY];
@@ -450,12 +428,10 @@ function beside(pick, looped){
     };
     const frames = 1 + pick(pick(3) ? 300 : 5);
     const mirror = looped ? noise(frames) : new Uint8Array(0);
-    const mirrorAt = looped ? soundRun.spansAt(s.arenaAt)
-        .place(Math.max(ARENA_UNIT, mirror.length)) : 0;
-    new Uint8Array(soundRun.memory.buffer).set(mirror, mirrorAt);
+    s.arena.set(mirror, 64);
     for (const [word, value] of [[RATE, rate], [CHANNELS, channels], [BITS, code], [GAIN, gain],
-        [WHOLE, 1], ...cuts, ...looped ? [[KIND, KIND_DMA],
-            [BASE, mirrorAt / ARENA_UNIT], [LOOPING, 1], [PLAY, 1], [LENGTH, mirror.length]] : []])
+        [WHOLE, 1], ...cuts, ...looped ? [[KIND, KIND_DMA], [BASE, 64], [LOOPING, 1], [PLAY, 1],
+            [LENGTH, mirror.length]] : []])
     {
         s.engine.set(word, value);
     }
@@ -543,20 +519,16 @@ test('every width, kind, fold and rate is mixed as its frames read one by one sa
     });
 
 test('a block of many voices and a queue makes nothing on the audio thread', async()=>{
-    const { table, at: ringAt } = tableWith(RING_BYTES);
-    const { arenaAt } = tableViews(table);
-    const mirrorAt = soundRun.spansAt(arenaAt).place(4800);
-    layRing(soundRun.memory, ringAt);
-    const { ring } = ringIn(soundRun.memory, ringAt);
+    const { table, arena } = soundMemory();
+    createTable(table, 48000, /** @type {{ at: number, start: number, bytes: number }} */ (arena), 1);
     const views = tableViews(table);
-    const played = playedTable(table, soundRun.memory);
+    const played = playedTable(table);
     for (let at = 0; at < 8; at++)
     {
         const engine = writerOf(views.slots[at].engine);
         for (const [word, value] of [[OPENING, at + 1], [RATE, at % 2 ? 48000 : 22050],
             [CHANNELS, 1 + at], [BITS, 16], [GAIN, GAIN_SCALE - at], [KIND, KIND_DMA],
-            [BASE, mirrorAt / ARENA_UNIT], [LENGTH, 4800], [LOOPING, 1], [PLAYS, 1], [PLAY, 1],
-            [STATE, STATE_OPEN]])
+            [LENGTH, 4800], [LOOPING, 1], [PLAYS, 1], [PLAY, 1], [STATE, STATE_OPEN]])
         {
             engine.words[word] = value;
         }
@@ -565,13 +537,12 @@ test('a block of many voices and a queue makes nothing on the audio thread', asy
     const queue = writerOf(views.slots[8].engine);
     queue.words.set([STATE_OPEN, 9, 1, 44100, 2, 16, GAIN_SCALE]);
     queue.words[WHOLE] = 1;
-    queue.words[BASE] = ringAt / ARENA_UNIT;
     queue.publish();
     const bytes = new Uint8Array(480);
     const block = new Float32Array(256);
     let heard = 0;
     const { heap, buffers } = await allocationPerCall(()=>{
-        ring.write(bytes);
+        views.slots[8].ring.write(bytes);
         heard += mixBlock(played, block, 128);
     }, { calls: 4000 });
     assert.ok(heard >= 128 * 4000, 'the voices sounded');

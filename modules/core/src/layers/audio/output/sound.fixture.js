@@ -11,8 +11,6 @@
  */
 
 import { createMemory } from '@bottlify/cellar';
-import { copyOf } from '../../../system/seqlock-copy.js';
-import { ARENA_UNIT, BASE, LENGTH, playedTable, ringIn, tableViews } from './mix.js';
 import { outputMemory } from './mixer.js';
 
 /** The run a test file's outputs are placed in, on this thread. */
@@ -54,21 +52,3 @@ export function soundMemory(){
     out.push(once);
     return { ...made, release: once };
 }
-
-/**
- * A table as the audio thread plays it, its sounds read where they lie in `run`.
- *
- * @param {Uint8Array} table @param {{ memory: { buffer: ArrayBufferLike } }} [run]
- */
-export const playedIn = (table, run = soundRun)=>playedTable(table, run.memory);
-
-/** Where the span of the sound in `slot` lies, a mirror or a ring. @param {Uint8Array} table @param {number} slot */
-export const spanOf = (table, slot)=>
-    copyOf(tableViews(table).slots[slot].engine).look()[BASE] * ARENA_UNIT;
-
-/** The ring of the queue in `slot`. @param {Uint8Array} table @param {number} slot */
-export const ringOf = (table, slot, run = soundRun)=>ringIn(run.memory, spanOf(table, slot));
-
-/** The mirror of the voice in `slot`. @param {Uint8Array} table @param {number} slot */
-export const mirrorOf = (table, slot, run = soundRun)=>new Uint8Array(run.memory.buffer,
-    spanOf(table, slot), copyOf(tableViews(table).slots[slot].engine).look()[LENGTH]);

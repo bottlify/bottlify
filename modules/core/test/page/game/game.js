@@ -104,7 +104,7 @@ if (inWorker)
                 break;
             case 'audioTable':
                 sampleRate = data.sampleRate;
-                drainTable(data.table, data.ram, data.sampleRate, capture);
+                drainTable(data.table, data.sampleRate, capture);
                 break;
             case 'result':
                 finish(capture && capture.blocks.length > 0

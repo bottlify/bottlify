@@ -22,7 +22,7 @@ const COUNT = 3;
 
 /**
  * @param {import('@bottlify/cellar').MemoryHandle} run
- * @param {Uint8Array | null} [fixed]  A table the run was handed, of the same memory.
+ * @param {Uint8Array | null} [fixed] A table supplied by the caller, possibly in another memory.
  */
 export function soundDirectory(run, fixed = null){
     // Each output made here holds a whole arena for its life.

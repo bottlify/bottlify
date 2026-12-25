@@ -20,8 +20,8 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createMixer, outputMemory } from './mixer.js';
-import { mixBlock, resampleInto, tableViews } from './mix.js';
-import { playedIn, spanOf } from './sound.fixture.js';
+import { BASE, mixBlock, playedTable, resampleInto, tableViews } from './mix.js';
+import { copyOf } from '../../../system/seqlock-copy.js';
 
 const WORKER = new URL('./arena.worker.fixture.js', import.meta.url);
 const VOICE = { sampleRate: 48000, channels: 2, bitsPerSample: 16, bytes: 64 << 10 };
@@ -34,7 +34,7 @@ test('a worker ended holding voices leaves them to the table\'s maker, which giv
     const maker = createMixer({ made });
     const views = tableViews(made.table);
     const spans = run.spansAt(views.arenaAt);
-    const played = playedIn(made.table, run);
+    const played = playedTable(made.table);
     const before = spans.figures().usedBytes;
 
     const worker = new Worker(WORKER);
@@ -50,7 +50,7 @@ test('a worker ended holding voices leaves them to the table\'s maker, which giv
     /** One slot played alone for a block, as the worklet plays it. @param {number} slot */
     const playAlone = slot=>{
         const block = new Float32Array(128 * 2);
-        resampleInto(played.slots[slot], played.ram, block, 128, 48000);
+        resampleInto(played.slots[slot], played.claims, block, 128, played.arena, 48000);
         return block.some(sample=>sample !== 0);
     };
     assert.ok(placed.every((/** @type {{ slot: number }} */ { slot })=>playAlone(slot)),
@@ -71,7 +71,8 @@ test('a worker ended holding voices leaves them to the table\'s maker, which giv
     assert.equal(spans.figures().usedBytes, before, 'given back once the device freed the slots');
 
     const next = [0, 1, 2].map(()=>/** @type {any} */ (maker.openVoice(VOICE)));
-    const nextAt = next.map(voice=>spanOf(made.table, voice.slot));
+    const nextAt = next.map(voice=>views.arenaStart
+        + copyOf(views.slots[voice.slot].engine).look()[BASE]);
     assert.ok(nextAt.some(at=>placed.some((/** @type {{ at: number }} */ one)=>one.at === at)),
         'a voice placed in the bytes of one of the worker\'s');
     for (const voice of next)
