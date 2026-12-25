@@ -1066,7 +1066,7 @@ export function serveGraphics(scope, deps){
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
         captured = capture?.root({ api, options, source, lending: lending !== null,
-            memory: memory?.length ?? 0 }) ?? 0;
+            memory: ramEnd }) ?? 0;
         let watch = lending?.lending.watch === undefined ? null
             : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
         if (watch)
