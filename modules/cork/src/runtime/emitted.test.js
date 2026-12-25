@@ -320,6 +320,8 @@ const EMITTED = {
     273: '7c0b93d7eff5d06f',
     // The two together: 269's code, with 273's look.
     274: 'a5c8b2fe1475b8a6',
+    // A way out in a loop within one instruction stores what the loop writes past it too.
+    295: 'ec8951d75f111aae',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

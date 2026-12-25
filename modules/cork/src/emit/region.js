@@ -2026,6 +2026,10 @@ export class RegionEmitter extends Reused {
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
+        /** The outermost loop open within the block's code followed (`closeLoop`): its place among
+         * the controls or -1, and where the points stood at its start. */
+        this.loopAt = -1;
+        this.loopPoints = 0;
         /**
          * What the flag record holds at this point of the block, when known:
          * the unfolded kind and width code, or null when the block was
@@ -2902,6 +2906,11 @@ export class RegionEmitter extends Reused {
 
     /** @param {string} name */
     openLoop(name){
+        if (this.segment && this.loopAt < 0)
+        {
+            this.loopAt = this.controls.length;
+            this.loopPoints = this.pointWords;
+        }
         this.push(name);
         this.b.loop(EMPTY);
     }
@@ -2956,6 +2965,10 @@ export class RegionEmitter extends Reused {
         if (controls.length === this.guardAt)
         {
             this.guardAt = -1;
+        }
+        if (controls.length === this.loopAt)
+        {
+            this.closeLoop();
         }
         this.b.end();
     }
@@ -6176,6 +6189,7 @@ export class RegionEmitter extends Reused {
         segment.frozen = false;
         segment.after = after;
         segment.entry = entry;
+        this.loopAt = -1;
         this.segment = segment;
         this.b.exposed = exposed;
         this.b.must = segment.must;
@@ -6277,6 +6291,24 @@ export class RegionEmitter extends Reused {
         this.points.set(at + STORES,
             kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
+    }
+
+    /**
+     * A loop within a block's code ends: a way out noted in it may be come to after a turn that
+     * wrote what the code writes past it.
+     */
+    closeLoop(){
+        const { points, segment } = this;
+        this.loopAt = -1;
+        if (segment === null || segment.entry)
+        {
+            return;
+        }
+        const written = this.snapshot(this.b.written) & 0xffff;
+        for (let at = this.loopPoints; at < this.pointWords; at += POINT_WORDS)
+        {
+            points.set(at + SNAPSHOT, points.get(at + SNAPSHOT) | written);
+        }
     }
 
     /**
