@@ -19,8 +19,8 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, clockUs, framesPrefix, lookFor,
-    signalStopped } from './executor-channel.js';
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+    signalStopped, stampUs } from './executor-channel.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
@@ -89,7 +89,7 @@ const DIRECT = reply=>reply();
  * (`lookFor`). Placed in the run's memory, by `run.place`, for as long as its placer keeps it.
  *
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} run
+ *     place: (bytes: number, options?: { name?: string }) => number }} run
  */
 export function createBell(run){
     // A doorbell every executor's link rings at the end of each turn of its
@@ -385,7 +385,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
      * Runs `handler` as if on this host, over the executor's block; answers the
      * reply's flags, what the handler did to the turn.
      *
-     * @param {() => number} handler  answers flags of its own to add
+     * @param {() => number | void} handler  answers flags of its own to add, if it has any
      */
     const answer = handler=>{
         swap();
@@ -396,7 +396,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         let flags = 0;
         try
         {
-            flags = handler();
+            flags = handler() ?? 0;
         }
         finally
         {
@@ -663,7 +663,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             running = true;
             state.store(Word.RETIRED, 0);
             link.request[0] = budget;
-            state.store(Word.GIVEN, clockUs());
+            stampUs(state.view, Word.GIVEN);
             try
             {
                 link.sendWords();
@@ -789,10 +789,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @param {() => void} work
          */
         onBlock(work){
-            answer(()=>{
-                work();
-                return 0;
-            });
+            answer(work);
         },
         /** The executor's block: the state of the thread it runs. */
         block: ()=>theirBlock,

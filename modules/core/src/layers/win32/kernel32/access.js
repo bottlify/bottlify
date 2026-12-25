@@ -150,19 +150,19 @@ export function everyRight(kind){
  */
 export function mappedAccess(kind, desired){
     const rights = KINDS[kind];
-    const asked = wholeAddress(desired);
-    if (!rights || (asked & (MAXIMUM_ALLOWED | GENERIC_ALL)) !== 0)
+    if (!rights || (desired & (MAXIMUM_ALLOWED | GENERIC_ALL)) !== 0)
     {
         return null;
     }
     const all = (STANDARD_RIGHTS_ALL | rights.own) >>> 0;
-    let granted = (asked & (all | (rights.beside ?? 0)))
-        | ((asked & GENERIC_READ) ? rights.read : 0)
-        | ((asked & GENERIC_WRITE) ? rights.write : 0)
-        | ((asked & GENERIC_EXECUTE) ? rights.execute : 0);
-    for (const [right, lesser] of rights.implied ?? NONE)
+    let granted = (desired & (all | (rights.beside ?? 0)))
+        | ((desired & GENERIC_READ) ? rights.read : 0)
+        | ((desired & GENERIC_WRITE) ? rights.write : 0)
+        | ((desired & GENERIC_EXECUTE) ? rights.execute : 0);
+    const implied = rights.implied ?? NONE;
+    for (let i = 0; i < implied.length; i++)
     {
-        granted |= (granted & right) !== 0 ? lesser : 0;
+        granted |= (granted & implied[i][0]) !== 0 ? implied[i][1] : 0;
     }
     return (granted >>> 0) === all ? null : granted >>> 0;
 }

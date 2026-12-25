@@ -30,6 +30,7 @@ import { testAccount, testPageFile, testRun } from '../testing.fixture.js';
 import { seenAsNow } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
+import { random as picks } from '../../../../../cork/src/testing/frame-programs.js';
 
 const MEMORY = 4 << 20;
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
@@ -74,7 +75,7 @@ const spaceRun = ()=>createMemory({ memory: { hot: SPACE_RAM } });
 
 test('the translator is given what its zone leaves under the iOS hack, elsewhere no ceiling', ()=>{
     const zone = 64 << 20;
-    const hack = { crossTailCalls: false, dispatch: true };
+    const hack = { crossTailCalls: false };
     const zoned = host({ translationZone: zone, cork: hack });
     const engineBytes = zoned.engineBytes();
     assert.equal(engineBytes, zoned.wasmMemory().buffer.byteLength - MEMORY,
@@ -1054,8 +1055,8 @@ test('pages of a frame on the disk are held for their reader, brought back, thou
 });
 
 // A frame with no page (on the disk, or its contents let go of) looks as one at home; its home
-// another's, it comes elsewhere, where no hold is had: it was closed for the reader all the same
-// and opened by nobody, and the program's next store there was an access violation.
+// another's, it comes elsewhere: closed for the reader, it must be known for held there too, or
+// nobody opens it and the program's next store there is an access violation.
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`${bits} bits: a page that comes away from its home for a reader is open to the program`
@@ -1076,7 +1077,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         h.frames().settle();
         const held = h.holdPages(data, 0x20000, true);
         h.holdPages(data, 0x20000, false);
-        assert.equal(held, 'away from home', 'no hold is had there: the range is copied');
+        assert.equal(held, true);
         h.writeReg32('eip', code);
         h.runSlice(1000);
         assert.equal(h.fault(), null);
@@ -1687,9 +1688,9 @@ for (const spaced of [false, true])
 
 /** A space in one run of its memory (`flatSpace`), a program at 0x20000 that is translated.
  * @param {number[]} code @param {object} [cork]  settings of its own */
-async function flatHost(code, cork = {}){
+async function flatHost(code, cork = {}, config = {}){
     const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
-    const h = spaceHost({ run, cork: { flatSpace: true, ...cork } });
+    const h = spaceHost({ run, ...config, cork: { flatSpace: true, ...cork } });
     assert.ok(h.back(0x20000, 0x30000));
     assert.ok(h.back(0x400000, 0x420000));
     h.writePhysical(0x20000, Uint8Array.from(code));
@@ -1798,7 +1799,7 @@ test('code away on the translator as the run is holed comes back as none that wr
     });
 
 for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
-    ['held for a reader', (h, on)=>assert.ok(h.holdPages(0x24000, 0x1000, on))],
+    ['held for a reader', (h, on)=>assert.equal(h.holdPages(0x24000, 0x1000, on), true)],
     ['closed by the program', (h, on)=>assert.ok(h.pageAccess(0x24000, 0x1000, !on))]]))
 {
     test(`code asked for while its page was ${how} is translated once the page is open`, async()=>{
@@ -1815,6 +1816,50 @@ for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} 
         await cork.translatePending();
         assert.ok(cork.entryOf(0x24000, 0) >= 0, h.corkDiagnostics().refused);
     });
+}
+
+/**
+ * A host with a page of the run's homes and one past them backed, a store translated.
+ *
+ * @param {number[]} code  a store of eax at [ebx] @param {object} cork
+ */
+async function holdHost(code, cork){
+    const { h } = await flatHost(code, cork);
+    assert.ok(h.back(0x20000000, 0x20010000));
+    let faulted = false;
+    let waited = false;
+    /** The first touch of a guard page, whose guard goes with it. @type {(() => void) | null} */
+    let touched = null;
+    h.onFault(()=>{
+        faulted = true;
+        touched?.();
+        return true;
+    });
+    // The hold is not let go of: the store ends as one into a closed page.
+    h.onHeldPage(()=>{
+        waited = true;
+        return false;
+    });
+    return { h,
+        /** @param {(() => void) | null} handler */
+        onTouch(handler){
+            touched = handler;
+        },
+        /** What came of a store. @param {number} address @param {number} value */
+        stores(address, value){
+            faulted = waited = false;
+            h.writeReg32('eax', value);
+            h.writeReg32('ebx', address);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+            // Whether the touch's own slice makes the store again is the clock's: the next does.
+            if (faulted && touched !== null)
+            {
+                h.runSlice(100);
+            }
+            h.wake();
+            return { waited, faulted, made: h.readU32(address) === value };
+        } };
 }
 
 test('a read in a space of one run finds what was written, and faults at the null pointer\'s'
@@ -1919,6 +1964,8 @@ test('a space\'s reads test no page again once every page of its run has come ba
     assert.equal(h.interpretedSteps(), steps, 'translated');
     assert.equal(h.cork().readsChecked?.(), false);
     assert.ok(h.corkDiagnostics().moduleBytes > before);
+    assert.deepEqual(h.corkDiagnostics().readSwitchesBy, { faulted: { switched: 0, returned: 0 },
+        holed: { switched: 1, returned: 1 } });
 });
 
 test('a read past what a space\'s run holds is made by the table, and by code once it holds more',
@@ -2060,6 +2107,28 @@ test('a loop over memory off the run reads the frame table, the process flat', a
     assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
 });
 
+test('a region that misses the run once a frame reads the frame table in the end', async()=>{
+    // O: add eax, [ebx]; mov ecx, 2^24; L: dec ecx; jnz L; dec edx; jnz O; hlt
+    const { h } = await flatHost([0x03, 0x03, 0xb9, 0, 0, 0, 1, 0x49, 0x75, 0xfd, 0x4a, 0x75, 0xf3,
+        0xf4], { clock: 'virtual' });
+    const own = h.shareFrames(0x400000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writeU32Data(0x400000, 1);
+    for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, edx: 14, eip: 0x20000 }))
+    {
+        h.writeReg32(/** @type {'eax'} */ (name), value);
+    }
+    while (h.readReg32('edx') !== 0)
+    {
+        h.runSlice(20_000_000);
+        h.cork().noteHot(0x20000, 0);
+        await h.cork().translatePending();
+    }
+    assert.equal(h.readReg32('eax'), 14);
+    const { runMisses, tabled } = h.corkDiagnostics();
+    assert.deepEqual([runMisses, tabled], [8, 1]);
+});
+
 test('of a routine\'s callers the one that misses the run goes to the table, the others stay flat',
     async()=>{
         // Eight of L: call R; dec ecx; jnz L; hlt, and R: add eax, [ebx]; ret, formed into each.
@@ -2097,9 +2166,14 @@ test('of a routine\'s callers the one that misses the run goes to the table, the
         }
         assert.equal(h.corkDiagnostics().tabled, 0);
         await loop(3, 0x410000);
-        // That caller, and the routine's own region where it was called from the interpreter.
+        // That caller, once more with ways into its loop, which the interpreter met, and the
+        // first, whose region has the routine's entry for calls from there.
         const gone = h.corkDiagnostics().tabled;
-        assert.ok(gone === 1 || gone === 2, `${gone} regions`);
+        assert.ok(gone >= 1 && gone <= 3, `${gone} regions`);
+        const byTable = (/** @type {number} */ k)=>((h.cork().recordOf(
+            h.cork().entryOf(0x20000 + k * 0x40 + 5, 0))?.frameFallback ?? 0) & 4) !== 0;
+        assert.ok(byTable(3));
+        assert.deepEqual([2, 4, 5, 6, 7, 8].filter(byTable), []);
         for (let k = 1; k <= 8; k++)
         {
             await loop(k, 0x400000);
@@ -2139,6 +2213,50 @@ test('a loop whose accesses share a look goes to the frame table as it is, each 
         assert.deepEqual([windowsOwn, framesMapped], [0, false]);
     });
 
+test('a report counts the frames at home, those past the last home not among them', async()=>{
+    const { h } = await flatHost(READ);
+    const { mapped, home } = h.corkDiagnostics().frameRuns;
+    assert.ok(mapped > 0 && home === mapped, `${home} of ${mapped}`);
+    assert.ok(h.back(0x20000000, 0x20030000));
+    const past = h.corkDiagnostics().frameRuns;
+    assert.deepEqual([past.mapped, past.home], [mapped + 3, home]);
+});
+
+test('a store off the run, beside code in its page, is made by the table, none left', async()=>{
+    // L: mov eax, [ebx]; add eax, [ebx+4]; mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L;
+    // hlt - the pointer loaded each turn, so its accesses are looked at together.
+    const { h } = await flatHost([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c,
+        0x49, 0x75, 0xf2, 0xf4], { clock: 'virtual' });
+    const own = h.shareFrames(0x400000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writeU32Data(0x40000c, 0x410000);
+    // Code far from the loop's bytes, in the same page: inc edx; hlt
+    h.writePhysical(0x410800, Uint8Array.of(0x42, 0xf4));
+    h.writeReg32('eip', 0x410800);
+    h.runSlice(1);
+    h.cork().noteHot(0x410800, 0);
+    await h.cork().translatePending();
+    assert.equal(h.cork().pages.get(0x410) & 2, 2, 'the page holds translated code');
+    /** The times the loop left before an access. @param {number} turns */
+    const left = async turns=>{
+        const before = h.corkDiagnostics().untranslatedBy.held;
+        for (const [name, value] of Object.entries({ ebx: 0x410000, ecx: turns, eip: 0x20000 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(5_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        return h.corkDiagnostics().untranslatedBy.held - before;
+    };
+    await left(10_000);
+    assert.equal(h.corkDiagnostics().tabled, 1);
+    assert.equal(await left(50_000), 0);
+});
+
 test('a page past 4 GiB of a process in one run is held for a reader, and a store there waits',
     async()=>{
         const FAR = 0x140000000;
@@ -2174,10 +2292,11 @@ test('a page past 4 GiB of a process in one run is held for a reader, and a stor
         assert.equal(h.pagesHeld(FAR, 0x1000), false);
     });
 
-for (const bits of /** @type {const} */ ([32, 64]))
+for (const [bits, away] of /** @type {const} */ ([[32, false], [64, false], [32, true],
+    [64, true]]))
 {
     test(`cold code run between two hot turns leads esp off the run, and no plain access follows:`
-        + ` ${bits} bits`, async()=>{
+        + ` ${bits} bits${away ? ', a page of it away' : ''}`, async()=>{
         const [LOOP, COLD, WORDS] = [0x20000, 0x28000, 0x600000];
         const [STACK, OFF] = [0x110000, 0x60010000];
         const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
@@ -2185,6 +2304,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The interpreter runs the cold code from inside wasm, and hands over there too.
         const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
             window: 2 ** 31 } }), ...bits === 64 ? { bits, space: SPACE_64 } : {},
+        stack: [STACK - 0x10000, STACK + 0x10000],
         cork: { flatSpace: true, looseStacks: true, clock: 'virtual', wasmInterpreterAfter: 0,
             hotThreshold: 128 } });
         for (const at of [LOOP, STACK - 0x10000, STACK, WORDS, OFF - 0x10000, OFF])
@@ -2209,6 +2329,15 @@ for (const bits of /** @type {const} */ ([32, 64]))
         {
             h.writeReg32(/** @type {'eax'} */ (name), value);
         }
+        h.holdStack(STACK - 0x10000, STACK + 0x10000);
+        if (away)
+        {
+            // Most of a file mapped is not read yet: accesses test their pages, the stack's not.
+            assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+            h.runSlice(1);
+            assert.equal(h.cork().readsChecked(), true);
+        }
+        assert.equal(h.cork().stacksLoose(), true);
         h.cork().noteHot(LOOP, 0, 256);
         await h.cork().translatePending();
         while (!h.halted() && h.fault() === null)
@@ -2217,10 +2346,46 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
         assert.deepEqual([h.fault(), h.readReg32('ebx') >>> 0],
             [null, turns * (turns + 1) / 2 % 2 ** 32]);
-        const { stackFar, exits } = h.corkDiagnostics();
-        assert.deepEqual([stackFar, exits.interpreted], [1, 1]);
+        const { stackLeft, exits } = h.corkDiagnostics();
+        assert.deepEqual([stackLeft, exits.interpreted], [1, 1]);
     });
 }
+
+test('a stack not held, or that nobody named, has its stores tested once a page is away', async()=>{
+    for (const held of [true, false])
+    {
+        const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
+            window: 2 ** 31 } }), stack: [0x100000, 0x120000],
+        cork: { flatSpace: true, looseStacks: true, clock: 'virtual' } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(0x100000, 0x120000));
+        held && h.holdStack(0x100000, 0x120000);
+        // push eax; pop eax; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x50, 0x58, 0xf4));
+        const turn = (esp = 0x110000)=>{
+            h.writeReg32('esp', esp);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+        };
+        turn();
+        assert.equal(h.cork().stacksLoose(), true, 'with all there');
+        assert.ok(h.source(0x1000000, 0x2100000, testSource()));
+        turn();
+        turn();
+        assert.equal(h.cork().readsChecked(), true);
+        assert.equal(h.cork().stacksLoose(), held);
+        if (held)
+        {
+            // A fiber's, named as the thread moves to it and so held, then one nobody names.
+            assert.ok(h.back(0x140000, 0x180000));
+            h.nameStack(0x140000, 0x150000);
+            turn(0x148000);
+            assert.equal(h.cork().stacksLoose(), true, 'a fiber\'s held');
+            h.nameStack(0, 0);
+            turn(0x168000);
+            assert.equal(h.cork().stacksLoose(), false, 'one nobody named');
+        }
+    }
+});
 
 test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
     const records = new Map();
@@ -2256,6 +2421,79 @@ test('a region gone to the frame table is taken so from the store, never flat fi
     };
     assert.deepEqual(await runs(), { runMisses: 8, tabled: 1 });
     assert.deepEqual(await runs(), { runMisses: 0, tabled: 0 }, 'warm');
+});
+
+/**
+ * A loop that begins with its read, L: add eax, [ebx]; dec ecx; jnz L; hlt, run by the table.
+ *
+ * @param {object} [cork]
+ */
+async function readsAtEntry(cork = {}){
+    const h = spaceHost({ run: await spaceRun(), cork: { clock: 'virtual', ...cork } });
+    assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000)
+        && h.back(0x600000, 0x610000));
+    // The frame after the data's is another's, so it lies elsewhere.
+    const own = h.shareFrames(0x600000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
+    return { h,
+        /** @param {number} ebx @param {number} ecx */
+        async turns(ebx, ecx){
+            for (const [name, value] of Object.entries({ ebx, ecx, eip: 0x20000 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(1_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            h.wake();
+        },
+        told(){
+            const { framesClosed, untranslatedBy, cacheHits } = h.corkDiagnostics();
+            return { formed: framesClosed, held: untranslatedBy.held, hits: cacheHits };
+        } };
+}
+
+test('a region that asks which pages are closed is taken so from the store, one made before the'
+    + ' asking is not', async()=>{
+    /** @type {Map<string, any>} */
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
+            records.set(key, value);
+        } };
+    const seen = [];
+    for (const closed of [false, true, true])
+    {
+        const { h, turns, told } = await readsAtEntry({ store });
+        h.writeU32Data(0x400000, 1);
+        closed && h.pageAccess(0x408000, 0x1000, false);
+        await turns(0x400000, 100_000);
+        assert.equal(h.readReg32('eax'), 100_000);
+        seen.push(told());
+    }
+    const [open, first, warm] = seen;
+    assert.deepEqual(open, { formed: 0, held: 0, hits: 0 });
+    assert.ok(first.formed === 1 && first.held > 0 && first.held < 500 && first.hits > 0,
+        JSON.stringify(first));
+    assert.ok(warm.formed === 0 && warm.held === 0 && warm.hits > 0, JSON.stringify(warm));
+});
+
+test('a region that has left at its entry for a seam asks for a page closed later', async()=>{
+    const { h, turns, told } = await readsAtEntry();
+    await turns(0x400000, 1000);
+    // Two bytes in each frame: left for the interpreter each turn, whatever it is formed as.
+    await turns(0x40fffe, 300);
+    assert.equal(told().formed, 0);
+    const before = told().held;
+    assert.ok(before >= 290, `${before} at the seam`);
+    h.pageAccess(0x408000, 0x1000, false);
+    await turns(0x400000, 50_000);
+    assert.ok(told().formed === 1 && told().held - before < 500, JSON.stringify(told()));
 });
 
 test('a loop over a frame another keeps from its home reads the table, and finds it there',
@@ -2757,13 +2995,13 @@ test('a frame 4 GiB above the null frame, its low half the same, is backed, its 
     assert.equal(h.placed(at), (nullPage + 0x10000) * 0x10000);
     // A page of it closed: the entry has CHECK, and why.
     h.pageAccess(at + 0x8000, 4096, false);
-    const held = ()=>h.holdPages(at, 4096, true) && h.holdPages(at, 4096, false);
-    assert.equal(held(), true);
+    const held = ()=>[true, false].map(on=>h.holdPages(at, 4096, on));
+    assert.deepEqual(held(), [true, true]);
     // As it stands between the two writes of a change: CHECK, and no reason beside it.
     const words = new Int32Array(run.memory.buffer, h.framesAt() + at / 0x10000 * 8, 1);
     const entry = words[0];
     words[0] = entry & ~0xffff | FRAME_CHECK | FRAME_SEAM;
-    assert.equal(held(), true);
+    assert.deepEqual(held(), [true, true]);
     words[0] = entry;
     // mov dword [at], 0x5a; hlt
     h.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 0, 0, 0x40, 0, 0x5a, 0, 0, 0, 0xf4));
@@ -3703,6 +3941,34 @@ test('a dword the host writes or reads is whole to a thread on the same memory',
     }
 });
 
+test('a slice run inside a trap\'s handler leaves the one around it its own start', ()=>{
+    const h = host();
+    // mov dx, 0x1234; out dx, eax; hlt - and beside it a hlt the handler runs a slice of.
+    load(h, 0x11000, [0x66, 0xba, 0x34, 0x12, 0xef, 0xf4]);
+    h.writePhysical(0x12000, Uint8Array.of(0x90, 0xf4));
+    h.onTrap(()=>{
+        const back = h.readReg32('eip');
+        h.writeReg32('eip', 0x12000);
+        h.runSlice(100);
+        h.writeReg32('eip', back);
+    });
+    h.runSlice(100);
+    assert.deepEqual(h.recentSlices().slice(-2).map((/** @type {string} */ one)=>
+        parseInt(one, 16)), [0x12000, 0x11000]);
+});
+
+test('what the wasm interpreter left to the JavaScript one is counted, in a run with timings', ()=>{
+    // cpuid; jmp $+2; cpuid; inc eax; hlt
+    const code = [0x0f, 0xa2, 0xeb, 0, 0x0f, 0xa2, 0x40, 0xf4];
+    const counted = [true, false].map(timings=>{
+        const h = host({ cork: { timings, wasmInterpreter: true, wasmInterpreterAfter: 0 } });
+        load(h, 0x11000, code);
+        h.runSlice(100);
+        return h.leftInstructions();
+    });
+    assert.deepEqual(counted, [['0f a2: 2'], null]);
+});
+
 test('interpretedSteps counts what the interpreters retired, not zero', ()=>{
     const h = host();
     // mov eax, 0; inc eax; inc eax; inc eax; hlt -- five instructions, new code, interpreted.
@@ -4073,6 +4339,96 @@ test('a held page the program closes stays closed when the hold ends, and a hold
     assert.equal(held.fault()?.address, 0x100010);
 });
 
+test('only a hold has a page closed and run nothing at once, whatever else is told of pages',
+    async()=>{
+        const { h } = await flatHost(READ, {}, { closedBelow: 0x10000, noExecuteBelow: 0x20000 });
+        const flagsOf = (/** @type {number} */ at)=>h.cork().pages.get(at >>> 12);
+        // Every state a page is told: with no memory, given back, past the run's homes, closed by
+        // the program and opened again, shared, with translated code (`flatHost`'s).
+        assert.ok(h.back(0x500000, 0x510000) && h.back(0x20000000, 0x20010000));
+        h.unback(0x500000, 0x510000);
+        for (const at of [0x401000, 0x20001000])
+        {
+            h.pageAccess(at, 0x2000, false);
+            h.pageAccess(at + 0x1000, 0x1000, true);
+        }
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.runSlice(1000);
+        const closed = [];
+        for (let at = 0x20000; at < 2 ** 31; at += 0x1000)
+        {
+            assert.equal(flagsOf(at) & 17, flagsOf(at) & 1, `0x${at.toString(16)} runs`);
+            flagsOf(at) & 1 && closed.length < 3 && closed.push(at);
+        }
+        assert.equal(closed.length, 3, 'pages closed, to be told from held ones');
+        assert.equal(flagsOf(0x1000) & 17, 17, 'the range where nothing runs, closed too');
+        assert.equal(h.pagesHeld(0, 2 ** 31), false);
+        assert.equal(h.holdPages(0x1000, 0x1000, true), 'no page of the program\'s');
+        assert.equal(h.holdPages(0x20003000, 0x1000, true), true);
+        assert.deepEqual([0x20002000, 0x20003000, 0x20004000].map(at=>h.pagesHeld(at, 0x1000)),
+            [false, true, false]);
+    });
+
+for (const [name, cork] of /** @type {[string, object][]} */ ([
+    ['one run', { flatSpace: true }], ['the frame table', { flatSpace: false }]]))
+{
+    test(`a program that closes and opens a page meanwhile it is held finds its own word kept, by`
+        + ` ${name}`, async()=>{
+        // mov [ebx], eax; hlt
+        const { h, stores, onTouch } = await holdHost([0x89, 0x03, 0xf4], cork);
+        // A page of the run's homes and one past them.
+        for (const [seed, page] of [0x401000, 0x20001000].entries())
+        {
+            const pick = picks(seed + 1);
+            const model = { held: false, closed: false };
+            let guarded = 0;
+            let waits = 0;
+            for (let step = 0; step < 400; step++)
+            {
+                const told = `step ${step}, 0x${page.toString(16)}`;
+                const what = pick(6);
+                onTouch(null);
+                if (what === 0)
+                {
+                    assert.equal(h.holdPages(page, 0x1000, true),
+                        model.held || !model.closed ? true : 'closed', told);
+                    model.held ||= !model.closed;
+                }
+                else if (what === 1)
+                {
+                    h.holdPages(page, 0x1000, false);
+                    model.held = false;
+                }
+                else if (what < 4)
+                {
+                    h.pageAccess(page, 0x1000, what === 2);
+                    model.closed = what === 3;
+                }
+                else if (what === 4)
+                {
+                    // PAGE_GUARD: closed until its first touch, which opens it (`GUARD_PAGES`).
+                    h.pageAccess(page, 0x1000, false);
+                    model.closed = true;
+                    onTouch(()=>{
+                        h.pageAccess(page, 0x1000, true);
+                        guarded += model.held ? 1 : 0;
+                    });
+                }
+                assert.equal(h.pagesHeld(page, 0x1000), model.held, told);
+                const { waited, faulted, made } = stores(page + 0x10, step);
+                assert.deepEqual({ waited, faulted, made }, { waited: model.held,
+                    faulted: model.held || model.closed,
+                    made: !model.held && (!model.closed || what === 4) },
+                told);
+                waits += waited ? 1 : 0;
+                model.closed &&= what !== 4;
+            }
+            assert.ok(waits > 50 && guarded > 10, `${waits} met the hold, ${guarded} a guard too`);
+        }
+    });
+}
+
 test('the host reads and writes guest memory where the frame table puts it, across a frame', ()=>{
     const cpu = host();
     const memory = cpu.wasmMemory();
@@ -4251,6 +4607,39 @@ test('backing disjoint gaps charges each new frame once and keeps existing holds
     assert.equal(h.ramGiven().given, before - existing.length * F);
 });
 
+test('a wait for a page makes no objects of its own, nor one inside another', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.ok(h.back(0x40000000, 0x40020000));
+    const frames = h.frames();
+    const { pin } = frames;
+    let nested = false;
+    let looks = 0;
+    // Each pin finds its page on the way once, and is asked again in a wait: the outer page's
+    // look holds another page, which waits as well.
+    frames.pin = (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+        if (++looks % 2 === 1)
+        {
+            return 'later';
+        }
+        if (!nested)
+        {
+            nested = true;
+            h.holdPages(0x40010000, 4096, true);
+            h.holdPages(0x40010000, 4096, false);
+            nested = false;
+        }
+        return pin(from, bytes);
+    };
+    const made = await bytesPerCall(()=>{
+        h.holdPages(0x40000000, 4096, true);
+        h.holdPages(0x40000000, 4096, false);
+    });
+    // The clock's readings, four numbers of 16 bytes, are all that is left.
+    assert.ok(made < 128, `${made} bytes for two waits`);
+    assert.equal(frames.figures().pinsNow, 0);
+    frames.pin = pin;
+});
+
 test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const at = 0x40000000;
@@ -4258,7 +4647,7 @@ test('a late pin refusal rolls back new spans without releasing old readers', as
     assert.equal(h.back(at, at + 2 * 65536), true);
     for (const i of [1, 7, 17])
     {
-        assert.ok(h.holdPages(at + i * P, P, true));
+        assert.equal(h.holdPages(at + i * P, P, true), true);
     }
     const frames = h.frames();
     const pin = frames.pin;

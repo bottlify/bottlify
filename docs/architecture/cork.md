@@ -110,7 +110,7 @@ for the access keeps testing one window for several (`closedReached`).
   fixed one of 512 KiB when attached (`WORKER_WORKSPACE_BYTES`), which the largest region
   forming makes fits ([`workspace-caps.itest.js`](../../modules/cork/src/emit/workspace-caps.itest.js)),
   and a translation past it fails loudly as a refused region.
-- **Which regions share a module.** After enough batches and a quiet stretch
+- **Which regions share a module.** After enough new regions and a quiet stretch
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
@@ -270,7 +270,8 @@ for the access keeps testing one window for several (`closedReached`).
 ## Execution in Bottlify
 
 - **Counting instructions.** Each block subtracts its instruction count from a budget on the way
-  out, and the budget is checked on backward jumps. Translated code is given the turn's whole
+  out, and the budget is checked on backward jumps. A repeated string instruction counts as one and
+  is charged by the bytes it moves, and a turn may end inside it (A315). Translated code is given the turn's whole
   budget; another executor's call ends it early at a back edge. How long a turn is (the 100,000-instruction quantum,
   a quarter of a millisecond among ready threads, about 750,000 for fast translated code, and a
   solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
@@ -327,10 +328,11 @@ for the access keeps testing one window for several (`closedReached`).
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
   code lies on a thread's stack (`looseStacks`), and in one run while no frame may lie elsewhere,
-  since a program's stack may lie in any memory of its own. In one run esp is compared with how far the
-  run's memory reaches wherever it is moved anywhere (`looseInRun`). A stack past that ends the untested
-  accesses, and a region that works on it misses the run as any other does and goes to the frame table;
-  an esp that is no address there is run by the interpreter for a while. Once code is
+  since a program's stack may lie in any memory of its own. In one run esp is compared with its
+  thread's stack wherever it is moved anywhere (`looseInRun`), and before translated code goes on after
+  the interpreter or the host. In other memory of the program's it ends the untested accesses for the
+  process, said once in the journal with the address; an esp that is no address there is run by the
+  interpreter for a while. Once code is
   translated on a stack, every region checks
   those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
   code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a

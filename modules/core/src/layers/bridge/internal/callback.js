@@ -132,10 +132,31 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * call that chose it are the first two facts a reader needs, and neither
      * exists anywhere else once the frame has unwound.
      *
-     * @type {KeptList<{ entry: number, by: string, thread: string }>}
+     * One record written over in its turn, `startedCount` of them in all.
+     *
+     * @type {{ entry: number, by: string, thread: string }[]}
      */
-    const started = new KeptList();
+    const started = [];
     const STARTED_RING = 8;
+    let startedCount = 0;
+    /** @param {number} entry @param {string} by @param {string} thread */
+    const noteStarted = (entry, by, thread)=>{
+        const record = started[startedCount++ % STARTED_RING];
+        if (record === undefined)
+        {
+            started.push({ entry, by, thread });
+            return;
+        }
+        record.entry = entry;
+        record.by = by;
+        record.thread = thread;
+    };
+    /** The resolver of the promise `call` is making, which it takes at once. */
+    let resolver = /** @type {(value: number) => void} */ (()=>{});
+    /** @param {(value: number) => void} resolve */
+    const takeResolver = resolve=>{
+        resolver = resolve;
+    };
 
     /**
      * @typedef {{ frameBase: number, extent: number, epoch: number, now: boolean, entry: number,
@@ -487,12 +508,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         const late = thread.awaitingHost === true;
         calls++;
         deepest = Math.max(deepest, frames.count + 1);
-        const begun = started.count < STARTED_RING ? { entry: 0, by: '', thread: '' }
-            : /** @type {{ entry: number, by: string, thread: string }} */ (started.shift());
-        begun.entry = entry;
-        begun.by = by;
-        begun.thread = thread.name;
-        started.push(begun);
+        noteStarted(entry, by, thread.name);
         const frame = spareFrames.pop() ?? { frameBase: 0, extent: 0, epoch: 0, now: false,
             entry: 0, by: '', since: 0, settle: null };
         frame.frameBase = frameBase;
@@ -692,7 +708,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *
          * @returns {{ entry: number, by: string, thread: string }[]}
          */
-        recentlyStarted: ()=>started.list().map(one=>({ ...one })),
+        recentlyStarted: ()=>{
+            const oldest = startedCount % STARTED_RING;
+            return startedCount <= STARTED_RING ? started.map(one=>({ ...one }))
+                : [...started.slice(oldest), ...started.slice(0, oldest)].map(one=>({ ...one }));
+        },
 
         /**
          * Starts a call into guest code and returns its result.
@@ -713,12 +733,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers }){
             // The routine's address made whole once, here: who hands it passes on what it has.
             const entry = wholeAddress(given);
-            /** @type {(value: number) => void} */
-            let resolved = ()=>{};
             /** @type {Promise<number> & { high?: number }} */
-            const answer = new Promise(resolve=>{
-                resolved = resolve;
-            });
+            const answer = new Promise(takeResolver);
+            const resolved = resolver;
             // The answer's high half, set on the promise before it resolves:
             // whoever awaits it reads this call's, not a later one's.
             /** @param {number} value @param {number} [high] */

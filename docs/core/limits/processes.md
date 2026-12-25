@@ -105,7 +105,7 @@
   enforced, and this
   process's own exit is told to no port. Not exported, as on Windows 7: the
   synchronization barrier, `GetProcessInformation` and job objects.
-- With `concurrency` 2 or 4 a process's own journal (its calls, phase profile and frames) stays in
+- With `concurrency` 2 or 4 a child's own journal (its calls, phase profile and frames) stays in
   its worker: the run's log holds the events every process reports and what the engine's thread
   writes. Where the run traces calls (a `trace` level in `log.categories`), a process in a worker
   hands its journal back as it ends, as the run's `process-journal` event (`{ image, id, entries }`). A process in a worker takes its translations from the run's one store, which the
@@ -125,14 +125,13 @@
 - With `concurrency` 1 the process of an out-of-process COM server runs beside the program that
   uses it, on the engine thread, not counted in `concurrency`. With 2 or 4 the class table is the
   run's, kept on the engine thread: a server COM starts runs in a worker of its own while the run
-  has room for one, and otherwise beside the process that asked, in its worker; a call from one
+  has room for one, and otherwise beside the process that asked, on its thread; a call from one
   worker to another goes through the engine thread and back.
 - Every process is a space of the run's one memory, on the engine's thread or in a worker of its
   own: what a process held comes back to the run when it is gone, and what the next one is given
   there reads as zero, a frame given zeroed.
-- With `concurrency` 2 or 4 a child of a process in a worker runs in a worker of its own while
-  the run has room, and otherwise beside its parent in the parent's worker, sharing its link to
-  the engine thread: each process there waits on the run's named objects, answers for its own
+- With `concurrency` 2 or 4 a child runs in a worker of its own while the run has room, and
+  otherwise beside its parent, in a worker sharing the parent's link to the engine thread: each process there waits on the run's named objects, answers for its own
   windows and is lent translation workers by the run's pool as one in a worker of its own does.
 - Views of one page-file section (a named or inherited `CreateFileMapping` of no file) agree
   across the processes on the engine's thread at the edges of their turns: what one writes the

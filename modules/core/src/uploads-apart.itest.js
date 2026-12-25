@@ -32,6 +32,7 @@ import { playedDirect3D10, recordedDirect3D10 } from './layers/graphics/remote/d
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from './layers/graphics/remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from './layers/graphics/remote/opengl.js';
 import { createBackend } from './layers/graphics/webgpu/backend.js';
+import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const HDC = 0x900d;
@@ -121,7 +122,7 @@ function opengl(memory, worker, word){
         ...memory.rooms, run: memory.run, guest: memory.guest, divergence,
         watchWrites: memory.watchWrites, scratch: { allocate: memory.allocate },
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{}, backend: ()=>backend,
-        createSampler,
+        createSampler, createRenderer: createGpuRenderer,
         frameQueued: ()=>null,
         remote: worker ? (/** @type {any} */ factory, /** @type {any} */ services)=>
             recordedOpengl(factory, services, playedAtOnce(playedOpengl(factory, { ...services,

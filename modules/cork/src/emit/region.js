@@ -46,24 +46,31 @@
  */
 
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
+import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
+    from '../decode/flag-word.js';
+import { Body, EMPTY, LocalTypes, ModuleBuilder, RANGE_GLOBAL, ValType, leb128Length, signedLength,
+    tableEnd, tableStart } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
 import { firstSlot, stepSlot } from './hash-slot.js';
-import { CallStack, addGuestCall, answerCall, backToCall, countReturn } from './calls.js';
+import { CallStack, addGuestCall, backToCall, beginAnswer, countReturn, finishAnswer }
+    from './calls.js';
 import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    forgetAligned,
     fixedFrameMiss, isStackPointer, leftUnwritten,
-    pastRun, planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
-    registersChanged, registerValues,
+    planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
+    registersChanged,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
+import { RegisterValues } from './register-values.js';
+import { KeptList, emptyPlaces } from '../kept-list.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
@@ -74,8 +81,9 @@ import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blo
     ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
-import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
-    optionalTables, u8Table, u16Table, workspaceBound } from './workspace.js';
+import { closeTables, f64Table, fillWords, i32Table, lastingI32Table, LastingWords, listOf,
+    openTables, optionalTables, u16Table, u8Table, wordTable, workspaceBound }
+    from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 
@@ -84,7 +92,6 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_LT_U = 0x54;
 const I64_EQ = 0x51;
-const I64_SUB = 0x7d;
 const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
@@ -102,6 +109,7 @@ import {
 import { isX87 } from './x87-stack.js';
 import { atan2 } from '../host-math.js';
 
+/** @typedef {import('./workspace.js').Words} Words */
 /**
  * The host functions a module imports for the transcendentals, by name; an
  * instantiation supplies each (`mathImports()`), from `Math`.
@@ -121,9 +129,14 @@ const MATH_IMPORTS = Object.freeze([
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number | bigint} [range]  where the process's range lies, for regions whose last
  *     parameter carries it (`Width.range`) in place of ebx: a memory64's an i64
+ * @param {((label: number, budget: number, index: number) => number) | null} [doorstep]  the
+ *     way in with no object made of a register (`buildHelpersModule`)
+ * @param {number} [index]  the function's place in the table it goes by, or -1
  * @returns {number} the exit code
  */
-export function enterRegion(fn, label, budget, view, layout, range = undefined){
+export function enterRegion(fn, label, budget, view, layout, range = undefined, doorstep = null,
+    index = -1)
+{
     // The reads are written out rather than put in helpers: a helper's
     // closures would be most of the garbage a call into a page left to the
     // interpreter makes, entered again once per call.
@@ -131,6 +144,10 @@ export function enterRegion(fn, label, budget, view, layout, range = undefined){
     if ((layout.origin ?? -1) >= 0)
     {
         view.setInt32(/** @type {number} */ (layout.origin), budget, true);
+    }
+    if (doorstep !== null && index >= 0)
+    {
+        return doorstep(label, budget, index);
     }
     if (layout.bits === 64)
     {
@@ -224,14 +241,14 @@ export const Exit = Object.freeze({
 /** @typedef {import('../wasm/local-set.js').LocalSet} LocalSet */
 
 /**
- * A guest call a block ends with, made as a wasm call (`callAndReturn`): the
- * block and the locals it wrote before the call. Under `planPaths` also the
- * block's code the call is in, what that code wrote on every way to the call
- * (`must`), the locals the code after the call reads before writing (`after`),
- * and what it reloads (`reloads`); without, whether it empties the record (`emptied`).
+ * A guest call a block ends with, made as a wasm call (`callAndReturn`): the block and the locals
+ * it wrote before the call. Under `planPaths` also what that code wrote on every way to the call
+ * (`must`), what the code after it reads before writing (`after`) and what it reloads
+ * (`reloads`); without, whether it empties the record (`emptied`).
  *
- * @typedef {{ block: number, written: LocalSet, must?: LocalSet, previous?: CallSite,
- *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet, emptied?: boolean }} CallSite
+ * @typedef {{ number: number, block: number, written: LocalSet, must: LocalSet | undefined,
+ *     previous: CallSite | undefined, exposed: LocalSet | undefined,
+ *     after: LocalSet | undefined, reloads: LocalSet | undefined, emptied: boolean }} CallSite
  */
 
 /**
@@ -316,9 +333,9 @@ const EXIT_KINDS = 8;
 // run down from i32 to v128.
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
-    fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
-    switchIndex: 32 };
+    fixedBits: 20, frameMiss: 21, runAway: 22, crtSize: 23, stackFrom: 24, stackRoom: 25,
+    runTop: 26, switchIndex: 27, stackWas: 28, rangeBase: 29,
+    stateBase: 30, tablesBase: 31 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -371,11 +388,74 @@ const RECORDS = Array.from({ length: 4 * (Kind.FCMP + 1) }, (_, at)=>
 /** @param {number} kind  an unfolded Kind @param {number} width  its width code */
 const recordOf = (kind, width)=>RECORDS[kind * 4 + width];
 
+/** What a register's vector is owed besides its low lane (`pendingLows`): nothing, or zeros in
+ * its other lanes. */
+export const LOW_ALONE = 1, LOW_ZERO = 2;
+export const ZERO_VECTOR = new Uint8Array(16);
+
+/**
+ * Registers of one file in the order they were put, each with a number: an emitter's own, kept
+ * with it and emptied for the next region.
+ */
+class RegisterTable {
+    size = 0;
+    registers = new Array(16).fill(0);
+    /** By register: its number, and one past its place, 0 for none. */
+    numbers = new Array(16).fill(0);
+    places = new Array(16).fill(0);
+
+    /** @param {number} register @param {number} [number] */
+    set(register, number = 0){
+        this.numbers[register] = number;
+        if (this.places[register] === 0)
+        {
+            this.registers[this.size++] = register;
+            this.places[register] = this.size;
+        }
+    }
+
+    /** @param {number} register @returns {number} */
+    get(register){
+        return this.numbers[register];
+    }
+
+    /** @param {number} register */
+    has(register){
+        return this.places[register] !== 0;
+    }
+
+    /** The others keep their order. @param {number} register */
+    delete(register){
+        const place = this.places[register];
+        if (place === 0)
+        {
+            return;
+        }
+        this.places[register] = 0;
+        this.size--;
+        for (let k = place - 1; k < this.size; k++)
+        {
+            this.registers[k] = this.registers[k + 1];
+            this.places[this.registers[k]] = k + 1;
+        }
+    }
+
+    clear(){
+        this.size = 0;
+        this.places.fill(0);
+    }
+}
+
 /** The controls an emitter has open, innermost last: for each its id (`controlId`) and what
  * `OPEN_AT` and `OPEN_BY` held for that id before it. */
 export class Controls {
     length = 0;
     rows = new LastingWords();
+
+    clear(){
+        this.length = 0;
+        this.rows.clear();
+    }
 
     /** @param {number} id @param {number} at @param {number} by */
     push(id, at, by){
@@ -406,13 +486,21 @@ class SpaceAccess {
 
 /** The frame table and the locals of an access through it (`Body.frames`). */
 class FrameAccess {
-    /** @param {RegionEmitter} emitter */
+    /** @param {RegionEmitter} emitter  one of its own, which it is of from region to region */
     constructor(emitter){
         this.emitter = emitter;
         this.at = mmuAt(emitter.layout);
-        this.base = emitter.layout.ramBase;
+        this.base = 0;
         /** The local holding the next access's delta, or -1. */
         this.armed = -1;
+    }
+
+    /** Of the region its emitter begins. */
+    begin(){
+        this.at = mmuAt(this.emitter.layout);
+        this.base = this.emitter.layout.ramBase;
+        this.armed = -1;
+        return this;
     }
 
     address(){
@@ -426,13 +514,22 @@ class FrameAccess {
 }
 
 /** The blocks whose windows start anew: loops' heads and the x87's cuts.
- * @param {Map<number, number>} loops @param {Set<number> | undefined} cut */
-function headsOf(loops, cut){
+ * @param {Map<number, number>} loops @param {Set<number> | undefined} cut
+ * @param {Set<number>} into */
+function headsOf(loops, cut, into){
     if (loops.size === 0 && (cut === undefined || cut.size === 0))
     {
         return undefined;
     }
-    return new Set([...loops.keys(), ...cut ?? []]);
+    for (const head of loops.keys())
+    {
+        into.add(head);
+    }
+    for (const at of cut ?? NO_BLOCKS)
+    {
+        into.add(at);
+    }
+    return into;
 }
 
 /** Maps and sets no emitter holds, all empty: a region uses a few of its emitter's twenty.
@@ -444,6 +541,12 @@ const MAPS = [];
 const SETS = [];
 const spareMap = ()=>MAPS.pop() ?? new Map();
 const spareSet = ()=>SETS.pop() ?? new Set();
+
+/** One that is no part of a region's answer. @param {Map<any, any>} map */
+function emptyMap(map){
+    map.size > 0 && map.clear();
+    keepMap(map);
+}
 
 /** @param {Map<any, any>} map */
 function keepMap(map){
@@ -468,6 +571,8 @@ const NO_COUNTS = new Map();
 const NO_LABELS = new Set();
 /** @type {number[]} */
 const NO_BLOCKS = [];
+/** @type {import('../decode/decoder.js').Instruction[]} */
+const NO_INSTRUCTIONS = [];
 
 /**
  * What a diagnostic run is told of each instruction emitted: the instruction,
@@ -546,6 +651,7 @@ const NO_BLOCKS = [];
  * @property {number} codeHit         the helper telling whether a byte lies in translated code
  * @property {number} spanHit         whether a store to a span of bytes reaches translated code
  * @property {number} windowHit       an access group's window test (`emitGroupChecks`)
+ * @property {number} frameEntry      the delta of a frame whose entry has CHECK (`settleEntry`)
  * @property {number} rdtsc            the host's time-stamp counter, imported by every region
  * @property {number} f80ToF64         the extended-precision readers
  * @property {number} f64ToF80
@@ -1074,9 +1180,20 @@ export function finishModule(context, functions){
         crossed();
         b.end();
     }
-    pass();
-    tableIndex();
-    b.returnCallIndirect(regionType, 0);
+    if (context.crossTailCalls === false)
+    {
+        // Only a job of this module not emitted comes here: what is at its index may be
+        // another instance's. `eip` holds the label by now.
+        b.localGet(slotAt).load('i32').localSet(eip);
+        writeCarried(context, b, eip);
+        b.i32const(Exit.UNTRANSLATED).return();
+    }
+    else
+    {
+        pass();
+        tableIndex();
+        b.returnCallIndirect(regionType, 0);
+    }
     b.end(); // miss
     writeCarried(context, b, eip);
     if (context.resume !== undefined)
@@ -1087,7 +1204,7 @@ export function finishModule(context, functions){
     {
         b.i32const(Exit.UNTRANSLATED);
     }
-    m.function(regionType, locals, b, { hints: b.hints, at: transfer });
+    m.function(regionType, locals, b, { at: transfer });
 }
 
 /**
@@ -1149,7 +1266,7 @@ function storeIp(context, b, eip){
  * slot's byte 11): that function's `ret`, done here when it returns to the wasm call waiting
  * at the top of the call stack (`callAndReturn`) -- the return address the call pushed read
  * back from the guest's stack, on pages the program can read, and found to be the one the
- * call waits at. Then as `answerCall` leaves it: the call taken off the
+ * call waits at. Then as `finishAnswer` leaves it: the call taken off the
  * stack, `esp` past the address and the bytes the `ret` pops, the registers the parameters
  * carry in the state block beside the rest the caller left there, and the budget less the
  * instructions run (the jumps and the `ret`) where the caller reads it. The flags, the x87
@@ -1212,12 +1329,28 @@ function emptyReturn(context, b, slotAt, code){
     // The low six bits are the dwords popped plus one: the return address's and the rest.
     atState(context, b).localGet(esp).localGet(code).i32const(63).op(I32.and).i32const(2)
         .op(I32.shl).op(I32.add).storeAt('i32', layout.regs + 16);
-    answerCall(context, b, depth, ()=>b.localGet(Local.budget).localGet(code).i32const(6)
-        .op(I32.shrU).i32const(1).op(I32.add).op(I32.sub));
+    beginAnswer(context, b, depth);
+    b.localGet(Local.budget).localGet(code).i32const(6).op(I32.shrU).i32const(1).op(I32.add)
+        .op(I32.sub);
+    finishAnswer(context, b);
     b.end();
     b.end();
     b.end();
     b.end();
+}
+
+/**
+ * Whether the esp pushed lies off the thread's stack as `writeStackBounds` names it, its top
+ * still on it, in its place.
+ *
+ * @param {Body} b @param {import('./bases.js').Bases} bases
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ */
+function offStack(b, bases, layout){
+    const stackLo = /** @type {number} */ (layout.stackLo);
+    atState(bases, b).loadAt('i32', stackLo).op(I32.sub);
+    atState(bases, b).loadAt('i32', /** @type {number} */ (layout.stackHi));
+    atState(bases, b).loadAt('i32', stackLo).op(I32.sub).op(I32.gtU);
 }
 
 /**
@@ -1277,13 +1410,16 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
         .localGet(left).i32const(0).op(I32.gtS).op(I32.and);
     if (inRun)
     {
-        // The tier may have moved esp where a region's plain accesses do not reach.
-        const long = width.bits === 64;
-        atState(bases, b).loadAt(value, layout.regs + 4 * width.slot);
-        long ? b.i64const(NULL_RANGE).op(I64_SUB) : b.i32const(NULL_RANGE).op(I32.sub);
-        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop));
-        long ? b.op(I64_EXTEND_U).op(I64_LT_U) : b.op(I32.ltU);
-        b.op(I32.and);
+        // The tier may have moved esp off the thread's stack, where a region's plain stores
+        // are not to go.
+        const esp = layout.regs + 4 * width.slot;
+        atState(bases, b).loadAt('i32', esp);
+        offStack(b, bases, layout);
+        if (width.bits === 64)
+        {
+            atState(bases, b).loadAt('i32', esp + 4).op(I32.or);
+        }
+        b.op(I32.eqz).op(I32.and);
     }
     if (layout.space !== undefined)
     {
@@ -1295,7 +1431,7 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
     b.if(EMPTY);
     // The run goes on from what is left, counted from here.
     atState(bases, b).localGet(left)
-        .store('i32', { offset: /** @type {number} */ (layout.origin) });
+        .storeAt('i32', /** @type {number} */ (layout.origin));
     atState(bases, b).loadAt('i32', layout.eip);
     b.localGet(left);
     for (const r of width.carried)
@@ -1318,8 +1454,8 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  * @property {number} functionIndex
  * @property {number} copiesIndex   the function of the copies of a structured region's blocks
  *     inside its loops (`emitCopies`), which the region's own calls, or -1
- * @property {[number, number][]} labels     each block start eip and its label
- * @property {[number, number][]} [privateLabels]  copy label -> guest address for predictions
+ * @property {number[]} labels     each block's start eip and its label, one after another
+ * @property {number[]} [privateLabels]  so a copy's label and its guest address, for predictions
  * @property {ReadonlyMap<string, number>} unsupported  opcode -> instructions the emitter left out
  * @property {ReadonlyMap<string, number>} refusals
  *     `opcode (reason; entry kinds; entry x87)` -> count
@@ -1347,10 +1483,10 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
 
 /**
  * What a region may no longer take for granted of the frames, one bit each: the stack in one
- * run of them, the frames its code addresses fixed, or its memory in the space's one run
- * (`inRun`), whose region reads the frame table.
+ * run of them, the frames its code addresses fixed, its memory in the space's one run
+ * (`inRun`), whose region reads the frame table, or no closed page in a frame it reads there.
  */
-export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4 });
+export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4, CLOSED: 8 });
 
 /** Each flat module's context for the regions of it that read the frame table.
  * @type {WeakMap<ModuleContext, ModuleContext>} */
@@ -1458,6 +1594,23 @@ function movesStackAnywhere(instruction){
 }
 
 /**
+ * Whether an instruction that moves esp anywhere takes it from ebp, as a function lets its
+ * frame go: `leave`, `mov esp, ebp`, `lea esp, [ebp - 12]`.
+ *
+ * @param {import('../decode/decoder.js').Instruction} instruction
+ */
+function letsFrameGo({ op, operands }){
+    if (op === 'leave')
+    {
+        return true;
+    }
+    const [to, from] = operands;
+    return from !== undefined && to.kind === 'reg' && to.size !== 2 && (op === 'mov'
+        ? from.kind === 'reg' && from.reg === 5
+        : op === 'lea' && from.kind === 'mem' && from.base === 5 && (from.index ?? -1) < 0);
+}
+
+/**
  * Whether accesses through esp are plain ones in a space's one run (`flatLayout`): esp is held
  * to what the run's memory reaches wherever it is moved anywhere, not at each access.
  *
@@ -1478,19 +1631,6 @@ const interior = index=>index > 0 || index === CLOSED;
 const ITEM_LOOP = 1;
 const ITEM_COPY = 2;
 const ITEM_PAIR = 3;
-
-/** Whether `items` (`ranges`) hold the block `t` as an item of its own, not a loop's.
- * @param {ArrayLike<number>} items @param {number} t */
-function ownItem(items, t){
-    for (let k = 0; k < items.length; k += 3)
-    {
-        if (items[k] === t && items[k + 2] !== ITEM_LOOP)
-        {
-            return true;
-        }
-    }
-    return false;
-}
 
 /** By prefix, the control names of a prefix and an index, each made once: made at each
  * use, a name was a new string for every branch to it. @type {Map<string, string[]>} */
@@ -1550,14 +1690,20 @@ function controlId(name){
 /**
  * The bytes that differ between the two switches. Each case opens a block and
  * writes end, const and br. Zero in the input table denotes the default.
- * @param {Int32Array} table @param {Int32Array} low @param {Int32Array | null} high
+ * @param {Int32Array} table @param {Words} low @param {Words | null} high
  * @param {number} count
  */
 function switchSize(table, low, high, count){
-    let size = leb128Length(table.length) + leb128Length(count);
     for (let i = 0; i < table.length; i++)
     {
         table[i] = table[i] ? table[i] - 1 : count;
+    }
+    const end = tableEnd(table, count);
+    const first = tableStart(table, count, end);
+    let size = leb128Length(end - first) + leb128Length(count)
+        + (first > 0 ? 2 + signedLength(first) : 0);
+    for (let i = first; i < end; i++)
+    {
         size += leb128Length(table[i]);
     }
     for (let i = 0; i < count; i++)
@@ -1567,25 +1713,42 @@ function switchSize(table, low, high, count){
     return size;
 }
 
+/** Whether each of a table's words is a signed 16-bit number.
+ * @param {Words} table @param {number} count */
+function allShort(table, count){
+    let short = true;
+    for (let i = 0; i < count && short; i++)
+    {
+        short = table[i] === (table[i] << 16) >> 16;
+    }
+    return short;
+}
+
+/** A label's delta, zero past the last. @param {Int32Array} table @param {Words} deltas
+ * @param {number} at */
+const laneOf = (table, deltas, at)=>(at < table.length ? deltas[table[at]] : 0);
+
 /**
  * Select the delta by entry label. Four signed 16-bit lanes per word save cases
- * when they repay the shift of the label and the extraction of the lane.
- * @param {Body} b @param {Int32Array} table @param {Int32Array} deltas @param {number} count
+ * when they repay the shift of the label and the extraction of the lane. The word of `deltas`
+ * past its `count` is the default's, zero.
+ * @param {Body} b @param {Int32Array} table @param {Words} deltas @param {number} count
  */
 export function entrySwitch(b, table, deltas, count){
     const plain = switchSize(table, deltas, null, count);
-    /** @type {Int32Array | null} */
+    /** @type {Words | null} */
     let high = null;
-    if (plain > 15 && deltas.every(delta=>delta === (delta << 16) >> 16))
+    if (plain > 15 && allShort(deltas, count))
     {
         const words = Math.ceil(table.length / 4);
-        const lows = i32Table(words), highs = i32Table(words), cases = i32Table(words);
+        const lows = wordTable(words), highs = wordTable(words), cases = i32Table(words);
         let kept = 0;
         for (let i = 0; i < words; i++)
         {
             const at = i * 4;
-            const lo = deltas[table[at]] & 0xffff | deltas[table[at + 1]] << 16;
-            const hi = deltas[table[at + 2]] & 0xffff | deltas[table[at + 3]] << 16;
+            const lo = laneOf(table, deltas, at) & 0xffff | laneOf(table, deltas, at + 1) << 16;
+            const hi = laneOf(table, deltas, at + 2) & 0xffff
+                | laneOf(table, deltas, at + 3) << 16;
             if (lo === 0 && hi === 0)
             {
                 continue;
@@ -1668,39 +1831,68 @@ const TAIL_WORDS = 5;
 const FIX_AT = 0, FIX_KIND = 1, FIX_HOW = 2, FIX_POINT = 3, FIX_BLOCK = 4, FIX_SITE = 5;
 const FIX_WORDS = 6;
 const FIX_EXIT = 0, FIX_LOAD = 1, FIX_STORE = 2, FIX_OPEN = 3, FIX_KINDS = 4, FIX_RECORD = 5;
-const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9;
+const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9, FIX_BASES = 10, FIX_MMX = 11;
 /** All the registers, or those the parameters do not carry; the x87's; the record's fields and
  * the flags word; past the kinds' own stores (`storeCarriedState`); a stack check's window
  * at the function's entry, at a proof, or back from a guest call. */
 const ALL_REGS = 1, UNCARRIED = 2, X87_REGS = 4, WITH_RECORD = 8, CHAINED = 16;
 const AT_ENTRY = 32, AT_PROOF = 64, AFTER_CALL = 128;
 
+/** A region's call sites in the order they are made. Their objects stay with the emitter, for the
+ * next region's. */
+class CallSites {
+    count = 0;
+    /** @type {CallSite[]} */
+    kept = [];
+    /** By block, the last made of it. @type {(CallSite | undefined)[]} */
+    last = [];
+
+    /** @param {number} block @param {LocalSet} written */
+    take(block, written){
+        const number = this.count++;
+        const previous = this.last[block];
+        const site = this.kept[number] ??= { number, block, written, must: undefined, previous,
+            exposed: undefined, after: undefined, reloads: undefined, emptied: false };
+        site.block = block;
+        site.written = written;
+        site.previous = previous;
+        site.must = site.exposed = site.after = site.reloads = undefined;
+        site.emptied = false;
+        this.last[block] = site;
+        return site;
+    }
+
+    clear(){
+        this.count = 0;
+        emptyPlaces(this.last);
+    }
+}
+
 /** The code written into a body once the whole of it is known (`fillDeferred`), in the body's
  * order: rows of the workspace, where an object each was garbage at every call and way out. */
 class Fixups {
     count = 0;
     rows = new LastingWords();
-    /** The call sites the rows name. @type {CallSite[]} */
-    sites = [];
+
+    clear(){
+        this.count = 0;
+        this.rows.clear();
+    }
 
     /**
      * @param {number} at @param {number} kind @param {number} [how]
      * @param {CallSite} [site] @param {number} [point] @param {number} [block]
      */
     push(at, kind, how = 0, site = undefined, point = -1, block = -1){
-        const { rows, sites } = this;
+        const { rows } = this;
         const row = FIX_WORDS * this.count++;
         rows.reserve(row + FIX_WORDS);
-        if (site !== undefined && sites[sites.length - 1] !== site)
-        {
-            sites.push(site);
-        }
         rows.set(row + FIX_AT, at);
         rows.set(row + FIX_KIND, kind);
         rows.set(row + FIX_HOW, how);
         rows.set(row + FIX_POINT, point);
         rows.set(row + FIX_BLOCK, block);
-        rows.set(row + FIX_SITE, site === undefined ? 0 : sites.length);
+        rows.set(row + FIX_SITE, site === undefined ? 0 : site.number + 1);
     }
 }
 
@@ -1738,11 +1930,12 @@ function bitsIn(mask){
 /** @type {LocalSet[]} */
 const NO_SETS = [];
 const NO_WORDS = new Int32Array(0);
+/** The conditions, by half their code, that a `cmp`'s operands alone answer, as bits. */
+const OPERANDS_ANSWER = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 6 | 1 << 7;
 
-/** An empty set for each of `count` blocks. @param {number} count */
-function setsFor(count){
-    /** @type {LocalSet[]} */
-    const sets = new Array(count);
+/** An empty set for each of `count` blocks, in a list kept for them.
+ * @param {number} count @param {LocalSet[]} sets */
+function setsFor(count, sets){
     for (let i = 0; i < count; i++)
     {
         sets[i] = localSet();
@@ -1750,7 +1943,7 @@ function setsFor(count){
     return sets;
 }
 
-/** @typedef {{ below: Int32Array, above: Int32Array, labels: Int32Array,
+/** @typedef {{ below: Words, above: Words, labels: Int32Array,
  *     count: number, reach: number }} StackWindows */
 
 /**
@@ -1759,17 +1952,33 @@ function setsFor(count){
  */
 class StackWalk {
     // Of words: a double read out of a table is an object at each call it is handed to.
-    /** @param {Int32Array} reached @param {Int32Array} offsets */
-    constructor(reached, offsets){
+    count = 0;
+    /** @type {Words} */
+    reached = NO_WORDS;
+    /** @type {Words} */
+    offsets = NO_WORDS;
+    /** @type {Int32Array} */
+    rows = NO_WORDS;
+    pending = 0;
+    used = 1;
+
+    /** @param {Words} reached @param {Words} offsets @param {number} count  the blocks */
+    over(reached, offsets, count){
+        this.count = count;
         this.reached = reached;
         this.offsets = offsets;
-        this.rows = i32Table(1 + 5 * reached.length);
+        this.rows = i32Table(1 + 5 * count);
         this.pending = 0;
         this.used = 1;
+        return this;
+    }
+
+    clear(){
+        this.reached = this.offsets = this.rows = NO_WORDS;
     }
 
     reset(){
-        this.reached.fill(0);
+        fillWords(this.reached, 0, 0, this.count);
         this.pending = 0;
         this.used = 1;
     }
@@ -1818,10 +2027,207 @@ function pushFarOf({ b }, local){
         .i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
 }
 
+/** The ranges being emitted, innermost last (`emitRange`), in records of the ones before them. */
+class Ranges {
+    /** @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
+    items = [];
+    length = 0;
+
+    /** @param {number} lo @param {number} hi @param {boolean} loop @param {ArrayLike<number>} items */
+    push(lo, hi, loop, items){
+        const range = this.items[this.length] ??= { lo, hi, loop, items };
+        this.length++;
+        range.lo = lo;
+        range.hi = hi;
+        range.loop = loop;
+        range.items = items;
+        return range;
+    }
+
+    pop(){
+        this.items[--this.length].items = NO_BLOCKS;
+    }
+
+    clear(){
+        while (this.length > 0)
+        {
+            this.pop();
+        }
+    }
+}
+
+/** The lists of a region's emitting, which its emitter keeps for the next one's: each region had
+ * them anew. Emptied they hold neither a region nor a table of the run's memory. */
+class KeptLists {
+    controls = new Controls();
+    callSites = new CallSites();
+    deferred = new Fixups();
+    points = new LastingWords();
+    exits = new LastingWords();
+    /** @type {({ kind: number, width: number } | null)[]} */
+    ends = [];
+    /** @type {(LocalSet | undefined)[]} */
+    blockWrites = [];
+    /** @type {(LocalSet | undefined)[]} */
+    blockExposed = [];
+    /** @type {(LocalSet | undefined)[]} */
+    blockKill = [];
+    /** Only exposed reads escape to a call site. The next stretch reuses the rest.
+     * @type {Segment | undefined} */
+    segmentRow = undefined;
+    xmmLocals = new RegisterTable();
+    mmLocals = new RegisterTable();
+    xmmWritten = new RegisterTable();
+    mmWritten = new RegisterTable();
+    /** @type {LocalSet[]} */
+    live = [];
+    /** @type {LocalSet[]} */
+    into = [];
+    ranges = new Ranges();
+    /** The entries of a switch fused with its test (`emitFusedSwitch`).
+     * @type {KeptList<number>} */
+    arms = new KeptList();
+    localTypes = new LocalTypes();
+    lows = new RegisterTable();
+    pendingLows = new RegisterTable();
+    layout = new Layout();
+    /** @type {FrameAccess | null} */
+    frames = null;
+    options = { entryTop: 0, checked: false, precision: /** @type {X87Precision} */ ('mixed'),
+        floats: false, frameFallback: 0, ownWindows: false };
+    /** What the access planner is asked (`planInTables`).
+     * @type {NonNullable<Parameters<typeof planInTables>[1]>} */
+    planning = {};
+    /** @type {Set<number>} */
+    heads = new Set();
+    walk = new StackWalk();
+    /** @type {StackWindows} */
+    windows = { below: NO_WORDS, above: NO_WORDS, labels: NO_WORDS, count: 0, reach: 0 };
+    flags = noFlags();
+    /** @type {NonNullable<RegionEmitter['emitting']>} */
+    emitting = { instructions: NO_INSTRUCTIONS, plan: null };
+
+    clear(){
+        this.layout.clear();
+        this.planning.sources = this.planning.edges = this.planning.returns = undefined;
+        this.heads.size > 0 && this.heads.clear();
+        this.walk.clear();
+        this.windows.below = this.windows.above = this.windows.labels = NO_WORDS;
+        this.flags.liveIn = this.flags.out = NO_WORDS;
+        this.flags.after = NO_AFTER;
+        this.emitting.instructions = NO_INSTRUCTIONS;
+        this.emitting.plan = null;
+        this.controls.clear();
+        this.callSites.clear();
+        this.deferred.clear();
+        this.points.clear();
+        this.exits.clear();
+        this.ends.fill(null);
+        emptyPlaces(this.blockWrites);
+        emptyPlaces(this.blockExposed);
+        emptyPlaces(this.blockKill);
+        this.xmmLocals.clear();
+        this.mmLocals.clear();
+        this.xmmWritten.clear();
+        this.mmWritten.clear();
+        this.lows.clear();
+        this.pendingLows.clear();
+        this.ranges.clear();
+        this.localTypes.clear();
+    }
+}
+
+/** Whether a loop stores through one of its streams.
+ * @param {import('./memory.js').Stream[]} streams */
+function storesAny(streams){
+    for (let k = 0; k < streams.length; k++)
+    {
+        if (streams[k].store)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Whether instructions are all of those a loop that only reads may have (`readsOnlyLoop`).
+ * @param {import('../decode/decoder.js').Instruction[]} instructions */
+function readsAlone(instructions){
+    for (let i = 0; i < instructions.length; i++)
+    {
+        const { op, prefixes, operands } = instructions[i];
+        if (!READ_LOOP_OPS.has(op) || prefixes.lock || prefixes.rep || prefixes.repne
+            || prefixes.address)
+        {
+            return false;
+        }
+        for (let k = 0; k < operands.length; k++)
+        {
+            const { kind, segment } = operands[k];
+            if (kind !== 'reg' && kind !== 'imm' && kind !== 'rel'
+                && (kind !== 'mem' || segment === 4 || segment === 5))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** How a load names guest memory, for the one asked for at once. */
+const IN_RAM = { guest: true, offset: 0 };
+/** @param {{ ramBase: number }} layout */
+function inRam(layout){
+    IN_RAM.offset = layout.ramBase;
+    return IN_RAM;
+}
+
 /** Emitters done with, for the next region's to be: one emits in another (`emitCopies`).
  * @type {RegionEmitter[]} */
 const EMITTERS = [];
 const SPARE_EMITTERS = 2;
+
+/** A region's blocks in the order they are emitted. @param {import('../region.js').Region} region
+ * @param {Words} order */
+function inOrder(region, order){
+    const { blocks } = region;
+    /** @type {import('../region.js').Block[]} */
+    const ordered = new Array(blocks.length);
+    for (let i = 0; i < blocks.length; i++)
+    {
+        ordered[i] = blocks[order[i]];
+    }
+    return withBlocks(region, ordered);
+}
+
+/** @param {RegionEmitter} e */
+const wideMemoryOf = e=>memory64Of(e.layout,
+    (type, second = 0)=>e.lazyLocal(type, second ? 'second' : 'scratch'));
+
+/** The registers followed to bound a stack (`boundedStack`). */
+const STACK_VALUES = new RegisterValues();
+
+/** Whether the stack's accesses are found bounded, where there is room to ask.
+ * @param {RegionEmitter} e */
+const stackBounded = e=>optionalTables(boundedStackOf, e);
+/** @param {RegionEmitter} e */
+const boundedStackOf = e=>e.boundedStack();
+
+/** By a sited block's start, its block's place in the region as formed.
+ * @param {import('../region.js').Region} region @param {import('../region.js').Region} formed */
+const formedIndexOf = (region, formed)=>new Map(region.blocks.map(block=>[block.start,
+    formed.blocks.findIndex(one=>one.start === guestOf(block.start))]));
+
+/** @param {import('../decode/decoder.js').Instruction} instruction */
+const looksAtBudget = ({ op })=>CARRY_STOPS.has(op);
+
+/** Whether a block looks at the budget itself, asked of it once (`asked`).
+ * @param {readonly import('../region.js').Block[]} blocks @param {Uint8Array} asked
+ * @param {number} i */
+function stopsCarry(blocks, asked, i){
+    asked[i] ||= blocks[i].instructions.some(looksAtBudget) ? 2 : 1;
+    return asked[i] === 2;
+}
 
 /**
  * Gives the constructor below an emitter done with as its `this`, every field of which it then
@@ -1861,9 +2267,13 @@ export class RegionEmitter extends Reused {
             frameFallback = 0, ownWindows = false, rejoin = -1, copied = undefined } = {})
     {
         super();
+        /** What stays with the emitter from region to region. @type {KeptLists} */
+        this.kept = this.kept ?? new KeptLists();
         // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
         this.frameFallback = frameFallback;
         this.stackRebased = (frameFallback & FrameFallback.STACK) !== 0;
+        this.framesClosed = (frameFallback & FrameFallback.CLOSED) !== 0
+            || context.precise === true;
         if (context.flat === true && frameFallback & FrameFallback.TABLE)
         {
             // Its accesses kept missing the run: this one reads the table, in the same module.
@@ -1877,7 +2287,13 @@ export class RegionEmitter extends Reused {
          * address only through `guestOf`. */
         const region = planned?.sited ?? sited(formed);
         this.sited = region;
-        this.options = { entryTop, checked, precision, floats, frameFallback, ownWindows };
+        this.options = this.kept.options;
+        this.options.entryTop = entryTop;
+        this.options.checked = checked;
+        this.options.precision = precision;
+        this.options.floats = floats;
+        this.options.frameFallback = frameFallback;
+        this.options.ownWindows = ownWindows;
         /** Its x87 compiled for the wide precision controls, or for single (`X87Precision`). */
         this.wide = precision === 'wide';
         this.narrow = precision === 'narrow';
@@ -1914,12 +2330,11 @@ export class RegionEmitter extends Reused {
         this.returned = false;
         /** The emitting order and its loops, in a structured region (`planStructure`). */
         this.structure = planned !== null ? planned.structure
-            : layoutBlocks(region, this.returns, this.callReturn);
+            : layoutBlocks(region, this.returns, this.callReturn, this.kept.layout);
         // A structured region's blocks in the order they are emitted, which
         // is their labels' order too.
         this.region = planned?.region ?? (!this.structure.reordered
-            ? region : withBlocks(region,
-                region.blocks.map((_, i)=>region.blocks[this.structure.order[i]])));
+            ? region : inOrder(region, this.structure.order));
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
@@ -1931,14 +2346,7 @@ export class RegionEmitter extends Reused {
         // A grouped test can leave several instructions before the store, and at a seam of the
         // frames leaves for accesses that lie on either side of it.
         this.memoryPlan = context.watchWrites || ownWindows ? null
-            : planned !== null ? planned.memoryPlan
-                : planInTables(this.region.blocks, { entry: this.region.entry,
-                    sources: this.sources, edges: this.labels, returns: this.returns,
-                    masked: readsWrapped(context),
-                    heads: headsOf(this.structure.loops, this.x87Plan?.cut),
-                    long: this.width.bits === 64,
-                    readsTested: context.flat !== true || this.layout.runBase !== undefined,
-                    codeBase: this.layout.codeBase ?? 0 });
+            : planned !== null ? planned.memoryPlan : this.planAccesses();
         /** By block, the low bytes owed as it starts, as bits (`low-bytes.js`); null for none. */
         this.owedIn = this.width.bits === 32 && context.undo === undefined
             ? owedInto(this.region.blocks, this.labels) : null;
@@ -1948,7 +2356,7 @@ export class RegionEmitter extends Reused {
         /** Whether a byte the current instruction writes may be owed. */
         this.owing = false;
         /** The locals of the low bytes of eax to ebx, -1 until made. */
-        this.byteLocals = i32Table(4).fill(-1);
+        this.byteLocals = wordTable(4, -1);
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
         this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
@@ -1968,12 +2376,13 @@ export class RegionEmitter extends Reused {
          * and a store's value are held in while it is looked up.
          */
         // Null where the module is flat (`ModuleContext.flat`): each access site's own way.
-        this.frames = context.flat === true ? null : new FrameAccess(this);
+        this.frames = context.flat === true ? null
+            : (this.kept.frames ??= new FrameAccess(this)).begin();
         this.b.frames = this.frames;
         this.b.range = this.width.range ?? -1;
+        this.b.bases = this;
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
-        this.memory64 = this.layout.address !== 'i64' ? null : memory64Of(this.layout,
-            (type, second = 0)=>this.lazyLocal(type, second ? 'second' : 'scratch'));
+        this.memory64 = this.layout.address !== 'i64' ? null : wideMemoryOf(this);
         this.b.memory64 = this.memory64;
         /** Each access group's frame delta local (`frameDelta`).
          * @type {Map<object | number, number>} */
@@ -1987,11 +2396,19 @@ export class RegionEmitter extends Reused {
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
+        /**
+         * The operand prepared last, where its accesses go off its registers' sum (`sharesBase`
+         * in integer.js): one whose address an instruction computes itself is not it.
+         * @type {import('../decode/decoder.js').Operand | null}
+         */
+        this.shared = null;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
+        /** Whether the locals of the places the instance is given are set (`heldBase`). */
+        this.basesHeld = false;
+        this.lazyLocals = wordTable(LOCAL_USES.tablesBase + 1, -1);
         /** Flat over a run, the end of what the code reads at addresses of its own, looked
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
@@ -2007,13 +2424,13 @@ export class RegionEmitter extends Reused {
          * (`stackOffsets`). That offset suffices at dispatch because the window covers
          * every continuation from every proof.
          */
-        /** @type {Int32Array<ArrayBufferLike>} */
-        this.stackReached = new Int32Array(0);
-        /** @type {Int32Array<ArrayBufferLike>} */
-        this.stackOffsetOf = new Int32Array(0);
+        /** @type {Words} */
+        this.stackReached = NO_WORDS;
+        /** @type {Words} */
+        this.stackOffsetOf = NO_WORDS;
         if (this.frames !== null && !this.stackRebased)
         {
-            this.stackRebased = !optionalTables(()=>this.boundedStack());
+            this.stackRebased = !stackBounded(this);
         }
         if (this.stackRebased && context.looseStacks === true)
         {
@@ -2021,12 +2438,15 @@ export class RegionEmitter extends Reused {
         }
         /** By block start, its index in the region as formed, for a diagnostic build's marks. */
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
-            ? new Map(region.blocks.map(block=>[block.start,
-                formed.blocks.findIndex(one=>one.start === guestOf(block.start))])) : null;
-        this.controls = new Controls();
+            ? formedIndexOf(region, formed) : null;
+        this.controls = this.kept.controls;
         this.serial = ++serials;
         /** Where in `controls` the outermost open guard is (`openGuard`), -1 for none. */
         this.guardAt = -1;
+        /** The outermost loop open within the block's code followed (`closeLoop`): its place among
+         * the controls or -1, and where the points stood at its start. */
+        this.loopAt = -1;
+        this.loopPoints = 0;
         /**
          * What the flag record holds at this point of the block, when known:
          * the unfolded kind and width code, or null when the block was
@@ -2038,7 +2458,7 @@ export class RegionEmitter extends Reused {
         this.pending = null;
         /** The record at each emitted block's end, and the guess for this one's start.
          * @type {({ kind: number, width: number } | null)[]} */
-        this.ends = [];
+        this.ends = this.kept.ends;
         /** The guess for this block's start once worked out (`blockHint`).
          * @type {{ kind: number, width: number } | null | undefined} */
         this.hint = undefined;
@@ -2069,9 +2489,9 @@ export class RegionEmitter extends Reused {
          * together: what a path through it leaves out of step with the state block.
          * @type {(LocalSet | undefined)[]}
          */
-        this.blockWrites = [];
-        /** The calls ending each block, one per emitted copy. @type {(CallSite | undefined)[]} */
-        this.callSites = [];
+        this.blockWrites = this.kept.blockWrites;
+        /** The calls ending the blocks, each copy of a block its own. @type {CallSites} */
+        this.callSites = this.kept.callSites;
         /**
          * Whether the ways out store what a way to them wrote and a call's return
          * reloads what is read after it (`planPaths`): the 32-bit translator's
@@ -2099,22 +2519,17 @@ export class RegionEmitter extends Reused {
         /** Whether some store of the record may follow a way that did not write
          * it (`planPaths`): then its fields are loaded, not left in the block. */
         this.recordMixed = false;
-        /** Every call site's record, each copy of a block its own. @type {CallSite[]} */
-        this.sites = [];
         // Only i386 uses path stores. Its registers and flags fit in the
         // low sixteen local bits, so two snapshots share a word.
-        this.points = new LastingWords();
+        this.points = this.kept.points;
         this.pointWords = 0;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
         this.segment = null;
-        /** Only exposed reads escape to a call site. The next stretch reuses the rest.
-         * @type {Segment | undefined} */
-        this.segmentRow = undefined;
         /** By block, what its code reads before writing it. @type {(LocalSet | undefined)[]} */
-        this.blockExposed = [];
+        this.blockExposed = this.kept.blockExposed;
         /** By block, what every copy of it writes before its first way to another
          * block. @type {(LocalSet | undefined)[]} */
-        this.blockKill = [];
+        this.blockKill = this.kept.blockKill;
         /** Whether a block's code has been emitted yet. */
         this.segmentsBegun = false;
         /** Whether a store was made outside every block's code after one: then
@@ -2143,7 +2558,7 @@ export class RegionEmitter extends Reused {
         /** Calls of the flag helper emitted. */
         this.folds = 0;
         this.flags = planned?.flags ?? planFlags(this.region.blocks, this.labels,
-            this.sources.startOf, context.precise === true);
+            this.sources.startOf, context.precise === true, this.kept.flags);
         /** The instruction of the block being emitted, by its place in the block; -1 between. */
         this.at = -1;
         /** The instruction `flagsAfter` is of. @type {import('../decode/decoder.js').Instruction | null} */
@@ -2184,13 +2599,13 @@ export class RegionEmitter extends Reused {
          * copies that the runtime enters it by (`emitCopies`).
          * @type {number[]}
          */
-        this.copies = [];
+        this.copies = NO_BLOCKS;
         /** A loop head with an inner entry is ENTERED. An interior block is CLOSED
          * until assigned its one-based copy index. Ordinary blocks stay zero. */
         this.copyIndex = planned?.copyIndex
             ?? i32Table(this.loopEnds.size ? this.region.blocks.length : 0);
         /** Those with no entry when emitted without copies. @type {number[]} */
-        this.closed = [];
+        this.closed = NO_BLOCKS;
         if (copied !== undefined)
         {
             this.copies = copied;
@@ -2225,15 +2640,27 @@ export class RegionEmitter extends Reused {
                     closeTables();
                 }
             }
+            let twice = 0;
+            let left = 0;
+            for (let at = 0; at < index.length; at++)
+            {
+                const taken = index[at] === REACHED || (copies && index[at] === CLOSED);
+                twice += taken ? 1 : 0;
+                left += !taken && index[at] === CLOSED ? 1 : 0;
+            }
+            this.copies = twice === 0 ? NO_BLOCKS : new Array(twice);
+            this.closed = left === 0 ? NO_BLOCKS : new Array(left);
+            twice = left = 0;
             for (let at = 0; at < index.length; at++)
             {
                 if (index[at] === REACHED || (copies && index[at] === CLOSED))
                 {
-                    index[at] = this.copies.push(at);
+                    this.copies[twice++] = at;
+                    index[at] = twice;
                 }
                 else if (index[at] === CLOSED)
                 {
-                    this.closed.push(at);
+                    this.closed[left++] = at;
                 }
             }
         }
@@ -2245,14 +2672,15 @@ export class RegionEmitter extends Reused {
         /** The block emitted before this one, whose record's kind a guess may take. */
         this.lastEmitted = -1;
         /** The ranges being emitted, innermost last (`emitRange`); `items` three numbers
-         * an item: its first block, its last and its kind (`ITEM_LOOP`...).
-         * @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }[]} */
-        this.ranges = [];
+         * an item: its first block, its last and its kind (`ITEM_LOOP`...). @type {Ranges} */
+        this.ranges = this.kept.ranges;
         /** The loop being emitted two turns a wasm turn, and which turn (`emitPairedRange`).
          * @type {{ lo: number, hi: number, turn: number } | null} */
         this.pairing = null;
         /** Whether the current block's remaining instructions are unreachable. */
         this.dead = false;
+        /** Whether a jump goes back to the function's dispatch, which is no loop otherwise. */
+        this.dispatchedAgain = false;
         /**
          * The block whose instructions are being emitted and their access
          * plan, which a run of pushes or pops looks along (`stackRun` in
@@ -2286,22 +2714,22 @@ export class RegionEmitter extends Reused {
         this.instructions = 0;
         // The vector registers the region touches, found by a scan, each given
         // a local: loaded in the prologue, and written back when written.
-        /** @type {Map<number, number>} xmm index -> local */
-        this.xmmLocals = spareMap();
-        /** @type {Map<number, number>} mm index -> local */
-        this.mmLocals = spareMap();
-        /** @type {Set<number>} */
-        this.xmmWritten = spareSet();
+        /** By xmm index, its local. @type {RegisterTable} */
+        this.xmmLocals = this.kept.xmmLocals;
+        /** By mm index, its local. @type {RegisterTable} */
+        this.mmLocals = this.kept.mmLocals;
+        /** @type {RegisterTable} */
+        this.xmmWritten = this.kept.xmmWritten;
         /**
          * The xmm registers whose low lane a scalar float form left in a local
          * of its own as well (`setLow` in simd.js), for the next scalar form
          * to read with no lane taken out of the vector: held within a block's
-         * straight line, forgotten at any other write of the register.
-         * @type {Map<number, { local: number, double: boolean }>}
+         * straight line, forgotten at any other write of the register. By register, twice the
+         * local and one for a double.
          */
-        this.lows = spareMap();
-        /** Those locals, one an xmm register and width. @type {Map<string, number>} */
-        this.lowLocals = spareMap();
+        this.lows = this.kept.lows;
+        /** Those locals, a register's for a single and for a double; -1 until made. */
+        this.lowLocals = wordTable(32, -1);
         /**
          * The locals a fused float compare keeps its operands in while
          * instructions stand between it and its branch (`compareLocal`), by
@@ -2313,27 +2741,40 @@ export class RegionEmitter extends Reused {
         /**
          * The xmm registers whose low lane only their `lows` local holds yet,
          * the vector's own lane behind it: put back (`settleLows`) where the
-         * vector is read, at the block's end and on every way out. 'zero': the
+         * vector is read, at the block's end and on every way out. `LOW_ZERO`: the
          * other lanes are zero too (a scalar load wrote the register).
-         * @type {Map<number, 'replace' | 'zero'>}
          */
-        this.pendingLows = spareMap();
-        /** @type {Set<number>} */
-        this.mmWritten = spareSet();
+        this.pendingLows = this.kept.pendingLows;
+        /** @type {RegisterTable} */
+        this.mmWritten = this.kept.mmWritten;
         /** The instruction being emitted. @type {import('../decode/decoder.js').Instruction} */
         this.current = region.blocks[0].instructions[0];
+        /** The store whose code note `checkAccess` already made: `noteStore` for it only keeps
+         * the undo log. @type {import('../decode/decoder.js').Instruction | null} */
+        this.noted = null;
         /** A store was emitted for the current instruction: check `stale` after it. */
         this.staleCheck = false;
         /** The control depth at the start of the block being emitted. */
         this.blockDepth = 0;
-        /** @type {number[]} */
-        this.localTypes = [...this.width.locals];
+        /** @type {LocalTypes} */
+        this.localTypes = this.kept.localTypes;
+        for (let k = 0; k < this.width.locals.length; k++)
+        {
+            this.localTypes.push(this.width.locals[k]);
+        }
         /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
         this.vecTemps = 0;
         this.entryTop = entryTop;
         if (context.features.simd)
         {
-            this.localTypes.push(ValType.v128, ValType.v128, ValType.v128, ...this.width.upper);
+            for (let k = 0; k < 3; k++)
+            {
+                this.localTypes.push(ValType.v128);
+            }
+            for (let k = 0; k < this.width.upper.length; k++)
+            {
+                this.localTypes.push(this.width.upper[k]);
+            }
             const { xmm, mm } = this.use;
             for (let k = 0; k < xmm.length; k++)
             {
@@ -2350,47 +2791,60 @@ export class RegionEmitter extends Reused {
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
         this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
-        this.exits = new LastingWords();
+        this.exits = this.kept.exits;
         this.exitWords = 0;
         this.inlineExits = false;
-        this.deferred = new Fixups();
+        this.deferred = this.kept.deferred;
         /** What the ways out store and each kind's part of it, as bits (`planPaths`).
          * @type {Int32Array} */
         this.storedLocals = NO_WORDS;
-        /** @type {Int32Array} */
+        /** @type {Words} */
         this.kindMasks = NO_WORDS;
-        /** The codes several ways out share (`exitTails`). @type {Int32Array} */
+        /** The codes several ways out share (`exitTails`). @type {Words} */
         this.tails = NO_WORDS;
+    }
+
+    /** The groups the region's accesses are tested in, null where there is no room to plan. */
+    planAccesses(){
+        const { context, region } = this;
+        const { planning } = this.kept;
+        planning.entry = region.entry;
+        planning.sources = this.sources;
+        planning.edges = this.labels;
+        planning.returns = this.returns;
+        planning.masked = readsWrapped(context);
+        planning.heads = headsOf(this.structure.loops, this.x87Plan?.cut, this.kept.heads);
+        planning.long = this.width.bits === 64;
+        planning.readsTested = context.flat !== true || this.layout.runBase !== undefined;
+        planning.codeBase = this.layout.codeBase ?? 0;
+        return planInTables(region.blocks, planning);
     }
 
     /** Its maps and sets nothing was put in go to the next emitter; what is left in the
      * others is this region's answer, or garbage. */
     giveBack(){
-        keepMap(this.rejoins);
-        keepMap(this.frameDeltas);
-        keepMap(this.fixedFrames);
+        // The function of its copies has the region's own plan, given back once by that.
+        this.copyFunction || this.memoryPlan?.giveBack();
+        emptyMap(this.rejoins);
+        emptyMap(this.frameDeltas);
+        emptyMap(this.fixedFrames);
         keepMap(this.fixedPages);
         keepMap(this.unsupported);
         keepMap(this.refusals);
         keepMap(this.relaxedReads);
-        keepMap(this.testedOnce);
-        keepMap(this.xmmLocals);
-        keepMap(this.mmLocals);
-        keepMap(this.lows);
-        keepMap(this.lowLocals);
-        keepMap(this.compareLocals);
-        keepMap(this.pendingLows);
+        emptyMap(this.testedOnce);
+        emptyMap(this.compareLocals);
         keepSet(this.leaving);
-        keepSet(this.xmmWritten);
-        keepSet(this.mmWritten);
         if (EMITTERS.length < SPARE_EMITTERS)
         {
             // With nothing it was for, held until the next one: neither the region and the module
-            // nor a table, which is a view of the run's memory and would keep all of it.
+            // nor a table, which is a view of the run's memory and would keep all of it. Its
+            // lists stay, emptied.
+            this.kept.clear();
             const held = /** @type {any} */ (this);
             for (const field in held)
             {
-                if (typeof held[field] === 'object')
+                if (typeof held[field] === 'object' && held[field] !== this.kept)
                 {
                     held[field] = null;
                 }
@@ -2409,52 +2863,61 @@ export class RegionEmitter extends Reused {
             {
                 throw new Error(`xmm${index} written in a branch while its low lane is owed`);
             }
-            this.settleLows([index], this.controls.length === this.blockDepth);
+            this.settleLow(index, this.controls.length === this.blockDepth);
         }
         if (write)
         {
-            this.xmmWritten.add(index);
+            this.xmmWritten.set(index);
             this.lows.delete(index);
         }
-        return /** @type {number} */ (this.xmmLocals.get(index));
+        return this.xmmLocals.get(index);
+    }
+
+    /** The local a register's low lane is in at a width, -1 where none has it.
+     * @param {number} index @param {boolean} double */
+    heldLow(index, double){
+        const low = this.lows.has(index) ? this.lows.get(index) : -1;
+        return low >= 0 && (low & 1) === (double ? 1 : 0) ? low >> 1 : -1;
     }
 
     /**
-     * Puts the owed low lanes (`pendingLows`) of these registers back into
-     * their vectors, here; `clear`: where every later way through has them
-     * (the block's straight line), so they are no longer owed. Null: all of them.
+     * Puts the owed low lanes (`pendingLows`) back into their vectors, here; `clear`: where
+     * every later way through has them (the block's straight line), so they are no longer owed.
      *
-     * @param {Iterable<number> | null} indices @param {boolean} clear
+     * @param {boolean} clear
      */
-    settleLows(indices, clear){
-        if (this.pendingLows.size === 0)
+    settleLows(clear){
+        for (let k = 0; k < this.pendingLows.size;)
+        {
+            const index = this.pendingLows.registers[k];
+            this.settleLow(index, clear);
+            k += this.pendingLows.has(index) ? 1 : 0;
+        }
+    }
+
+    /** `settleLows` of one register, where its lane is owed. @param {number} index
+     * @param {boolean} clear */
+    settleLow(index, clear){
+        if (!this.pendingLows.has(index) || !this.lows.has(index))
         {
             return;
         }
         const { b } = this;
-        for (const index of [...indices ?? this.pendingLows.keys()])
+        const low = this.lows.get(index);
+        const vector = this.xmmLocals.get(index);
+        if (this.pendingLows.get(index) === LOW_ZERO)
         {
-            const how = this.pendingLows.get(index);
-            const low = this.lows.get(index);
-            if (how === undefined || low === undefined)
-            {
-                continue;
-            }
-            const vector = /** @type {number} */ (this.xmmLocals.get(index));
-            if (how === 'zero')
-            {
-                b.v128const(new Array(16).fill(0));
-            }
-            else
-            {
-                b.localGet(vector);
-            }
-            // f64x2.replace_lane / f32x4.replace_lane
-            b.localGet(low.local).op(0xfd, [low.double ? 0x22 : 0x20, 0]).localSet(vector);
-            if (clear)
-            {
-                this.pendingLows.delete(index);
-            }
+            b.v128const(ZERO_VECTOR);
+        }
+        else
+        {
+            b.localGet(vector);
+        }
+        // f64x2.replace_lane / f32x4.replace_lane
+        b.localGet(low >> 1).simdLane(low & 1 ? 0x22 : 0x20, 0).localSet(vector);
+        if (clear)
+        {
+            this.pendingLows.delete(index);
         }
     }
 
@@ -2585,11 +3048,12 @@ export class RegionEmitter extends Reused {
      * The local the delta of frame `frame` is kept in, for accesses whose address
      * the code fixes (`armFixed`): loaded where the registers are (`loadState`).
      *
-     * @param {number} frame @param {number[]} pages  the pages the access reaches
+     * @param {number} frame @param {number} from  the first page the access reaches
+     * @param {number} to  the last
      */
-    fixedFrameDelta(frame, pages){
+    fixedFrameDelta(frame, from, to){
         const reached = this.fixedPages.get(frame) ?? new Set();
-        pages.forEach(page=>reached.add(page));
+        reached.add(from).add(to);
         this.fixedPages.set(frame, reached);
         let local = this.fixedFrames.get(frame);
         if (local === undefined)
@@ -2645,12 +3109,12 @@ export class RegionEmitter extends Reused {
         {
             // A memory64's 8-byte delta, of the whole address: the stack below 4 GiB, as a
             // loose stack's is (`looseStacks`).
-            b.i32const(3).op(I32.shl).load('i64', { offset: /** @type {any} */ (this.frames).at })
+            b.i32const(3).op(I32.shl).loadAt('i64', /** @type {any} */ (this.frames).at)
                 .i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and).localSet(this.stackDelta());
             return;
         }
         b.i32const(2).op(I32.shl)
-            .load('i32', { offset: /** @type {any} */ (this.frames).at })
+            .loadAt('i32', /** @type {any} */ (this.frames).at)
             .i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(this.stackDelta());
     }
 
@@ -2678,13 +3142,13 @@ export class RegionEmitter extends Reused {
      * @param {number} index @param {boolean} double
      */
     lowLocal(index, double){
-        const key = `${index}${double ? 'd' : 's'}`;
-        let local = this.lowLocals.get(key);
-        if (local === undefined)
+        const at = 2 * index + (double ? 1 : 0);
+        let local = this.lowLocals[at];
+        if (local < 0)
         {
             local = this.localTypes.length + STATE_PARAMS;
             this.localTypes.push(double ? ValType.f64 : ValType.f32);
-            this.lowLocals.set(key, local);
+            this.lowLocals[at] = local;
         }
         return local;
     }
@@ -2712,9 +3176,9 @@ export class RegionEmitter extends Reused {
     mmLocal(index, write = false){
         if (write)
         {
-            this.mmWritten.add(index);
+            this.mmWritten.set(index);
         }
-        return /** @type {number} */ (this.mmLocals.get(index));
+        return this.mmLocals.get(index);
     }
 
     mmxTouchedLocal(){
@@ -2745,33 +3209,36 @@ export class RegionEmitter extends Reused {
     emit(){
         const functionIndex = this.emitFunction();
         const { blocks } = this.region;
-        /** @type {[number, number][] | undefined} */
+        /** @type {number[] | undefined} */
         let privateLabels;
-        /** @type {[number, number][]} */
-        const labels = [];
+        // Of its length from the start: one pushed onto takes room past what it comes to hold.
+        let own = 0;
+        for (let at = 0; at < blocks.length; at++)
+        {
+            own += blocks[at].start < SITE ? 1 : 0;
+        }
+        /** @type {number[]} */
+        const labels = new Array(2 * own);
+        let given = 0;
         for (let at = 0; at < blocks.length; at++)
         {
             // Several copies can share an address. Only the original can own an entry.
             const { start } = blocks[at];
             if (start < SITE)
             {
-                labels.push([start, this.entryLabel(at)]);
+                labels[given++] = start;
+                labels[given++] = this.entryLabel(at);
             }
             else if (this.context.check)
             {
-                (privateLabels ??= []).push([this.entryLabel(at), guestOf(start)]);
+                (privateLabels ??= []).push(this.entryLabel(at), guestOf(start));
             }
         }
-        /** @type {Set<number> | null} */
-        let cut = null;
-        for (const list of [this.x87.cut, this.unknownBlocks(), this.leaving, this.shapedBlocks(),
-            this.closed])
-        {
-            for (const at of list)
-            {
-                cut = (cut ?? new Set()).add(this.entryLabel(at));
-            }
-        }
+        let cut = this.labelsOf(this.unknownBlocks(), null);
+        cut = this.labelsOf(this.shapedBlocks(), cut);
+        cut = this.labelsOf(this.closed, cut);
+        cut = this.x87.cut.size > 0 ? this.labelsOf([...this.x87.cut], cut) : cut;
+        cut = this.leaving.size > 0 ? this.labelsOf([...this.leaving], cut) : cut;
         /** @type {Set<number> | null} */
         let closed = null;
         for (let k = 0; k < this.closed.length; k++)
@@ -2795,6 +3262,16 @@ export class RegionEmitter extends Reused {
         return made;
     }
 
+    /** The entry labels of `blocks` added to a set, made at the first.
+     * @param {number[]} blocks @param {Set<number> | null} labels */
+    labelsOf(blocks, labels){
+        for (let k = 0; k < blocks.length; k++)
+        {
+            labels = (labels ?? new Set()).add(this.entryLabel(blocks[k]));
+        }
+        return labels;
+    }
+
     /** A copy needs only the function index. Entry metadata belongs to the region. */
     emitFunction(){
         const { b } = this;
@@ -2811,6 +3288,7 @@ export class RegionEmitter extends Reused {
             this.emitCopies(memoryPlan);
             memoryPlan?.resetLocals();
         }
+        this.deferred.push(b.length, FIX_BASES);
         this.prologue();
         this.deferred.push(b.length, FIX_OPEN);
         this.open('out', EMPTY);
@@ -2823,6 +3301,7 @@ export class RegionEmitter extends Reused {
             x87EntryCheck(this);
         }
         this.checkFrameAssumptions();
+        const dispatch = b.length;
         this.openLoop('dispatch');
         if (memoryPlan !== null && !this.copyFunction)
         {
@@ -2840,13 +3319,22 @@ export class RegionEmitter extends Reused {
         {
             this.planCounts();
         }
-        this.ranges = [];
+        this.ranges = this.kept.ranges;
+        this.open('lost', EMPTY);
         this.emitRange(0, blocks.length - 1, false);
-        // Falling out of the last block cannot happen: every block ends with
-        // explicit control. If it did, the dispatch would loop on the same
-        // label forever, so leave instead.
+        this.close(); // lost
+        // Neither a label the function is not entered with nor falling out of the last block,
+        // which ends with explicit control, can happen: said aloud if it did, by the region's
+        // address (`runSlice` of the host reads it), not run as another block. Only a way out
+        // before the dispatch (`exitFrameEntry`) takes such a label for the region's start.
+        atState(this.context, b).i32const(guestOf(this.region.entry))
+            .storeAt('i32', this.layout.eip);
         b.unreachable();
         this.close(); // dispatch
+        if (!this.dispatchedAgain)
+        {
+            b.loopAsBlock(dispatch);
+        }
         this.close(); // emptied
         this.clearRecord();
         this.close(); // out
@@ -2860,7 +3348,7 @@ export class RegionEmitter extends Reused {
         this.dropVecTemps();
         return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
-            { hints: this.b.hints, ...this.selfIndex >= 0 ? { at: this.selfIndex } : {} });
+            this.selfIndex >= 0 ? { at: this.selfIndex } : undefined);
     }
 
     /**
@@ -2873,7 +3361,7 @@ export class RegionEmitter extends Reused {
         {
             if ((this.vecTemps & 1 << which) === 0)
             {
-                this.localTypes[Local.vec + which - STATE_PARAMS] = ValType.i32;
+                this.localTypes.set(Local.vec + which - STATE_PARAMS, ValType.i32);
             }
         }
     }
@@ -2903,6 +3391,11 @@ export class RegionEmitter extends Reused {
 
     /** @param {string} name */
     openLoop(name){
+        if (this.segment && this.loopAt < 0)
+        {
+            this.loopAt = this.controls.length;
+            this.loopPoints = this.pointWords;
+        }
         this.push(name);
         this.b.loop(EMPTY);
     }
@@ -2957,6 +3450,10 @@ export class RegionEmitter extends Reused {
         if (controls.length === this.guardAt)
         {
             this.guardAt = -1;
+        }
+        if (controls.length === this.loopAt)
+        {
+            this.closeLoop();
         }
         this.b.end();
     }
@@ -3095,20 +3592,24 @@ export class RegionEmitter extends Reused {
         }
     }
 
-    /** Internal labels skip the entry checks. The copies after them take
-     * the same cases as their original blocks. */
-    labelTable(){
+    /**
+     * By the label this function is entered with, what `of` says of its block, and zero for a
+     * label it is never entered with (`entered`).
+     * @param {import('./workspace.js').Words} of  by block
+     */
+    byLabel(of){
         const count = this.region.blocks.length;
-        return i32Table(this.copies.length ? count * 2 + this.copies.length : count);
-    }
-
-    /** @param {Int32Array} labels */
-    copyLabels(labels){
-        const first = 2 * this.region.blocks.length;
-        for (let i = 0; i < this.copies.length; i++)
+        const { copies } = this;
+        const table = i32Table(this.copyFunction ? 2 * count + copies.length : count);
+        for (let i = 0; i < copies.length && this.copyFunction; i++)
         {
-            labels[first + i] = labels[this.copies[i]];
+            table[2 * count + i] = of[copies[i]];
         }
+        for (let i = 0; i < count && !this.copyFunction; i++)
+        {
+            table[i] = this.entered(i) ? of[i] : 0;
+        }
+        return table;
     }
 
     /**
@@ -3125,9 +3626,9 @@ export class RegionEmitter extends Reused {
             const blocks = this.region.blocks;
             const count = blocks.length;
             const { entry } = this.region;
-            const table = this.labelTable();
-            const deltas = i32Table(count);
-            const cases = i32Table(count);
+            const caseOf = wordTable(count);
+            const deltas = wordTable(count + 1);
+            const cases = wordTable(count);
             let used = 0;
             for (let i = 0; i < count; i++)
             {
@@ -3140,11 +3641,10 @@ export class RegionEmitter extends Reused {
                         deltas[used++] = guestOf(start) - entry;
                         cases[index] = used;
                     }
-                    table[i] = cases[index];
+                    caseOf[i] = cases[index];
                 }
             }
-            this.copyLabels(table);
-            entrySwitch(b, table, deltas, used);
+            entrySwitch(b, this.byLabel(caseOf), deltas, used);
             b.i32const(entry).op(I32.add).localSet(Local.eip);
         }
         finally
@@ -3173,13 +3673,17 @@ export class RegionEmitter extends Reused {
         // flags word so in both (`fillDeferred`).
         this.deferred.push(b.length, FIX_LOAD, WITH_RECORD, site);
         this.pending = null;
-        for (const [index, local] of this.xmmLocals)
+        for (let k = 0; k < this.xmmLocals.size; k++)
         {
-            atState(context, b).loadV128({ offset: layout.xmm + index * 16 }).localSet(local);
+            const index = this.xmmLocals.registers[k];
+            atState(context, b).loadV128At(layout.xmm + index * 16)
+                .localSet(this.xmmLocals.get(index));
         }
-        for (const [index, local] of this.mmLocals)
+        for (let k = 0; k < this.mmLocals.size; k++)
         {
-            atState(context, b).loadAt('i64', layout.x87 + index * 16).localSet(local);
+            const index = this.mmLocals.registers[k];
+            atState(context, b).loadAt('i64', layout.x87 + index * 16)
+                .localSet(this.mmLocals.get(index));
         }
         if (this.x87.active)
         {
@@ -3215,7 +3719,7 @@ export class RegionEmitter extends Reused {
         {
             b.localGet(Local.budget).localSet(Local.origin);
             atState(this.context, b).localGet(Local.budget)
-                .store('i32', { offset: /** @type {number} */ (this.layout.origin) });
+                .storeAt('i32', /** @type {number} */ (this.layout.origin));
         }
         b.i32const(0).localSet(Local.mmxTouched);
         b.i32const(0).localSet(Local.stale);
@@ -3302,14 +3806,34 @@ export class RegionEmitter extends Reused {
         atState(context, b);
         this.pushOrigin();
         b.localGet(Local.budget).op(I32.sub)
-            .store('i32', { offset: /** @type {number} */ (this.layout.origin) });
+            .storeAt('i32', /** @type {number} */ (this.layout.origin));
         b.i32const(0).localSet(Local.budget);
+    }
+
+    /**
+     * Charges the turn for work one instruction does by the length of its operand: `units` of
+     * the budget, each about the time an instruction takes. They are not instructions, so the
+     * origin goes down with the budget and the count of what retired stays.
+     *
+     * @param {number} units  the local that holds them
+     */
+    chargeWork(units){
+        const { b, context, layout } = this;
+        const origin = /** @type {number} */ (layout.origin);
+        const work = layout.regs + CallStack.WORK;
+        b.localGet(Local.budget).localGet(units).op(I32.sub).localSet(Local.budget);
+        atState(context, b);
+        this.pushOrigin();
+        b.localGet(units).op(I32.sub).storeAt('i32', origin);
+        atState(context, b);
+        atState(context, b).loadAt('i32', work).localGet(units).op(I32.add)
+            .storeAt('i32', work);
     }
 
     /** The budget the run started with, which the state block keeps. */
     pushOrigin(){
         atState(this.context, this.b)
-            .load('i32', { offset: /** @type {number} */ (this.layout.origin) });
+            .loadAt('i32', /** @type {number} */ (this.layout.origin));
     }
 
     /**
@@ -3394,23 +3918,15 @@ export class RegionEmitter extends Reused {
 
     /**
      * What lives in the state block alone, a transfer's callee loading it from
-     * there: the vector registers written and the x87 block. At a guest call
-     * (`site`) the vector registers wait for the whole body, as
-     * `storeUncarriedState`'s do.
+     * there: the vector registers written and the x87 block. The registers wait
+     * for the whole body, as `storeUncarriedState`'s do: a way out in a loop has
+     * what the loop writes in code emitted after it.
      *
      * @param {CallSite} [site]
      */
     storeMemoryState(site){
         const { b, layout } = this;
         this.deferred.push(b.length, FIX_STORE, X87_REGS, site);
-        if (site === undefined && this.xmmWritten.size)
-        {
-            for (const index of this.xmmWritten)
-            {
-                atState(this.context, b).localGet(this.xmmLocal(index))
-                    .storeV128({ offset: layout.xmm + index * 16 });
-            }
-        }
         if (this.x87.active && this.x87.hasMmx)
         {
             // A region of both classes: the eight registers are one set with two
@@ -3424,16 +3940,9 @@ export class RegionEmitter extends Reused {
             this.storeMixedRegisters();
             return;
         }
-        if (this.mmWritten.size > 0)
+        if (this.mmLocals.size > 0)
         {
-            // What this run wrote, of the registers the region writes.
-            x87DropExact(this, false, true);
-            for (const index of this.mmWritten)
-            {
-                // A register written on another path still holds its incoming bytes.
-                atState(this.context, b).localGet(this.mmLocal(index))
-                    .storeAt('i64', layout.x87 + index * 16);
-            }
+            this.deferred.push(b.length, FIX_MMX);
         }
         if (this.x87.active)
         {
@@ -3457,15 +3966,30 @@ export class RegionEmitter extends Reused {
         }
     }
 
-    /** Stack windows at dispatch, by label. The internal labels between
-     * normal and copied entries take the first window.
+    /** The MMX registers the region writes, of a region with no x87 code. */
+    fillMmx(){
+        if (this.mmWritten.size === 0)
+        {
+            return;
+        }
+        x87DropExact(this, false, true);
+        for (let k = 0; k < this.mmWritten.size; k++)
+        {
+            const index = this.mmWritten.registers[k];
+            // A register written on another path still holds its incoming bytes.
+            atState(this.context, this.b).localGet(this.mmLocal(index))
+                .storeAt('i64', this.layout.x87 + index * 16);
+        }
+    }
+
+    /** Stack windows at dispatch, by label.
      * @returns {StackWindows}
      */
     entryWindows(){
         const { blocks } = this.region;
         const n = blocks.length;
-        const labels = this.labelTable();
-        const below = i32Table(n), above = i32Table(n);
+        const windowOf = wordTable(n);
+        const below = wordTable(n), above = wordTable(n);
         const span = this.stackHighOffset - this.stackLowOffset;
         let count = 0, reach = 0;
         for (let i = 0; i < n; i++)
@@ -3487,10 +4011,15 @@ export class RegionEmitter extends Reused {
                 reach = Math.max(reach, low, high);
                 count++;
             }
-            labels[i] = k;
+            windowOf[i] = k;
         }
-        this.copyLabels(labels);
-        return { below, above, labels, count, reach };
+        const { windows } = this.kept;
+        windows.below = below;
+        windows.above = above;
+        windows.labels = this.byLabel(windowOf);
+        windows.count = count;
+        windows.reach = reach;
+        return windows;
     }
 
     /** Keep scratch indices stable in cached functions. The epilogue's
@@ -3549,7 +4078,7 @@ export class RegionEmitter extends Reused {
     fillDeferred(){
         const main = this.b;
         const { deferred, exits } = this;
-        const onEntry = this.pathStores || deferred.sites.length > 0 ? this.writtenOnEntry()
+        const onEntry = this.pathStores || this.callSites.count > 0 ? this.writtenOnEntry()
             : NO_SETS;
         const kinds = this.pathStores ? this.planPaths(onEntry) : 0;
         const tails = this.exitTails();
@@ -3560,8 +4089,10 @@ export class RegionEmitter extends Reused {
         b.space = this.space;
         b.frames = this.frames;
         b.range = this.width.range ?? -1;
+        b.bases = this;
         b.memory64 = this.memory64;
-        const { rows, sites } = deferred;
+        const { rows } = deferred;
+        const sites = this.callSites.kept;
         for (let k = 0; k < deferred.count; k++)
         {
             const row = k * FIX_WORDS;
@@ -3618,6 +4149,12 @@ export class RegionEmitter extends Reused {
                     break;
                 case FIX_RECORD:
                     this.fillRecord();
+                    break;
+                case FIX_BASES:
+                    this.fillBases();
+                    break;
+                case FIX_MMX:
+                    this.fillMmx();
                     break;
                 case FIX_DELTA:
                     this.fillStackDelta();
@@ -3765,6 +4302,33 @@ export class RegionEmitter extends Reused {
         b.localGet(this.lazyLocal(type, 'stackRoom')).op(wide ? I64.gtU : I32.gtU);
     }
 
+    /** The local that keeps esp as it was before an instruction lets a frame go. */
+    stackWas(){
+        return this.lazyLocal(this.width.bits === 64 ? ValType.i64 : ValType.i32, 'stackWas');
+    }
+
+    /** Pushes whether esp may lie off the thread's stack, the whole of rsp.
+     * @param {boolean} frameGone  it was moved off ebp (`letsFrameGo`): up by less than 64 KiB it
+     *     is where an `add esp` of a constant brings it, which nothing looks at; past that the
+     *     host looks, a frame so large being rare */
+    offStack(frameGone){
+        const { b } = this;
+        if (frameGone)
+        {
+            const wide = this.width.bits === 64;
+            b.localGet(registerLocal(this, 4)).localGet(this.stackWas())
+                .op(wide ? I64.sub : I32.sub);
+            wide ? b.i64const(NULL_RANGE).op(I64.geU) : b.i32const(NULL_RANGE).op(I32.geU);
+            return;
+        }
+        this.pushStackLow();
+        offStack(b, this.context, this.layout);
+        if (this.width.bits === 64)
+        {
+            b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU).op(I64.wrap).op(I32.or);
+        }
+    }
+
     /** Pushes esp's low half. */
     pushStackLow(){
         this.b.localGet(registerLocal(this, 4));
@@ -3815,16 +4379,48 @@ export class RegionEmitter extends Reused {
             .op(I32.or);
     }
 
+    /**
+     * The local that holds one of the places the instance is given, set as the function is
+     * entered (`fillBases`): V8's first compiler loads a global from memory at each of the
+     * hundred reads of a function, twice for a load; the optimising one makes the same code.
+     * What only the fixups read, none before them, is read where it is.
+     * @param {number} global  its index
+     */
+    heldBase(global){
+        const { stateBase, tablesBase } = this.context;
+        const use = global === stateBase ? 'stateBase' : global === tablesBase ? 'tablesBase'
+            : 'rangeBase';
+        return this.basesHeld ? this.lazyLocals[LOCAL_USES[use]] : this.lazyLocal(
+            use === 'rangeBase' && this.layout.address === 'i64' ? ValType.i64 : ValType.i32, use);
+    }
+
+    /** Sets the locals of the places read so far, before all else. */
+    fillBases(){
+        const { b, context, lazyLocals } = this;
+        this.basesHeld = true;
+        const { stateBase = -1, tablesBase = -1 } = context;
+        const range = lazyLocals[LOCAL_USES.rangeBase];
+        const state = lazyLocals[LOCAL_USES.stateBase];
+        const tables = lazyLocals[LOCAL_USES.tablesBase];
+        if (range >= 0)
+        {
+            b.ranged = true;
+            b.globalGet(RANGE_GLOBAL).localSet(range);
+        }
+        if (state >= 0)
+        {
+            b.globalGet(stateBase).localSet(state);
+        }
+        if (tables >= 0)
+        {
+            b.globalGet(tablesBase).localSet(tables);
+        }
+    }
+
     /** Each fixed frame's delta without its entry's bits; whether one may not be taken,
      * gathered for the check of them (`FIX_FIXED`). */
     fillFrames(){
         const { b } = this;
-        // A page known open holds no longer than to here (`closedUnder`).
-        const open = this.lazyLocals[LOCAL_USES.openPage];
-        if (open >= 0)
-        {
-            b.i32const(0).localSet(open);
-        }
         const bits = this.lazyLocal(ValType.i32, 'fixedBits');
         b.i32const(0).localSet(bits);
         const wide = this.layout.entryBytes === 8;
@@ -3835,7 +4431,7 @@ export class RegionEmitter extends Reused {
         }
         for (const [frame, local] of this.fixedFrames)
         {
-            b.i32const(frame * (wide ? 8 : 4)).load(wide ? 'i64' : 'i32', { offset: table })
+            b.i32const(frame * (wide ? 8 : 4)).loadAt(wide ? 'i64' : 'i32', table)
                 .localSet(local);
             fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
             b.localGet(bits).op(I32.or).localSet(bits);
@@ -4069,16 +4665,17 @@ export class RegionEmitter extends Reused {
             }
             x87StoreRegisters(this, written);
         }
-        if (site !== undefined && how & X87_REGS && this.xmmWritten.size > 0)
+        if (how & X87_REGS && this.xmmWritten.size > 0)
         {
             // `storeMemoryState`'s vector registers.
-            for (const index of this.xmmWritten)
+            for (let k = 0; k < this.xmmWritten.size; k++)
             {
+                const index = this.xmmWritten.registers[k];
                 const local = this.xmmLocal(index);
                 if (this.storeDue(local, stores, chained, site, entered))
                 {
                     atState(context, b).localGet(local)
-                        .storeV128({ offset: layout.xmm + index * 16 });
+                        .storeV128At(layout.xmm + index * 16);
                 }
             }
         }
@@ -4115,15 +4712,15 @@ export class RegionEmitter extends Reused {
      */
     boundedStack(){
         const count = this.region.blocks.length;
-        this.stackReached = i32Table(count);
-        this.stackOffsetOf = i32Table(count);
+        this.stackReached = wordTable(count);
+        this.stackOffsetOf = wordTable(count);
         openTables();
         try
         {
             const windows = f64Table(6 * count);
-            const values = registerValues(this.width.bits === 64 ? 16 : 8);
-            const order = i32Table(count);
-            const work = new StackWalk(this.stackReached, this.stackOffsetOf);
+            const values = STACK_VALUES.of(this.width.bits === 64 ? 16 : 8);
+            const order = wordTable(count);
+            const work = this.kept.walk.over(this.stackReached, this.stackOffsetOf, count);
             // Each conflict adds one proof. Its block's window stays the same.
             for (;;)
             {
@@ -4149,14 +4746,14 @@ export class RegionEmitter extends Reused {
     /**
      * Each proof reaching a block contributes its own offset to the
      * bounds. Two offsets from the same proof force a new proof there.
-     * @param {Float64Array} windows @param {ReturnType<typeof registerValues>} values
-     * @param {StackWalk} work @param {Int32Array} order
+     * @param {Float64Array} windows @param {import('./register-values.js').Values} values
+     * @param {StackWalk} work @param {Words} order
      */
     stackOffsets(windows, values, work, order){
         const blocks = this.region.blocks;
         const count = blocks.length;
-        this.stackLowOffset = 0;
-        this.stackHighOffset = 0;
+        let lowest = 0;
+        let highest = 0;
         work.reset();
         const entry = this.labels.get(this.region.entry) ?? -1;
         if (entry < 0)
@@ -4187,17 +4784,11 @@ export class RegionEmitter extends Reused {
             {
                 return -1;
             }
-            // Kept only where they move: a double a field is given is a number made anew.
+            // Kept here until the walk ends: a double a field is given is a number made anew.
             const low = Math.min(offsetIn + windows[row], windows[row + 2]);
             const high = Math.max(offsetIn + windows[row + 1], windows[row + 3]);
-            if (low < this.stackLowOffset)
-            {
-                this.stackLowOffset = low;
-            }
-            if (high > this.stackHighOffset)
-            {
-                this.stackHighOffset = high;
-            }
+            lowest = Math.min(lowest, low);
+            highest = Math.max(highest, high);
             const reset = windows[row + 5] === 2;
             const origin = reset ? at : fromIn;
             const moved = (reset ? 0 : offsetIn) + windows[row + 4];
@@ -4228,6 +4819,8 @@ export class RegionEmitter extends Reused {
                 }
             }
         }
+        this.stackLowOffset = lowest;
+        this.stackHighOffset = highest;
         return null;
     }
 
@@ -4328,10 +4921,11 @@ export class RegionEmitter extends Reused {
         // A set of `stored` as bits, bit k its k-th: a way out's need
         // is one number, where a list was made for each.
         const all = 2 ** stored.length - 1;
-        const { exits, points, sites } = this;
+        const { exits, points } = this;
+        const { kept: sites, count: calls } = this.callSites;
         // Only i386 plans these paths. At most five non-carried registers,
         // five record fields and the flags word give 2048 possible masks.
-        const ways = i32Table(all + 1);
+        const ways = wordTable(all + 1);
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const need = this.dirtyAt(exits.get(row + POINT), false, onEntry);
@@ -4340,7 +4934,7 @@ export class RegionEmitter extends Reused {
         }
         // Keep the most frequent masks in stable order. A negative count
         // marks a mask already considered, including the mandatory first one.
-        const masks = i32Table(EXIT_KINDS);
+        const masks = wordTable(EXIT_KINDS);
         this.kindMasks = masks;
         masks[0] = all;
         let kinds = 1;
@@ -4369,7 +4963,7 @@ export class RegionEmitter extends Reused {
             }
             kinds = Math.min(kinds + 1, EXIT_KINDS);
         }
-        const kindStores = i32Table(kinds);
+        const kindStores = wordTable(kinds);
         for (let j = 0; j < kinds; j++)
         {
             kindStores[j] = carried | storesOf(stored, masks[j]);
@@ -4412,7 +5006,7 @@ export class RegionEmitter extends Reused {
                     points.get(point + SNAPSHOT) >>> 16);
             }
         }
-        for (let k = 0; k < sites.length; k++)
+        for (let k = 0; k < calls; k++)
         {
             const site = sites[k];
             const entered = onEntry[site.block];
@@ -4431,7 +5025,7 @@ export class RegionEmitter extends Reused {
         // call's return goes on into its block after the call, its reloads.
         const blocks = this.region.blocks;
         const next = this.structure.successors;
-        const live = setsFor(blocks.length);
+        const live = setsFor(blocks.length, this.kept.live);
         for (let changed = true; changed;)
         {
             changed = false;
@@ -4442,9 +5036,9 @@ export class RegionEmitter extends Reused {
                 {
                     continue;
                 }
-                const calls = this.callSites[i];
+                const last = this.callSites.last[i];
                 const after = this.labels.get(blocks[i].exit.next);
-                for (let site = calls; site; site = site.previous)
+                for (let site = last; site; site = site.previous)
                 {
                     const reloads = site.reloads ??= localSet();
                     if (after !== undefined)
@@ -4458,7 +5052,7 @@ export class RegionEmitter extends Reused {
                     changed = true;
                 }
                 // Past a call nothing goes on with the block's own locals: a return reloads.
-                if (calls === undefined)
+                if (last === undefined)
                 {
                     for (let k = next.first[i]; k < next.first[i + 1]; k++)
                     {
@@ -4473,7 +5067,7 @@ export class RegionEmitter extends Reused {
         if (this.storesOutside)
         {
             // A store no block's code holds: whatever any reads.
-            for (let n = 0; n < sites.length; n++)
+            for (let n = 0; n < calls; n++)
             {
                 const site = sites[n];
                 const reloads = localSet().add(Local.flags);
@@ -4542,10 +5136,10 @@ export class RegionEmitter extends Reused {
      */
     writtenOnEntry(){
         const blocks = this.region.blocks;
-        const into = setsFor(blocks.length);
+        const into = setsFor(blocks.length, this.kept.into);
         const ways = this.structure.successors;
         /** The blocks to look at: each in `work` once (`queued`). */
-        const work = i32Table(blocks.length);
+        const work = wordTable(blocks.length);
         const queued = u8Table(blocks.length).fill(1);
         let left = blocks.length;
         for (let i = 0; i < left; i++)
@@ -4557,7 +5151,7 @@ export class RegionEmitter extends Reused {
             const i = work[--left];
             queued[i] = 0;
             const written = this.blockWrites[i];
-            if (written === undefined || this.callSites[i] !== undefined
+            if (written === undefined || this.callSites.last[i] !== undefined
                 || callsOut(blocks[i], this.labels))
             {
                 continue;
@@ -4589,7 +5183,7 @@ export class RegionEmitter extends Reused {
         for (let p = 0; p < 8; p++)
         {
             const at = layout.x87 + p * 16;
-            const mm = /** @type {number} */ (this.mmLocals.get(p));
+            const mm = this.mmLocals.get(p);
             // Stored where the run wrote it, by either class: an MMX write marks
             // the run's MMX mark (its local is the mantissa), an x87 one the
             // dirty mask.
@@ -4643,12 +5237,12 @@ export class RegionEmitter extends Reused {
     reachedInLoops(){
         const { reentered, successors } = this.structure;
         const index = this.copyIndex;
-        const work = i32Table(index.length);
+        const work = wordTable(index.length);
         let count = 0;
         for (let i = -1; i < reentered.length; i++)
         {
             const at = i < 0 ? this.labels.get(this.region.entry)
-                : this.labels.placed[reentered[i]];
+                : this.labels.placed[reentered.items[i]];
             if (at !== undefined && index[at] === CLOSED)
             {
                 index[at] = REACHED;
@@ -5120,7 +5714,7 @@ export class RegionEmitter extends Reused {
     eagerWrite(mask){
         // Outside precise, an undefined flag is the emitter's to leave as it will.
         const left = ARITH & ~mask
-            & (this.context.precise === true ? ARITH : ~this.current.flagsUndefined);
+            & (this.context.precise === true ? ARITH : ~flagsUndefined(this.current));
         if ((mask & ARITH) === ARITH || (left & this.flagsAfter) === 0)
         {
             // All six are written, or the ones not are not read: nothing of
@@ -5187,7 +5781,7 @@ export class RegionEmitter extends Reused {
             groups[at + TAIL_HEAD] = row;
             groups[at + TAIL_WAYS]++;
         }
-        const tails = i32Table(count * TAIL_WORDS);
+        const tails = wordTable(count * TAIL_WORDS);
         const recordBytes = this.recordFields.length * 2 + 1;
         let kept = 0;
         // The most ways first, equal ones as met: the most left is taken each time.
@@ -5243,8 +5837,9 @@ export class RegionEmitter extends Reused {
     clearRecord(used = undefined){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
-        for (const wide of [false, true])
+        for (let turn = 0; turn < 2; turn++)
         {
+            const wide = turn === 1;
             for (let n = 0; n < this.recordFields.length; n++)
             {
                 const field = this.recordFields[n];
@@ -5266,7 +5861,7 @@ export class RegionEmitter extends Reused {
     owesTo(block){
         const last = block.instructions.at(-1);
         return block.exit.kind === 'jcc' && last?.cc !== undefined
-            && [1, 2, 3, 6, 7].includes(last.cc >> 1);
+            && (OPERANDS_ANSWER >> (last.cc >> 1) & 1) !== 0;
     }
 
     /**
@@ -5281,7 +5876,7 @@ export class RegionEmitter extends Reused {
      */
     oweResult(size){
         this.b.i32const(kindOf(Kind.SUB, size)).localSet(Local.kind);
-        this.pending = { kind: Kind.SUB, width: widthCode(size) };
+        this.pending = recordOf(Kind.SUB, widthCode(size));
         this.resultOwed = size;
     }
 
@@ -5523,19 +6118,12 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * By label, the block the dispatch enters with it, or -1 for a label past
-     * a block's entry test (a jump's inside the region, never an entry).
-     *
-     * @returns {number[]}
+     * Whether this function is entered at a block, by its label: the copies' function at its
+     * copies alone, the region's own at every block but those inside its loops.
+     * @param {number} index
      */
-    labelBlocks(){
-        const count = this.region.blocks.length;
-        if (this.copies.length === 0)
-        {
-            return this.region.blocks.map((_, index)=>index);
-        }
-        return [...this.region.blocks.map((_, index)=>index), ...new Array(count).fill(-1),
-            ...this.copies];
+    entered(index){
+        return this.copyFunction ? this.copyIndex[index] > 0 : !interior(this.copyIndex[index]);
     }
 
     /**
@@ -5590,20 +6178,21 @@ export class RegionEmitter extends Reused {
     emitPairedRange(lo, hi){
         const blocks = this.region.blocks;
         /** The items of the first turn, and of the second (`ranges`). @type {number[]} */
-        const first = [];
+        const first = new Array(3 * (hi - lo));
         /** @type {number[]} */
-        const second = [];
+        const second = new Array(3 * (hi - lo + 1));
         for (let i = lo; i <= hi; i++)
         {
+            const at = 3 * (i - lo);
+            second[at] = second[at + 1] = i;
+            second[at + 2] = ITEM_PAIR;
             if (i > lo)
             {
-                first.push(i, i, 0);
+                first[at - 3] = first[at - 2] = i;
+                first[at - 1] = 0;
             }
-            second.push(i, i, ITEM_PAIR);
         }
-        /** @type {{ lo: number, hi: number, loop: boolean, items: ArrayLike<number> }} */
-        const range = { lo, hi, loop: true, items: first };
-        this.ranges.push(range);
+        const range = this.ranges.push(lo, hi, true, first);
         for (let i = hi; i >= lo; i--)
         {
             this.openPaired('d', 'e', i);
@@ -5701,8 +6290,7 @@ export class RegionEmitter extends Reused {
         const { b } = this;
         const blocks = this.region.blocks;
         const items = this.itemsOf(lo, hi, loop);
-        const range = { lo, hi, loop, items };
-        this.ranges.push(range);
+        this.ranges.push(lo, hi, loop, items);
         for (let k = items.length - 3; k >= 0; k -= 3)
         {
             const start = items[k];
@@ -5729,7 +6317,7 @@ export class RegionEmitter extends Reused {
                 {
                     for (let t = items[k]; items[k + 2] === ITEM_LOOP && t <= items[k + 1]; t++)
                     {
-                        table[t] = this.depthOf(controlName('b', items[k]));
+                        table[t] = this.entered(t) ? this.depthOf(controlName('b', items[k])) : 0;
                     }
                 }
                 b.brTable(table, 0);
@@ -5743,7 +6331,7 @@ export class RegionEmitter extends Reused {
             openTables();
             try
             {
-                b.brTable(this.dispatchTable(items), 0);
+                b.brTable(this.dispatchTable(items), this.depthOf('lost'));
             }
             finally
             {
@@ -5793,49 +6381,43 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * The function's dispatch over its labels (`labelBlocks`): a block's own
-     * label to the item holding it, past its entry test to the block, a copy's
-     * to the copy. Without entry tests or copies, only the blocks' own.
+     * The function's dispatch over its labels: a block's own label to the item
+     * holding it, past its entry test to the block, a copy's to the copy; in the
+     * copies' function the copies' alone. Any other is lost: the run stops at it.
      *
      * @param {ArrayLike<number>} items  three numbers an item (`ranges`)
      */
     dispatchTable(items){
         const n = this.region.blocks.length;
-        const split = this.copyFunction || this.memoryPlan?.entry.some(Boolean);
-        const table = i32Table((split ? 2 * n : n) + (this.copyFunction ? this.copies.length : 0));
-        for (let t = 0; t < n; t++)
+        const { copies } = this;
+        let past = this.copyFunction ? 2 * n + copies.length : n;
+        for (let t = 0; t < n && !this.copyFunction; t++)
         {
-            let depth = 0;
-            if (this.copyFunction)
-            {
-                if (this.copyIndex[t] > 0)
-                {
-                    depth = this.depthOf(controlName(this.entryTested(t) ? 'q' : 'c', t));
-                }
-            }
-            else
-            {
-                for (let k = 0; k < items.length; k += 3)
-                {
-                    if (items[k] <= t && t <= items[k + 1])
-                    {
-                        depth = this.depthOf(controlName('b', items[k]));
-                        break;
-                    }
-                }
-            }
-            table[t] = this.entryTested(t) && ownItem(items, t)
-                ? this.depthOf(controlName(this.copyFunction ? 'q' : 'p', t)) : depth;
-            if (split)
-            {
-                table[n + t] = depth;
-            }
+            past = this.entered(t) && this.entryTested(t) ? n + t + 1 : past;
         }
-        if (this.copyFunction)
+        const table = i32Table(past).fill(this.depthOf('lost'));
+        for (let i = 0; i < copies.length && this.copyFunction; i++)
         {
-            for (let i = 0; i < this.copies.length; i++)
+            table[2 * n + i] = this.depthOf(
+                controlName(this.entryTested(copies[i]) ? 'q' : 'c', copies[i]));
+        }
+        for (let k = 0; k < items.length && !this.copyFunction; k += 3)
+        {
+            const start = items[k];
+            const depth = this.depthOf(controlName('b', start));
+            for (let t = start; t <= items[k + 1]; t++)
             {
-                table[2 * n + i] = table[n + this.copies[i]];
+                if (!this.entered(t))
+                {
+                    continue;
+                }
+                table[t] = this.entryTested(t) && t === start && items[k + 2] !== ITEM_LOOP
+                    ? this.depthOf(controlName('p', t)) : depth;
+                // Past a test the block has not is the block: V8 moves less than for a trap there.
+                if (n + t < past)
+                {
+                    table[n + t] = depth;
+                }
             }
         }
         return table;
@@ -5932,10 +6514,10 @@ export class RegionEmitter extends Reused {
         const word = this.width.bits === 64 ? 8 : 4;
         // By block, the registers it changes, all of them where it may reach
         // the host and go on: worked out for the blocks asked about.
-        const changed = i32Table(blocks.length).fill(-2);
+        const changed = wordTable(blocks.length, -2);
         const ways = this.labels.lists(TEST);
         const from = this.labels.lists(TEST, true);
-        const work = i32Table(blocks.length);
+        const work = wordTable(blocks.length);
         const seen = u8Table(blocks.length);
         for (let t = 0; t < blocks.length && this.testedOnce.size < TESTED_ONCE_MAX; t++)
         {
@@ -6012,15 +6594,11 @@ export class RegionEmitter extends Reused {
         const { first, to } = this.labels.lists(FLAGS, true);
         /** By block, whether it looks at the budget itself: 0 not asked yet, 1 no, 2 yes. */
         const asked = u8Table(blocks.length);
-        const stops = (/** @type {number} */ i)=>{
-            asked[i] ||= 1 + Number(blocks[i].instructions.some(({ op })=>CARRY_STOPS.has(op)));
-            return asked[i] === 2;
-        };
         for (let t = 0; t < blocks.length; t++)
         {
             // A block emitted twice (a hoisted loop's copies) starts at no count of one way.
             if (!interior(this.copyIndex[t]) || this.loopEnds.has(t) || this.loopsOntoItself(t)
-                || stops(t))
+                || stopsCarry(blocks, asked, t))
             {
                 continue;
             }
@@ -6029,7 +6607,7 @@ export class RegionEmitter extends Reused {
             {
                 const s = to[k];
                 if (s < t && (likeliest < 0 || s === t - 1 && blocks[s].exit.kind !== 'jump')
-                    && !this.loopsOntoItself(s) && !stops(s))
+                    && !this.loopsOntoItself(s) && !stopsCarry(blocks, asked, s))
                 {
                     likeliest = s;
                 }
@@ -6179,17 +6757,19 @@ export class RegionEmitter extends Reused {
             return;
         }
         this.closeSegment();
-        this.segmentsBegun = true;
         const exposed = after?.after ?? (this.blockExposed[index] ??= localSet());
-        const segment = this.segmentRow ??= {
+        const segment = this.kept.segmentRow ??= {
             block: index, exposed, must: localSet(), frozen: false, after, entry,
         };
         segment.block = index;
         segment.exposed = exposed;
-        segment.must.clear();
+        // The row may be an earlier region's, whose set is not this translation's.
+        segment.must = this.segmentsBegun ? segment.must.clear() : localSet();
+        this.segmentsBegun = true;
         segment.frozen = false;
         segment.after = after;
         segment.entry = entry;
+        this.loopAt = -1;
         this.segment = segment;
         this.b.exposed = exposed;
         this.b.must = segment.must;
@@ -6284,13 +6864,31 @@ export class RegionEmitter extends Reused {
         // call site, independently of other copies of its block.
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
         this.points.set(at + SOURCE, !segment ? 0 : segment.after === null
-            ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after));
+            ? segment.block + 1 : ~segment.after.number);
         const zeroed = emptied ? RECORD_BITS : 0;
         this.points.set(at + SNAPSHOT, (written & 0xffff)
             | (this.snapshot(segment?.must) | zeroed) << 16);
         this.points.set(at + STORES,
             kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
+    }
+
+    /**
+     * A loop within a block's code ends: a way out noted in it may be come to after a turn that
+     * wrote what the code writes past it.
+     */
+    closeLoop(){
+        const { points, segment } = this;
+        this.loopAt = -1;
+        if (segment === null || segment.entry)
+        {
+            return;
+        }
+        const written = this.snapshot(this.b.written) & 0xffff;
+        for (let at = this.loopPoints; at < this.pointWords; at += POINT_WORDS)
+        {
+            points.set(at + SNAPSHOT, points.get(at + SNAPSHOT) | written);
+        }
     }
 
     /**
@@ -6320,6 +6918,7 @@ export class RegionEmitter extends Reused {
         this.blockIndex = index;
         this.startBytes(index);
         this.at = -1;
+        forgetAligned();
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
         this.b.written = this.blockWrites[index] ??= localSet();
@@ -6337,7 +6936,7 @@ export class RegionEmitter extends Reused {
         if (this.x87.active && !x87BlockStart(this, index))
         {
             // Reached with two different x87 tops: the other executor runs it.
-            const first = block.instructions.find(instruction=>isX87(instruction))
+            const first = block.instructions.find(isX87)
                 ?? block.instructions[0];
             if (first)
             {
@@ -6368,7 +6967,7 @@ export class RegionEmitter extends Reused {
                 descriptors.subarray(startOf[index], startOf[index + 1]))
             : null;
         const reads = planned !== null && this.readsOnlyLoop(block, planned);
-        const streams = planned !== null && (reads || planned.streams.some(stream=>stream.store)
+        const streams = planned !== null && (reads || storesAny(planned.streams)
             || !readsWrapped(this.context)) ? planned : null;
         if (streams !== null && reads)
         {
@@ -6425,6 +7024,40 @@ export class RegionEmitter extends Reused {
         const sources = describeAccesses(blocks, false,
             descriptors.subarray(startOf[index], startOf[index + 1]));
         return planInTables(blocks, { reach: false, sources });
+    }
+
+    /**
+     * The end of a hoisted loop's turn that goes back, the budget looked at: what comes next is
+     * the branch to where it does, and `turnEnd`, the way out of a loop that ends.
+     * @param {import('../region.js').Block} block
+     * @param {import('../decode/decoder.js').Instruction} last
+     */
+    turnBack(block, last){
+        this.charge();
+        this.pushBranchCondition(last);
+        this.openIf('taken');
+        this.spentTest();
+        this.openGuard('spent');
+        this.exitAt(block.start, Exit.BUDGET);
+        this.close();
+        this.payResultFor(block.start);
+    }
+
+    /** @param {import('../region.js').Block} block @param {number} index */
+    turnEnd(block, index){
+        this.close();
+        this.payResultFor(block.exit.targets[1]);
+        this.resultOwed = null;
+        this.b.br(this.depthOf(controlName('selfDone', index)));
+    }
+
+    /** A loop's checked copy by the plan of its own (`checkedPlan`), given back after it.
+     * @param {import('../region.js').Block} block @param {number} index
+     * @param {WindowPlan | null} plan */
+    emitChecked(block, index, plan){
+        const whole = this.emitInstructions(block, index, plan);
+        plan?.giveBack();
+        return whole;
     }
 
     /**
@@ -6488,7 +7121,7 @@ export class RegionEmitter extends Reused {
         this.blockDepth = this.controls.length;
         this.blockRetired = 0;
         // Long mode's accesses are tested one by one outside the streams (no groups yet).
-        if (!this.emitInstructions(block, index,
+        if (!this.emitChecked(block, index,
             this.width.bits === 64 ? null : this.checkedPlan(block, index)))
         {
             while (this.controls.length > depth)
@@ -6511,22 +7144,9 @@ export class RegionEmitter extends Reused {
             this.instructions = counted;
             return;
         }
-        const backEdge = (/** @type {() => void} */ taken)=>{
-            this.charge();
-            this.pushBranchCondition(last);
-            this.openIf('taken');
-            this.spentTest();
-            this.openGuard('spent');
-            this.exitAt(block.start, Exit.BUDGET);
-            this.close();
-            this.payResultFor(block.start);
-            taken();
-            this.close();
-            this.payResultFor(block.exit.targets[1]);
-            this.resultOwed = null;
-            b.br(this.depthOf(controlName('selfDone', index)));
-        };
-        backEdge(()=>b.br(this.depthOf(controlName('checked', index))));
+        this.turnBack(block, last);
+        b.br(this.depthOf(controlName('checked', index)));
+        this.turnEnd(block, index);
         this.close(); // checked
         this.close(); // streamsFlagged
         // The unchecked copy, for as many turns as the test cleared. With no
@@ -6566,11 +7186,11 @@ export class RegionEmitter extends Reused {
         this.instructions = counted;
         if (shared)
         {
-            backEdge(()=>{
-                b.localGet(turns).i32const(1).op(I32.sub).localTee(turns);
-                b.brIf(this.depthOf(controlName('unchecked', index)));
-                b.br(this.depthOf(controlName('self', index)));
-            });
+            this.turnBack(block, last);
+            b.localGet(turns).i32const(1).op(I32.sub).localTee(turns);
+            b.brIf(this.depthOf(controlName('unchecked', index)));
+            b.br(this.depthOf(controlName('self', index)));
+            this.turnEnd(block, index);
         }
         else
         {
@@ -6662,12 +7282,7 @@ export class RegionEmitter extends Reused {
     readsOnlyLoop(block, streams){
         return this.width.bits === 32 && this.layout.interrupt === undefined
             && readsWrapped(this.context) && this.context.precise !== true
-            && streams.streams.every(stream=>!stream.store)
-            && block.instructions.every(ins=>READ_LOOP_OPS.has(ins.op) && !ins.prefixes.lock
-                && !ins.prefixes.rep && !ins.prefixes.repne && !ins.prefixes.address
-                && ins.operands.every(operand=>operand.kind === 'reg' || operand.kind === 'imm'
-                    || operand.kind === 'rel'
-                    || operand.kind === 'mem' && operand.segment !== 4 && operand.segment !== 5));
+            && !storesAny(streams.streams) && readsAlone(block.instructions);
     }
 
     /**
@@ -6692,12 +7307,19 @@ export class RegionEmitter extends Reused {
         const last = block.instructions[block.instructions.length - 1];
         const turns = this.localTypes.length + STATE_PARAMS;
         this.localTypes.push(ValType.i32);
-        const widest = Math.max(...streams.streams.map(stream=>Math.abs(stream.stride)));
-        const reach = Math.max(...streams.streams.map(stream=>stream.hi - stream.lo));
         // Only a stream whose every read wraps is tested against RAM alone; a
         // string instruction's is tested by its pages' flags, for the turns a
         // page's reach allows.
-        const ranged = streams.streams.every(stream=>stream.tested !== true);
+        let ranged = true;
+        let widest = -Infinity;
+        let reach = -Infinity;
+        for (let k = 0; k < streams.streams.length; k++)
+        {
+            const { stride, lo, hi, tested } = streams.streams[k];
+            ranged &&= tested !== true;
+            widest = Math.max(widest, Math.abs(stride));
+            reach = Math.max(reach, hi - lo);
+        }
         // Within the RAM always held: a window past a growing memory's floor is one
         // its test cannot answer for. Through a frame table, within a frame: its first
         // frame's entry says only whether the next one follows (`streamFrame`).
@@ -6795,7 +7417,7 @@ export class RegionEmitter extends Reused {
         this.pending = null;
         this.fcmp = null;
         this.dead = false;
-        this.emitInstructions(block, index, this.checkedPlan(block, index));
+        this.emitChecked(block, index, this.checkedPlan(block, index));
         this.instructions = counted;
         this.charge();
         this.pushBranchCondition(last);
@@ -6914,10 +7536,7 @@ export class RegionEmitter extends Reused {
     emitInstructions(block, index, plan){
         const windows = plan instanceof WindowPlan ? plan : null;
         windows?.begin(index);
-        if (!this.emitting)
-        {
-            this.emitting = { instructions: block.instructions, plan: windows };
-        }
+        this.emitting = this.kept.emitting;
         this.emitting.instructions = block.instructions;
         this.emitting.plan = windows;
         this.stackRun = null;
@@ -6973,7 +7592,7 @@ export class RegionEmitter extends Reused {
             if (i === block.instructions.length - 1 && block.exit.kind !== 'fallthrough')
             {
                 // The block's way on: its vectors whole before any of it.
-                this.settleLows(null, true);
+                this.settleLows(true);
                 this.freezeKill();
             }
             const bodyAt = this.b.length;
@@ -6991,6 +7610,13 @@ export class RegionEmitter extends Reused {
                 this.owedBytes = 0;
             }
             keepSwitchIndex(this, instruction);
+            const looseMove = movesStackAnywhere(instruction)
+                && looseInRun(this.context, this.frames !== null);
+            const frameGone = looseMove && letsFrameGo(instruction);
+            if (frameGone)
+            {
+                this.b.localGet(registerLocal(this, 4)).localSet(this.stackWas());
+            }
             const done = emitInstruction(this, instruction, flagsLive);
             if (this.owing)
             {
@@ -7056,12 +7682,11 @@ export class RegionEmitter extends Reused {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (looseInRun(this.context, this.frames !== null)
-                && movesStackAnywhere(instruction))
+            if (looseMove)
             {
-                // Accesses through esp are plain ones, which trap past what the run's memory
-                // reaches, and at 64 bits read its low half. A stack there is the host's to find.
-                pastRun(this, WIDEST, registerLocal(this, 4));
+                // Stores through esp are plain ones, seen neither by a closed page nor by the
+                // code they write over: off the thread's stack the host has them tested.
+                this.offStack(frameGone);
                 this.openGuard('stackFar', EMPTY);
                 this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
                 this.close();
@@ -7080,7 +7705,7 @@ export class RegionEmitter extends Reused {
                 this.close();
             }
         }
-        this.settleLows(null, true);
+        this.settleLows(true);
         if (this.loopsOntoItself(index))
         {
             // Its way back may be a branch of the loop's own making.
@@ -7256,7 +7881,14 @@ export class RegionEmitter extends Reused {
         const { b } = this;
         const taken = block.exit.targets[0], notTaken = block.exit.targets[1];
         const table = /** @type {NonNullable<typeof next.exit.table>} */ (next.exit.table);
-        const arms = table.entries.map((_, i)=>i).filter(i=>this.labels.has(table.entries[i]));
+        // Those of its entries with a block here.
+        const arms = this.kept.arms;
+        const { items: entryOf } = arms;
+        arms.clear();
+        for (let i = 0; i < table.entries.length; i++)
+        {
+            this.labels.has(table.entries[i]) && arms.push(i);
+        }
         this.open('switchOn', EMPTY);
         this.open('switchPast', EMPTY);
         for (let k = arms.length - 1; k >= 0; k--)
@@ -7264,10 +7896,12 @@ export class RegionEmitter extends Reused {
             this.open(controlName('entry', k), EMPTY);
         }
         b.localGet(registerLocal(this, table.index));
-        b.brTable(table.entries.map((_, i)=>{
-            const k = arms.indexOf(i);
-            return k < 0 ? this.depthOf('switchOn') : this.depthOf(controlName('entry', k));
-        }), this.depthOf('switchPast'));
+        const depths = i32Table(table.entries.length).fill(this.depthOf('switchOn'));
+        for (let k = 0; k < arms.length; k++)
+        {
+            depths[entryOf[k]] = this.depthOf(controlName('entry', k));
+        }
+        b.brTable(depths, this.depthOf('switchPast'));
         for (let k = 0; k < arms.length; k++)
         {
             this.close();
@@ -7277,11 +7911,10 @@ export class RegionEmitter extends Reused {
                 // each arm a copy of it, not more of the bound test's.
                 this.markBlock(this.formedIndex?.get(next.start) ?? after);
             }
-            const target = table.entries[arms[k]];
-            armFixed(this, table.address + 4 * arms[k], 4);
-            b.i32const(table.address + 4 * arms[k])
-                .load('i32', { guest: true, offset: this.layout.ramBase })
-                .i32const(target | 0).op(I32.eq);
+            const target = table.entries[entryOf[k]];
+            armFixed(this, table.address + 4 * entryOf[k], 4);
+            b.i32const(table.address + 4 * entryOf[k])
+                .load('i32', inRam(this.layout)).i32const(target | 0).op(I32.eq);
             this.openIf('case');
             // The switch's jump, retired here.
             b.localGet(Local.budget).i32const(1).op(I32.sub).localSet(Local.budget);
@@ -7485,7 +8118,7 @@ export class RegionEmitter extends Reused {
     inLoopAt(label){
         for (let k = 0; k < this.ranges.length; k++)
         {
-            if (this.ranges[k].loop && this.ranges[k].lo === label)
+            if (this.ranges.items[k].loop && this.ranges.items[k].lo === label)
             {
                 return true;
             }
@@ -7559,14 +8192,14 @@ export class RegionEmitter extends Reused {
             // dispatch. A loop is entered at its head, falling into it.
             for (let k = this.ranges.length - 1; k >= 0; k--)
             {
-                const { items } = this.ranges[k];
+                const { items } = this.ranges.items[k];
                 let at = 0;
                 while (at < items.length && (items[at + 2] === ITEM_COPY || items[at] > label
                     || label > items[at + 1]))
                 {
                     at += 3;
                 }
-                const range = this.ranges[k];
+                const range = this.ranges.items[k];
                 const start = items[at];
                 const kind = items[at + 2];
                 if (label >= range.lo && label <= range.hi && at < items.length
@@ -7611,6 +8244,7 @@ export class RegionEmitter extends Reused {
         {
             b.i32const(this.labelFor(label)).localSet(Local.label);
         }
+        this.dispatchedAgain ||= !around;
         b.br(this.depthOf(around ? controlName('L', label) : 'dispatch'));
     }
 
@@ -7705,7 +8339,7 @@ export class RegionEmitter extends Reused {
         // copy's block, whose ways on are not this one's.
         const mine = eip >= SITE || this.wayAt(eip) !== eip
             || !(this.region.blocks[this.blockIndex]?.start >= SITE);
-        if (mine && at !== undefined && this.flags.liveIn.length > at)
+        if (mine && at !== undefined && this.region.blocks.length > at)
         {
             return this.flags.liveIn[at];
         }
@@ -7827,7 +8461,7 @@ export class RegionEmitter extends Reused {
             this.clearRecord();
         }
         // This way out has the owed lanes; the block's way on still owes them.
-        this.settleLows(null, false);
+        this.settleLows(false);
         this.payBytes();
         if (this.staleCheck)
         {
@@ -7908,9 +8542,14 @@ export class RegionEmitter extends Reused {
  * @param {import('../decode/decoder.js').Instruction} instruction
  */
 export function keepsFlags(instruction){
-    return ((instruction.flagsRead | instruction.flagsWritten | instruction.flagsUndefined)
-        & ARITH_FLAGS) === 0;
+    return flagsApart(instruction, ARITH_FLAGS);
 }
+
+/** @type {Words} */
+const NO_AFTER = new Uint16Array(0);
+/** By block the flags live into it and out of it, and by instruction those after it. */
+const noFlags = ()=>({ liveIn: /** @type {Words} */ (NO_WORDS),
+    out: /** @type {Words} */ (NO_WORDS), after: NO_AFTER });
 
 // All flags tracked here are below bit 15.
 const LIVE = 0x8000;
@@ -7920,14 +8559,15 @@ const LIVE = 0x8000;
  * Once exits converge, walk backwards to store only the resolved mask
  * and whether this instruction writes a live flag, shared by both functions.
  * @param {import('../region.js').Block[]} blocks @param {BlockEdges} edges
- * @param {Int32Array} startOf @param {boolean} precise
+ * @param {Words} startOf @param {boolean} precise
+ * @param {ReturnType<typeof noFlags>} [into]
  */
-export function planFlags(blocks, edges, startOf, precise){
+export function planFlags(blocks, edges, startOf, precise, into = noFlags()){
     const count = blocks.length;
     const size = startOf[count];
     const after = u16Table(size);
-    const killed = i32Table(count);
-    const read = i32Table(count);
+    const killed = wordTable(count);
+    const read = wordTable(count);
     for (let i = 0; i < count; i++)
     {
         const { instructions } = blocks[i];
@@ -7947,8 +8587,8 @@ export function planFlags(blocks, edges, startOf, precise){
         killed[i] = kills;
         read[i] = reads;
     }
-    const liveIn = i32Table(count);
-    const out = i32Table(count);
+    const liveIn = wordTable(count);
+    const out = wordTable(count);
     const { first, order, to, placed, use, exposed } = edges;
     for (let changed = true; changed;)
     {
@@ -7987,12 +8627,15 @@ export function planFlags(blocks, edges, startOf, precise){
         for (let k = instructions.length - 1; k >= 0; k--)
         {
             const ins = instructions[k];
-            const writes = (ins.flagsWritten | ins.flagsUndefined) & flags;
+            const writes = flagsChanged(ins) & flags;
             after[startOf[i] + k] = flags | (writes && shiftCount(ins) !== 0 ? LIVE : 0);
             flags = liveBefore(ins, flags, precise);
         }
     }
-    return { liveIn, out, after };
+    into.liveIn = liveIn;
+    into.out = out;
+    into.after = after;
+    return into;
 }
 
 /** The exits that go on into the block after theirs. */
@@ -8011,8 +8654,10 @@ export function planStructure(region, returns, callReturn = false){
     openTables();
     try
     {
-        const { order, loops, reentered } = layoutBlocks(region, returns, callReturn);
-        return { order: Array.from(order), loops, reentered };
+        const { order, loops, reentered } = layoutBlocks(region, returns, callReturn,
+            new Layout());
+        return { order: listOf(order, region.blocks.length), loops,
+            reentered: listOf(reentered.items, reentered.length) };
     }
     finally
     {
@@ -8020,18 +8665,64 @@ export function planStructure(region, returns, callReturn = false){
     }
 }
 
+/** Of no block. @type {import('./edges.js').Paths} */
+const NO_PATHS = { count: 0, first: NO_WORDS, to: NO_WORDS };
+/** No loops: of most regions. @type {Map<number, number>} */
+const NO_LOOPS = new Map();
+
+/** How a region's blocks are laid out, one region's after another's. */
+class Layout {
+    edges = new BlockEdges();
+    /** The blocks by where they are emitted. @type {Words} */
+    order = NO_WORDS;
+    /** Each loop's head, by its last block (`planStructure`), in `held` where there are any. */
+    loops = NO_LOOPS;
+    /** @type {Map<number, number>} */
+    held = new Map();
+    /** The blocks entered from outside, the region's entry first. @type {KeptList<number>} */
+    roots = new KeptList();
+    /** The return addresses of calls that leave only when they go elsewhere.
+     * @type {KeptList<number>} */
+    reentered = new KeptList();
+    reordered = false;
+    /** @type {import('./edges.js').Paths} */
+    successors = NO_PATHS;
+
+    /** Done with (`BlockEdges.clear`). */
+    clear(){
+        this.edges.clear();
+        this.order = NO_WORDS;
+        this.loops = NO_LOOPS;
+        this.held.size > 0 && this.held.clear();
+        this.roots.clear();
+        this.reentered.clear();
+        this.successors = NO_PATHS;
+    }
+}
+
+/** Whether a list has a number. @param {KeptList<number>} list @param {number} value */
+function holds(list, value){
+    for (let k = 0; k < list.length; k++)
+    {
+        if (list.items[k] === value)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * @param {import('../region.js').Region} region
  * @param {Map<number, number[]>} returns @param {boolean} callReturn
+ * @param {Layout} into
  */
-function layoutBlocks(region, returns, callReturn){
+function layoutBlocks(region, returns, callReturn, into){
     const { blocks } = region;
-    const edges = new BlockEdges(blocks, returns, callReturn);
-    const index = edges.original;
-    /** @type {number[]} the blocks entered from outside the region besides its entry */
-    const roots = [index.get(region.entry) ?? 0];
-    /** @type {number[]} the return addresses of calls that leave only when they go elsewhere */
-    const reentered = [];
+    const { roots, reentered } = into;
+    const edges = into.edges.over(blocks, returns, callReturn);
+    const index = /** @type {import('../region.js').BlockIndex} */ (edges.original);
+    roots.push(index.get(region.entry) ?? 0);
     const successors = edges.lists(JUMP);
     for (let i = 0; i < blocks.length; i++)
     {
@@ -8047,36 +8738,37 @@ function layoutBlocks(region, returns, callReturn){
         copied &&= block.exit.kind !== 'jcc' && block.exit.kind !== 'jump'
             && block.exit.kind !== 'fallthrough' && block.exit.kind !== 'loop';
         const back = block.start >= SITE ? undefined : comesBackTo(block, index, callReturn);
-        if (back !== undefined && !roots.includes(back))
+        if (back !== undefined && !holds(roots, back))
         {
             roots.push(back);
         }
         const again = copied ? index.get(guestOf(block.exit.next))
             : block.start >= SITE ? undefined : comesBackAt(block, index, callReturn);
-        if (again !== undefined && !reentered.includes(again))
+        if (again !== undefined && !holds(reentered, again))
         {
             reentered.push(again);
         }
     }
-    /** @param {number} at */
-    const fallOf = at=>(FALLS_THROUGH.has(blocks[at].exit.kind)
-        ? index.get(blocks[at].exit.next) : undefined);
     // Dominators and traversal stacks have no use after placing the blocks.
     openTables();
-    let layout;
     try
     {
-        layout = structureOf(successors, roots, fallOf, edges.order, edges.placed);
+        structureOf(successors, into, blocks, edges.order, edges.placed);
     }
     finally
     {
         closeTables();
     }
-    const { order, loops } = layout;
+    const { order } = into;
     edges.order = order;
-    const reordered = !order.every((at, i)=>at === i);
-    const emitted = reordered ? edges.lists(JUMP) : successors;
-    return { order, loops, reentered, edges, reordered, successors: emitted };
+    let reordered = false;
+    for (let i = 0; i < blocks.length; i++)
+    {
+        reordered ||= order[i] !== i;
+    }
+    into.reordered = reordered;
+    into.successors = reordered ? edges.lists(JUMP) : successors;
+    return into;
 }
 
 /**
@@ -8091,13 +8783,12 @@ const LOOP_BLOCKS = 32;
 /**
  * Keep a loop together and break ties in favour of fallthrough, then address order.
  * @param {import('./edges.js').Paths} successors  each internal target once
- * @param {number[]} roots  the blocks entered from outside, the region's entry first
- * @param {(at: number) => number | undefined} fallOf  the block `at` falls through into, if any
- * @param {Int32Array} original @param {Int32Array} placed
- * @returns {{ order: Int32Array, loops: Map<number, number> }}  as `planStructure`'s
+ * @param {Layout} into  its order and loops, as `planStructure`'s; its `roots` given
+ * @param {import('../region.js').Block[]} blocks @param {Words} original @param {Words} placed
  */
-function structureOf(successors, roots, fallOf, original, placed){
-    const count = successors.first.length - 1;
+function structureOf(successors, into, blocks, original, placed){
+    const { roots } = into;
+    const { count } = successors;
     // With no jump back in address order but a block's onto itself there is
     // no loop of more than one block, and the address order is one the jumps
     // all go forward in: most regions, whose search below cost more than their
@@ -8112,9 +8803,11 @@ function structureOf(successors, roots, fallOf, original, placed){
     }
     if (forward)
     {
-        return { order: original, loops: new Map() };
+        into.order = original;
+        into.loops = NO_LOOPS;
+        return;
     }
-    const entry = roots[0];
+    const entry = roots.items[0];
     let graph = successors;
     let found = naturalLoops(graph, roots);
     // A region formed at a block in the middle of a loop -- a jump's target
@@ -8142,20 +8835,26 @@ function structureOf(successors, roots, fallOf, original, placed){
         const start = successors.first[entry];
         const end = successors.first[entry + 1];
         const used = successors.first[count];
-        const first = i32Table(count + 2);
-        const to = i32Table(used + end - start);
-        first.set(successors.first);
-        first[count + 1] = to.length;
-        to.set(successors.to.subarray(0, used));
-        to.set(successors.to.subarray(start, end), used);
-        graph = { first, to };
-        found = naturalLoops(graph, [virtual, ...roots.slice(1)]);
+        const first = wordTable(count + 2);
+        const to = wordTable(used + end - start);
+        for (let at = 0; at <= count; at++)
+        {
+            first[at] = successors.first[at];
+        }
+        first[count + 1] = used + end - start;
+        for (let k = 0; k < first[count + 1]; k++)
+        {
+            to[k] = successors.to[k < used ? k : start + k - used];
+        }
+        graph = { count: count + 1, first, to };
+        roots.items[0] = virtual;
+        found = naturalLoops(graph, roots);
     }
     const { number, sizes } = found;
-    const nodes = graph.first.length - 1;
+    const nodes = graph.count;
     // The order: a block is ready once every block that jumps to it forward
     // is placed, and while a loop is open only its own blocks are taken.
-    const waiting = i32Table(nodes);
+    const waiting = wordTable(nodes);
     for (let from = 0; from < nodes; from++)
     {
         const to = graph.to;
@@ -8173,8 +8872,8 @@ function structureOf(successors, roots, fallOf, original, placed){
     {
         ready[at] = waiting[at] === 0 ? 1 : 0;
     }
-    const heads = i32Table(nodes);
-    const left = i32Table(nodes);
+    const heads = wordTable(nodes);
+    const left = wordTable(nodes);
     const broken = u8Table(nodes);
     let depth = 0;
     let used = 0;
@@ -8183,7 +8882,8 @@ function structureOf(successors, roots, fallOf, original, placed){
     while (used < count)
     {
         const inner = depth > 0 ? heads[depth - 1] : -1;
-        const fall = last >= 0 && last !== virtual ? fallOf(last) : undefined;
+        const fall = last >= 0 && last !== virtual && FALLS_THROUGH.has(blocks[last].exit.kind)
+            ? into.edges.indexOf(blocks[last].exit.next) : undefined;
         let pick = -1;
         if (fall !== undefined && ready[fall] === 1
             && (inner < 0 || contains(found, inner, fall)))
@@ -8242,12 +8942,11 @@ function structureOf(successors, roots, fallOf, original, placed){
             }
         }
     }
-    /** @type {Map<number, number>} */
-    const loops = new Map();
+    const loops = into.held;
     // Reuse the open stack for self-loops and the dependency counts
     // to mark interiors after placement.
     let singles = 0;
-    waiting.fill(0);
+    fillWords(waiting, 0, 0, nodes);
     for (let k = 0; k < found.heads; k++)
     {
         const head = found.order[k];
@@ -8270,7 +8969,7 @@ function structureOf(successors, roots, fallOf, original, placed){
         if (at > end && end - first <= LOOP_BLOCKS)
         {
             loops.set(first, end);
-            waiting.fill(1, first + 1, end + 1);
+            fillWords(waiting, 1, first + 1, end + 1);
         }
     }
     // A loop of one block is the block's own loop onto itself (`selfLoop`),
@@ -8286,33 +8985,35 @@ function structureOf(successors, roots, fallOf, original, placed){
             loops.set(at, at);
         }
     }
-    return { order: blockOrder, loops };
+    into.order = blockOrder;
+    into.loops = loops;
+    clearFound();
 }
 
 /**
  * Only a jump to a dominator closes a natural loop. Treat every entry
  * and every disconnected component as a child of the same virtual root.
  * @param {import('./edges.js').Paths} successors  by block, the blocks it jumps to
- * @param {number[]} roots  the ways in
+ * @param {KeptList<number>} roots  the ways in
  */
 function naturalLoops(successors, roots){
-    const count = successors.first.length - 1;
-    const rpo = i32Table(count);
+    const { count } = successors;
+    const rpo = wordTable(count);
     let left = count;
     const state = u8Table(count);
     const isRoot = u8Table(count);
     for (let u = 0; u < roots.length; u++)
     {
-        const root = roots[u];
+        const root = roots.items[u];
         isRoot[root] = 1;
     }
     // The depth-first walk's stack as two typed columns, the block and how many of its
     // successors it went to: no pair made for every block it enters.
-    const stackAt = i32Table(count);
-    const stackNext = i32Table(count);
+    const stackAt = wordTable(count);
+    const stackNext = wordTable(count);
     for (let k = 0; k < roots.length + count; k++)
     {
-        const start = k < roots.length ? roots[k] : k - roots.length;
+        const start = k < roots.length ? roots.items[k] : k - roots.length;
         if (state[start] !== 0)
         {
             continue;
@@ -8344,8 +9045,8 @@ function naturalLoops(successors, roots){
             depth--;
         }
     }
-    const number = i32Table(count);
-    const first = i32Table(count + 1);
+    const number = wordTable(count);
+    const first = wordTable(count + 1);
     for (let i = 0; i < count; i++)
     {
         number[rpo[i]] = i;
@@ -8359,9 +9060,12 @@ function naturalLoops(successors, roots){
     {
         first[i + 1] += first[i];
     }
-    const before = i32Table(first[count]);
+    const before = wordTable(first[count]);
     const cursor = stackNext;
-    cursor.set(first.subarray(0, count));
+    for (let i = 0; i < count; i++)
+    {
+        cursor[i] = first[i];
+    }
     for (let from = 0; from < count; from++)
     {
         const to = successors.to;
@@ -8371,29 +9075,8 @@ function naturalLoops(successors, roots){
         }
     }
     // The iterative algorithm over that numbering; -1 is the root above the ways in.
-    const idom = i32Table(count).fill(-2);
-    /** @param {number} a @param {number} b */
-    const meet = (a, b)=>{
-        let x = a;
-        let y = b;
-        while (x !== y)
-        {
-            if (x === -1 || y === -1)
-            {
-                return -1;
-            }
-            if (number[x] > number[y])
-            {
-                x = idom[x];
-            }
-            else
-            {
-                y = idom[y];
-            }
-        }
-        return x;
-    };
-    for (let q = 0; q < rpo.length; q++)
+    const idom = wordTable(count, -2);
+    for (let q = 0; q < count; q++)
     {
         const at = rpo[q];
         if (isRoot[at] === 1)
@@ -8404,7 +9087,7 @@ function naturalLoops(successors, roots){
     for (let changed = true; changed;)
     {
         changed = false;
-        for (let m = 0; m < rpo.length; m++)
+        for (let m = 0; m < count; m++)
         {
             const at = rpo[m];
             if (isRoot[at] === 1)
@@ -8417,7 +9100,7 @@ function naturalLoops(successors, roots){
                 const p = before[n];
                 if (idom[p] !== -2)
                 {
-                    dom = dom === -2 ? p : meet(p, dom);
+                    dom = dom === -2 ? p : meet(idom, number, p, dom);
                 }
             }
             if (dom !== idom[at])
@@ -8427,17 +9110,6 @@ function naturalLoops(successors, roots){
             }
         }
     }
-    /** @param {number} a @param {number} b  whether a dominates b */
-    const dominates = (a, b)=>{
-        for (let at = b; at >= 0; at = idom[at])
-        {
-            if (at === a)
-            {
-                return true;
-            }
-        }
-        return false;
-    };
     // Only a head needs a row of membership bits. Number heads in
     // encounter order and reuse the traversal stacks for the closure.
     const index = isRoot.fill(0);
@@ -8447,7 +9119,7 @@ function naturalLoops(successors, roots){
         for (let e = successors.first[from]; e < successors.first[from + 1]; e++)
         {
             const head = successors.to[e];
-            if (!index[head] && number[head] <= number[from] && dominates(head, from))
+            if (!index[head] && number[head] <= number[from] && dominates(idom, head, from))
             {
                 index[head] = 1;
                 stackNext[heads++] = head;
@@ -8455,8 +9127,8 @@ function naturalLoops(successors, roots){
         }
     }
     const words = Math.ceil(count / 32);
-    const bits = i32Table(words * heads);
-    const sizes = i32Table(count);
+    const bits = wordTable(words * heads);
+    const sizes = wordTable(count);
     const row = rpo;
     for (let k = 0; k < heads; k++)
     {
@@ -8471,7 +9143,7 @@ function naturalLoops(successors, roots){
             for (let e = first[at]; e < first[at + 1]; e++)
             {
                 const from = before[e];
-                if (i === 0 && (number[from] < number[head] || !dominates(head, from)))
+                if (i === 0 && (number[from] < number[head] || !dominates(idom, head, from)))
                 {
                     continue;
                 }
@@ -8486,7 +9158,63 @@ function naturalLoops(successors, roots){
         }
         sizes[head] = used;
     }
-    return { number, first, before, heads, order: stackNext, sizes, row, bits };
+    FOUND.number = number;
+    FOUND.first = first;
+    FOUND.before = before;
+    FOUND.heads = heads;
+    FOUND.order = stackNext;
+    FOUND.sizes = sizes;
+    FOUND.row = row;
+    FOUND.bits = bits;
+    return FOUND;
+}
+
+/** What `naturalLoops` answers, the next search's too: by block its number, the blocks it is
+ * jumped to from (`before`, from `first` on), and of the `heads` of `order` a row of `bits` each.
+ * @type {{ number: Words, first: Words, before: Words, heads: number, order: Words, sizes: Words,
+ *     row: Words, bits: Words }} */
+const FOUND = { number: NO_WORDS, first: NO_WORDS, before: NO_WORDS, heads: 0, order: NO_WORDS,
+    sizes: NO_WORDS, row: NO_WORDS, bits: NO_WORDS };
+
+/** Its tables let go of: they are views of the run's memory. */
+function clearFound(){
+    FOUND.number = FOUND.first = FOUND.before = FOUND.order = NO_WORDS;
+    FOUND.sizes = FOUND.row = FOUND.bits = NO_WORDS;
+}
+
+/** The nearest block both `a` and `b` are reached through, -1 the root above the ways in.
+ * @param {Words} idom @param {Words} number @param {number} a @param {number} b */
+function meet(idom, number, a, b){
+    let x = a;
+    let y = b;
+    while (x !== y)
+    {
+        if (x === -1 || y === -1)
+        {
+            return -1;
+        }
+        if (number[x] > number[y])
+        {
+            x = idom[x];
+        }
+        else
+        {
+            y = idom[y];
+        }
+    }
+    return x;
+}
+
+/** Whether `a` dominates `b`. @param {Words} idom @param {number} a @param {number} b */
+function dominates(idom, a, b){
+    for (let at = b; at >= 0; at = idom[at])
+    {
+        if (at === a)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** @param {ReturnType<typeof naturalLoops>} loops @param {number} head @param {number} at */
@@ -8506,7 +9234,7 @@ function surrounds(loops, head, entry){
     return true;
 }
 
-/** @param {import('../region.js').Block} block @param {Int32Array} changed
+/** @param {import('../region.js').Block} block @param {Words} changed
  * @param {number} s @param {number} regs @param {4 | 8} word */
 function keeps(block, changed, s, regs, word){
     if (changed[s] === -2)
@@ -8521,7 +9249,7 @@ function keeps(block, changed, s, regs, word){
 const reachesHost = ins=>HOST_OPS.has(ins.op);
 
 /** Mark on insertion so the queue needs only one slot per block.
- * @param {Int32Array} work @param {number} count @param {import('./edges.js').Paths} edges
+ * @param {Words} work @param {number} count @param {import('./edges.js').Paths} edges
  * @param {Uint8Array} seen @param {number} bit @param {number} barrier */
 function reaching(work, count, edges, seen, bit, barrier){
     for (let i = 0; i < count; i++)
@@ -8623,7 +9351,7 @@ function liveBefore(instruction, after, precise){
  * @param {import('../decode/decoder.js').Instruction} instruction
  */
 const flagsReadBy = instruction=>(instruction.faults === 'divide'
-    ? instruction.flagsRead | ARITH_FLAGS : instruction.flagsRead);
+    ? flagsRead(instruction) | ARITH_FLAGS : flagsRead(instruction));
 
 /**
  * The flags an instruction leaves no earlier record's value in. A shift or
@@ -8645,8 +9373,7 @@ function killedBy(instruction, precise, count){
     {
         return 0;
     }
-    return precise ? instruction.flagsWritten & ~instruction.flagsUndefined
-        : instruction.flagsWritten | instruction.flagsUndefined;
+    return precise ? flagsDefined(instruction) : flagsChanged(instruction);
 }
 
 /** What a loop that only reads may be made of (`readsOnlyLoop`): forms that lower inline. */
@@ -8690,7 +9417,7 @@ function recordAtEnd(block){
     for (let k = block.instructions.length - 1; k >= 0; k--)
     {
         const instruction = block.instructions[k];
-        if ((instruction.flagsWritten | instruction.flagsUndefined) !== 0)
+        if (flagsChanged(instruction) !== 0)
         {
             const kind = RECORDED.get(instruction.op);
             return kind === undefined ? null : { kind, width: widthCode(instruction.size) };
@@ -8711,7 +9438,7 @@ function relaxedFlagReads(block, into){
     for (let n = 0; n < block.instructions.length; n++)
     {
         const instruction = block.instructions[n];
-        if ((instruction.flagsRead & undefinedNow) !== 0)
+        if ((flagsRead(instruction) & undefinedNow) !== 0)
         {
             into.set(instruction.opcode, (into.get(instruction.opcode) ?? 0) + 1);
         }
@@ -8720,7 +9447,8 @@ function relaxedFlagReads(block, into){
         {
             continue;
         }
-        undefinedNow = (undefinedNow & ~instruction.flagsWritten) | instruction.flagsUndefined;
+        undefinedNow = (undefinedNow & ~flagsWritten(instruction))
+            | flagsUndefined(instruction);
     }
 }
 

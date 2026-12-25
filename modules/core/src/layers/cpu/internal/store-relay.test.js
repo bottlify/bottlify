@@ -506,6 +506,16 @@ test('two executors borrow plain records and release inflation rooms after readi
     assert.deepEqual(warmed, ['late']);
     assert.equal(await second.client.store.readCurrent?.('late', bytes=>bytes[0]), 9);
     assert.deepEqual(warmed, ['late']);
+    // A record nobody has is told from the cache here, once the store has answered an ask: its
+    // seeds are in by then. One that comes later is found.
+    for (const [key, there] of /** @type {[string, number | null][]} */ (
+        [['none yet', null], ['region', 5]]))
+    {
+        assert.equal(await first.client.store.readCurrent?.(key, bytes=>bytes[1]), there);
+    }
+    assert.deepEqual(warmed, ['late']);
+    await store.put('none yet', Uint8Array.of(1, 8));
+    assert.equal(first.client.store.readCurrent?.('none yet', bytes=>bytes[1]), 8);
     await store.put('region', Uint8Array.of(6, 7));
     assert.equal(await first.client.store.readCurrent?.('region', bytes=>bytes[1]), 7);
     await store.put('compressed', new Uint8Array(4096).fill(17));

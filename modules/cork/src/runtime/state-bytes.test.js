@@ -25,7 +25,7 @@ test('a runtime\'s state is weighed by kind from its counts; the bytes it keeps 
     });
     const pageBytes = new Map([[0x401, new Uint8Array(4096)]]);
     const figures = stateBytesOf({ regions: new Set([plain, kept]), entries: 10, entryBytes: 640,
-        factBytes: 160, remembered: 5, pageBytes });
+        factBytes: 160, queueBytes: 200, pageBytes });
     // A record 290, a number 14.
     const one = 290 + 2 * 14;
     assert.deepEqual(figures, {
@@ -33,12 +33,12 @@ test('a runtime\'s state is weighed by kind from its counts; the bytes it keeps 
         sources: 2 * 260 + 128,
         summaries: 260 + 120,
         entries: 640 + 10 * 8,
-        queue: 5 * 40,
+        queue: 200,
         codePages: 260 + 4096,
         total: 160 + one * 2 + 648 + 380 + 720 + 200 + 4356,
     });
     assert.deepEqual(stateBytesOf({ regions: [], entries: 0, entryBytes: 0, factBytes: 0,
-        remembered: 0, pageBytes: new Map() }),
+        queueBytes: 0, pageBytes: new Map() }),
     { regions: 0, sources: 0, summaries: 0, entries: 0, queue: 0, codePages: 0, total: 0 },
     'nothing kept: nothing held, a measure, not a missing one');
 });

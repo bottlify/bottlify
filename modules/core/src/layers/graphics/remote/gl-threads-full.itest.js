@@ -25,9 +25,10 @@ const { parentPort, workerData } = require('node:worker_threads');
 const at = path=>import(new URL(path, workerData.here).href);
 Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.js'), at('./ring.js'),
     at('../opengl/root.js'), at('../webgpu/backend.js'), at('../webgpu/internal/fake-device.fixture.js'),
-    at('../../cache/testing.fixture.js'), import(workerData.cellar)]).then(([{ playedOpengl },
+    at('../../cache/testing.fixture.js'), import(workerData.cellar),
+    at('../opengl/gpu.js')]).then(([{ playedOpengl },
     { createReceiver }, { createBorrower }, { ringsAt }, { createOpenglRoot }, { createBackend },
-    { createFakeDevice }, { deviceRooms, testScratch }, { openMemory }])=>{
+    { createFakeDevice }, { deviceRooms, testScratch }, { openMemory }, { createGpuRenderer }])=>{
     const { memory, lending, places, ramAt } = workerData;
     const run = openMemory(memory);
     const gpu = createFakeDevice({ quiet: true });
@@ -45,7 +46,8 @@ Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.js'), at('./ri
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{} });
     const played = playedOpengl(createOpenglRoot, { ...deviceRooms(), run,
-        backend: ()=>backend, createSampler: descriptor=>({ descriptor }),
+        backend: ()=>backend, createRenderer: createGpuRenderer,
+        createSampler: descriptor=>({ descriptor }),
         borrower: createBorrower(lending, address=>ramAt + address, run),
         writeBack: ()=>{} });
     const { root } = played;

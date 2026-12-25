@@ -57,3 +57,16 @@ export function fnv1aString(text, hash = FNV_OFFSET){
     }
     return h >>> 0;
 }
+
+/** A text in sixteen digits, both lanes over its characters. @param {string} text */
+export function digestOfText(text){
+    let low = FNV_OFFSET;
+    let high = POSITION_OFFSET;
+    for (let i = 0; i < text.length; i++)
+    {
+        const unit = text.charCodeAt(i) & 0xff;
+        low = fnv1aStep(low, unit);
+        high = positionStep(high, unit, i);
+    }
+    return [high, low].map(lane=>(lane >>> 0).toString(16).padStart(8, '0')).join('');
+}

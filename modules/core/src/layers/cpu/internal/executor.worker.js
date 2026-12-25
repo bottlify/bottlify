@@ -24,8 +24,8 @@ import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, clockUs, framesPrefix, lookFor,
-    signalStopped } from './executor-channel.js';
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
+    signalStopped, sinceUs } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { Asked, longAnswers } from './long-answers.js';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -152,6 +152,7 @@ const executorAccount = cork=>{
 const report = whole=>(running === null ? null : {
     ...executorAccount(whole ? running.corkDiagnostics() : running.corkFigures()),
     interpreterReused,
+    leftInstructions: running.leftInstructions(),
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
         waits: waits?.figures() ?? null },
     storeRecords: { ...storeRelay?.counts } });
@@ -440,8 +441,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         }
         const budget = run[0];
         time.chained = performance.now();
-        // Two threads' clocks may differ by some microseconds: never less than none.
-        const after = Math.max(0, clockUs() - words.load(Word.GIVEN) | 0);
+        const after = sinceUs(words.view, Word.GIVEN);
         spent.takenAfter[underUs(after)]++;
         spent.takenAfterMs += after / 1000;
         spent.idleMs += time.chained - time.idleFrom;

@@ -7,4 +7,4 @@
 // Written by `npm run build` (scripts/build-compiler-version.mjs), not by hand: a digest of
 // the shader compiler's files. A unit test fails when it is stale.
 
-export const COMPILER = 'e39e802e1b0d4c16a563b4b28b388807';
+export const COMPILER = 'e44f9a7d85c33b0bc5efc96108bdda78';

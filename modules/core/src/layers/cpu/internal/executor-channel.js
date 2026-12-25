@@ -22,16 +22,24 @@
  * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
  * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
  * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
- * (`clockUs`).
+ * (`stampUs`).
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
     GIVEN: 5 });
 export const STATE_WORDS = 6;
 
-/** Microseconds on the clock every thread shares, in 31 bits: a difference of two is whole for
- * half an hour. */
-export const clockUs = ()=>
-    Math.floor((performance.timeOrigin + performance.now()) * 1000 % 2 ** 31);
+/**
+ * Says in word `at` that it is now: microseconds on the clock every thread shares, in 31 bits.
+ * A plain store, which the message sent after it publishes: an atomic one of a number past 2^30
+ * makes two objects. @param {Int32Array} view @param {number} at
+ */
+export const stampUs = (view, at)=>{
+    view[at] = Math.floor((performance.timeOrigin + performance.now()) * 1000 % 2 ** 31);
+};
+/** Microseconds since `stampUs`, whole for half an hour; never less than none, as two threads'
+ * clocks may differ by some. @param {Int32Array} view @param {number} at */
+export const sinceUs = (view, at)=>Math.max(0,
+    Math.floor((performance.timeOrigin + performance.now()) * 1000 % 2 ** 31) - view[at] | 0);
 
 /**
  * The link itself wakes a worker waiting for an answer, so the acknowledgement

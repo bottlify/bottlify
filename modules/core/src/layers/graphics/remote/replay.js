@@ -963,8 +963,7 @@ export function createRecording(options){
      * @param {import('../webgpu/internal/changed.js').PageMarks | null} [asked]
      */
     const changedIn = (sent, from, to, into, asked = null)=>{
-        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to,
-            asked);
+        const count = writtenSpans(/** @type {any} */ (sent), sent.length, from, to, asked);
         for (let index = 0; index < count; index += 2)
         {
             into.push(sent.base + WRITTEN_SPANS[index]);

@@ -35,5 +35,8 @@ export function createKeptNumbers(){
     };
 }
 
+/** The one a thread's readers of records share. */
+export const keptNumber = createKeptNumbers();
+
 /** A dword as a number, unsigned: one that is so already is handed on as it is. @param {number} value */
 export const unsignedOf = value=>(value < 0 ? value >>> 0 : value);

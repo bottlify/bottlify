@@ -284,7 +284,7 @@ function past(seed){
     return { code, ram };
 }
 
-test('loops that only read past RAM\'s end fault where they leave it, as the model does', ()=>{
+test('loops that only read past RAM\'s end leave for the host where the model faults', ()=>{
     let faults = 0;
     for (let seed = 1; seed <= 120; seed++)
     {
@@ -332,7 +332,8 @@ test('loops that only read past RAM\'s end fault where they leave it, as the mod
             fault = true;
         }
         faults += fault ? 1 : 0;
-        assert.equal(exit.kind, fault ? 4 : 3, `seed ${seed}: ${fault ? 'faulted' : 'halted'}`);
+        // -2: left before the access for the host's interpreter, which faults it; none here.
+        assert.equal(exit.kind, fault ? -2 : 3, `seed ${seed}: ${fault ? 'faulted' : 'halted'}`);
         assert.equal(m.eip(), fault ? at : state.eip, `seed ${seed}: eip`);
         for (const [r, name] of ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'].entries())
         {

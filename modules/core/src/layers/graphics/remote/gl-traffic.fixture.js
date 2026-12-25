@@ -27,6 +27,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
 import { GL_COMMANDS, playRing } from '../opengl/commands.js';
 import { keptLooks } from '../opengl/kept-ranges.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { COMMAND } from '../seam/block.js';
 
 /** @param {number} value */
@@ -133,6 +134,7 @@ export async function glTraffic(options = {}){
         screen: ()=>({ width: 64, height: 64 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: (/** @type {PromiseLike<unknown> | null | undefined} */ settled)=>{
             // An immediate replay is on the queue already.

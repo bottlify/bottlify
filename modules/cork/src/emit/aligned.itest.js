@@ -1,0 +1,83 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of an operand's alignment tested once (`alignedAlready`): long mode's 16-byte operands
+ * off pointers that are moved, copied, exchanged and loaded anew, on a boundary and off it,
+ * translated beside the interpreter, which looks at every one. What a program leaves and where
+ * it faults is the same.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { CORPUS, compare, program } from '../testing/long-machine.js';
+import { regionModule } from '../region-module.js';
+import { ifRoom } from '../testing/memory64.js';
+
+/** @param {number} value  as four bytes, low first */
+const le = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
+const AT = CORPUS.dataAt + 0x800;
+const [RAX, , , RBX, , , RSI, RDI] = Array(8).keys();
+const POINTERS = [RAX, RBX, RSI, RDI];
+/** `op xmm, [reg + disp8]`, or into it. @param {number[]} op @param {number} reg
+ * @param {number} disp */
+const at = (op, reg, disp)=>[...op, 0x48 | reg, disp & 255];
+/** movaps load and store, movdqa load, addps, pxor; movups, which any address will do. */
+const [LOAD, STORE, DQA, ADDPS, PXOR, UPS] = [[0x0f, 0x28], [0x0f, 0x29], [0x66, 0x0f, 0x6f],
+    [0x0f, 0x58], [0x66, 0x0f, 0xef], [0x0f, 0x10]];
+
+const POOL = [
+    ...POINTERS.flatMap(reg=>[LOAD, STORE, DQA, ADDPS, PXOR, UPS].flatMap(op=>
+        [0, 0x10, 0x20, 0x70, -0x10].map(disp=>at(op, reg, disp)))),
+    // Off the boundary now and then.
+    ...POINTERS.flatMap(reg=>[at(LOAD, reg, 8), at(STORE, reg, 0x14)]),
+    // [reg + rcx*8 + 16], rcx small: on a boundary by every other one.
+    ...[RBX, RSI].map(reg=>[0x0f, 0x28, 0x4c, 0xc8 | reg, 0x10]),
+    ...[[0xb9, ...le(0)], [0xb9, ...le(2)], [0xb9, ...le(3)], [0x48, 0xff, 0xc1]],
+    // add and sub of 16 and of 8, lea of itself and of another, mov, xchg, a load, a dword's.
+    ...POINTERS.flatMap(reg=>[[0x48, 0x83, 0xc0 | reg, 0x10], [0x48, 0x83, 0xe8 | reg, 0x10],
+        [0x48, 0x83, 0xc0 | reg, 8], [0x48, 0x83, 0xe8 | reg, 8],
+        [0x48, 0x8d, 0x40 | reg << 3 | reg, 0x20], [0x89, 0xc0 | reg << 3 | reg],
+        [0xb8 | reg, ...le(AT)], [0xb8 | reg, ...le(AT + 0x40)], [0xb8 | reg, ...le(AT + 8)]]),
+    ...[[RAX, RBX], [RBX, RSI], [RSI, RDI], [RDI, RAX]].flatMap(([to, from])=>[
+        [0x48, 0x89, 0xc0 | from << 3 | to], [0x48, 0x8d, 0x40 | to << 3 | from, 0x18],
+        [0x48, 0x87, 0xc0 | from << 3 | to]]),
+].map(bytes=>Buffer.from(bytes));
+/** The pointers on a boundary to begin with. */
+const START = POINTERS.flatMap(reg=>[0xb8 | reg, ...le(AT + reg * 0x20)]);
+
+test('an operand off its boundary faults where the interpreter faults it, whatever was tested'
+    + ' before', ifRoom(()=>{
+    const cases = Array.from({ length: 4000 }, (_, i)=>{
+        const one = program(POOL, 0xa116 + i, 6 + i % 21);
+        return { ...one, code: Buffer.from(START).toString('hex') + one.code };
+    });
+    const { failures, stats } = compare(cases, { budget: 100000 });
+    assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
+    assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
+}));
+
+test('one test of a block\'s operands off one pointer, and none at an address the code fixes', ()=>{
+    /** Tests of an address's low bits: `local.get addr; i32.const 15; i32.and`.
+     * @param {number[][]} code */
+    const tests = (...code)=>Buffer.from(regionModule({ code: [...code.flat(), 0xf4], at: 0x1000,
+        bits: 64, space: 2 ** 33, ramSize: 2 << 20 }).wasm).toString('latin1')
+        .split('\x41\x0f\x71').length - 1;
+    const none = tests();
+    const saved = [0x10, 0x20, 0x30, -0x40].map(disp=>at(STORE, RAX, disp));
+    assert.equal(tests(...saved) - none, 1);
+    // Off rsp and a copy of it, moved by what the code says: mov rax, rsp; push rdi; sub rsp, 8.
+    assert.equal(tests([0x48, 0x89, 0xe0], ...saved, [0x57], [0x48, 0x83, 0xec, 0x08],
+        [0x0f, 0x28, 0x44, 0x24, 0x20]) - none, 1);
+    assert.equal(tests(at(LOAD, RBX, 0), at(LOAD, RBX, 8)) - none, 2, 'half a boundary on');
+    assert.equal(tests(at(LOAD, RBX, 0), [0x48, 0x8b, 0x1b], at(LOAD, RBX, 0)) - none, 2, 'loaded');
+    assert.equal(tests(at(LOAD, RBX, 0), at(LOAD, RSI, 0)) - none, 2, 'another pointer');
+    // jz over a nop: another block, which is entered otherwise too.
+    assert.equal(tests(at(LOAD, RBX, 0), [0x74, 0x01, 0x90], at(LOAD, RBX, 0)) - none, 2);
+    // movaps xmm0, [rip + 9]: 0x1010; and [rip + 10].
+    assert.equal(tests([0x0f, 0x28, 0x05, 9, 0, 0, 0]) - none, 0);
+    assert.equal(tests([0x0f, 0x28, 0x05, 10, 0, 0, 0]) - none, 1);
+});

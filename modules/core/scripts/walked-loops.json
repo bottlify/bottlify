@@ -22,6 +22,9 @@
  "core/src/host/page-link.js": [
   "value"
  ],
+ "core/src/host/pool/driver.js": [
+  "state.driven"
+ ],
  "core/src/host/pool/pool.js": [
   "entry.loans",
   "processes"
@@ -48,7 +51,6 @@
   "saved.bodies"
  ],
  "core/src/layers/cpu/internal/cork-host.js": [
-  "here",
   "knownImages",
   "rangePins",
   "sourced"
@@ -334,9 +336,6 @@
  ],
  "core/src/layers/loader/internal/resources.js": [
   "entries(node)"
- ],
- "core/src/layers/loader/internal/synth.js": [
-  "table"
  ],
  "core/src/layers/log/internal/journal.js": [
   "counts"
@@ -690,6 +689,7 @@
  ],
  "core/src/process/bundle-mount.js": [
   "asked",
+  "placed",
   "sent"
  ],
  "core/src/process/module-table.js": [
@@ -704,6 +704,9 @@
  ],
  "core/src/process/system-host.js": [
   "unfinished"
+ ],
+ "core/src/process/unpacker.js": [
+  "lines"
  ],
  "core/src/steam/redist.js": [
   "cabinetFiles(cabinet)"
@@ -738,16 +741,16 @@
   "pages"
  ],
  "cork/src/emit/region.js": [
-  "list",
+  "cut ?? NO_BLOCKS",
   "this.fixedFrames",
-  "this.mmLocals",
-  "this.mmWritten",
-  "this.rejoins",
-  "this.xmmLocals",
-  "this.xmmWritten"
+  "this.rejoins"
  ],
  "cork/src/runtime/batch-rooms.js": [
   "lent"
+ ],
+ "cork/src/runtime/batch-rows.js": [
+  "numbers",
+  "pairs"
  ],
  "cork/src/runtime/block-profile.js": [
   "formed",
@@ -756,9 +759,8 @@
  ],
  "cork/src/runtime/code-writes.js": [
   "leftEntries.get(page) ?? []",
-  "notes",
+  "of",
   "on",
-  "pageKeys.get(page) ?? []",
   "volatileUntil"
  ],
  "cork/src/runtime/compiled-ahead.js": [
@@ -776,19 +778,14 @@
   "rt.regions",
   "spansOf(record)"
  ],
- "cork/src/runtime/emit-built.js": [
-  "pairs"
- ],
  "cork/src/runtime/entered.js": [
   "records",
   "spansOf(record)",
   "weights"
  ],
  "cork/src/runtime/forming.js": [
-  "buckets[b]",
   "leftElsewhere",
-  "reachesOf(region)",
-  "region.refused"
+  "reachesOf(region)"
  ],
  "cork/src/runtime/gone-regions.js": [
   "records"
@@ -801,57 +798,49 @@
   "placedLive"
  ],
  "cork/src/runtime/publish.js": [
-  "met",
-  "pages",
-  "region.pages"
- ],
- "cork/src/runtime/queue.js": [
-  "seen"
+  "met"
  ],
  "cork/src/runtime/regions.js": [
   "touched"
  ],
  "cork/src/runtime/relink.js": [
-  "callsDue",
-  "copiesWanted",
   "from.toward",
   "keys",
+  "new Set([...copiesWanted, ...rt.flatWanted])",
   "new Set([...hotIn, ...coldIn])",
   "pageSets",
   "placedLive",
-  "records",
-  "set",
-  "wanted"
- ],
- "cork/src/runtime/runtime.js": [
-  "exitTargets"
+  "rt.uncompiled",
+  "set"
  ],
  "cork/src/runtime/shared-modules.js": [
   "held"
  ],
  "cork/src/runtime/store.js": [
   "byModule",
-  "regions",
   "takenHere"
  ],
- "cork/src/runtime/stored-blocks.js": [
-  "map"
- ],
  "cork/src/runtime/summary.js": [
-  "named ?? []",
-  "pages"
+  "named",
+  "of"
  ],
  "cork/src/runtime/transfer-checks.js": [
   "rt.heldModules.get(instance)?.records ?? []"
  ],
  "cork/src/runtime/variants.js": [
+  "regions",
   "shapeTargets"
  ],
  "cork/src/scan.js": [
   "image.entries"
  ],
  "cork/src/testing/machine.js": [
+  "mapOf(translation.labels)",
+  "mapOf(unit.translation.labels)",
   "unit.translation.unsupported"
+ ],
+ "cork/src/testing/stored-map.js": [
+  "map"
  ],
  "cork/src/testing/x86-corpus.js": [
   "ran.leftOut"

@@ -120,7 +120,7 @@ function judge(code, ram, bad = -1){
     return { m, exit, state, model, fault, at };
 }
 
-test('a copy loop whose source runs off RAM faults where it leaves it, as the model does', ()=>{
+test('a copy loop whose source runs off RAM leaves for the host where the model faults', ()=>{
     for (let seed = 1; seed <= 200; seed++)
     {
         const pick = random(seed * 7919);
@@ -156,7 +156,8 @@ test('a copy loop whose source runs off RAM faults where it leaves it, as the mo
             0xf4,
         ];
         const { m, exit, state, model, fault, at } = judge(code, fill());
-        assert.equal(exit.kind, fault ? 4 : 3, `seed ${seed}: ${fault ? 'faulted' : 'halted'}`);
+        // -2: left before the access for the host's interpreter, which faults it; none here.
+        assert.equal(exit.kind, fault ? -2 : 3, `seed ${seed}: ${fault ? 'faulted' : 'halted'}`);
         assert.equal(m.eip(), fault ? at : state.eip, `seed ${seed}: eip`);
         for (let r = 0; r < 8; r++)
         {

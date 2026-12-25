@@ -332,7 +332,7 @@ export async function run(program, words, cork, cores){
             modules.set(key, record ? unpackRegion(record)?.module ?? null : null);
         }
     }
-    return { report: seen, moduleOf: (/** @type {string} */ key)=>modules.get(key) ?? null };
+    return { report: seen, modules, moduleOf: (/** @type {string} */ key)=>modules.get(key) ?? null };
 }
 
 if (isMain(import.meta.url))

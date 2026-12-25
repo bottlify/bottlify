@@ -5,6 +5,7 @@
  */
 
 import { atWorkspaceEnd, lastingI32Table, workspaceTranslation } from '../emit/workspace.js';
+import { emptyPlaces } from '../kept-list.js';
 
 /** Words a chunk of rows holds: a region's sets take a few each. */
 const CHUNK_WORDS = 2048;
@@ -17,7 +18,7 @@ let chunkUsed = 0;
 /** The translation the chunks and the sets handed out are of. */
 let translation = -1;
 atWorkspaceEnd(()=>{
-    CHUNKS.fill(undefined);
+    emptyPlaces(CHUNKS);
     translation = -1;
 });
 
@@ -32,7 +33,7 @@ function begin(){
     if (translation !== workspaceTranslation())
     {
         translation = workspaceTranslation();
-        CHUNKS.fill(undefined);
+        emptyPlaces(CHUNKS);
         chunks = 0;
         chunkUsed = 0;
         handed = 0;
@@ -191,6 +192,7 @@ export class LocalSet {
 
     clear(){
         chunkAt(this.chunk).fill(0, this.at, this.at + this.length);
+        return this;
     }
 
     copy(){

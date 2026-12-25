@@ -380,7 +380,8 @@ test('a callback in a 64-bit process enters its routine in the x64 convention', 
         kernel: {
             threads: ()=>[worker],
             /** @param {any} thread @param {any} where */
-            scheduleResume: (thread, where)=>resumed.push(where),
+            // Read at once, as the kernel does: the record is the next call's.
+            scheduleResume: (thread, where)=>resumed.push({ ...where }),
         },
         memory: {
             /** @param {number} address @param {number} value */

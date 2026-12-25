@@ -14,6 +14,8 @@ import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
  * with one executor, no worker beside it, nothing watched and no frame coming does.
  */
 export const oneExecutorCpu = Object.freeze({
+    // No long copy in a fake's slice.
+    sliceWork: ()=>0,
     ...stackByEsp,
     readReg32: ()=>0,
     layout: { memorySize: 16 << 20 },
@@ -33,6 +35,7 @@ export const oneExecutorCpu = Object.freeze({
     playProcessor: ()=>{},
     noteUnbroken: ()=>{},
     noteStack: ()=>{},
+    nameStack: ()=>{},
     testStacks: ()=>{},
     backed: ()=>true,
     raiseFault: ()=>{},
