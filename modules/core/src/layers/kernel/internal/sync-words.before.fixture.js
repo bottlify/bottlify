@@ -67,7 +67,7 @@ export function createEventWords(memory){
 
     /** @param {any} event */
     const giveBack = event=>{
-        if (detached || !event.hostKeeps || event.waiters.length > 0 || event.remote)
+        if (detached || !event.hostKeeps || event.waiters.count > 0 || event.remote)
         {
             return;
         }
@@ -218,7 +218,7 @@ export function createMutexWords(memory, threadById){
 
     /** @param {any} mutex */
     const giveBack = mutex=>{
-        if (detached || !mutex.hostKeeps || mutex.abandoned || mutex.waiters.length > 0
+        if (detached || !mutex.hostKeeps || mutex.abandoned || mutex.waiters.count > 0
             || mutex.remote)
         {
             return;
@@ -391,7 +391,7 @@ export function createSemaphoreWords(memory){
 
     /** @param {any} semaphore */
     const giveBack = semaphore=>{
-        if (detached || !semaphore.hostKeeps || semaphore.waiters.length > 0 || semaphore.remote)
+        if (detached || !semaphore.hostKeeps || semaphore.waiters.count > 0 || semaphore.remote)
         {
             return;
         }

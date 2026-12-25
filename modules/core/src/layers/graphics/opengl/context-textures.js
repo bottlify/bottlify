@@ -41,8 +41,8 @@ import {
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
-    clientBytes, clientLayout, convertStorage, decodeClient, encodeStorage, packFromStorage,
-    transferError, unpackToStorage,
+    clientBytes, convertStorage, decodeClient, encodeStorage, packFromStorage, transferError,
+    unpackToStorage,
 } from './texture-transfer.js';
 import {
     blankStorage, copyBox, rgbaOf, sizedLevelAnswer, storageBytes, uncompressedTwin,
@@ -576,8 +576,6 @@ function createUnit(defaults){
 
 /** The arguments of a call no display list is to keep. @type {any[]} */
 const NO_ARGS = [];
-/** What is read of an image where nothing keeps its texels: that there was one. */
-const UNMADE = new Uint8Array(0);
 
 /**
  * @param {any} context
@@ -596,11 +594,6 @@ export function installTextureCalls(context, kernel){
      * @param {import('./objects.js').DirtyRect | null} rect
      */
     const markDirty = (texture, key, rect)=>{
-        if (!kernel.keepTexels)
-        {
-            // Its twin marks and sends them; here nothing would ever take the marks away.
-            return;
-        }
         markLevelDirty(texture, key, rect);
         kernel.levelsGiven?.(texture, isAlive);
     };
@@ -1423,38 +1416,6 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
-     * A client image where no level keeps texels: its rows are told as read, for the side that
-     * draws is lent what is, and none is made of them. `UNMADE` where there is an image.
-     *
-     * @param {ByteSource} bytes @param {number} width @param {number} height
-     * @param {number} depth @param {number} format @param {number} type
-     * @param {import('./texture-transfer.js').TransferState} unpack @returns {Uint8Array | null}
-     */
-    function readUnmade(bytes, width, height, depth, format, type, unpack){
-        const layout = clientLayout(width, height, format, type, unpack);
-        if (!layout || bytes.byteLength < clientBytes(width, height, depth, format, type, unpack))
-        {
-            return null;
-        }
-        if (bytes instanceof GuestSpan)
-        {
-            const row = width * layout.pixelBytes;
-            for (let z = 0; z < depth; z++)
-            {
-                // Rows that lie together are told as one.
-                const rows = layout.rowStride === row ? 1 : height;
-                for (let y = 0; y < rows; y++)
-                {
-                    verifyGuestRange(bytes.guest, bytes.address + layout.first
-                        + z * layout.imageStride + y * layout.rowStride,
-                    rows === 1 ? row * height : row);
-                }
-            }
-        }
-        return UNMADE;
-    }
-
-    /**
      * A client image as the bytes of the format a level keeps, or null where
      * there is none to read.
      *
@@ -1479,10 +1440,6 @@ export function installTextureCalls(context, kernel){
         if (!bytes)
         {
             return null;
-        }
-        if (!kernel.keepTexels)
-        {
-            return readUnmade(bytes, width, height, depth, format, type, unpack);
         }
         if (legacyBase === null)
         {
@@ -1692,9 +1649,7 @@ export function installTextureCalls(context, kernel){
         {
             digestRows({ rowOf: ()=>bytes }, 1, width, height, pixels);
         }
-        return !bytes ? null : kernel.keepTexels
-            ? rgbaFromClient(bytes, width, height, 1, format, type, unpack)
-            : readUnmade(bytes, width, height, 1, format, type, unpack);
+        return bytes ? rgbaFromClient(bytes, width, height, 1, format, type, unpack) : null;
     }
 
     /**
@@ -1756,7 +1711,7 @@ export function installTextureCalls(context, kernel){
         {
             lose(`${name} of ${kept.name} read no pixels: the client image was out of reach`);
         }
-        if (stored && stored !== UNMADE)
+        if (stored)
         {
             digestImage(stored, target, level, width, height, depth);
         }
@@ -3788,8 +3743,8 @@ export function installTextureCalls(context, kernel){
             const slice = /** @type {NonNullable<ReturnType<typeof sliceOf>>} */ (
                 sliceOf(image, whole.z + k));
             const target = { ...whole, z: slice.z, depth: found.cube ? 1 : whole.depth };
-            const fill = !kernel.keepTexels ? UNMADE : new Uint8Array(target.width
-                * target.height * target.depth * texel.length);
+            const fill = new Uint8Array(target.width * target.height * target.depth
+                * texel.length);
             for (let at = 0; at < fill.length; at += texel.length)
             {
                 fill.set(texel, at);
@@ -3862,8 +3817,8 @@ export function installTextureCalls(context, kernel){
         }
         if (!kernel.keepTexels)
         {
-            // As glGetTexImage's: the twin answers.
-            return null;
+            diverge(`${name} was accepted and read zeros: the texels live with the context`
+                + ' that draws, in the graphics worker, and are not read back');
         }
         const image = { texture: found.texture, level, cube: found.cube };
         const slices = Array.from({ length: found.cube ? whole.depth : 1 }, (_, k)=>
@@ -4246,9 +4201,7 @@ export function installTextureCalls(context, kernel){
         }
         // Into the room: the level it is written into decodes nothing there, as
         // one with blocks on a device stayed blocks above.
-        bytes && !kernel.keepTexels && noteRead(bytes);
-        const texels = !bytes ? null : !kernel.keepTexels ? UNMADE
-            : decodeInRoom(bytes, format, width, height);
+        const texels = bytes ? decodeInRoom(bytes, format, width, height) : null;
         if (texels)
         {
             // The rectangle arrived decoded, so the level's kept blocks no
@@ -5101,10 +5054,8 @@ export function installTextureCalls(context, kernel){
             {
                 if (!kernel.keepTexels)
                 {
-                    // The twin that draws has them, and answers; an error is this side's too.
-                    checkTransfer(!stored.sized || stored.sized.compressed ? RGBA8 : stored.sized,
-                        format, type);
-                    return null;
+                    diverge('glGetTexImage was accepted and read zeros: the texels live with'
+                        + ' the context that draws, in the graphics worker, and are not read back');
                 }
                 if (stored.sized)
                 {
@@ -5155,7 +5106,8 @@ export function installTextureCalls(context, kernel){
             }
             if (!kernel.keepTexels)
             {
-                return null;
+                diverge('glGetTexImage was accepted and read black: the texels live with'
+                    + ' the context that draws, in the graphics worker, and are not read back');
             }
             return fromDevice('glGetTexImage', image.texture, [levelKey(level, image.face)],
                 ()=>readBack(stored));

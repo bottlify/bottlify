@@ -53,7 +53,8 @@ const SPARE_CELLS = 5;
 /**
  * Where a context's matrices are placed: the run's memory as this thread opened it.
  *
- * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @typedef {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void,
  *     renewed?: (at: number, lay: (buffer: ArrayBufferLike) => void) => void }} MatrixRun
  *     `renewed`: told how a place's views are made on another of the memory's buffers
@@ -99,7 +100,7 @@ const SPARE_CELLS = 5;
 export function placeMatrices(run, units){
     const count = STACK_LIMITS.modelview + STACK_LIMITS.projection
         + units * STACK_LIMITS.texture + SPARE_CELLS;
-    const at = run.place(count * CELL);
+    const at = run.place(count * CELL, { name: 'gl' });
     /** @param {number} limit @returns {MatrixStack} */
     const stack = limit=>({ current: IDENTITY, cells: IDENTITY, depth: 0, limit });
     let given = false;

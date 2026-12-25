@@ -35,6 +35,8 @@ const THREADS = Object.freeze({
     graphics: { entry: 'core/src/host/graphics.worker.js', under: 'core/src/layers/' },
     executor: { entry: 'core/src/layers/cpu/internal/executor.worker.js',
         under: 'core/src/layers/' },
+    // What a process's thread brings for OpenGL, whose drawing is the graphics worker's.
+    opengl: { entry: 'core/src/layers/graphics/parts/opengl.js', under: 'core/src/layers/' },
     translator: { entry: 'cork/src/runtime/translator.worker.js', under: 'cork/src/' },
 });
 

@@ -65,16 +65,15 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
     /** @type {ReturnType<typeof windowsReader> | null} */
     let windows = null;
     /**
-     * Each process's newest frame presented and not shown yet, null once it is shown: its place
-     * stays, as a map emptied at every frame is made anew.
+     * Each process's newest frame presented and not shown yet, null once it is shown, and when it
+     * was presented, on its own thread's clock: its place stays, as a map emptied at every frame
+     * is made anew.
      *
-     * @type {Map<number | undefined, { frame: any }>}
+     * @type {Map<number | undefined, { frame: any, at: number }>}
      */
     const newest = new Map();
     /** How many of them wait to be shown. */
     let waiting = 0;
-    /** When the newest frame of each process was presented, on its own thread's clock. */
-    const newestAt = /** @type {Map<number | undefined, number>} */ (new Map());
     /** The processes that ended: a frame of one played late is not to bring it back. */
     const ended = new Set();
     /** What a tool asked to be told (`screen-watch.js`).
@@ -88,6 +87,10 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         lostFrames += count;
         tell('lost', [lostFrames]);
     };
+    /** The frame a tool is told of (`watch`). @type {any} */
+    let shownLast = null;
+    const seenNow = ()=>({ surface: screen?.standing()?.surface ?? shownLast.surface,
+        frameIndex: shownLast.frameIndex });
     /** @param {{ frame: any }} one */
     const showOne = one=>{
         const { frame } = one;
@@ -95,8 +98,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         {
             one.frame = null;
             screen?.show(frame);
-            watch?.shown(device, { surface: screen?.standing()?.surface ?? frame.surface,
-                frameIndex: frame.frameIndex });
+            shownLast = frame;
+            watch?.shown(device, seenNow);
+            shownLast = null;
         }
     };
     const show = ()=>{
@@ -110,7 +114,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
      * @param {number | undefined} source @param {number} at  when the program presented it
      */
     const late = (source, at)=>{
-        const is = ended.has(source) || at < (newestAt.get(source) ?? 0);
+        const is = ended.has(source) || at < (newest.get(source)?.at ?? 0);
         unseen += Number(is);
         return is;
     };
@@ -134,7 +138,6 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             lose();
             return;
         }
-        newestAt.set(source, at);
         screen.take(frame);
         watch?.presented(frame.frameIndex);
         if (waiting === 0)
@@ -144,9 +147,10 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         let one = newest.get(source);
         if (one === undefined)
         {
-            one = { frame: null };
+            one = { frame: null, at };
             newest.set(source, one);
         }
+        one.at = at;
         unseen += Number(one.frame !== null);
         waiting += Number(one.frame === null);
         one.frame = frame;
@@ -263,7 +267,9 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         {
             lose(waiting);
             waiting = 0;
-            newest.clear();
+            newest.forEach(one=>{
+                one.frame = null;
+            });
         }
         uploads.clear();
         device = null;
@@ -396,7 +402,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             /** @param {number} source @returns {Promise<number>} */
             async surfaces(source){
                 const { run } = await opened();
-                const at = run.place(SHOWN_BYTES);
+                const at = run.place(SHOWN_BYTES, { name: 'shown' });
                 displays.set(source, { at, run,
                     taken: openShown(run.memory, at, true) });
                 ended.delete(source);
@@ -436,7 +442,6 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                 ended.add(source);
                 waiting -= Number((newest.get(source)?.frame ?? null) !== null);
                 newest.delete(source);
-                newestAt.delete(source);
                 uploads.get(source)?.dispose();
                 uploads.delete(source);
                 screen?.forget(source);

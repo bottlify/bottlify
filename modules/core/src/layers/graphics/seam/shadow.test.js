@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { GuestSpan, viewOf, putBytes } from '../internal/guest-span.js';
 import { SpanWords } from '../internal/span-words.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
-import { commandWord, runWords } from '../d3d8/commands.js';
+import { RUN_AT, commandWord, runWords } from '../d3d8/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import {
     HOST_MIRRORS, createCommandReader, createDeviceRings, createShadow, syncedMethods, wordsInPlace,
@@ -1308,7 +1308,8 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
             assert.ok(records instanceof GuestSpan && records.within !== null);
             handed.push({ span: records, view: records.within, place: records.place });
             const turn = handed.length - 1;
-            const { all, first } = runWords(records, new SpanWords());
+            const all = runWords(records, new SpanWords());
+            const { first } = RUN_AT;
             assert.equal(commandWord(all, first + 6), turn);
             putBytes(copy, 0, records);
             assert.equal(copy[24], turn);

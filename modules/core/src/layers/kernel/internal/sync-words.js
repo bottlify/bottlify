@@ -247,7 +247,7 @@ export function createSyncWords(memory, threadById, run){
      * @param {any} object
      */
     const giveBack = object=>{
-        if (detached || !object.hostKeeps || object.waiters.length > 0 || object.remote)
+        if (detached || !object.hostKeeps || object.waiters.count > 0 || object.remote)
         {
             return;
         }
@@ -399,7 +399,7 @@ export function createSyncWords(memory, threadById, run){
             let place;
             try
             {
-                place = run?.place(tableBytes(shape));
+                place = run?.place(tableBytes(shape), { name: 'kernel' });
                 table.occupied = openTable(createTableMemory({ ...shape,
                     memory: run?.memory, at: place }));
             }

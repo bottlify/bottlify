@@ -19,6 +19,7 @@ import { playedOpengl, recordedOpengl } from './opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
+import { createGpuRenderer } from '../opengl/gpu.js';
 import { plain } from './plain.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
@@ -69,6 +70,7 @@ async function framesThrough(remote){
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: descriptor=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         frameQueued: settled=>{
@@ -258,6 +260,7 @@ async function readThrough(remote){
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: remote && remote(shared),
@@ -315,6 +318,7 @@ async function queryThrough(remote){
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: remote && remote(shared),
@@ -396,6 +400,7 @@ async function texelsThrough(remote){
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
         backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: remote && remote(shared),
@@ -558,6 +563,7 @@ async function bitmapThrough(internal, remote){
     const opengl = createOpengl({ run: glRun, guest: shared.guest, holds: roomy.api.hold,
         scratch: { allocate: size=>(next += size + 15 & ~15) - (size + 15 & ~15) },
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{}, backend: ()=>backend,
+        createRenderer: createGpuRenderer,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }), frameQueued: ()=>null,
         describeDrawable: hdc=>(hdc === 0x20 ? { key: 'dc:0x20', width: SIDE, height: SIDE,
             memory: true } : { key: 'window', width: 16, height: 16 }),

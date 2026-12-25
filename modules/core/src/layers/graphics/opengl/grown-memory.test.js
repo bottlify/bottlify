@@ -17,6 +17,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { bufferReaching } from '@bottlify/cellar';
 import { GL } from './constants.js';
+import { createGpuRenderer } from './gpu.js';
 import { createOpenglRoot } from './root.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
@@ -179,7 +180,10 @@ const PLACED = {
 const walk = async(t, owners, swaps, grows, processor)=>{
     // Bare, with nothing of the cache's keeping views on it.
     const memory = new WebAssembly.Memory({ initial: 128, maximum: 1024, shared: true });
-    let next = 64;
+    // The first buffer of a doubling is Cellar's to keep, and what lies in it shares it: all here
+    // lies past it.
+    let next = bufferReaching(memory, 1).byteLength;
+    memory.grow(8);
     const place = (/** @type {number} */ bytes)=>{
         const at = next;
         next += Math.ceil(bytes / 512) * 512;
@@ -194,7 +198,7 @@ const walk = async(t, owners, swaps, grows, processor)=>{
         queue: fake.queue, presentTo: ()=>{} });
     const root = createOpenglRoot(/** @type {any} */ ({ run: { memory, place, give: ()=>{} },
         holds: scratches.hold, guest: portOver(new Uint8Array(0x10000)),
-        backend: ()=>backend, compressedTextures: true,
+        backend: ()=>backend, createRenderer: createGpuRenderer, compressedTextures: true,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) }));
     const gl = /** @type {any} */ (root.CreateContext({ processor }));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
@@ -214,7 +218,7 @@ const walk = async(t, owners, swaps, grows, processor)=>{
         before.push([owner, new WeakRef(memory.buffer)]);
         memory.grow(grows);
     }
-    // As any reader of the run does: Cellar keeps the longest of a doubling it handed out.
+    // As any reader of the run does: Cellar keeps the one it answered last.
     bufferReaching(memory, memory.buffer.byteLength);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
     const settle = async()=>{

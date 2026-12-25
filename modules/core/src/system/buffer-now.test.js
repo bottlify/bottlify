@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
-import { bufferNow, liesIn } from './buffer-now.js';
+import { bufferNow, growthOf, liesIn } from './buffer-now.js';
 
 test('a view lies in its memory, whichever of the memory\'s buffers it was made over', async()=>{
     const { memory } = await createMemory({ memory: { hot: 4 << 20 } });
@@ -24,4 +24,12 @@ test('a view lies in its memory, whichever of the memory\'s buffers it was made 
     {
         assert.equal(liesIn(view, memory), false);
     }
+});
+
+test('a memory that grew is told once, and one that did not is not', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+    const grew = growthOf(memory);
+    assert.deepEqual([grew(), grew()], [true, false]);
+    memory.grow(1);
+    assert.deepEqual([grew(), grew()], [true, false]);
 });

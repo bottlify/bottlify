@@ -63,10 +63,9 @@ const IOS_CALL_DEPTH = 64;
  * HACK until iOS ships https://github.com/WebKit/WebKit/pull/76671 (see
  * `tailCallsFault`). A run's tail calls kept inside one instance where a tail
  * call into another faults, in the interpreter tier every wasm function starts
- * in: cork's regions placed by module (`dispatch`), a
- * transfer within a module a direct tail call and one out of it entered by the
- * runtime's loop (`crossTailCalls`). With them fewer calls wait as wasm calls
- * (`IOS_CALL_DEPTH`). The caller's own settings win.
+ * in (`crossTailCalls`): a guest call is a plain wasm call into whichever module has
+ * its callee, and any other transfer is entered by the runtime's loop. Fewer calls wait
+ * as wasm calls (`IOS_CALL_DEPTH`). The caller's own settings win.
  *
  * Applied where it is asked for alone (`fault`; the translator's stand's
  * iPhone arm): a run no longer takes it from the iOS version (the owner's
@@ -80,6 +79,6 @@ const IOS_CALL_DEPTH = 64;
 export function withoutFaultingTailCalls(options, fault){
     return fault ? { ...options,
         cork: { ...options.cork,
-            config: { crossTailCalls: false, dispatch: true, callDepth: IOS_CALL_DEPTH,
+            config: { crossTailCalls: false, callDepth: IOS_CALL_DEPTH,
                 ...options.cork?.config } } } : options;
 }

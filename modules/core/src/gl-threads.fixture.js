@@ -32,6 +32,7 @@ import { heldOtherwise } from './layers/graphics/opengl/held-state.fixture.js';
 import { roomy, testScratch } from './layers/cache/testing.fixture.js';
 import { testAccount, testRun } from './layers/cpu/testing.fixture.js';
 import { portThrough } from './layers/memory/pointers.fixture.js';
+import { createGpuRenderer } from './layers/graphics/opengl/gpu.js';
 import { glRun } from './layers/graphics/opengl/run.fixture.js';
 
 const ENTRY = 0x7000;
@@ -559,6 +560,7 @@ export const pair = (processor, mode)=>{
             },
             ...(backend ? {
                 backend: ()=>backend,
+                createRenderer: createGpuRenderer,
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
                     id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
             } : {}),

@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { endsInSeparator, hasDrive, hasWildcard, isAbsolute, isDriveRoot, isPlainPath,
-    settledPath } from './path-text.js';
+import { byBackslashes, endsInSeparator, hasDrive, hasWildcard, isAbsolute, isDriveRoot,
+    isPlainPath, settledPath } from './path-text.js';
 
 /** The rules as expressions and lists, what the characters are held to. @param {string} rooted */
 function settledByPieces(rooted){
@@ -64,4 +64,14 @@ test('a path read by its characters says what the expressions say of it', ()=>{
         }
     }
     assert.ok(plain > 1000 && turned > 1000, `${plain} as they were, ${turned} turned`);
+});
+
+test('a path is turned to backslashes as replacing each slash turns it', ()=>{
+    const long = 'C:/base/maps/level_one.map';
+    for (const path of ['', '/', 'C:\\plain.txt', 'C:/a', long, 'a/b', '//server/share',
+        'C:/\u0416\u4e2d/\ud83d\ude00', `C:/${'folder/'.repeat(400)}x`])
+    {
+        assert.equal(byBackslashes(path), path.replaceAll('/', '\\'));
+    }
+    assert.equal(byBackslashes('C:/b'), 'C:\\b', 'a shorter one after a longer');
 });

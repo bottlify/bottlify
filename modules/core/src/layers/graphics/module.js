@@ -76,11 +76,28 @@ const subtractRect = (rect, hole)=>{
 /**
  * The windows as a tree: whether each is shown, it and every window it is
  * inside, and the top-level window it is in; the shown top-level windows,
- * bottom to top.
+ * bottom to top. Made once of a list that no one can change: the window
+ * manager hands out one until a window does, and each present asks.
  *
  * @param {ListedWindow[]} windows
  */
 function windowTree(windows){
+    const known = trees.get(windows);
+    if (known)
+    {
+        return known;
+    }
+    const tree = treeOf(windows);
+    if (Object.isFrozen(windows))
+    {
+        trees.set(windows, tree);
+    }
+    return tree;
+}
+/** @type {WeakMap<ListedWindow[], ReturnType<typeof treeOf>>} */
+const trees = new WeakMap();
+/** @param {ListedWindow[]} windows */
+function treeOf(windows){
     const byHandle = new Map(windows.map(window=>[window.hwnd, window]));
     /** @param {ListedWindow} window @returns {ListedWindow | null} the one it is inside */
     const parentOf = window=>(window.child && window.parent
@@ -650,6 +667,8 @@ export function createGraphicsModule(){
              * @type {Set<string>}
              */
             const here = new Set();
+            /** Whether OpenGL's contexts draw on this thread's device. */
+            const drawsGl = Boolean(device) && !remote;
             /**
              * Has a library's part of the drawing APIs here, and what plays its devices
              * loaded in the graphics worker, before the program calls it: one that waits
@@ -676,7 +695,8 @@ export function createGraphicsModule(){
              */
             const broughtNow = async({ code, played })=>{
                 await Promise.all([
-                    here.has(code) ? null : apiCode.load(code)
+                    here.has(code) ? null : Promise.all([apiCode.load(code),
+                        code === 'opengl' && drawsGl ? apiCode.load('openglDrawn') : null])
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
@@ -1020,6 +1040,8 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
+                    createRenderer: drawsGl
+                        ? apiCode.get('openglDrawn').createGpuRenderer : undefined,
                     // The answer the other APIs get, and ASTC for DXT1 where the
                     // device has no BC.
                     compressedTextures: blocksFor(options).on,
@@ -1114,6 +1136,7 @@ export function createGraphicsModule(){
                     divergence: config?.divergence,
                     // The answer the other APIs get.
                     compressedTextures: blocksFor(caps).on,
+                    astcTextures: blocksFor(caps).astc,
                     // A timestamp query is read against the program's own timers,
                     // which run on the guest's clock, as the raster does.
                     now: config?.guestNow,
@@ -2123,6 +2146,10 @@ export function createGraphicsModule(){
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
                         // What it asked in one piece over 1 MiB; this thread's are the cache's.
                         workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
+                        // Whether the device that draws keeps a long pass whole (A361).
+                        longPass: worker
+                            ? worker.gpuMemory?.longPass ?? 'not said: the worker has not answered'
+                            : backend?.longPass ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),

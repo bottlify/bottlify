@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { HashedStates } from './statehash.js';
 
 /** @param {HashedStates} states */
@@ -87,4 +88,18 @@ test('the hash is the same whenever it was first read: before any write, amid th
         assert.deepEqual(hashOf(after), hashOf(before));
         assert.deepEqual([...after], [...before]);
     }
+});
+
+test('the hash read again makes nothing: a draw reads it of nine maps', async()=>{
+    const states = new HashedStates();
+    states.set(7, 1).set(8, 2);
+    let sum = 0;
+    const made = await bytesPerCall(()=>{
+        for (let time = 0; time < 100; time++)
+        {
+            sum ^= states.low ^ states.high;
+        }
+    }, { calls: 2000 });
+    assert.ok(Number.isInteger(sum));
+    assert.ok(made < 100, `${made} bytes by 200 reads`);
 });

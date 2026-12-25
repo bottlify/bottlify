@@ -414,6 +414,13 @@ const CHECKED_BYTES = 1 << 18;
 const OPEN_CUTS = 8;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
+/**
+ * And for how many frames, a minute's: lists whose lengths move want now more of a size and now
+ * fewer, and a buffer given back is one made again.
+ */
+export const KEPT_SPARE_FRAMES = 3600;
+/** How much larger a spare than what is asked is still taken, before a buffer is made. */
+const SPARE_REACH = 4;
 
 /** The bytes a check compares at once: what the program had is kept as a hash a block. */
 const CHECK_BLOCK = 16;
@@ -535,7 +542,7 @@ export function describeSnapshot(shot, rect){
  * without a mipmap reads the base level alone; WebGPU clamps no lod below
  * zero, so a negative GL_TEXTURE_MIN_LOD is zero.
  *
- * @param {import('../internal/number-map.js').NumberMap<number>} parameters  a texture's, or a sampler object's (3.3),
+ * @param {Map<number, number>} parameters  a texture's, or a sampler object's (3.3),
  *     which has no levels of its own
  * @param {boolean} mipmapped
  * @returns {{ lodMinClamp?: number, lodMaxClamp: number }}
@@ -618,7 +625,12 @@ class CommandList {
         this.items[this.length++] = command;
     }
 
+    /** The last taken off, null where there is none. */
     pop(){
+        if (this.length === 0)
+        {
+            return null;
+        }
         const command = this.items[--this.length];
         this.items[this.length] = null;
         return command;
@@ -1035,16 +1047,16 @@ export function createGpuRenderer(services){
      * @property {number} cut  the number of its cut, had since it was opened
      * @property {number} aside  the backend's count of what was let go of, as it was opened
      */
-    /** Those open, the one begun first ahead: a context's at most one. A list, as a map
-     * emptied at every frame's end is made anew each time. @type {Recording[]} */
-    const recordings = [];
+    /** Those open, the one begun first ahead: a context's at most one. Counted, as a map or an
+     * array emptied at every frame's end makes its storage anew each time. */
+    const recordings = new CommandList();
     /** @param {object} context @returns {Recording | null}  what it recorded and is not cut off */
     const openOf = context=>{
         for (let k = 0; k < recordings.length; k++)
         {
-            if (recordings[k].context === context)
+            if (recordings.items[k].context === context)
             {
-                return recordings[k];
+                return recordings.items[k];
             }
         }
         return null;
@@ -1662,7 +1674,7 @@ export function createGpuRenderer(services){
      */
     const samplerByTexture = new WeakMap();
     /**
-     * @param {{ parameters: import('../internal/number-map.js').NumberMap<number>, parametersVersion: number }} texture  the
+     * @param {{ parameters: Map<number, number>, parametersVersion: number }} texture  the
      *     texture, or the sampler object (3.3) its unit samples it through
      * @param {boolean} [filtered]  false for a texture no sampler may filter,
      *     which is read nearest, the nearest level too
@@ -1725,7 +1737,7 @@ export function createGpuRenderer(services){
      * The sampler of parameters not asked with before: apart, since its closures would make
      * a context at every call of `samplerFor`.
      *
-     * @param {import('../internal/number-map.js').NumberMap<number>} parameters
+     * @param {Map<number, number>} parameters
      * @param {boolean} filtered @param {boolean} compared
      */
     const madeSampler = (parameters, filtered, compared)=>{
@@ -3598,10 +3610,10 @@ export function createGpuRenderer(services){
         releaseBindings(recording.draws[recording.drawn]);
     };
     /** Recordings replayed, their lists and draw commands with them, for the next to fill.
-     * @type {Recording[]} */
-    const spareRecordings = [];
-    /** Copies of replayed recordings, for the next copies to fill. @type {any[]} */
-    const spareCopies = [];
+     */
+    const spareRecordings = new CommandList();
+    /** Copies of replayed recordings, for the next copies to fill. */
+    const spareCopies = new CommandList();
     /** The pipeline that copies into each format. @type {Map<string, Promise<any>>} */
     const copyPipelines = new Map();
     /**
@@ -3648,7 +3660,7 @@ export function createGpuRenderer(services){
 
     /** @param {object} context */
     const recordingOf = context=>{
-        let recording = openOf(context);
+        let recording = /** @type {Recording} */ (openOf(context));
         if (!recording)
         {
             recording = spareRecordings.pop() ?? /** @type {Recording} */ (
@@ -6276,16 +6288,15 @@ export function createGpuRenderer(services){
         {
             return 0;
         }
-        /** @type {number[]} */
-        const counts = [];
+        let fewest = Infinity;
         for (const attachment of bound.fbo.attachments.values())
         {
             if (attachment.kind === 'texture' && attachment.layered)
             {
-                counts.push(attachmentLayers(attachment));
+                fewest = Math.min(fewest, attachmentLayers(attachment));
             }
         }
-        return counts.length > 0 ? Math.max(1, Math.min(...counts)) : 0;
+        return fewest === Infinity ? 0 : Math.max(1, fewest);
     };
 
     /**
@@ -6903,7 +6914,7 @@ export function createGpuRenderer(services){
     };
     let keptSpareBytes = 0;
     /**
-     * The spare nearest to `size` from above, half as much again at most: lists whose lengths
+     * The spare nearest to `size` from above, `SPARE_REACH` times it at most: lists whose lengths
      * move every frame would else leave each other's waiting, and a new one made beside them.
      *
      * @param {number} size
@@ -6913,7 +6924,7 @@ export function createGpuRenderer(services){
         for (let index = keptSpares.length - 1; index >= 0; index--)
         {
             const held = keptSpares[index].size;
-            if (held >= size && held <= size * 1.5
+            if (held >= size && held <= size * SPARE_REACH
                 && (best < 0 || held < keptSpares[best].size))
             {
                 best = index;
@@ -6942,14 +6953,14 @@ export function createGpuRenderer(services){
         }
         buffer.sparedIn = stats.frames;
     };
-    /** Gives back the spares that waited as long as a range is kept (`KEPT_FRAMES`) for none. */
+    /** Gives back the spares no range took for `KEPT_SPARE_FRAMES`. */
     const releaseSpares = ()=>{
         // By their places: an iterator would make an object for each.
         let stay = 0;
         for (let index = 0; index < keptSpares.length; index++)
         {
             const buffer = keptSpares[index];
-            if (stats.frames - buffer.sparedIn < KEPT_FRAMES)
+            if (stats.frames - buffer.sparedIn < KEPT_SPARE_FRAMES)
             {
                 keptSpares[stay++] = buffer;
                 continue;
@@ -7772,7 +7783,7 @@ export function createGpuRenderer(services){
 
     /**
      * What a read of the framebuffer reads: the read framebuffer's read
-     * buffer, or the window's back buffer.
+     * buffer, or the window's back buffer. One record, filled again by the next.
      *
      * @param {DrawableSurfaces} surfaces @param {any} readFbo @param {Recording} recording
      * @returns {{ view: any, width: number, height: number, flipped: boolean } | null}
@@ -7780,8 +7791,7 @@ export function createGpuRenderer(services){
     const sourceOf = (surfaces, readFbo, recording)=>{
         if (!readFbo)
         {
-            return { view: surfaces.colour, width: surfaces.width, height: surfaces.height,
-                flipped: false };
+            return sourceIs(surfaces.colour, surfaces.width, surfaces.height, false);
         }
         const attachment = readFbo.attachments.get(readFbo.readBuffer);
         const image = attachment ? attachmentImage(attachment) : null;
@@ -7789,8 +7799,17 @@ export function createGpuRenderer(services){
         {
             return null;
         }
-        return { view: attachmentView(attachment, recording, false), width: image.width,
-            height: image.height, flipped: true };
+        return sourceIs(attachmentView(attachment, recording, false), image.width, image.height,
+            true);
+    };
+    const sourceNow = { view: /** @type {any} */ (null), width: 0, height: 0, flipped: false };
+    /** @param {any} view @param {number} width @param {number} height @param {boolean} flipped */
+    const sourceIs = (view, width, height, flipped)=>{
+        sourceNow.view = view;
+        sourceNow.width = width;
+        sourceNow.height = height;
+        sourceNow.flipped = flipped;
+        return sourceNow;
     };
 
     /**
@@ -8907,7 +8926,7 @@ export function createGpuRenderer(services){
     const sendLongOpen = ()=>{
         for (let k = 0; k < recordings.length; k++)
         {
-            const { context, cut } = recordings[k];
+            const { context, cut } = recordings.items[k];
             const surfaces = drawables.get(context);
             if (surfaces && cut < openSince)
             {
@@ -8930,9 +8949,9 @@ export function createGpuRenderer(services){
      */
     const cutOff = context=>{
         const recording = recordingOf(context);
-        for (let k = recordings.indexOf(recording) + 1; k < recordings.length; k++)
+        for (let k = recordings.items.indexOf(recording) + 1; k < recordings.length; k++)
         {
-            recordings[k - 1] = recordings[k];
+            recordings.items[k - 1] = recordings.items[k];
         }
         recordings.pop();
         recording.held = heldBy(recording);
@@ -9367,6 +9386,7 @@ export function createGpuRenderer(services){
                 height: source.height, format: source.view.format,
                 mipLevel: attachment?.kind === 'texture' ? attachment.level : 0,
                 layer: attachment?.kind === 'texture' ? attachment.face : 0 };
+            const { flipped } = source;
             const swapped = read.format === COLOUR_FORMAT;
             if (!swapped && read.format !== TEXTURE_FORMAT)
             {
@@ -9387,7 +9407,7 @@ export function createGpuRenderer(services){
                     {
                         continue;
                     }
-                    const line = source.flipped ? y : taken.height - 1 - y;
+                    const line = flipped ? y : taken.height - 1 - y;
                     for (let column = 0; column < width; column++)
                     {
                         const x = rect.x + column;

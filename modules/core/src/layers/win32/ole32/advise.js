@@ -151,7 +151,7 @@ export function createAdviseFunctions(env){
             await env.callMethod(connection.sink, SINK.ON_DATA_CHANGE, [block, medium], thread);
             if (hr === S_OK)
             {
-                await env.releaseMedium(medium);
+                await env.releaseMedium(medium, thread);
             }
         });
     };
@@ -228,6 +228,7 @@ export function createAdviseFunctions(env){
                                     const copy = guest.snapshot(format, F.SIZE);
                                     // The target device is the caller's; the copy keeps none.
                                     copy.fill(0, F.ptd, F.ptd + guest.pointerSize);
+                                    const thread = env.callerThread();
                                     const connection = await sinks.add(sink,
                                         advf >>> 0, copy);
                                     if (out_ !== 0)
@@ -236,7 +237,6 @@ export function createAdviseFunctions(env){
                                     }
                                     if ((advf & ADVF_PRIMEFIRST) !== 0 && data !== 0)
                                     {
-                                        const thread = env.callerThread();
                                         await tell(data, connection, thread);
                                         if ((advf & ADVF_ONLYONCE) !== 0)
                                         {

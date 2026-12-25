@@ -578,6 +578,26 @@ test('a body kept in the origin\'s store is the next run\'s; one the only copy f
         }
     });
 
+test('what a process keeps of the files it read across holds to its bound, and none is written',
+    async()=>{
+        const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+        const { cacheSpace } = await import('../layers/cache/module.js');
+        const opfs = fakeOpfs();
+        let at = 0;
+        const run = await openRunCache({ budget: 64 << 20, store: opfs.root, now: ()=>at++ });
+        const chunks = cacheSpace(run.reader, 'volume');
+        const chunk = new Uint8Array(64 << 10);
+        for (let n = 0; n < 400; n++)
+        {
+            assert.equal(chunks.put(`2.0\0${n}`, chunk.fill(n)), true);
+            assert.equal(chunks.with(`2.0\0${n}`, bytes=>bytes[0]), n & 0xff, 'the last is there');
+        }
+        const { bytes, hotBytes } = run.under('volume/');
+        assert.ok(hotBytes <= 8 << 20, `${hotBytes} bytes in memory`);
+        assert.equal(bytes, hotBytes, 'what went is nowhere');
+        run.close();
+    });
+
 test('a store another run holds: the cache\'s disk is the run\'s own folder, and it is said',
     async()=>{
         const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');

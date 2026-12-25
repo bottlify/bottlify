@@ -27,7 +27,7 @@ import { displayThere } from './layers/graphics/remote/screen-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
-import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
+import { lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
     DIR_EXPORT, imageKind, parsePe, readGuestExports,
@@ -88,7 +88,7 @@ import { openProcessWorker } from './host/process-worker.js';
 import { createTranslatorPool } from './host/pool/pool.js';
 import { createInputRoute } from './layers/input/route.js';
 import { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls } from './tail-calls.js';
-import { createModuleTable, pathKey } from './process/module-table.js';
+import { createModuleTable, namesPath, pathKey } from './process/module-table.js';
 import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
@@ -101,12 +101,13 @@ import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
-import { IDLE_LOOK_MS, runDeadlines } from './process/run-waits.js';
+import { HOST_MS, hostNow, readHost } from './system/host-clock.js';
+import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    corkArtifacts, engineVersion, inputRecipient, journalEvents,
     recordFramesOf,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
@@ -236,7 +237,15 @@ export const PENDING_YIELD_MS = 1;
  *     nothing the wait was there for.
  */
 export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
-    let rested = now();
+    // When the loop last came back, and the clock as it is read: by cells, as a fraction kept in
+    // a variable or handed back is an object made at every turn.
+    const cells = new Float64Array([now(), 0]);
+    const readClock = now === hostNow ? ()=>{
+        readHost();
+        cells[1] = HOST_MS[0];
+    } : ()=>{
+        cells[1] = now();
+    };
     let back = false;
     /** @param {YieldPending} pending */
     const trip = pending=>{
@@ -244,7 +253,16 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         // nothing; while other threads run it waits out PENDING_YIELD_MS, since a
         // trip a turn behind a loader running beside a thread parked on
         // Present was the largest host phase of a run (2.46 M trips in 1500 s).
-        const since = now() - rested;
+        if (now === hostNow)
+        {
+            // As the turn began, which is as good: the loop reads it there.
+            cells[1] = HOST_MS[0];
+        }
+        else
+        {
+            readClock();
+        }
+        const since = cells[1] - cells[0];
         const spun = pending.spun > 0 && !back;
         const look = spun || since >= PENDING_YIELD_MS && !back;
         back = false;
@@ -265,7 +283,8 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         return macrotask();
     };
     const resumed = ()=>{
-        rested = now();
+        readClock();
+        cells[0] = cells[1];
     };
     const waited = ()=>{
         back = true;
@@ -319,7 +338,7 @@ export function napOn(bell){
  * @returns {RunPacing}
  */
 export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs = PAGE_YIELD_MS,
-    now = ()=>performance.now(), signalled, nap = null, inbound })
+    now = hostNow, signalled, nap = null, inbound })
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
@@ -865,10 +884,10 @@ export const translatorsBeside = (cores, host)=>Math.max(1,
  * milliseconds late, a stall in the middle of a game. Automatic cores stay
  * lazy, so a program of one thread pays for none.
  *
- * @template {{ cpu?: { cores?: number, eager?: boolean } }} T
+ * @template {{ cpu?: { cores?: number, eager?: boolean, placement?: string } }} T
  * @param {T} options
  * @param {CoresHost} [host]  where the run is made (`coresHost`)
- * @returns {T & { cpu?: { cores?: number, eager?: boolean } }}
+ * @returns {T & { cpu?: { cores?: number, eager?: boolean, placement?: string } }}
  */
 export function withCpuSetup(options, host = coresHost()){
     if (/** @type {any} */ (options).executors !== undefined)
@@ -886,7 +905,14 @@ export function withCpuSetup(options, host = coresHost()){
         throw new Error(`cpu: ${JSON.stringify(cores)} cores -- a whole number from 1 to`
             + ` ${MAX_EXECUTORS}, as many as an affinity mask has bits`);
     }
-    return { ...options, cpu: { ...options.cpu, cores, eager: options.cpu?.eager ?? named } };
+    const placement = host.placement ?? options.cpu?.placement;
+    if (placement === 'beside' && !host.node)
+    {
+        throw new Error('cpu: placement `beside` is for the suites, in node');
+    }
+    return { ...options, cpu: { ...options.cpu, cores,
+        eager: options.cpu?.eager ?? (named || placement === 'beside'),
+        ...placement === undefined ? {} : { placement } } };
 }
 
 export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
@@ -903,7 +929,12 @@ export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
  * and 830 MB holding an untouched 512 MB buffer); a phone has the least memory
  * to give it.
  *
- * @typedef {{ node: boolean, named?: string, processors?: number, oneCore?: boolean }}
+ * `placement`: `BOTTLIFY_PLACEMENT`, over the run's own `cpu.placement`: `beside` puts every
+ * thread on the second executor, where a call that asks after a wait who made it is answered
+ * wrong, so a suite finds it.
+ *
+ * @typedef {{ node: boolean, named?: string, processors?: number, oneCore?: boolean,
+ *     placement?: string }}
  *     CoresHost
  */
 
@@ -912,6 +943,8 @@ export function coresHost(){
     const scope = /** @type {any} */ (globalThis);
     return { node: scope.process?.versions?.node !== undefined,
         named: scope.process?.env?.BOTTLIFY_CORES,
+        ...scope.process?.env?.BOTTLIFY_PLACEMENT
+            ? { placement: scope.process.env.BOTTLIFY_PLACEMENT } : {},
         processors: scope.navigator?.hardwareConcurrency,
         oneCore: mobileOrSafari(scope.navigator ?? {}) };
 }
@@ -1916,11 +1949,8 @@ async function buildApp(options){
      *          refetched: () => { blocks: number, bytes: number },
      *          ranges: () => { requests: number, bytes: number },
      *          decoded?: () => { blocks: number, bytes: number, ms: number },
-     *          held?: () => Record<string, number | string>,
      *          registry: Promise<any> } | null} */
     let blocks = null;
-    /** Whether this process mounted the bundle, and so reports what its pools hold. */
-    let mountedBlocks = false;
     /**
      * Where a thread's environment block comes from, once the process has
      * one to hand out. Every thread needs its own: FS points at it, and a
@@ -2043,14 +2073,10 @@ async function buildApp(options){
      * @type {import('@bottlify/cellar').Table | null}
      */
     let bundleFigures = null;
-    /** And the heaps its index takes, which no account counts. @type {any} */
-    let bundleHeld = null;
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
-    // `asking`: how many there were as this turn let them look, at `looked` in guest time.
-    /** @type {{ value: (() => void)[], asking: number, looked: Float64Array }} */
-    const idlers = { value: [], asking: 0, looked: new Float64Array([-Infinity]) };
+    const idlers = parkedCallers();
 
     /**
      * What the program is told its display is. Mutable: a program that creates
@@ -2261,7 +2287,6 @@ async function buildApp(options){
         return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
-            bundleHeld?.set('bundleIndex', blocks?.held?.().blockIndex ?? NOT_MEASURED);
             fetching--;
             if (fetching === 0)
             {
@@ -2299,7 +2324,7 @@ async function buildApp(options){
         cpu: ()=>cpu,
         exportOf: ()=>exportOf,
         filesystem: ()=>filesystem,
-        idlers: ()=>idlers.value,
+        idlers,
         imageInformation: ()=>imageInformation,
         journal: ()=>journal,
         kernel: ()=>kernel,
@@ -2333,7 +2358,6 @@ async function buildApp(options){
 
     const journal = core.api('log');
     bundleFigures = journal.metrics.counters('app', APP_COUNTERS);
-    bundleHeld = journal.metrics.held('app', 'heaps', ['bundleIndex']);
     // The run's processes share one event bus and one journal, so only the
     // machine that made the journal writes the bus into it, and straight into
     // the journal rather than through its own view: that view closes with the
@@ -2393,7 +2417,6 @@ async function buildApp(options){
     // and every process after it mounts the same one, rather than each reading
     // the index again and filling a second cache from the network beside the
     // first.
-    mountedBlocks = !options.system?.bundle;
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
             home: /** @type {any} */ (options.cache).home,
@@ -2724,7 +2747,7 @@ async function buildApp(options){
      *
      * @param {string | null} name
      */
-    const moduleUnderContext = name=>(name && !/[\\/]/.test(name)
+    const moduleUnderContext = name=>(name && !namesPath(name)
         ? faceFor(name, activation?.redirect(name) ?? null) : null) ?? findModule(name);
     // Here, as a library may ask for another's addresses while it is made.
     await options.libraryPlaces?.measure?.([...modules.all()], memory);
@@ -3513,7 +3536,7 @@ async function buildApp(options){
     kernel.othersRunningWith?.(()=>options.othersRunning?.() ?? false);
     // Callers parked on the guest's own queue are suspended calls too, answered
     // at the look each turn gives them.
-    kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.value.length);
+    kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.parked);
 
     /** The run's turn of this thread's event loop (`createApp`). */
     const breathe = /** @type {() => Promise<void>} */ (options.turn);
@@ -3642,7 +3665,6 @@ async function buildApp(options){
         fetched: ()=>fetched,
         fetching: ()=>fetching,
         mainModule: ()=>mainModule,
-        mountedBlocks: ()=>mountedBlocks,
         paused: ()=>paused,
     });
 }
@@ -3682,13 +3704,14 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * life: a word per drive letter, raised by every change to the drive, and the
  * sharing every open is settled against (`volume-link.js`).
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @param {{ memory: WebAssembly.Memory,
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     identity: import('@bottlify/cellar').Identity }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
-    const revisionsAt = run.place(26 * 4);
+    const revisionsAt = run.place(26 * 4, { name: 'drives' });
     const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
         revisionsAt, 26).fill(0);
     return { revisions,
@@ -3757,6 +3780,19 @@ export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
         ? GUEST_SPACE : 0;
 }
 
+/** What the run's cache keeps of a bottle a program fills: Doom 3 has 1.5 MB of translations live
+ * in its level, and the index and the segments' rounding take as much again. */
+const CACHE_FLOOR = 4 << 20;
+
+/**
+ * The bytes of a bottle of `hot` no program is given, the cache's: none where there is no disk
+ * for what the program is given past its RAM, as they would be taken from its limit.
+ *
+ * @param {number} hot @param {boolean} disk
+ */
+export const cacheFloorOf = (hot, disk)=>(disk
+    ? Math.min(CACHE_FLOOR, Math.floor(hot / 64 / 65536) * 65536) : 0);
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3779,7 +3815,8 @@ export async function runMemoryOf(options){
     // Named, it is had on any engine.
     const flat = options.cork?.config?.flatSpace;
     const window = flat === false ? 0 : flatBytesOf(hot, flat === true ? false : undefined);
-    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
+    const run = await createMemory({ memory: { hot, window, cacheFloor: cacheFloorOf(hot, disk) },
+        threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
@@ -3935,10 +3972,7 @@ async function startApp(options, onFailure){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     refuseNoSpace(options);
-    if (options.system || (options.concurrency ?? 1) <= 1)
-    {
-        askAhead(options);
-    }
+    askAhead(options);
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
     options = { ...options, processId: options.processId
@@ -3985,7 +4019,7 @@ async function startApp(options, onFailure){
     // memory and that turn - the page's link, the pacing - is made once, for every
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
-        at: run.place(doorbellBytes()) }));
+        at: run.place(doorbellBytes(), { name: 'turn' }) }));
     // Only settlement matters. Mapping the wake reason to void costs another promise per turn.
     const turn = /** @type {() => Promise<void>} */ (turnBell.turn);
     const nap = napOn(turnBell);
@@ -4473,14 +4507,6 @@ async function startApp(options, onFailure){
     let runOptionsNow;
     /** The machines of the run not yet retired. @type {Set<any>} */
     const standing = new Set();
-    /** Whether the run's processes run at once, each beside its parent (`concurrency.js`). */
-    const processesAtOnce = (options.concurrency ?? 1) > 1;
-    /**
-     * Whether every process of the run stands in a worker of its own, its
-     * first one too: where processes run at once, this thread is the
-     * system alone and runs no program (`buildSystemHost`).
-     */
-    const rootAcross = processesAtOnce && !options.system;
     /** The number of the program the run began with. */
     const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
@@ -4490,6 +4516,11 @@ async function startApp(options, onFailure){
             if (!parent)
             {
                 return null;
+            }
+            const apart = serverAcross(request);
+            if (apart)
+            {
+                return apart;
             }
             const exited = startServer(parent, request);
             servers.add(exited);
@@ -4614,32 +4645,10 @@ async function startApp(options, onFailure){
     };
 
     /** @type {any} */
-    /** The system libraries the run's own program knew, once it is over. @type {{ value: string[] }} */
-    const rootLibraries = { value: [] };
-    let current = rootAcross
-        ? await buildSystemHost({ options, events, system, soundOpened, translationStore,
-            now: journalClock, reader: runCache?.reader ?? null,
-            home: /** @type {NonNullable<typeof runCache>} */ (runCache),
-            across: ()=>[...standingAcross], libraries: ()=>rootLibraries.value })
-        : await build();
-    // A machine built here lies in memory, its image read from there from now
-    // on; one built in a worker was handed the file once (`runRoot`). The run
-    // holds no file of its program (decision A13).
-    if (!rootAcross)
-    {
-        /** @type {any} */ (options).executable = undefined;
-    }
-    // What every process's devices present comes back from the run's
-    // graphics worker to the machine that opened it; where no process stands
-    // on this thread, the system takes those frames to the run's presenter.
-    const shownHere = rootAcross && presenter && options.device?.worker
-        && (options.device.shows || options.device.device)
-        ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device,
-            ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
-                presenter.show(frame) },
-            uploadLayer: presenter.uploadLayer, run })
-        : null;
+    let current = await build();
+    // Its image lies in the machine's memory and is read from there: the run holds no file
+    // of its program (decision A13).
+    /** @type {any} */ (options).executable = undefined;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's
     // log sees them all in one order on one clock.
@@ -4770,7 +4779,7 @@ async function startApp(options, onFailure){
      * beside it, in its worker: the run's processes are counted by the run.
      */
     const inWorker = ()=>!options.system
-        && across.value < (options.concurrency ?? 1) - (rootAcross ? 0 : 1);
+        && across.value < (options.concurrency ?? 1) - 1;
     /**
      * The children standing in workers of their own, each with the way its
      * diagnostics are asked for across its link, and those of every process
@@ -5034,7 +5043,7 @@ async function startApp(options, onFailure){
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
         events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
-        presenter, replayLogLevels, retire, rootAcross, rootLibraries,
+        presenter, replayLogLevels, retire,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
         serving, standing, standingAcross, standingBeside, starting, system,
         translationPool, translationStore, runCache,
@@ -5046,7 +5055,7 @@ async function startApp(options, onFailure){
         runOptionsNow: ()=>runOptionsNow,
     });
     const {
-        askBeside, noteMachines, reachable, runProcesses, runRoot, stand, startBeside,
+        askBeside, noteMachines, reachable, runProcesses, serverAcross, stand, startBeside,
         terminateBeside,
     } = processesBesideParts;
 
@@ -5170,7 +5179,7 @@ async function startApp(options, onFailure){
          *     journal?: { time: number, text: string }[] }[]>}
          */
         async standing({ journal = 0 } = {}){
-            const machines = new Set([...rootAcross ? [] : [current], ...processes.values()]);
+            const machines = new Set([current, ...processes.values()]);
             return Promise.all([
                 ...[...machines].map(async made=>({
                     image: images.get(made) || imagePath,
@@ -5201,11 +5210,17 @@ async function startApp(options, onFailure){
          */
         async run(runOptions){
             runOptionsNow = runOptions;
+            if (inWorker())
+            {
+                // A child in a worker is handed the output as memory: placed while there is
+                // room, as a program may fill the bottle before it starts one.
+                sharedSound(current);
+            }
             const asked = stopAsked = { value: false };
             const time = holdTime(runOptions?.timeoutMs);
             try
             {
-                const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                const code = await runProcesses(runOptions);
                 if (time.failure !== null)
                 {
                     throw time.failure;
@@ -5276,7 +5291,6 @@ async function startApp(options, onFailure){
                 ()=>joinedRooms?.close(),
                 ()=>(runStoreSpec === 'local' ? translationStore?.close?.() : undefined),
                 ()=>runCache?.close(),
-                ()=>shownHere?.dispose(),
                 ()=>presenter?.dispose?.(),
                 ()=>translationPool?.dispose(),
                 runOver,
