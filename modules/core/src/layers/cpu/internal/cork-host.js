@@ -4157,6 +4157,36 @@ export function createCorkHost(config){
         // are kept compiled, the rest of its run, before the wasm tier goes on.
         once: false,
     };
+    /** Whether the wasm tier takes what is interpreted by now: it is started once the
+     * JavaScript interpreter has done `wasmAfter` units of work. Long mode's own interpreter is
+     * no faster start than the tier: none runs before it. */
+    const tierDue = ()=>{
+        if (!wasmDue && !long)
+        {
+            const tier = /** @type {NonNullable<typeof wasmTier>} */ (wasmTier);
+            if (wasmAfter > tier.stretch.work && !tier.started())
+            {
+                return false;
+            }
+            wasmDue = true;
+        }
+        wasmSwitch = false;
+        return true;
+    };
+
+    /**
+     * What is interpreted before the tier is due, counted towards it.
+     *
+     * @param {NonNullable<typeof wasmTier>} tier @param {number} address
+     * @param {number} budget @param {boolean} force @param {boolean} jumpedIn
+     */
+    const interpretFirst = ({ stretch }, address, budget, force, jumpedIn)=>{
+        const retired = interpretJs(address, Math.min(budget, wasmAfter - stretch.work), force,
+            jumpedIn, false);
+        stretch.work += retired;
+        return retired;
+    };
+
     /**
      * The interpreter tier over a whole budget: the decoder and evaluator run
      * over the block from `address` until it halts, faults, records a trap the
@@ -4201,23 +4231,26 @@ export function createCorkHost(config){
         {
             return interpretJs(address, budget, force, jumpedIn, force && long);
         }
-        // Long mode's own interpreter is no faster start than the tier: none
-        // runs before it.
-        if (!wasmDue && !long)
+        return tierDue() ? interpretWasm(wasmTier, address, budget, jumpedIn)
+            : interpretFirst(wasmTier, address, budget, false, jumpedIn);
+    };
+
+    /**
+     * From an instruction a region left at with nothing run, on to the next entry. The wasm tier
+     * takes it as any other - an access over the end of a frame, which translated code leaves
+     * each time, it makes a byte at a time - and hands on what it has no instruction for: such a
+     * leave comes a thousand times a second, and the JavaScript interpreter makes garbage at each.
+     *
+     * @param {number} address @param {number} budget
+     * @returns {number}  the instructions run
+     */
+    const interpretPast = (address, budget)=>{
+        if (wasmTier === null || address < runsFrom)
         {
-            const account = wasmTier.stretch;
-            const left = wasmAfter - account.work;
-            if (left > 0 && !wasmTier.started())
-            {
-                const retired = interpretJs(address, Math.min(budget, left), false, jumpedIn,
-                    false);
-                account.work += retired;
-                return retired;
-            }
-            wasmDue = true;
+            return interpretRange(address, budget, true);
         }
-        wasmSwitch = false;
-        return interpretWasm(wasmTier, address, budget, jumpedIn);
+        return tierDue() ? interpretWasm(wasmTier, address, budget, false)
+            : interpretFirst(wasmTier, address, budget, true, false);
     };
 
     /**
@@ -4924,7 +4957,7 @@ export function createCorkHost(config){
                     // rather than spinning on the same entry. The registers
                     // are read before it, as the region found them.
                     forcedRegisters.set(reg32);
-                    const forced = interpretRange(at, remaining, true);
+                    const forced = interpretPast(at, remaining);
                     runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
                         exit.vector);
                     if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
