@@ -324,8 +324,7 @@ const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
 /**
  * @typedef {{ gpu: any, taken: boolean[] }} SharedBuffer  `taken`: its places, a page each
  * @typedef {{ buffer: any, base: number, shared: SharedBuffer | null, floats: Float32Array,
- *     bytes: Uint8Array, holders: number,
- *     generation: number,
+ *     words: Uint32Array, bytes: Uint8Array, holders: number, generation: number,
  *     room: import('../../../cache/scratch.js').Scratch, busy: boolean,
  *     use: Use }} UniformPage  `base`: where in the buffer it begins, whose `shared` place that
  *     is; `use`: of the frames of late, the most of it one took
@@ -518,6 +517,7 @@ export function createUniformPool(options){
             staging = room.bytes(size, true);
             page = { ...placeOf(size), room, holders: 0, busy: false, generation: 1, use: new Use(),
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
+                words: new Uint32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
             pages.push(page);
         }

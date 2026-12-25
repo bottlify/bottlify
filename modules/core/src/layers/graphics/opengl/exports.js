@@ -85,6 +85,15 @@ import { utf8 } from '../../../system/text.js';
 
 /** A page: the block and the ring each take pages of their own. */
 const RING_PAGE = 4096;
+/**
+ * A call's answer once its context's full recording is on the queue. Apart from the handler,
+ * as whatever else is of the module here: JavaScriptCore gives a function whose closure catches
+ * anything a scope at every call, reached or not.
+ *
+ * @param {Promise<any>} sent @param {number | Promise<number>} answered
+ */
+const onceSent = (sent, answered)=>sent.then(()=>answered, ()=>answered);
+
 /** What `storesAsked` answers with no context. @type {number[]} */
 const NO_STORES = [];
 /** @typedef {ReturnType<typeof createCommandReader>} CommandReader */
@@ -3049,7 +3058,7 @@ export function createOpengl(services){
         entry.handler = services.remote || !onDevice ? made : args=>{
             const answered = made(args);
             const sent = root.filled();
-            return sent ? sent.then(()=>answered, ()=>answered) : answered;
+            return sent ? onceSent(sent, answered) : answered;
         };
     }
 

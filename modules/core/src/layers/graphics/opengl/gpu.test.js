@@ -1998,8 +1998,11 @@ test('a write placed among a frame\'s commands goes straight into cache storage'
         assert.equal(copiesIn(draw), 0, 'whole rows need no intermediate copy');
         assert.deepEqual(saved, [3 * 2 * 4, 5, 8 * 2 * 4, 6]);
         await r.swap();
-        const staged = r.gpu.of('unmap').map((/** @type {any} */ w)=>w.bytes[0]);
-        assert.ok(staged.includes(5) && staged.includes(6), 'both writes went up, staged');
+        // The two share a staging buffer: each copy reads its own bytes, by its offset.
+        const staged = r.gpu.of('copyBufferToTexture').slice(-2).map((/** @type {any} */ copy)=>
+            r.gpu.of('unmap').find((/** @type {any} */ one)=>one.buffer === copy.source.buffer)
+                ?.bytes[copy.source.offset ?? 0]);
+        assert.deepEqual(staged, [5, 6], 'both writes went up, staged, in their order');
     });
 
 test('two overlapping sub-image writes go up in the order written, nothing around them',
@@ -2188,6 +2191,27 @@ function programRig(r){
     context.glEnable(GL.FRAGMENT_PROGRAM_ARB);
     r.words(0x2000, [0, 1, 2]);
 }
+
+test('a program parameter on its way to the GPU keeps a NaN\'s bits', async()=>{
+    const r = rig();
+    programRig(r);
+    // Signalling NaNs: patterns a JavaScript number does not carry.
+    const [local, env] = [[0x7f812345, 0xff800001, 0x7fa00000, 0xffffffff],
+        [0xff800002, 0x7f800003, 0x7f800004, 0xffbfffff]].map(bits=>new Uint32Array(bits));
+    r.context.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1,
+        /** @type {any} */ (new Float32Array(local.buffer)));
+    r.context.glProgramEnvParameter4fARB(GL.VERTEX_PROGRAM_ARB, 2,
+        /** @type {any} */ (new Float32Array(env.buffer)));
+    r.context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    r.renderer.present(r.context);
+    await r.renderer.settled();
+    const sent = r.gpu.of('writeBuffer').map(({ bytes })=>Buffer.from(bytes));
+    for (const given of [local, env])
+    {
+        assert.ok(sent.some(bytes=>bytes.includes(Buffer.from(given.buffer))),
+            [...given].map(word=>word.toString(16)).join());
+    }
+});
 
 /** @param {ReturnType<typeof rig>} r */
 function recordPrograms(r, seed = 41){

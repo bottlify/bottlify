@@ -23,6 +23,8 @@ import { LOW_FRAMES, placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 import { apiCode } from '../api-code.js';
 import { framePresenter } from './pictures.js';
+import { createOrder } from './order.js';
+import { createShares } from '../internal/sharing.js';
 
 /**
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
@@ -341,6 +343,9 @@ export async function lendBackend(worker, cache){
  */
 const onWorker = new WeakMap();
 
+/** The roots made on this thread, over every connection: the number each is named by. */
+let rootsMade = 0;
+
 /**
  * Who shows a frame: the newest connection that draws there -- a child that
  * draws beside its parent is the one on top -- or the newest of all.
@@ -648,6 +653,9 @@ export function connectGraphicsWorker(options){
     };
     /** The roots made, numbered as the worker is told of them. */
     let roots = 0;
+    /** What its roots share, and the order of their calls once they do. */
+    const order = createOrder();
+    const shares = createShares(order.keep);
     /** @type {ReturnType<typeof createSender>[]} */
     const senders = [];
     const readBack = { sent: 0, shared: 0 };
@@ -781,7 +789,8 @@ export function connectGraphicsWorker(options){
          */
         root(api, factory, services, cache){
             // Numbered across every connection on this thread's worker, as
-            // its messages name the root.
+            // what it shares is named by it.
+            const id = ++rootsMade;
             roots++;
             // Joined to the run's cache, its one memory handed on by message. The
             // root is the owner of its names, let go of when it goes.
@@ -800,7 +809,8 @@ export function connectGraphicsWorker(options){
             const { places, ...rings } = placeRings(run,
                 { calls: ringBytes, write: !!lending && !!openWrite });
             const plain = { ...plainOf(services), pointerSize };
-            const root = { api, options: plain, places, source, frameLatency: maxFrameLatency };
+            const sharing = shares.of(id);
+            const root = { id, api, options: plain, places, source, frameLatency: maxFrameLatency };
             link.link.tell('graphics', 'root', [{ ...root,
                 memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
@@ -810,6 +820,7 @@ export function connectGraphicsWorker(options){
             const sender = createSender({
                 rings,
                 run,
+                order,
                 on: {
                     ...openWrite ? { openWrite } : {},
                     shared: bytes=>{ readBack.shared += bytes; },
@@ -856,12 +867,14 @@ export function connectGraphicsWorker(options){
                             holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
                     return apiCode.get('direct3d10').recordedDirect3D10(factory,
-                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
+                        { ...services, sharing, holdPages: lending ? holdPages : undefined },
+                        sender);
                 default:
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
                     return apiCode.get('direct3d').recordedDirect3D(factory,
                         { ...services,
+                            ...api === 'd3d9' ? { sharing } : {},
                             gone: letGo,
                             countsInGuest: Boolean(lending) && countsInGuest,
                             holdPages: lending ? holdPages : undefined }, sender);

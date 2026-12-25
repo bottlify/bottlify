@@ -586,9 +586,16 @@ export function textureCreateResult(desc, dimension, caps, hasInitialData, rules
     const shared = D3D10_RESOURCE_MISC.SHARED | D3D10_RESOURCE_MISC.SHARED_KEYEDMUTEX;
     // A texture is shared one way: a plain share or a keyed mutex, and an NT
     // handle only names one of those (test_shared_resource).
-    if ((desc.MiscFlags & shared) === shared
-        || (((/** @type {any} */ (desc).MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.SHARED_NTHANDLE)
-            !== 0 && (desc.MiscFlags & shared) === 0))
+    const named = ((/** @type {any} */ (desc).MiscFlags11 ?? 0)
+        & D3D11_RESOURCE_MISC.SHARED_NTHANDLE) !== 0;
+    if ((desc.MiscFlags & shared) === shared || (named && (desc.MiscFlags & shared) === 0))
+    {
+        return E_INVALIDARG;
+    }
+    // One the program writes through a map as it draws is no other device's, nor is a staging one
+    // named by an NT handle.
+    if ((desc.MiscFlags & shared) !== 0 && (desc.Usage === D3D10_USAGE.DYNAMIC
+        || desc.Usage === D3D10_USAGE.IMMUTABLE || (named && desc.Usage === D3D10_USAGE.STAGING)))
     {
         return E_INVALIDARG;
     }

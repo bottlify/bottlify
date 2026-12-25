@@ -111,6 +111,27 @@ export function installIndexedCalls(context, kernel){
     const bits = mask=>(mask[0] ? 1 : 0) | (mask[1] ? 2 : 0) | (mask[2] ? 4 : 0)
         | (mask[3] ? 8 : 0);
 
+    /** What `perBuffer` answers with, and each buffer's factors and equations there. */
+    const differing = { blend: new Array(BUFFERS).fill(false), masks: new Array(BUFFERS).fill(0),
+        functions: /** @type {import('./pipeline.js').SceneBlend[] | null} */ (null) };
+    const functionsNow = Array.from({ length: BUFFERS }, ()=>({ src: 0, dst: 0, srcAlpha: 0,
+        dstAlpha: 0, equation: 0, equationAlpha: 0 }));
+    const fillFunctions = ()=>{
+        for (let i = 0; i < BUFFERS; i++)
+        {
+            const into = functionsNow[i];
+            const { factors, equations } = apart[i];
+            into.src = factors ? factors[0] : record(GL.BLEND_SRC_RGB).values[0];
+            into.dst = factors ? factors[1] : record(GL.BLEND_DST_RGB).values[0];
+            into.srcAlpha = factors ? factors[2] : record(GL.BLEND_SRC_ALPHA).values[0];
+            into.dstAlpha = factors ? factors[3] : record(GL.BLEND_DST_ALPHA).values[0];
+            into.equation = equations ? equations[0] : record(GL.BLEND_EQUATION_RGB).values[0];
+            into.equationAlpha = equations ? equations[1]
+                : record(GL.BLEND_EQUATION_ALPHA).values[0];
+        }
+        return functionsNow;
+    };
+
     Object.assign(kernel.side, {
         /**
          * glEnable, glDisable and glColorMask set every buffer's: told after
@@ -149,7 +170,7 @@ export function installIndexedCalls(context, kernel){
                 }
             }
         },
-        /** @returns {PerBuffer} */
+        /** @returns {PerBuffer} each buffer's own, in a record the next call fills again */
         perBuffer(){
             settle();
             // Loops, not closures: this runs on every draw, and most draw
@@ -173,12 +194,13 @@ export function installIndexedCalls(context, kernel){
             {
                 return null;
             }
-            const kept = { blend: [...blend], masks: masks.map(bits) };
-            return !functions ? kept : { ...kept, functions: apart.map((_, index)=>{
-                const { factors: [src, dst, srcAlpha, dstAlpha],
-                    equations: [equation, equationAlpha] } = functionsOf(index);
-                return { src, dst, srcAlpha, dstAlpha, equation, equationAlpha };
-            }) };
+            for (let i = 0; i < BUFFERS; i++)
+            {
+                differing.blend[i] = blend[i];
+                differing.masks[i] = bits(masks[i]);
+            }
+            differing.functions = functions ? fillFunctions() : null;
+            return differing;
         },
     });
 
