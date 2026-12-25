@@ -865,16 +865,31 @@ function shutWhole(flags, frame){
 }
 
 /**
- * Whether flat addressing finds frames [from, to) where their entries put them: each of the
- * RAM at its own address, each past it at the null frame or where an untested read wraps it, in
- * a space's run each in it or closed to flat code; and whether one has a closed page.
+ * Whether flat code finds frame `frame` of a run at its home, or is told not to look there.
+ * @param {ReturnType<typeof frameTableOf>} table @param {Uint8Array} flags @param {number} frame
+ * @param {number} runFrames @param {number} runBase
+ */
+const foundInRun = (table, flags, frame, runFrames, runBase)=>
+    frame < runFrames && entryDelta(table, frame) === runBase || shutWhole(flags, frame);
+/**
+ * The same with no frame moving (`settled`): one on its way has its entry written before its flags
+ * or after, and for a moment a look finds it neither at home nor shut.
+ * @param {(look: () => boolean) => boolean} settled
+ * @param {[any, Uint8Array, number, number, number]} of
+ */
+const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
+
+/**
+ * Whether flat addressing finds frames [from, to): each of the RAM at its own address, each past
+ * it null or where a read wraps, in a run each in it or shut; and whether one has a closed page.
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
  *     runSize?: number }} layout
+ * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
-export function flatAddressing(memory, layout, from = 0, to = Infinity){
+export function flatAddressing(memory, layout, from = 0, to = Infinity, settled = look=>look()){
     if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
     {
         return { flat: false, closed: false };
@@ -892,8 +907,8 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
         const flagged = Math.min(last, LOW_SPACE / 0x10000);
         for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
-            const found = frame < runFrames && entryDelta(table, frame) === runBase;
-            if (!found && !shutWhole(flags, frame))
+            if (!foundInRun(table, flags, frame, runFrames, runBase)
+                && !foundSettled(settled, table, flags, frame, runFrames, runBase))
             {
                 return { flat: false, closed, at: frame };
             }
@@ -926,13 +941,12 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
 }
 
 /**
- * One delta addresses a run. The largest deltas count frames across runs.
- * Each kind counts [frames, runs]. Only local runs split on a kind change.
- * Null counts contiguous holes regardless of delta.
+ * One delta addresses a run. Each kind counts [frames, runs], split on a kind change; null
+ * counts holes whatever their delta. `home`: in one run, the frames where flat code finds them.
  *
  * @param {WebAssembly.Memory} memory
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
- *     entryBytes?: number }} layout
+ *     entryBytes?: number, runBase?: number }} layout
  * @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf]
  */
 export function frameRuns(memory, layout, kindOf){
@@ -977,7 +991,9 @@ export function frameRuns(memory, layout, kindOf){
     }
     const largest = [...byDelta].sort((a, b)=>b[1] - a[1]).slice(0, 4)
         .map(([delta, frames])=>({ delta, frames }));
-    return { mapped, away, runs, deltas: byDelta.size, largest, kinds };
+    const home = layout.runBase === undefined ? undefined
+        : byDelta.get((layout.runBase - layout.ramBase) >>> 0) ?? 0;
+    return { mapped, away, runs, deltas: byDelta.size, largest, kinds, home };
 }
 
 /**

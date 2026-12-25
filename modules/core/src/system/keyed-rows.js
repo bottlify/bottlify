@@ -106,6 +106,7 @@ export class KeyedRows {
      * nobody's failure yet, and it is asked for again the next time.
      *
      * @param {number} least  at most half of `fewest`
+     * @returns {boolean} whether there is room for them now
      */
     ahead(least){
         if (!this.#fits(least))
@@ -118,6 +119,7 @@ export class KeyedRows {
                 this.#resize(rows, at);
             }
         }
+        return this.#fits(least);
     }
 
     /**

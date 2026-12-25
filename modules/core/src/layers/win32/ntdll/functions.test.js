@@ -692,4 +692,12 @@ test('the processors\' performance records add up to GetSystemTimes\' times', ()
         }
         assert.equal(sum, whole);
     }
+    // With room for fewer, as many whole records as fit; for none, none.
+    host.bytes.fill(0xee, 0x100, 0x100 + 48 * 2);
+    assert.equal(fns.NtQuerySystemInformation.handler([8, 0x100, 48 + 7, 0x80]), STATUS.SUCCESS);
+    assert.equal(view.getUint32(0x80, true), 48);
+    assert.equal(view.getBigUint64(0x100 + 16, true), 4n, 'the first processor\'s user time');
+    assert.equal(host.bytes[0x100 + 48], 0xee, 'nothing past it');
+    assert.equal(fns.NtQuerySystemInformation.handler([8, 0x100, 47, 0]),
+        STATUS.INFO_LENGTH_MISMATCH);
 });

@@ -4595,7 +4595,39 @@ test('a procedure that answered at once leaves nothing behind', ()=>{
     const open = [];
     assert.equal(watchDispatch({ dispatching: open }, { hwnd: 1, message: 2 }, 0), 0);
     assert.deepEqual(open, []);
+    Object.freeze(open);
+    assert.equal(watchDispatch({ dispatching: open }, { hwnd: 1, message: 2 }, 0), 0,
+        'and was never written down');
 });
+
+test('calls over in any order each take their own record away, and a record serves again',
+    async()=>{
+        /** @type {any[]} */
+        const open = [];
+        /** @type {((answer: number) => void)[]} */
+        const answers = [];
+        const enter = (/** @type {number} */ message)=>void watchDispatch({ dispatching: open },
+            { hwnd: 5, message }, new Promise(resolve=>{
+                answers[message] = resolve;
+            }));
+        const messages = ()=>open.map(held=>held.message);
+        const over = async(/** @type {number} */ message)=>{
+            answers[message](0);
+            await new Promise(resolve=>setImmediate(resolve));
+        };
+        [1, 2, 3].forEach(enter);
+        const second = open[1];
+        await over(2);
+        assert.deepEqual(messages(), [1, 3]);
+        enter(4);
+        assert.equal(open[2], second, 'no other made while one is free');
+        assert.deepEqual(messages(), [1, 3, 4]);
+        await over(1);
+        await over(4);
+        assert.deepEqual(messages(), [3]);
+        await over(3);
+        assert.deepEqual(messages(), []);
+    });
 
 test('a procedure that threw is not left standing for ever', async()=>{
     /** @type {any[]} */

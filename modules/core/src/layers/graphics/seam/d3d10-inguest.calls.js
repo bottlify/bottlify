@@ -11,6 +11,13 @@
 import { declareGuestCode } from '../../../system/guest-code.js';
 
 const FUNCTIONS = /** @type {const} */ ({
+    touch: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32'],
+        returns: 'u32',
+        uses: ['u32'],
+        wide: true,
+    },
     reserve: {
         convention: 'stdcall',
         params: ['u32', 'u32'],

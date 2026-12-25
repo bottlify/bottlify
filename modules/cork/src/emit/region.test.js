@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
+import { flagsChanged, flagsDefined, flagsRead } from '../decode/flag-word.js';
 import { random } from '../testing/sequences.js';
 import { instructionsOf } from '../../../../tools/lib/wasm-code.mjs';
 import { formRegion, inlineReturns } from '../region.js';
@@ -23,7 +24,7 @@ import {
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
 import { describeAccesses } from './memory.js';
-import { closeTables, openTables } from './workspace.js';
+import { closeTables, listOf, openTables } from './workspace.js';
 import { mapOf } from '../runtime/transfer-checks.js';
 
 /**
@@ -726,20 +727,20 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (let k = instructions.length - 1; k >= 0; k--)
                 {
                     const ins = instructions[k];
-                    const { flagsWritten, flagsUndefined, flagsRead, op, prefixes } = ins;
+                    const { op, prefixes } = ins;
                     after[i][k] = flags;
                     const count = op === 'shl' ? ins.operands.at(-1) : undefined;
                     if (count?.kind === 'imm' && (Number(count.value) & 31) === 0)
                     {
                         continue;
                     }
-                    const writes = flagsWritten | flagsUndefined;
+                    const writes = flagsChanged(ins);
                     live[i][k] = Number((writes & flags) !== 0);
                     if (count?.kind !== 'reg' && !(op === 'cmps' && prefixes.rep))
                     {
-                        flags &= ~(precise ? flagsWritten & ~flagsUndefined : writes);
+                        flags &= ~(precise ? flagsDefined(ins) : writes);
                     }
-                    flags |= flagsRead | (ins.faults === 'divide' ? 0x8d5 : 0);
+                    flags |= flagsRead(ins) | (ins.faults === 'divide' ? 0x8d5 : 0);
                 }
                 if (flags !== liveIn[i])
                 {
@@ -776,7 +777,8 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (const precise of [false, true])
                 {
                     const plan = planFlags(blocks, edges, startOf, precise);
-                    assert.deepEqual({ liveIn: [...plan.liveIn], out: [...plan.out],
+                    assert.deepEqual({ liveIn: listOf(plan.liveIn, blocks.length),
+                        out: listOf(plan.out, blocks.length),
                         after: Array.from(plan.after, flags=>flags & 0x7fff),
                         live: Array.from(plan.after, flags=>flags >>> 15) },
                     walked(blocks, precise));
@@ -814,11 +816,12 @@ test('a call, return, trap and switch pass different facts in emitting order', (
         for (const callReturn of [false, true])
         {
             const edges = new BlockEdges(blocks, new Map([[40, [30]]]), callReturn);
-            edges.order.set([0, 1, 3, 2, 4, 5]);
-            edges.placed.set(edges.order);
+            [0, 1, 3, 2, 4, 5].forEach((at, i)=>{
+                edges.order[i] = edges.placed[i] = at;
+            });
             const lists = (/** @type {number} */ mask, reverse = false)=>{
                 const { first, to } = edges.lists(mask, reverse);
-                return blocks.map((_, i)=>Array.from(to.subarray(first[i], first[i + 1])));
+                return blocks.map((_, i)=>listOf(to, first[i + 1]).slice(first[i]));
             };
             assert.deepEqual(lists(JUMP, true), [[], callReturn ? [0, 4] : [4], [1, 5],
                 [2], [3], []]);
@@ -844,11 +847,12 @@ test('a shared callee returns to its callers in the order the x87 tracker sees',
         shaped(30, 'call', [50], 40), shaped(40, 'hlt', [], 50), shaped(50, 'ret', [], 60)];
     const original = inlineReturns(regionOf(blocks));
     const edges = new BlockEdges(blocks, original, false);
-    edges.order.set([2, 4, 3, 0, 1]);
-    edges.order.forEach((at, i)=>{
+    const order = [2, 4, 3, 0, 1];
+    order.forEach((at, i)=>{
+        edges.order[i] = at;
         edges.placed[at] = i;
     });
-    const emitted = regionOf(Array.from(edges.order, at=>blocks[at]));
+    const emitted = regionOf(order.map(at=>blocks[at]));
     assert.deepEqual(inlineReturns(emitted, edges).get(50), [40, 20]);
     assert.deepEqual(original.get(50), [20, 40]);
 });
@@ -1463,31 +1467,32 @@ test('each change to the imported memory, globals, table or functions separates 
     }
 });
 
-test('a point keeps each register distinct when the range takes the place of ebx', ()=>{
+test('a point keeps each local of the state apart: a placed ebx, long mode\'s sixteen', ()=>{
     const region = formRegion(()=>0xf4, CODE);
     openTables();
     try
     {
-        for (const placed of [false, true])
+        for (const given of [{}, { placed: true }, { bits: /** @type {const} */ (64) }])
         {
-            const layout = { ...ownLayout({ ramSize: 16 << 20 }), placed };
+            const { placed, ...asked } = /** @type {{ placed?: boolean, bits?: 64 }} */ (given);
+            const layout = { ...ownLayout({ ramSize: 16 << 20, ...asked }),
+                ...placed ? { placed } : {} };
             const context = prepareModule(new ModuleBuilder(), layout,
                 { simd: true, tailCalls: true }, {}, { hash: true, callReturn: true });
             const emitter = new RegionEmitter(context, region);
             assert.ok(emitter.pathStores);
             const { range, regLocal } = emitter.width;
-            for (let mask = 0; mask < 256; mask++)
-            {
-                const written = new LocalSet(range === undefined ? [] : [range]);
-                for (let r = 0; r < 8; r++)
-                {
-                    if (mask & 1 << r)
-                    {
-                        written.add(regLocal[r]);
-                    }
-                }
-                assert.equal(emitter.snapshot(written), mask << 2);
-            }
+            const { kind, res, op1, op2, cin, flags } = Local;
+            const locals = [...regLocal, kind, res, op1, op2, cin, flags];
+            const bits = locals.map(local=>new LocalSet([local]).stateBits());
+            bits.forEach((bit, i)=>assert.equal(bit !== 0 && (bit & bit - 1) === 0, true,
+                `local ${locals[i]}: one bit`));
+            assert.equal(new Set(bits).size, locals.length, 'each its own');
+            assert.equal(new LocalSet(locals).stateBits(), bits.reduce((all, bit)=>all | bit, 0));
+            // What is no state is none of theirs.
+            const scratch = new LocalSet([Local.t0, 24, 31, 39, 48,
+                ...range === undefined ? [] : [range]]).stateBits();
+            assert.ok(bits.every(bit=>(scratch & bit) === 0));
         }
     }
     finally

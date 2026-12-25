@@ -1029,6 +1029,10 @@ export function createCpuModule(){
             const fpu = {
                 /** @param {number} value */
                 setResult: value=>activeFpu().setResult(value),
+                /** @param {number} low @param {number} high */
+                setWords: (low, high)=>activeFpu().setWords(low, high),
+                /** @param {number} index */
+                getWords: index=>activeFpu().getWords(index),
                 /** @param {number} index */
                 get: index=>activeFpu().get(index),
                 pop: ()=>activeFpu().pop(),
@@ -1573,6 +1577,9 @@ export function createCpuModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldPhysical: (address, length, take, seed)=>
                     started().foldPhysical(address, length, take, seed),
+                /** @type {import('../../system/port.js').FoldRuns} */
+                foldRuns: (address, length, take, seed)=>
+                    started().foldRuns(address, length, take, seed),
                 /**
                  * Bytes copied into `into` at `at`, with no region check (the
                  * memory layer's checks the span first) and no view made of them.
@@ -1816,8 +1823,12 @@ export function createCpuModule(){
                  * @param {string} name @returns {bigint}
                  */
                 readReg64: name=>started().readReg64(name),
+                /** @param {string} name @param {boolean} high */
+                readRegHalf: (name, high)=>started().readRegHalf(name, high),
                 /** @param {string} name @param {bigint} value */
                 writeReg64: (name, value)=>started().writeReg64(name, value),
+                /** @param {string} name @param {number} low @param {number} high */
+                writeRegHalves: (name, low, high)=>started().writeRegHalves(name, low, high),
                 /**
                  * One XMM register's four lanes, low first, as their bit
                  * patterns: where an x64 call passes a float argument.
@@ -2078,7 +2089,8 @@ export function createCpuModule(){
                     catch (e){
                         // A range error the slice could not get past: the host's
                         // stack spent -- translated code's calls nest on it
-                        // (`callDepth`) -- or memory refused. Nothing the program
+                        // (`callDepth`), and `f(...list)` of a long list is told so too -- or
+                        // memory refused. Nothing the program
                         // did faulted, so it is not offered a handler: the run
                         // stops as on a double fault, at the eip the machine holds.
                         if (!(e instanceof RangeError))
@@ -2098,10 +2110,10 @@ export function createCpuModule(){
                                 eip,
                                 detail: 'host stack exhausted at '
                                     + `0x${eip.toString(16).padStart(8, '0')}`
-                                    + `: translated code's nested calls (callDepth) overran this`
-                                    + ` thread's native stack (${e.name}: ${e.message}); the`
-                                    + ` engine measures callDepth at start, a run may name`
-                                    + ` a lower one`,
+                                    + `: this thread's native stack was spent, by translated code's`
+                                    + ' nested calls (callDepth, measured at start; a run may name'
+                                    + ' a lower one) or by the engine\'s own under them:'
+                                    + ` ${e.stack ?? e.message}`,
                             });
                         }
                         else

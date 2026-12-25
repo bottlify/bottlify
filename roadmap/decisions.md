@@ -1767,12 +1767,15 @@ Both translators drop a flag record that nothing reads before the next write of 
 (`deadFlagPass` over the region, `liveFlagsOut` across its blocks), and the analysis follows the
 code a block's early exits go on into, not the exception: a page fault, a misaligned SSE access or
 a string instruction finished by the interpreter that faults shows the context an `EFLAGS` whose
-arithmetic flags may be older than the interpreter's. The handler that resumes the faulting
+arithmetic flags may be older than the interpreter's. So does a context taken where a run ended
+before such a write - a turn's end, a suspended thread's: its way out stores no record, and the block
+holds an earlier one whole. The interpreters, a switch of threads and a region that goes on from there
+read it as any other and run the write first. The handler that resumes the faulting
 instruction, as a guard page or a lazily committed buffer does, runs the same code, which writes
 those flags again before it reads them. A division counts as reading every flag in the long-mode
 translator, since a divide error's handler usually goes on elsewhere. Keeping every record alive
 up to every access that may fault would undo most of what the analysis saves. The long-mode gate
-compares the arithmetic flags at a divide error only. *2026-10-26.*
+compares the arithmetic flags at a divide error only. *2026-10-26; where a run ends 2026-12-25.*
 
 **An SSE operation on a NaN gives the NaN the host's engine gives.** Both translators compute
 float lanes in wasm and do not put the processor's choice of NaN back by hand: on an x86 host the
@@ -2520,10 +2523,12 @@ failure - an empty handler is how games live with the check. With no handler the
 `_invoke_watson` ends it, STATUS_INVALID_CRUNTIME_PARAMETER (0xC0000417). msvcrt.dll keeps no
 handler, so its same functions answer EINVAL and go on. The refusal is found where every function
 of the runtimes says it, the errno set to EINVAL during a call that came through MSVCR80's or
-ucrtbase's export (`msvcrt/invalid-parameter.js`); a call one function of a runtime makes into
+ucrtbase's export (`msvcrt/invalid-parameter.js`); the secure printers refuse a buffer too small
+the same way with errno ERANGE, unless the count asks for the text cut (`_TRUNCATE`); a call one function of a runtime makes into
 another belongs to the call the program made. The ending is loud on purpose: an error in the
 journal names the function and its arguments, because a parameter Windows lets through and ours
-refuses is a defect of our check, not something to stay quiet about. *2026-11-15.*
+refuses is a defect of our check, not something to stay quiet about. *2026-11-15, the secure
+printers' ERANGE 2026-12-24.*
 
 **A256. A static import of a library found nowhere and carried by no Windows ends the process at
 its start with STATUS_DLL_NOT_FOUND; one Windows carries and the engine does not recreate lets it
@@ -3457,7 +3462,8 @@ pair, made by the C runtime's file as the process starts and the same for a libr
 a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
 The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
 `MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
-where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. `MSVCP140.dll` alone
+decides for 2015 to 2022: it stands over the engine's universal runtime, which stays. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
 

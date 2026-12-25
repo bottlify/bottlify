@@ -365,6 +365,7 @@ export function createModules(state){
                     retire(from);
                 }
             }
+            rt.madeLog?.died(record, 'moved');
             leaveHeld(record);
             if (held === undefined)
             {
@@ -383,7 +384,7 @@ export function createModules(state){
                     : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
                 const functions = regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
-                    ranAt: workMs(), keepUntil: 0, charged, sharedKey,
+                    ranAt: workMs(), keepUntil: 0, wentTimes: 0, charged, sharedKey,
                     wholeKey: whole === null ? undefined : runs,
                     elsewhere: false,
                     taken: taken.has(instance),
@@ -395,7 +396,9 @@ export function createModules(state){
                 setElsewhere(held, whole === 'paid');
             }
             held.records.add(record);
+            held.wentTimes = Math.max(held.wentTimes, goneRegions.times(record));
             record.held = held;
+            rt.madeLog?.placed(record);
         }
     };
     /**
@@ -586,11 +589,11 @@ export function createModules(state){
         }
     };
     /** Regions let go to the store, and remembered in case they come back.
-     * @param {RegionRecord[]} records */
-    const letGo = records=>{
+     * @param {RegionRecord[]} records @param {'unrun' | 'cold'} why */
+    const letGo = (records, why)=>{
         goneRegions.note(records);
         const from = new Set(records.map(record=>record.held));
-        rt.unpublish(records);
+        rt.unpublish(records, why);
         for (const held of from)
         {
             // Compiled code kept for others would outlive its last region here.
@@ -622,7 +625,8 @@ export function createModules(state){
             unrun.clear();
         }
         records.forEach(({ entry })=>unrun.add(entry));
-        letGo(records);
+        rt.stretches?.event(`let go never entered, ${records.length} regions`);
+        letGo(records, 'unrun');
     };
     /**
      * A module let go: its regions leave the entry hash, the table and its
@@ -642,7 +646,8 @@ export function createModules(state){
         {
             retire(key);
         }
-        letGo(records);
+        rt.stretches?.event(`let go, ${records.length} regions, ${held.bytes} bytes`);
+        letGo(records, 'cold');
         counts.evictions++;
         counts.evictedRegions += records.length;
     };
@@ -660,8 +665,10 @@ export function createModules(state){
      * Lets go the modules none of whose functions has been entered for `coldMs` of
      * the runtime's own work (`workMs`): a program's load and menu code, which a
      * level's frames never reach again, left to the store rather than held for the
-     * rest of the run. Swept a quarter of `coldMs` apart, so one goes up to a quarter
-     * of `coldMs` past that age; only between slices.
+     * rest of the run. One with a region that was let go and came back is kept twice as long
+     * for each time: code a program comes to seldom, and again, was thrown out and brought in at
+     * every turn. Swept a quarter of `coldMs` apart, so one goes up to a quarter of `coldMs`
+     * past its age; only between slices.
      */
     const evictCold = ()=>{
         takeUpCharges();
@@ -680,7 +687,7 @@ export function createModules(state){
         readMarks();
         for (const held of [...heldModules.values()])
         {
-            if (now - held.ranAt >= after)
+            if (now - held.ranAt >= after * 2 ** held.wentTimes)
             {
                 evict(held);
                 counts.evictedCold++;

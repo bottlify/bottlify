@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "e1c50ba5f",
+  "commit": "70ff01c51",
   "node": "v24.24.0"
  },
  "scenarios": {
@@ -212,7 +212,6 @@
      "bitBlt modules/core/src/layers/graphics/gdi/blit.js": 92.6,
      "call modules/core/src/layers/bridge/internal/callback.js": 222,
      "callGuest modules/core/src/layers/bridge/module.js": 26.4,
-     "callProcedure modules/core/src/layers/win32/user32/windows.js": 58.6,
      "chain modules/core/src/layers/bridge/internal/parking.js": 67.8,
      "channelsOf modules/core/src/layers/graphics/gdi/channels.js": 74,
      "clientOrigin modules/core/src/layers/win32/user32/frame.js": 58.5,
@@ -297,7 +296,6 @@
      "surfaces modules/core/src/layers/win32/user32/windows.js": 176,
      "takeNext modules/core/src/layers/win32/user32/windows.js": 23.5,
      "transform modules/core/src/layers/win32/gdi32/functions.js": 105,
-     "translated modules/core/src/layers/win32/user32/unicode.js": 41.3,
      "translatorReady modules/cork/src/runtime/translators.js": 47.2,
      "turn cellar/src/bell.js": 120,
      "updateOf modules/core/src/layers/win32/user32/paint.js": 10.4,
@@ -340,7 +338,6 @@
      "blitRows modules/core/src/layers/graphics/gdi/words.js": 133,
      "call modules/core/src/layers/bridge/internal/callback.js": 209,
      "callGuest modules/core/src/layers/bridge/module.js": 24.9,
-     "callProcedure modules/core/src/layers/win32/user32/windows.js": 66.4,
      "chain modules/core/src/layers/bridge/internal/parking.js": 64.2,
      "channelsOf modules/core/src/layers/graphics/gdi/channels.js": 77,
      "clientOrigin modules/core/src/layers/win32/user32/frame.js": 63.9,
@@ -348,7 +345,6 @@
      "clientSize modules/core/src/layers/win32/user32/frame.js": 59.3,
      "clipAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 65.4,
      "clipOf modules/core/src/layers/win32/gdi32/drawing.js": 108,
-     "clipped modules/core/src/layers/graphics/gdi/context.js": 46.7,
      "clipped.x modules/core/src/layers/graphics/gdi/context.js": 142,
      "compose modules/core/src/layers/graphics/gdi/screen.js": 1350,
      "contextOn modules/core/src/layers/win32/user32/paint.js": 46.1,
@@ -357,7 +353,6 @@
      "createContext modules/core/src/layers/win32/gdi32/functions.js": 299,
      "createPattern modules/core/src/layers/graphics/gdi/brush.js": 231,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 110,
-     "defWindowProc modules/core/src/layers/win32/user32/windows.js": 44.3,
      "defaultFor modules/core/src/layers/win32/user32/windows.js": 91.2,
      "destroyContext modules/core/src/layers/win32/gdi32/functions.js": 56.8,
      "dibSurface modules/core/src/layers/graphics/gdi/dib.js": 413,
@@ -366,7 +361,6 @@
      "drawnAreaOf modules/core/src/layers/win32/gdi32/drawing.js": 247,
      "endSleep cellar/src/bell.js": 51.8,
      "enter modules/core/src/layers/bridge/internal/callback.js": 135,
-     "everyKept modules/core/src/layers/kernel/internal/sync-words.js": 80.7,
      "expandRow modules/core/src/layers/graphics/webgpu/internal/presenter.js": 141,
      "finish modules/core/src/layers/bridge/internal/callback.js": 31.1,
      "flushPending modules/core/src/layers/graphics/webgpu/internal/presenter.js": 67.4,
@@ -433,7 +427,6 @@
      "suspended modules/core/src/layers/bridge/internal/callback.js": 60.2,
      "takeNext modules/core/src/layers/win32/user32/windows.js": 12.9,
      "transform modules/core/src/layers/win32/gdi32/functions.js": 810,
-     "translated modules/core/src/layers/win32/user32/unicode.js": 44.8,
      "translatorReady modules/cork/src/runtime/translators.js": 38.8,
      "turn cellar/src/bell.js": 111,
      "updateOf modules/core/src/layers/win32/user32/paint.js": 8.22,
@@ -717,7 +710,6 @@
    "engine": {
     "sites": {
      "account modules/core/src/layers/kernel/internal/threads.js": 0.04,
-     "foldName modules/core/src/system/text.js": 68.8,
      "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 81.2,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0381,
      "read modules/core/src/layers/filesystem/internal/page-file.js": 80.4,
@@ -812,6 +804,55 @@
      "view modules/core/src/layers/graphics/d3d8/commands.js": 6240
     },
     "numbers": 728
+   }
+  },
+  "load": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/win32/kernel32/files.js": 358,
+     "(anonymous) modules/core/src/layers/win32/kernel32/vfs.js": 106,
+     "(no JS caller)": 0.113,
+     "account modules/core/src/layers/kernel/internal/threads.js": 0.138,
+     "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 25.1,
+     "backRange modules/core/src/layers/cpu/internal/cork-host.js": 42.3,
+     "close modules/core/src/layers/filesystem/internal/handles.js": 86.4,
+     "decode modules/core/src/system/text.js": 236,
+     "deviceOf modules/core/src/layers/win32/kernel32/vfs.js": 142,
+     "driveRelative modules/core/src/layers/win32/kernel32/files.js": 160,
+     "findByte modules/core/src/layers/memory/internal/accessors.js": 58.4,
+     "foldName modules/core/src/system/text.js": 144,
+     "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 312,
+     "formatPath modules/core/src/layers/filesystem/internal/paths.js": 211,
+     "fullPath modules/core/src/layers/win32/kernel32/files.js": 387,
+     "insert modules/core/src/layers/win32/kernel32/heap.js": 122,
+     "isAbsolute modules/core/src/layers/win32/kernel32/files.js": 82.2,
+     "libraryAt modules/core/src/layers/win32/kernel32/files.js": 71.2,
+     "lookUp modules/core/src/layers/filesystem/internal/tree.js": 157,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.222,
+     "nameRefusal modules/core/src/layers/win32/kernel32/files.js": 167,
+     "onDrive modules/core/src/layers/filesystem/module.js": 169,
+     "onVolume modules/core/src/layers/filesystem/module.js": 194,
+     "open modules/core/src/layers/filesystem/internal/handles.js": 374,
+     "open modules/core/src/layers/filesystem/module.js": 133,
+     "open modules/core/src/layers/win32/kernel32/vfs.js": 77,
+     "openPath modules/core/src/layers/win32/kernel32/files.js": 63,
+     "openPathOnce modules/core/src/layers/win32/kernel32/files.js": 501,
+     "parentOf modules/core/src/layers/win32/kernel32/files.js": 24.6,
+     "place modules/core/src/layers/win32/kernel32/heap.js": 76.7,
+     "read modules/core/src/layers/filesystem/internal/page-file.js": 76,
+     "remember modules/core/src/layers/filesystem/internal/tree.js": 29.9,
+     "remove modules/core/src/layers/win32/kernel32/heap.js": 41.8,
+     "resolve modules/core/src/layers/filesystem/module.js": 143,
+     "settled modules/core/src/layers/win32/kernel32/heap.js": 30.8,
+     "stat modules/core/src/layers/filesystem/internal/page-file.js": 90.7,
+     "stat modules/core/src/layers/filesystem/internal/tree.js": 304,
+     "stat modules/core/src/layers/win32/kernel32/vfs.js": 261,
+     "stepAt cellar/src/buddy.js": 0.109,
+     "systemProgramAt modules/core/src/layers/win32/programs/table.js": 107,
+     "tell modules/core/src/layers/win32/kernel32/vfs.js": 83.6,
+     "wildcardName modules/core/src/layers/win32/kernel32/files.js": 83.1
+    },
+    "numbers": 88.3
    }
   }
  }

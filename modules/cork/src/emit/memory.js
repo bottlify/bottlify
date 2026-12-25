@@ -22,6 +22,7 @@ import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
+import { flagsWritten } from '../decode/flag-word.js';
 import { isX87Opcode } from '../decode/decoder.js';
 import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }
     from '../runtime/layout.js';
@@ -34,13 +35,14 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS, regionMark } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
-import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
-    optionalTables, u8Table } from './workspace.js';
+import { atWorkspaceEnd, closeTables, doublesOver, f64Table, i32Table, lastingI32Table, listOf,
+    openTables, optionalTables, u8Table, wordTable } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
     pageFlagsAt, helperMemory, staleSpanAt,
 } from './bases.js';
 
+/** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('./region.js').RegionEmitter} E */
 
 /**
@@ -885,12 +887,16 @@ export function addSpanHitHelper(m, codeHit, wide = false){
     return m.function(type, [ValType.i32], b);
 }
 
+/** In `windowHit`'s `last`: the code that asks reads the frame table, in a process of one run. */
+export const BY_TABLE = 4096;
+
 /**
  * Adds the helper `windowHit(address, last, from, to) -> 0|1`, the test of an
  * access group's window once its pages are flagged (`emitGroupChecks`):
- * whether the page of its first byte or of its byte `last` past it is
- * inaccessible, or a store to its bytes `from` to `to` past it reaches
- * translated code (none when `from` is past `to`).
+ * whether the page of its first byte or of its byte `last` past it is closed to
+ * the code that asks (`shutTo`), or a store to its bytes `from` to `to` past it
+ * reaches translated code (none when `from` is past `to`). Flat code asks unless
+ * `last` has `BY_TABLE`: a window is no longer, and flat code pays no byte for it.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
@@ -903,8 +909,9 @@ export function addWindowHitHelper(m, layout, spanHit){
     const wide = layout.space !== undefined;
     const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
     const b = new Body();
+    // Over a run, what closes a page to the caller is a local.
     /** @type {number[]} */
-    const locals = [];
+    const locals = layout.runBase === undefined ? [] : [i32];
     b.memory64 = helperMemory(layout, locals, 4);
     const flags = pageFlagsAt(layout);
     /** The address and `offset`, the local of one past it, added. @param {number} [offset] */
@@ -934,9 +941,28 @@ export function addWindowHitHelper(m, layout, spanHit){
     };
     page();
     b.loadAt('i32_8u', flags);
+    if (layout.runBase !== undefined)
+    {
+        b.localGet(1).i32const(BY_TABLE).op(I32.and);
+        b.if(EMPTY);
+        b.i32const(shutTo(layout, false)).localSet(4);
+        b.localGet(1).i32const(BY_TABLE).op(I32.xor).localSet(1);
+        b.else();
+        b.i32const(shutTo(layout, true)).localSet(4);
+        b.end();
+    }
     page(1);
     b.loadAt('i32_8u', flags);
-    b.op(I32.or).i32const(shutTo(layout, true)).op(I32.and);
+    b.op(I32.or);
+    if (layout.runBase !== undefined)
+    {
+        b.localGet(4);
+    }
+    else
+    {
+        b.i32const(shutTo(layout, false));
+    }
+    b.op(I32.and);
     b.if(EMPTY);
     b.i32const(1).op(0x0f); // return
     b.end();
@@ -1048,7 +1074,7 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  *     skips: (Set<number> | undefined)[] }} RegionPlan
  *     Each block inherits windows from one parent. Skips are other branches
  *     whose windows also cover the entry.
- * @typedef {{ first: Int32Array, ways: Int32Array }} Ways
+ * @typedef {{ first: Words, ways: Words }} Ways
  *     each block's ways in: block s's are `ways[first[s]]` up to `ways[first[s + 1]]`
  * @typedef {{ sym: Int32Array, delta: Float64Array, next: { n: number },
  *     isym?: Int32Array, iscale?: Int32Array, cuts?: Range[] }} Values
@@ -1347,9 +1373,9 @@ export class WindowPlan extends AccessSlots {
         super(i32Table(startOf[startOf.length - 1]));
         this.startOf = startOf;
         this.entry = i32Table(startOf.length - 1);
-        this.inherit = i32Table(this.entry.length).fill(-1);
-        this.skip = i32Table(this.entry.length);
-        this.skips = i32Table(0);
+        this.inherit = wordTable(this.entry.length, -1);
+        this.skip = wordTable(this.entry.length);
+        this.skips = wordTable(0);
         this.count = 0;
         /** @type {Int32Array[]} */
         this.rows = [];
@@ -1599,7 +1625,7 @@ export class WindowPlan extends AccessSlots {
                 (skips[t] ??= new Set()).add(this.skips[at]);
             }
         }
-        return { blocks: plans, entry, inherit: Array.from(this.inherit), skips };
+        return { blocks: plans, entry, inherit: listOf(this.inherit, blocks.length), skips };
     }
 }
 
@@ -1644,6 +1670,8 @@ const START = 4, BASE_DELTA = 5, INDEX_DELTA = 6;
 /** The planner's rows before it has a region. */
 /** @type {Int32Array} */
 const NO_ROWS = new Int32Array(0);
+const NO_TREE = { child: NO_ROWS, sibling: NO_ROWS, depth: NO_ROWS, first: NO_ROWS,
+    least: NO_ROWS, save: NO_ROWS };
 /** @type {Uint8Array} */
 const NO_BYTES = new Uint8Array(0);
 /** @type {Float64Array} */
@@ -1668,9 +1696,14 @@ function newPlanner(){
     let regs = 0;
     /** @type {Ways | null} */
     let into = null;
-    let startOf = NO_ROWS, inherit = NO_ROWS, slots = NO_ROWS;
-    let child = NO_ROWS, sibling = NO_ROWS, depth = NO_ROWS, first = NO_ROWS, least = NO_ROWS;
-    let save = NO_ROWS, sym = NO_ROWS, extra = NO_ROWS, buckets = NO_ROWS;
+    let startOf = NO_ROWS, slots = NO_ROWS, sym = NO_ROWS, buckets = NO_ROWS;
+    /** @type {Words} */
+    let inherit = NO_ROWS;
+    /** By block: the tree the walk goes down. @type {Record<'child' | 'sibling' | 'depth'
+     *     | 'first' | 'least' | 'save', Words>} */
+    let { child, sibling, depth, first, least, save } = NO_TREE;
+    /** @type {Words} */
+    let extra = NO_ROWS;
     let forks = 0;
     let delta = NO_DOUBLES;
     /** @type {Values} */
@@ -2147,12 +2180,12 @@ function newPlanner(){
         ({ startOf, inherit, slots } = plan);
         into = reach && count > 1 ? inheritance(blocks, entry, heads,
             options.edges ?? new BlockEdges(blocks, returns ?? new Map(), false), inherit) : null;
-        child = i32Table(count).fill(-1);
-        sibling = i32Table(count).fill(-1);
-        depth = i32Table(count);
-        first = i32Table(count + 1);
-        least = i32Table(count);
-        save = i32Table(count).fill(-1);
+        child = wordTable(count, -1);
+        sibling = wordTable(count, -1);
+        depth = wordTable(count);
+        first = wordTable(count + 1);
+        least = wordTable(count);
+        save = wordTable(count, -1);
         let saves = 0;
         for (let t = count - 1; t >= 0; t--)
         {
@@ -2205,13 +2238,16 @@ function newPlanner(){
                 }
             }
         }
-        least.set(depth);
+        for (let t = 0; t < count; t++)
+        {
+            least[t] = depth[t];
+        }
         sym = i32Table((forks + saves) * regs);
         delta = f64Table(sym.length);
         values = registerValues(regs);
         // The slot holds the first membership until all entries have been
         // visited. Only a memory push or call has a second membership.
-        extra = i32Table(first[count]);
+        extra = wordTable(first[count]);
         buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
         scratch.length = offsets.length = 0;
         open = 0;
@@ -2395,7 +2431,7 @@ export const HOST_OPS = new Set(['call', 'out', 'outs', 'in', 'ins', 'int', 'int
  * @param {import('../region.js').Block[]} blocks @param {number} entry
  * @param {Set<number> | undefined} heads
  * @param {BlockEdges} edges
- * @param {Int32Array} inherit
+ * @param {Words} inherit
  * @returns {Ways}
  */
 function inheritance(blocks, entry, heads, edges, inherit){
@@ -2407,7 +2443,7 @@ function inheritance(blocks, entry, heads, edges, inherit){
         loops[s] = loopsOnto(blocks[s]) ? 1 : 0;
     }
     // Each block's ways in, counted and then written (`Ways`).
-    const first = i32Table(count + 1);
+    const first = wordTable(count + 1);
     for (let e = 0; e < start[count]; e++)
     {
         if (use[e] & (WINDOW | RESET))
@@ -2419,7 +2455,7 @@ function inheritance(blocks, entry, heads, edges, inherit){
     {
         first[s + 1] += first[s];
     }
-    const ways = i32Table(first[count]);
+    const ways = wordTable(first[count]);
     // The first predecessor in emitting order wins a tie. Keep repeated ways.
     for (let p = 0; p < count; p++)
     {
@@ -3294,7 +3330,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         b.op(I32.or);
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
-        b.localGet(Local.addr).widenGuest().i32const(width - 1);
+        b.localGet(Local.addr).widenGuest()
+            .i32const(width - 1 | (e.context.flat || e.context.given.runBase === undefined ? 0
+                : BY_TABLE));
         if (stores > 0 && !plan.span(stores, 2))
         {
             b.i32const(plan.span(stores, 0) - lo).i32const(plan.span(stores, 1) - lo - 1)
@@ -3439,7 +3477,7 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         let strings = false;
         for (let i = 0; i < instructions.length; i++)
         {
-            forward &&= !(instructions[i].flagsWritten & DF);
+            forward &&= !(flagsWritten(instructions[i]) & DF);
         }
         // Group by entry register pair immediately. Once the stride is
         // known we can discard whole streams and resolve the two-access slots.
@@ -4299,7 +4337,7 @@ export function armFixed(e, address, size){
         && (address & 0xffff) <= 0x10000 - size)
     {
         e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
-            [pageAt(e, address), pageAt(e, address + size - 1)]);
+            pageAt(e, address), pageAt(e, address + size - 1));
     }
 }
 

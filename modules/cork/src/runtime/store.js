@@ -62,7 +62,7 @@ export function createStore(state){
      * @type {Map<string, number>}
      */
     const takenHere = new Map();
-    const { batchInstances, checkedAt, counts, formableFrom, inFlight, precisionAt, precisionFlags,
+    const { batchInstances, checkedAt, counts, formableFrom, precisionAt, precisionFlags,
         precisionOf, refused, regions, sharedModule, stamp, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
@@ -85,7 +85,8 @@ export function createStore(state){
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
-        + (settings.crossTailCalls === false ? 'X' : '')
+        // 'X' was the same with tail calls left that could go into another instance.
+        + (settings.crossTailCalls === false ? 'Y' : '')
         // Cut otherwise, the same code would be taken for the other's.
         + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')
@@ -141,7 +142,7 @@ export function createStore(state){
      * The key to ask for a formed region's own version (`storeKey`) where the record under
      * its key is of other bytes, or null.
      * @param {{ region: { hash: string } }} one @param {string} key  its `regionKey`
-     * @param {import('./cache.js').CachedRegion | null | undefined} cached  the record there
+     * @param {import('./cache.js').StoredRegion | null | undefined} cached  the record there
      */
     const besideKey = (one, key, cached)=>(cached?.shape !== undefined
         && cached.shape.hash !== one.region.hash ? `${key}/${one.region.hash}` : null);
@@ -233,7 +234,7 @@ export function createStore(state){
                     ? cached : null), ()=>null);
         }));
         /** @type {Map<string, { record: import('./state.js').RegionRecord,
-         *     cached: import('./cache.js').CachedRegion }[]>} */
+         *     cached: import('./cache.js').StoredRegion }[]>} */
         const byModule = new Map();
         const left = [];
         for (const [i, record] of records.entries())
@@ -263,7 +264,7 @@ export function createStore(state){
             }
             for (const { record, cached } of ones)
             {
-                waiting.push({ one: record, built: cached, instance,
+                waiting.push({ one: record, words: cached.words, at: 0, instance,
                     source: taken instanceof Cut ? taken : key,
                     bytes: taken instanceof Cut ? taken.bytes : taken,
                     relink: { store: null, key } });
@@ -408,9 +409,9 @@ export function createStore(state){
      * the record was made of. A record of other bytes is passed over for the one kept
      * beside it under the formed region's hash (`beside`, `storeKey`).
      *
-     * @param {any} one @param {import('./cache.js').CachedRegion | null} cached
-     * @param {import('./cache.js').CachedRegion | null} [beside]  the record at `besideKey`
-     * @returns {import('./cache.js').CachedRegion | null}
+     * @param {any} one @param {import('./cache.js').StoredRegion | null} cached
+     * @param {import('./cache.js').StoredRegion | null} [beside]  the record at `besideKey`
+     * @returns {import('./cache.js').StoredRegion | null}
      */
     const accepted = (one, cached, beside = null)=>{
         const stood = one.region.summary === undefined ? null : one.region;
@@ -734,7 +735,7 @@ export function createStore(state){
         const at = Math.floor(owner / 16);
         // Its start may be a block of another region that lacks this one.
         if (rt.recordOf.get(entries.entryOf(at, owner % 16))?.entry === at
-            || inFlight.has(owner) || !translatable(at)
+            || rt.candidates.flying(Math.floor(owner / 16), owner % 16) || !translatable(at)
             || sentToOwner.has(keyOf(eip, top)))
         {
             return -1;
@@ -798,7 +799,7 @@ export function createStore(state){
      * are gone.
      *
      * @param {any} one  a formed region
-     * @param {import('./cache.js').CachedRegion | null} cached
+     * @param {import('./cache.js').StoredRegion | null} cached
      * @param {import('./state.js').StoredModule | Cut | null} [moduleBytes]  compiled
      *     already where a runtime sharing the store compiled it
      */
@@ -896,7 +897,7 @@ export function createStore(state){
      * with a module of its own or a batch this run has an instance of. What
      * `lookUpOn` and `lookUpLater` both settle a hit by.
      *
-     * @param {import('./cache.js').CachedRegion | null | undefined} cached
+     * @param {import('./cache.js').StoredRegion | null | undefined} cached
      * @returns {string | undefined}
      */
     const moduleWanted = cached=>{
@@ -912,8 +913,9 @@ export function createStore(state){
     /** The same for the choice between a cut and the whole: one another executor of the process
      * runs whole is had whole for next to nothing, so a cut of it is never worth it, up to the
      * size a thread may walk at a time (`sharedWholeBytes`). @param {string} key */
-    const spentOn = key=>(rt.codeShared?.moduleElsewhere(key) === true
-        ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
+    const spentOn = key=>(settings.cutStored === false ? Infinity
+        : rt.codeShared?.moduleElsewhere(key) === true
+            ? Math.max(costOn(key), settings.sharedWholeBytes) : costOn(key));
     /** A cut of so many regions was taken, or the batch whole (`cut` null).
      * @param {string} key @param {number} count @param {number | null} cut  its bytes
      * @param {number} bytes  the batch's */
@@ -935,7 +937,7 @@ export function createStore(state){
      * (`cutWorth`), or all of it.
      * @template {Uint8Array | WebAssembly.Module} M
      * @param {string} key @param {M | null} module  compiled: on this thread already, and taken
-     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
+     * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
      * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
      * @returns {import('./state.js').StoredModule | Cut | null}  null for no module
      */
@@ -949,7 +951,7 @@ export function createStore(state){
         noteCut(key, names.size, cut?.length ?? null, module.length);
         return cut === null ? keep(module) : new Cut(cut);
     };
-    /** @param {(import('./cache.js').CachedRegion | null)[]} wanted */
+    /** @param {(import('./cache.js').StoredRegion | null)[]} wanted */
     const namesOf = wanted=>new Set(wanted.map(one=>one?.exportName ?? 'r0'));
     /**
      * A stored batch's regions made a module by a translator, which reads the store itself: on
@@ -958,7 +960,7 @@ export function createStore(state){
      * is done here as without one (`storedModule`).
      *
      * @param {any} store @param {string} key
-     * @param {(import('./cache.js').CachedRegion | null)[]} wanted
+     * @param {(import('./cache.js').StoredRegion | null)[]} wanted
      */
     const madeApart = (store, key, wanted)=>{
         const names = namesOf(wanted);
@@ -1036,7 +1038,7 @@ export function createStore(state){
      * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
      *
      * @param {any} store @param {string} key
-     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
+     * @param {(import('./cache.js').StoredRegion | null)[]} wanted  the step's hits in it
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
      *     [bytes]
      * @returns {import('./state.js').StoredModule | Cut | null | undefined
@@ -1108,10 +1110,12 @@ export function createStore(state){
         {
             answer = take ? take(key) : store.getNow(key);
         }
-        if (answer === undefined || answer === null)
+        if (answer === undefined)
         {
             return answer;
         }
+        // None is an answer too: asked again by the next look of the same batch, it was the
+        // half of what an empty store was asked.
         const cached = decoded(answer);
         known.set(key, cached);
         return cached;
@@ -1151,8 +1155,8 @@ export function createStore(state){
         let keys = null;
         for (let at = from; at < step.batch.length; at++)
         {
-            const key = step.batch[at][0];
-            const eip = step.batch[at][1];
+            const key = step.batch[at];
+            const eip = Math.floor(key / 16);
             const owner = storedOwner(eip, key % 16);
             const entry = owner >= 0 ? Math.floor(owner / 16) : eip;
             if (asked)
@@ -1475,7 +1479,7 @@ export function createStore(state){
         // A batch module is read once for every record naming it.
         /** @type {Map<string, Promise<import('./state.js').StoredModule | Cut | null>>} */
         const modules = new Map();
-        /** @param {string} key @param {(import('./cache.js').CachedRegion | null)[]} wanted */
+        /** @param {string} key @param {(import('./cache.js').StoredRegion | null)[]} wanted */
         const moduleOf = (key, wanted)=>{
             let pending = modules.get(key);
             if (pending === undefined)

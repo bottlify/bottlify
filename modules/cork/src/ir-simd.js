@@ -18,6 +18,7 @@
  */
 
 import { CF, OF, PF, SF, ZF } from './decode/table.js';
+import { flagsDefined } from './decode/flag-word.js';
 import { isDoubleNaN, isSingleNaN, narrowNaN, widenNaN } from './nan-bits.js';
 
 /**
@@ -1577,7 +1578,7 @@ function stringCompare(a, b, imm, lengthA, lengthB){
 /** @param {import('./ir.js').EvalState} state
  * @param {import('./decode/decoder.js').Instruction} instruction @param {number} flags */
 function writeFlags(state, instruction, flags){
-    const written = instruction.flagsWritten & ~instruction.flagsUndefined;
+    const written = flagsDefined(instruction);
     state.eflags = (state.eflags & ~written | flags & written) >>> 0;
 }
 

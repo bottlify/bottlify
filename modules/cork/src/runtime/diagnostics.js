@@ -20,7 +20,8 @@ import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
 import { emitBatch } from './emit-built.js';
-import { ANY_TOP, keyOf } from './entries.js';
+import { ANY_TOP } from './entries.js';
+import { createStretches } from './untranslated-stretches.js';
 import { PageFlag } from './pages.js';
 import { Tables, frameRuns, hashSlotsOf } from './layout.js';
 import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
@@ -56,22 +57,23 @@ const STATE_BYTES = Object.freeze({
 });
 
 /**
- * What a runtime's state holds of the JS heap, estimated by kind from what it
- * counts (`STATE_BYTES`): its regions' records with those
- * of their facts (`factBytes`) that lie in no page of the run's, the code bytes some of them
- * keep (`sources`, counted whole), their summaries, the entries with those of their
- * rows (`entryBytes`) that lie in no page of the run's, the queue and
- * the addresses it remembers, and the code pages it keeps copies of (counted
+ * What a runtime's state holds of the JS heap, estimated by kind from what it counts
+ * (`STATE_BYTES`): its regions' records with those of their facts (`factBytes`) that lie in no
+ * page of the run's, the code bytes some of them keep (`sources`, counted whole), their
+ * summaries, the entries with those of their rows (`entryBytes`) that lie in no page of the
+ * run's, likewise the candidates' (`candidateBytes`), the addresses whose misses it counts,
+ * and the code pages it keeps copies of (counted
  * whole).
  *
  * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
- *     factBytes: number, remembered: number,
+ *     factBytes: number, candidateBytes: number, remembered: number,
  *     pageBytes: Map<number, Uint8Array> }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
  *     queue: number, codePages: number, total: number }}
  */
 export function stateBytesOf(kept){
-    const { regions, entries, entryBytes, factBytes, remembered, pageBytes } = kept;
+    const { regions, entries, entryBytes, factBytes, candidateBytes, remembered,
+        pageBytes } = kept;
     const B = STATE_BYTES;
     let records = factBytes;
     let sources = 0;
@@ -92,7 +94,7 @@ export function stateBytesOf(kept){
         codePages += B.bytesBeside + bytes.length;
     }
     const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
-        queue: remembered * B.remembered, codePages };
+        queue: candidateBytes + remembered * B.remembered, codePages };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
 
@@ -249,6 +251,8 @@ export function createDiagnostics(state){
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
         lookedUpNow: 0, lookedUpLater: 0, lookedUpInPart: 0,
+        // Regions taken from the store with no translator free (`takeStored`).
+        takenBeside: 0,
         // Asks of a store that answers a turn later for records not yet formed (`askBefore`).
         askedBefore: 0,
         // Calls that formed part of a batch and left the rest to a later one
@@ -310,20 +314,22 @@ export function createDiagnostics(state){
      * @type {{ at: number, ms: number, what: string }[]}
      */
     const stalls = [];
+    const stretches = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
+        ? createStretches() : null;
     /** Of translation alone, and from `HELD_MS` on: by what it was, how often and the longest.
      * @type {Record<string, { times: number, longestMs: number }>} */
     const heldBy = {};
     /** Where an address asked for and not translated stands (`hotWaits`): the first that fits.
      * @param {number} address */
     const standingOf = address=>{
-        const keys = Array.from({ length: 8 }, (_, top)=>keyOf(address, top));
-        const heat = Math.max(...keys.map(key=>(rt.queue.has(key) ? rt.heatOf.get(key) ?? 0 : -1)));
-        const barren = keys.find(key=>rt.barrenWhy.has(key));
+        const tops = Array.from({ length: 8 }, (_, top)=>top);
+        const heat = Math.max(...tops.map(top=>rt.candidates.heatOf(address, top)));
+        const barren = rt.barrenAt(address);
         return heat >= 0 ? `queued at heat ${heat}`
-            : keys.some(key=>rt.inFlight.has(key)) ? 'with a translator'
-                : barren !== undefined ? `barren: ${rt.barrenWhy.get(barren)}`
+            : tops.some(top=>rt.candidates.flying(address, top)) ? 'with a translator'
+                : barren !== null ? `barren: ${barren}`
                     : rt.closedIn.has(address) ? 'closed in a loop'
-                        : keys.some((_, top)=>rt.entries.entryOf(address, top) >= 0)
+                        : tops.some(top=>rt.entries.entryOf(address, top) >= 0)
                             ? 'has an entry of another\'s'
                             : rt.entries.isBlocked(address) ? 'a region\'s block with no entry'
                                 : 'turned away, not asked for since';
@@ -412,9 +418,9 @@ export function createDiagnostics(state){
         {
             return `barren (${barren})`;
         }
-        for (const eip of rt.queue.values())
+        for (let top = 0; top < 8; top++)
         {
-            if (eip === address)
+            if (rt.candidates.heatOf(address, top) >= 0)
             {
                 return 'queued';
             }
@@ -451,6 +457,15 @@ export function createDiagnostics(state){
                 ? 'closed, copied' : 'closed';
         }
         return 'unknown';
+    };
+
+    /** With `translateFirst`, the instructions left to the interpreter, by why.
+     * @type {Record<string, number>} */
+    const interpretedFirst = {};
+    /** @param {number} address @param {number} count
+     * @param {string} [why]  where a region stands there and left */
+    const refusedFirst = (address, count, why = missReason(address))=>{
+        interpretedFirst[why] = (interpretedFirst[why] ?? 0) + count;
     };
 
     /** The last `hotForms` answer and when it was taken. @type {{ at: number, forms: any } | null} */
@@ -730,6 +745,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             translatedShare: translatedShare(),
+            ...settings.translateFirst ? { interpretedFirst: { ...interpretedFirst } } : {},
             retired: rt.corkRetired,
             // All there were here, the interpreter's too.
             allRetired: rt.allRetired(),
@@ -756,6 +772,7 @@ export function createDiagnostics(state){
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,
             lookedUpNow: counts.lookedUpNow,
+            takenBeside: counts.takenBeside,
             lookedUpLater: counts.lookedUpLater,
             lookedUpInPart: counts.lookedUpInPart,
             askedBefore: counts.askedBefore,
@@ -816,13 +833,14 @@ export function createDiagnostics(state){
             x87RelaxedReads: counts.x87RelaxedReads,
             ...nanFirst(view(), layout),
             stalls: [...stalls],
+            ...stretches === null ? {} : { stretches: stretches.report() },
             ...settings.timings === true
                 ? { heldOver: HELD_MS, held: Object.fromEntries(
                     Object.entries(heldBy).map(([what, one])=>[what, { ...one }])) } : {},
             invalidations: counts.invalidations,
             dropped: counts.dropped,
-            queued: rt.queue.size,
-            barren: rt.barren.size,
+            queued: rt.candidates.queued,
+            barren: rt.candidates.barren,
             // The entries' rows, in the run's spare pages and in arrays of their own.
             entryBytes: entries.bytes(),
             // What the regions were formed of (`region-facts.js`), the same way.
@@ -948,8 +966,8 @@ export function createDiagnostics(state){
             // The JS heap this state takes, estimated by kind from its counts.
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
                 entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
-                remembered: rt.queue.size + rt.barren.size + rt.exitTargets.size
-                    + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
+                candidateBytes: rt.candidates.words.bytes().own,
+                remembered: rt.exitTargets.size + (rt.misses?.size ?? 0),
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && table ? { entryLooks: entries.looks() } : {},
@@ -989,10 +1007,10 @@ export function createDiagnostics(state){
                     {
                         tops |= entries.entryOf(address, top) >= 0 ? 1 << top : 0;
                     }
-                    let pending = rt.coveredOut.get(keyOf(address, ANY_TOP)) ?? 0;
+                    let pending = rt.candidates.coversOf(address, ANY_TOP);
                     for (let top = 0; top < 8; top++)
                     {
-                        pending += rt.coveredOut.get(keyOf(address, top)) ?? 0;
+                        pending += rt.candidates.coversOf(address, top);
                     }
                     return { address, ...one, tops, coveredOut: pending,
                         closed: rt.closedIn.has(address), why: missReason(address) };
@@ -1028,6 +1046,7 @@ export function createDiagnostics(state){
         CALL_SITES_CAP,
         counts,
         noteStall,
+        stretches,
         noteHeld,
         exits,
         untranslatedBy,
@@ -1037,6 +1056,7 @@ export function createDiagnostics(state){
         trace,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics,

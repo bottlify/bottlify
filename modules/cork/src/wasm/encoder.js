@@ -487,7 +487,8 @@ export class Body {
         const word = index >>> 4;
         if (word >= this.touched.length)
         {
-            const grown = this.allocate(Math.max(word + 1, 4, this.touched.length * 2));
+            // A power of two of words, as a table's kept view is met by its length.
+            const grown = this.allocate(1 << 32 - Math.clz32(Math.max(word, 15)));
             grown.set(this.touched);
             grown.fill(0, this.touched.length);
             this.touched = grown;

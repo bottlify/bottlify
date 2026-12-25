@@ -245,13 +245,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * bytes, those regions, the translated instructions (`corkRetired`) and the
  * time (`ranAt`) when one of its functions was last seen entered (its
  * `entered`, read by `readMarks`), and until when one brought back after an
- * eviction is kept whatever that says; `charged`, its bytes taken from the
+ * eviction is kept whatever that says; `wentTimes`, the most times one of its regions had been
+ * let go as it came; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
  * it was read from the store or another runtime (`noteTaken`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, charged: number, sharedKey?: string, wholeKey?: string,
+ *     keepUntil: number, wentTimes: number, charged: number, sharedKey?: string, wholeKey?: string,
  *     elsewhere: boolean,
  *     taken: boolean,
  *     entered: WebAssembly.Global }} Held
@@ -298,9 +299,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} [entryMisses]  held before the first instruction
  * @property {number} [heldMisses]  the times it left held in the span of instructions below
  * @property {number} [heldSpan]  the span it last left held in (`HELD_SPAN` in variants.js)
- * @property {number} [runMisses]  accesses it left for that its space's run does not have, in
- *     the span `runSpan` (`runMissed`)
- * @property {number} [runSpan]
+ * @property {number} [runMisses]  accesses it left for that its space's run does not have
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it
@@ -324,9 +323,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
-/** @typedef {{ fresh: any, request: Pick<Parameters<
- *     typeof import('./first-batch.js').formBatch>[0], 'jobs' | 'ram' | 'around'> }} FirstAsk
- *     fresh: how a region the translator adds is compiled */
+/** @typedef {{ fresh: any, request: { jobs: Uint32Array, count: number }
+ *     & Pick<Parameters<typeof import('./first-batch.js').formBatch>[0], 'ram' | 'around'>
+ *     }} FirstAsk
+ *     fresh: how a region the translator adds is compiled; jobs: `first-rows.js` */
 
 /**
  * A translation worker: loaded once it has answered its first message (`ready`), with at
@@ -355,10 +355,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  */
 
 /**
- * A region a batch publishes later (`publishOn`): it, its translation and its module's instance,
+ * A region a batch publishes later (`publishOn`): it, its translation, which begins at `at` of
+ * `words` (`record-words.js`), and its module's instance,
  * or null for a store hit of a module to compile first, by its `source` (`instanceFor`). With
  * `relink`, `one` runs and moves to the instance; `keep`, one made anew goes to the store.
- * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
+ * @typedef {{ one: any, words: Uint32Array, at: number, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
  *     relink?: { store: any, key: string | undefined, options?: string },
  *     keep?: { store: any, key: string | undefined, options?: string } }} Waiting
@@ -396,18 +397,19 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * `lookup`: the store's answers so far (`lookUpOn`), null once the store
  * cannot answer at once. `known`: what the store answered for the batch's
  * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
- * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
- * an owned record with its metadata. A borrowed record only ever contributes metadata.
- * @typedef {Uint8Array | import('./cache.js').CachedRegion | null} Candidate
+ * translator is to form (`first-asked.js`), null where they are formed here. `stored`: only
+ * what the store holds goes, and so many of the batch were asked for (`takeStored`). Decoding
+ * replaces an owned record with its metadata. A borrowed record only ever contributes metadata.
+ * @typedef {Uint8Array | import('./cache.js').StoredRegion | null} Candidate
  * @typedef {{ fetched: boolean,
- *     cached: (import('./cache.js').CachedRegion | null)[], wanted: string[] | null,
+ *     cached: (import('./cache.js').StoredRegion | null)[], wanted: string[] | null,
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
- * @typedef {{ batch: [number, number][], next: number, formed: any[],
+ * @typedef {{ batch: number[], next: number, formed: any[],
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
- *     asking?: boolean, firsts?: any[] | null }} Forming
+ *     asking?: boolean, firsts?: any[] | null, stored?: number }} Forming
  */
 
 /**

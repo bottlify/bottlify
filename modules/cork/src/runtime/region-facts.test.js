@@ -13,6 +13,7 @@ import { Tables } from './layout.js';
 import { PAGE_WORDS } from './paged-words.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { createWordRuns, roomOf } from './word-runs.js';
+import { builtWords } from '../testing/built-words.fixture.js';
 
 /** @typedef {{ pages: Set<number>, reads?: Set<number>, formable?: Set<number>,
  *     labels: number[], closed: number[],
@@ -36,7 +37,8 @@ function covered(code){
 }
 
 /** @param {RegionFacts} facts @param {Facts} of */
-const putOf = (facts, of)=>facts.put(summaryOfLists(of), of.labels, of.closed);
+const putOf = (facts, of)=>facts.put(summaryOfLists(of),
+    builtWords({ labels: of.labels, closed: of.closed }), 0);
 
 /** What the runtime asks of a region's facts, of the words. @param {RegionFacts} facts
  * @param {number} at @param {number[]} probes */
@@ -138,11 +140,14 @@ for (const where of ['spare pages', 'arrays of its own'])
                     assert.deepEqual(asked(facts, one.facts, probes),
                         plain(one.of, probes));
                     const { labels } = one.of;
-                    assert.ok(facts.labelled(one.facts, [...labels]));
+                    /** @param {ArrayLike<number>} those */
+                    const labelled = those=>facts.labelled(one.facts,
+                        builtWords({ labels: those }), 0);
+                    assert.ok(labelled(labels));
                     const other = [...labels];
                     other[pick(other.length)]++;
-                    assert.ok(!facts.labelled(one.facts, other));
-                    assert.ok(!facts.labelled(one.facts, labels.slice(2)));
+                    assert.ok(!labelled(other));
+                    assert.ok(!labelled(labels.slice(2)));
                 }
             }
             // All dropped and put again, in another order, they need no more room.

@@ -37,7 +37,8 @@ const LIMIT_MS = 120_000;
  */
 export function namedTests(source){
     return [...source.matchAll(/^test\((['"])((?:\\.|(?!\1).)*)\1/gm)]
-        .map(match=>match[2].replace(/\\(.)/g, '$1')).filter(name=>NAMED.some(words=>name.includes(words)));
+        .map(match=>match[2].replace(/\\(.)/g, '$1'))
+        .filter(name=>NAMED.some(words=>name.includes(words)));
 }
 
 /**

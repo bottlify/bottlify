@@ -24,6 +24,7 @@ import { atWorkspaceEnd, openTables, closeTables, i32Room, i32Table, lastingI32T
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, DecodeWorkspace, isX87Opcode } from './decode/decoder.js';
+import { flagsWritten } from './decode/flag-word.js';
 import { whole } from './whole.js';
 import { PageSet } from './page-set.js';
 import { switchTable64 } from './region-switch64.js';
@@ -146,6 +147,12 @@ const TERMINAL = new Set(['ret', 'indirect', 'call', 'trap', 'hlt', 'refused', '
 /** The blocks of a region, at most, unless forming says otherwise (the runtime's
  * `maxRegionBlocks`). */
 export const REGION_BLOCKS = 128;
+/**
+ * The kinds of way out a region's epilogue stores for (`planPaths`): all it
+ * writes, and the sets of locals most of its ways out need. Each kind's stores
+ * are written once in the epilogue, the kinds joining after them.
+ */
+export const EXIT_KINDS = 8;
 const REGION_BYTES = 8192;
 /** The callee a direct call is formed into its caller with, at most: a leaf,
  * or one with direct calls of its own (formed one level deep; the runtime's
@@ -1432,7 +1439,7 @@ function switchTable(read, block, blocks, looks, most = SWITCH_ENTRIES){
             continue;
         }
         let at = looked.length - 2;
-        while (at >= 0 && looked[at].flagsWritten === 0)
+        while (at >= 0 && flagsWritten(looked[at]) === 0)
         {
             at--;
         }

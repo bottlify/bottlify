@@ -21,6 +21,7 @@
  */
 
 import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
+import { flagsDefined } from './decode/flag-word.js';
 import { SYSTEM_TABLES, cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
 import { LOCKABLE } from './decode/decoder.js';
@@ -380,7 +381,7 @@ function write(state, op, operand, value){
  * @param {EvalState} state @param {import('./decode/decoder.js').Instruction} instruction
  * @param {number} flags @param {number} [written] */
 function setFlags(state, instruction, flags,
-    written = instruction.flagsWritten & ~instruction.flagsUndefined)
+    written = flagsDefined(instruction))
 {
     state.eflags = (state.eflags & ~written | flags & written) >>> 0;
 }

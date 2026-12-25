@@ -20,6 +20,7 @@ import { PAGE_WORDS } from './paged-words.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { SUMMARY_PARTS } from './summary.js';
 import { SHARED } from './region-words.js';
+import { builtWords } from '../testing/built-words.fixture.js';
 
 const fn = ()=>0;
 
@@ -54,7 +55,8 @@ async function tables(seed){
         const summary = new Uint32Array(SUMMARY_PARTS + 2 * blocks.length);
         summary[0] = blocks.length;
         summary.set(blocks.flat(), SUMMARY_PARTS);
-        const held = { facts: facts.put(/** @type {any} */ (summary), [], []) };
+        const held = { facts: facts.put(/** @type {any} */ (summary),
+            builtWords({}), 0) };
         const top = next(3) === 0 ? next(8) : ANY_TOP;
         const slots = blocks.filter(([start])=>entries.entryOf(start, top) < 0)
             .map(([start], i)=>entries.add(start, fn, i, top));

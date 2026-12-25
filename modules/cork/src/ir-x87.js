@@ -781,7 +781,7 @@ function tagWord(state){
     {
         const value = state.f80[k];
         const tag = (state.empty >>> k & 1) !== 0 ? 3
-            : Number.isNaN(value) ? 2 : value === 0 ? 1 : 0;
+            : !Number.isFinite(value) ? 2 : value === 0 ? 1 : 0;
         word |= tag << (2 * k);
     }
     return word & 0xffff;

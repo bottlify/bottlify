@@ -16,7 +16,7 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
-    describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
+    describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
 
@@ -293,13 +293,16 @@ test('frame lines separate the current runs from backing over time', ()=>{
     assert.match(line, /faults: real 8, later 9, brought back 15, timed out 0, failed 2/);
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
+    assert.match(line, /^frames: none has a home, code reads the frame table; 3 mapped/);
+    assert.match(describeFrames({ ...runs, home: 2 }), /^frames: at home 50.0 % of 4; 3 mapped/);
+    assert.match(describeFrames({ ...runs, home: 0 }), /^frames: at home 0.0 % of 4;/);
 });
 
 test('the line of a flat process\'s run says why it was left and how its frames lay then', ()=>{
     const runHomes = { strays: 3, kept: 0, pieces: 0, largest: [], homeWaits: 5,
         homeWaitUs: 7300, homeWaitMostUs: 2100, wentHome: 40 };
-    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off their'
-        + ' homes, 0 of them for what others have there; 40 gone home before;'
+    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off'
+        + ' homes of their own, 0 of them for what others have there; 40 gone home before;'
         + ' homes waited for 5 times, 7.3 ms in all, 2.1 at most');
     const line = describeRun({ runHomes, runLeft: { ...runHomes, strays: 328, kept: 167,
         pieces: 2, largest: [{ frame: 0x40, length: 118 }, { frame: 1, length: 49 }],
@@ -374,9 +377,20 @@ test('what two executors hold alike is told by module and by region', ()=>{
 test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
     assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
         relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
-        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
+        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] },
+    wasm: { made: 3 << 20, dead: 2 << 20, minutes: { 0: { made: 3 << 20, dead: 2 << 20 } },
+        deaths: { written: { regions: 1, bytes: 0, never: 0, neverBytes: 0, alongBytes: 0,
+            againBytes: 0 },
+        moved: { regions: 4, bytes: 2 << 20, never: 1, neverBytes: 1 << 20,
+            alongBytes: 1 << 19, againBytes: 1 << 20 } } } }),
     ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
-        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2',
+        'wasm made 3.0 MiB, of it alive 1.0: 3.00 made to one alive',
+        'wasm of minute 0: made 3.0 MiB, dead 2.0',
+        'died, moved: 4 regions, 2.0 MiB; never entered 1, 1.0 MiB; not asked for 0.5; moved '
+            + 'before 1.0',
+        'died, written: 1 regions, 0.0 MiB; never entered 0, 0.0 MiB; not asked for 0.0; moved '
+            + 'before 0.0']);
 });
 
 test('the held regions are told by why they were made, those never entered first', ()=>{
@@ -572,6 +586,10 @@ test('a watch of memory given back says what it looked at, and that it did not',
 test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
     assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf),
         'memory: oneRun true, read at a constant');
+    // What the stand's System Shock had, 3.9 frames a second for 6.1, and no line said it.
+    assert.match(describeMemoryRoad({ oneRun: true, framesMapped: true, framesMappedAt:
+        { frame: 4485, retired: 0 }, runLeft: { why: 'its memory lies where it does not look' } },
+    flatBytesOf), /^!!! THE RUN WAS LEFT.*does not look, first at 0x11850000, after 0 inst/);
     const slow = describeMemoryRoad({ oneRun: false,
         noRunFor: 'the bottle has too few places' }, mb=>(mb >= 384 * MIB ? 1 : 0));
     assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
@@ -608,4 +626,12 @@ test('the entry hash is said full, aloud, once entries are left to the host', ()
         'entry hash: 65536 of 262144 slots live (25 %)');
     assert.match(describeEntryHash({ entries: 196608, entriesAll: 200000, hashSlots: 1 << 18 }),
         /^!!! THE ENTRY HASH IS FULL: 196608 of 262144 .*3392 entries reached through the host/);
+});
+
+test('a stretch not translated is told with what came before it, and none is said so', ()=>{
+    assert.deepEqual(describeStretches({ stretches: [{ at: 1000, ms: 300, interpreted: 9, eip: 0x40,
+        events: ['-10 relink begins, 3 regions'] }] }), ['not translated for 300 ms at 1000: 9'
+        + ' instructions, at 0x40; ms from its start: -10 relink begins, 3 regions']);
+    assert.match(describeStretches({ stretches: [] })[0], /none of 100 ms/);
+    assert.match(describeStretches({})[0], /not measured/);
 });

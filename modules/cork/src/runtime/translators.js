@@ -52,7 +52,7 @@ export function createTranslators(state){
     const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
         sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
-    const { counts, inFlight, noteHeld, noteWay, refused } = rt;
+    const { candidates, counts, noteHeld, noteWay, refused } = rt;
 
     // A run without frames has no work to hide the round trip behind.
     const workerWanted = settings.workerUrl !== undefined
@@ -86,7 +86,16 @@ export function createTranslators(state){
         return scanning;
     };
     /** Whether any translator takes batches, free or not. */
-    const translatorReady = ()=>translators.some(one=>one.ready && !one.leaving);
+    const translatorReady = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (translators[k].ready && !translators[k].leaving)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /**
      * Whether a translator was made and has not loaded yet -- or none is
      * opened here and the host's pool has yet to lend the first: what is asked
@@ -94,7 +103,16 @@ export function createTranslators(state){
      */
     const translatorLoading = ()=>translators.some(one=>!one.ready)
         || (awaitingLend && translators.length === 0);
-    const batchesOut = ()=>translators.some(one=>one.pending !== null);
+    const batchesOut = ()=>{
+        for (let k = 0; k < translators.length; k++)
+        {
+            if (translators[k].pending !== null)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Whether work that can wait has a translator to wait for: one here, or a pool's, which
      * takes an idle one back and lends it again. */
     const translatorComes = ()=>workerUrl !== null && !workerClosed
@@ -107,12 +125,6 @@ export function createTranslators(state){
     /** What a host's pool lends by, as it rises: the milliseconds emitted here, and the times
      * work waited - it emits nothing, and the pool took the last one back as idle. */
     const translatorDemand = ()=>rt.emittedHereMs + wanted;
-    /**
-     * Count entries covered through publication. A loop met while its module
-     * compiles would otherwise be formed again by the next free worker.
-     * @type {Map<number, number>}
-     */
-    const coveredOut = new Map();
     /**
      * Where a formed region's blocks will be entries once it is published: at
      * any top, or at its entry's where it has x87 in it -- a block whose stack
@@ -127,13 +139,20 @@ export function createTranslators(state){
             return [keyOf(one.region.entry, one.entryTop)];
         }
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
-        return one.region.entries.map(start=>keyOf(start, top));
-    };
-    /** @param {number[]} keys @returns {number[]} the keys */
-    const cover = keys=>{
-        for (const key of keys)
+        const { entries: starts } = one.region;
+        const keys = new Array(starts.length);
+        for (let i = 0; i < keys.length; i++)
         {
-            coveredOut.set(key, (coveredOut.get(key) ?? 0) + 1);
+            keys[i] = keyOf(starts[i], top);
+        }
+        return keys;
+    };
+    /** Covered until they are published: a loop met while its module compiles would otherwise be
+     * formed again by the next free worker. @param {number[]} keys @returns {number[]} the keys */
+    const cover = keys=>{
+        for (let k = 0; k < keys.length; k++)
+        {
+            candidates.cover(Math.floor(keys[k] / 16), keys[k] % 16);
         }
         return keys;
     };
@@ -142,15 +161,9 @@ export function createTranslators(state){
         for (let k = 0; k < (keys?.length ?? 0); k++)
         {
             const key = /** @type {number[]} */ (keys)[k];
-            const held = (coveredOut.get(key) ?? 1) - 1;
-            if (held === 0)
+            if (candidates.uncover(Math.floor(key / 16), key % 16))
             {
-                coveredOut.delete(key);
                 rt.unclaim(key);
-            }
-            else
-            {
-                coveredOut.set(key, held);
             }
         }
         noteAgain();
@@ -160,7 +173,7 @@ export function createTranslators(state){
         for (const one of again.splice(0))
         {
             const { region: { entry }, entryTop } = one;
-            if (coveredIn(coveredOut, entry, entryTop))
+            if (coveredOut(entry, entryTop))
             {
                 again.push(one);
                 continue;
@@ -184,7 +197,7 @@ export function createTranslators(state){
      */
     const askAgain = one=>{
         const key = keyOf(one.region.entry, one.entryTop);
-        inFlight.delete(key);
+        candidates.land(one.region.entry, one.entryTop);
         const times = (timesAgain.get(key) ?? 0) + 1;
         if (times <= AGAIN_MOST)
         {
@@ -194,8 +207,9 @@ export function createTranslators(state){
         }
     };
     /** Whether a region formed and not published will have an entry at an address and top.
-     * @param {Set<number> | Map<number, number>} keys @param {number} eip @param {number} top */
-    const coveredIn = (keys, eip, top)=>keys.has(keyOf(eip, ANY_TOP)) || keys.has(keyOf(eip, top));
+     * @param {number} eip @param {number} top */
+    const coveredOut = (eip, top)=>candidates.covered > 0
+        && (candidates.coversOf(eip, ANY_TOP) > 0 || candidates.coversOf(eip, top) > 0);
     /** The run the workers' workspaces are taken from: the host's, else this thread's own's. */
     const runOfWorkspace = settings.run ?? workspaceRun();
     /**
@@ -240,6 +254,7 @@ export function createTranslators(state){
         profileCalls: table !== null && settings.callTargets === true,
         callReturn: table !== null && settings.callReturn === true,
         crossTailCalls: settings.crossTailCalls !== false,
+        exitKinds: formOptions.exitKinds,
         resume: resumable,
         firstCallBytes: settings.firstCallBytes,
         precise: settings.precise === true,
@@ -275,7 +290,7 @@ export function createTranslators(state){
         }
         const version = rt.storeVersionFor(store);
         const room = pending.room = borrows(store)
-            ? batchRooms.forBatch(relink.jobs.length + (first?.request.jobs.length ?? 0))
+            ? batchRooms.forBatch(relink.jobs.length + (first?.request.count ?? 0))
             : null;
         if (translator.progress)
         {
@@ -314,8 +329,8 @@ export function createTranslators(state){
      *     compiled?: WebAssembly.Module | null, compileError?: string,
      *     compiledAhead?: number, aheadError?: string, message?: string,
      *     firstCalls?: import('./compiled-ahead.js').FirstCalls, large?: string[],
-     *     busyMs?: number, made?: { needed: number, own: number },
-     *     compileMs?: number, packMs?: number, formed?: import('./first-batch.js').Formed }} data
+     *     busyMs?: number, compileMs?: number, packMs?: number, made?: { needed: number,
+     *     own: number }, formed?: Parameters<typeof rt.formedApart>[4] }} data
      */
     const onWorkerResults = (translator, data)=>{
         const pending = translator.pending;
@@ -389,7 +404,9 @@ export function createTranslators(state){
                 rt.holding(), covers, data.large);
         }
         noteHeld(pending.relink ? 'a relink\'s answer' : 'a batch\'s answer', publishedAt);
-        if (coveredOut.size === 0 && !batchesOut())
+        rt.stretches?.event(`${pending.relink ? 'chunk' : 'batch'} back, out ${
+            Math.round(publishedAt - pending.at)} ms`);
+        if (candidates.covered === 0 && !batchesOut())
         {
             rt.unclaimAll();
         }
@@ -473,15 +490,16 @@ export function createTranslators(state){
         && readerOf(store) !== undefined;
     /**
      * A stored batch's regions cut out, or all of it, as a module with the functions named
-     * compiled, made on a translator (`StoredWanted`); null where none can or the record is not
-     * in memory.
+     * compiled, made on a translator (`StoredWanted`); null where none is free or the record is
+     * not in memory.
      *
      * @param {any} store @param {StoredWanted} from
      * @returns {Promise<StoredMade | null>}
      */
     const makeStored = (store, from)=>new Promise(resolve=>{
         const translator = readerOf(store);
-        if (translator === undefined)
+        // One with a batch would make it after that batch: made here, it is there before.
+        if (translator === undefined || translator.pending !== null)
         {
             resolve(null);
             return;
@@ -505,7 +523,7 @@ export function createTranslators(state){
      * @param {import('./translator.js').WorkerAdapter} adapter @param {boolean} [own]
      */
     const attachTranslator = (adapter, own = false)=>{
-        if (workerClosed)
+        if (workerClosed || settings.translateFirst)
         {
             adapter.terminate();
             return;
@@ -657,7 +675,6 @@ export function createTranslators(state){
         uncoverKeys,
         askAgain,
         cameOf,
-        coveredIn,
         batchRooms,
         imageScans,
         emitOptions,

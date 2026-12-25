@@ -31,7 +31,6 @@
   "(anonymous)"
  ],
  "modules/core/src/layers/bridge/internal/vtable.js": [
-  "dispatch",
   "release",
   "sharedTable"
  ],
@@ -45,7 +44,6 @@
  ],
  "modules/core/src/layers/cpu/internal/cork-host.js": [
   "back",
-  "backRange",
   "checkFrames",
   "codeBlockRuntime",
   "faultIn",
@@ -80,9 +78,7 @@
  "modules/core/src/layers/cpu/internal/translation-store.js": [
   "(anonymous)",
   "layRecord",
-  "put",
-  "roomFor",
-  "withRecord"
+  "roomFor"
  ],
  "modules/core/src/layers/cpu/module.js": [
   "(anonymous)",
@@ -597,7 +593,6 @@
   "glAreTexturesResident",
   "glGetCompressedTexImageARB",
   "glGetTexImage",
-  "glPrioritizeTextures",
   "readNewLayout",
   "restoreServerTextures"
  ],
@@ -1047,9 +1042,6 @@
  "modules/core/src/layers/memory/internal/page-holds.js": [
   "write"
  ],
- "modules/core/src/layers/memory/internal/regions.js": [
-  "a list to change over"
- ],
  "modules/core/src/layers/win32/common/automation.js": [
   "(anonymous)"
  ],
@@ -1222,7 +1214,6 @@
   "copyPath",
   "directoryRecords",
   "endAt",
-  "fullPath",
   "handler",
   "handler",
   "handler",
@@ -1230,15 +1221,12 @@
   "handler",
   "handler",
   "informationError",
-  "libraryAt",
-  "lockRange",
   "moveError",
   "ntCreateFile",
   "read",
   "release",
   "resolve",
   "setInformationByHandle",
-  "unlockRange",
   "withSystemLibraries"
  ],
  "modules/core/src/layers/win32/kernel32/filetime.js": [
@@ -1317,9 +1305,6 @@
  ],
  "modules/core/src/layers/win32/kernel32/mountmgr.js": [
   "mountManagerControl"
- ],
- "modules/core/src/layers/win32/kernel32/name-expression.js": [
-  "a list to change over"
  ],
  "modules/core/src/layers/win32/kernel32/object-directories.js": [
   "handler",
@@ -1485,7 +1470,6 @@
  ],
  "modules/core/src/layers/win32/msvcrt/guest-code.js": [
   "code",
-  "handler",
   "joined",
   "long"
  ],
@@ -1963,7 +1947,6 @@
   "nanFirst"
  ],
  "modules/cork/src/runtime/first-asked.js": [
-  "(anonymous)",
   "bytesOf"
  ],
  "modules/cork/src/runtime/first-batch.js": [
@@ -2004,8 +1987,7 @@
   "adopt",
   "bringBack",
   "formedAnew",
-  "relinkChunk",
-  "relinkStep"
+  "relinkChunk"
  ],
  "modules/cork/src/runtime/shared-modules.js": [
   "set"
@@ -2035,8 +2017,7 @@
  "modules/cork/src/runtime/translators.js": [
   "(anonymous)",
   "(anonymous)",
-  "attachTranslator",
-  "coverKeys"
+  "attachTranslator"
  ],
  "modules/cork/src/runtime/write-trace.js": [
   "(anonymous)",

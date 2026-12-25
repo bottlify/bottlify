@@ -21,7 +21,7 @@
 import { FIRST_CALL_BYTES } from './compiled-ahead.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
-import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
+import { COLD_REACH, EXIT_KINDS, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
 /**
  * @typedef {Object} Setting
@@ -71,7 +71,8 @@ export const SETTINGS = {
             + ' executor this runtime is, when other executors share its page flags.' },
     engine: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The browser\'s wasm engine by name, where a default is its own:'
-            + ' `\'JavaScriptCore\'` has shorter regions.' },
+            + ' `\'JavaScriptCore\'` has shorter regions and relinks'
+            + ' none.' },
     codeByBytes: { kind: 'host', value: false,
         doc: 'Whether the engine keeps one compiled code for a module\'s bytes in every worker of'
             + ' the process, as V8 does: a stored module another executor runs is then taken whole'
@@ -116,7 +117,8 @@ export const SETTINGS = {
         doc: 'Milliseconds of the runtime\'s own work (its translated instructions, a million a'
             + ' millisecond) with none of a module\'s functions entered (by the host\'s loop or a'
             + ' tail call from another module) before it is let go to the store, brought back'
-            + ' from it if asked for again (0: never). A runtime left idle ages nothing.' },
+            + ' from it if asked for again (0: never), then twice as long for each time. A'
+            + ' runtime left idle ages nothing.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',
@@ -162,9 +164,9 @@ export const SETTINGS = {
     // false keeps every tail call inside its own instance, a transfer to a
     // region of another module leaving for this loop, which enters it. iOS
     // 27's JavaScriptCore faults on a tail call into another instance
-    // (WebKit bug 325447) and runs those inside one; with `dispatch` a
-    // module's own regions stay direct tail calls (the host decides,
-    // `withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
+    // (WebKit bug 325447) and runs those inside one. A guest call stays a wasm
+    // call into the other instance (`addGuestCall`), which `dispatch` would take
+    // away (`withoutFaultingTailCalls` in core's tail-calls.js, applied where asked).
     crossTailCalls: { kind: 'host', value: true,
         doc: 'HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671):'
             + ' `false` keeps every tail call inside its own instance, as iOS 27, which kills the'
@@ -178,8 +180,7 @@ export const SETTINGS = {
     // 57 % of the frame rate it had with neither when this one alone was on.
     dispatch: { kind: 'host', value: false,
         doc: 'Each module placed in a range of the table, a transfer inside it a direct tail'
-            + ' call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls:'
-            + ' false`, where it is asked for.' },
+            + ' call.' },
     // With `callReturn`, how many wasm calls may wait at once, each the
     // frames of a region function on the host's stack; a deeper call
     // leaves for this loop (`callAndReturn` in emit/integer.js). A host
@@ -349,8 +350,9 @@ export const SETTINGS = {
             + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
     madeLog: { kind: 'debug', value: false,
         doc: '`madeLog` in the diagnostics: the regions published, by the minute and by why each'
-            + ' was, the addresses met most often under each reason, and each region made here'
-            + ' with its time (`made-log.js`).' },
+            + ' was, the addresses met most often under each reason, each region made here with its'
+            + ' time, and the wasm bytes made and dead, these by what the regions died of'
+            + ' (`made-log.js`).' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -379,6 +381,12 @@ export const SETTINGS = {
             + ' with it.' },
 
     // --- For tests ---
+    translateFirst: { kind: 'test', value: false,
+        doc: 'Code is translated before one instruction of it is interpreted, on the calling thread'
+            + ' and however slow, with no store and its reads tested (`checkReads`): a short'
+            + ' program judges the translator. What it refuses is interpreted an instruction at'
+            + ' a time, `interpretedFirst` in the diagnostics by why. All a region reaches is in'
+            + ' it, not only what ran.' },
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
@@ -386,6 +394,9 @@ export const SETTINGS = {
         doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
             + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
             + ' batch is taken whole.' },
+    cutStored: { kind: 'test', value: true,
+        doc: 'Regions are cut out of a stored batch while that is less than the batch; `false`'
+            + ' takes each batch whole.' },
     sharedWholeBytes: { kind: 'test', value: 10 << 20, shown: '10 MiB',
         doc: 'The largest stored module taken whole for a few of its regions because another'
             + ' executor of the process runs it so: the code is then one for both, where regions'
@@ -442,6 +453,9 @@ export const SETTINGS = {
         doc: 'How long a page is left to the interpreter, twice as long each time it is left'
             + ' again.' },
     maxRegionBlocks: { kind: 'test', value: REGION_BLOCKS, doc: 'Blocks of the largest region.' },
+    longExitKinds: { kind: 'test', value: EXIT_KINDS,
+        doc: 'In long mode, the groups of stores a region\'s ways out share, each way taking the'
+            + ' least that holds what it needs: fewer are less wasm and more stores.' },
     // Its blocks are `formRegion`'s own bound.
     leafBytes: { kind: 'test', value: LEAF_BYTES, doc: 'Bytes of a leaf callee formed in.' },
     // `coldBranch` in region.js: a small function with a far error path is
@@ -486,8 +500,8 @@ export const SETTINGS = {
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
-    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
-    // never came, moved from module to module by each relink.
+    // Regions made ahead of a call that never came were moved from module to module by each
+    // relink: a third of the wasm CoD4 held in a fight, a tenth of Doom 3's.
     relinkUnrun: { kind: 'test', value: false,
         doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
             + ' to the store, which gives them back if one is asked for.' },
@@ -542,14 +556,18 @@ function valuesOf(table){
 export const DEFAULTS = valuesOf(SETTINGS);
 
 /**
- * The defaults that are an engine's own (`engine`). JavaScriptCore keeps and compiles a wasm
- * function whole, some 7 bytes of the tab a byte of it once it runs, so code that never runs
- * weighs on it as code that does: Doom 3 in WebKitGTK, regions of 32 blocks against 128, two runs
- * by turns, the tab at frame 1000 1533 and 1497 MB against 1901 and 1799, frames in 240 s 2808
- * and 2480 against 1513 and 1261.
- * @type {Record<string, { maxRegionBlocks?: number }>}
+ * The defaults that are an engine's own (`engine`). JavaScriptCore compiles a wasm function whole,
+ * some 7 bytes of the tab a byte of it once it runs, holds what a better compile replaced till
+ * every thread collects, and past 1,536 MB of the tab throws all compiled JavaScript away each
+ * 30 s. So regions are short, and no relink has functions compiled anew. Doom 3, WebKitGTK 2.52.6,
+ * 512 MB: over that mark at 5 to 7 looks of nine with 32 blocks, at one with 16, the frames alike;
+ * in 600 s with relinks and without 122 and 121 MB of dead code against 83 and 84, 6929 and 6838
+ * frames against 7639 and 9058, the tab no smaller, 61 and 101 modules held against 657 and 675.
  */
-const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 32 } };
+/** @type {Record<string, { maxRegionBlocks?: number, relinkAfter?: number,
+ *     longExitKinds?: number }>} */
+const BY_ENGINE = { JavaScriptCore: { maxRegionBlocks: 16, relinkAfter: 0,
+    longExitKinds: 2 } };
 
 /** @param {import('../../../core/src/layers/cpu/engine.js').EngineConfig} config */
 export function runtimeSettings(config){
@@ -558,5 +576,9 @@ export function runtimeSettings(config){
     // A replacement for memcpy would hide the store's instruction.
     return { ...DEFAULTS, ...BY_ENGINE[config.engine ?? ''], ...config,
         ...(config.watchWrites?.length ? { helpers: false, looseStacks: false } : {}),
+        ...(config.translateFirst === true
+            // A read is untested until the interpreter meets a closed page: here it meets none.
+            ? { worker: false, workerUrl: undefined, store: null,
+                checkReads: config.checkReads ?? true } : {}),
         callDepth: config.callDepth ?? measuredCallDepth() };
 }

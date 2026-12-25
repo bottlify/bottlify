@@ -439,13 +439,14 @@ async function ceilingRun(seed, config){
 /** @type {[number, Record<string, boolean>][]} */
 const CEILING_RUNS = [[61, {}], [62, {}], [63, { callReturn: false }],
     [64, { dispatch: true, crossTailCalls: false }],
-    [65, { dispatch: true, crossTailCalls: false, callReturn: false }]];
+    [65, { dispatch: true, crossTailCalls: false, callReturn: false }],
+    [66, { crossTailCalls: false }]];
 for (const [seed, mode] of CEILING_RUNS)
 {
     test(`a program run under a ceiling a few modules high, its modules let go and brought back`
         + ` all the time, runs as it does without one (seed ${seed}, ${JSON.stringify(mode)})`,
     async t=>{
-        if (mode.dispatch && !probeFeatures().tailCalls)
+        if (mode.crossTailCalls === false && !probeFeatures().tailCalls)
         {
             t.skip(NO_TAIL_CALLS);
             return;
@@ -513,7 +514,8 @@ test('what a relink let go unrun comes back with no caller formed later, but whe
         for (const worker of [false, true])
         {
             const m = machine({ store: memoryTranslationStore(), leafCalls: false, worker,
-                translators: worker ? 1 : 0, relinkAfter: 1, relinkQuiet: 1000 });
+                translators: worker ? 1 : 0, relinkAfter: 1, relinkQuiet: 1000,
+                relinkUnrun: false });
             try
             {
                 m.write(LOOP, [0xb9, ...le32(1000), 0x49, 0x75, 0xfd, 0xf4]);
@@ -833,8 +835,11 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
  * @param {number} [idleMs]  then the clock moved on so far with nothing run, the
  *     translator's turn given, and one frame more
  * @param {(m: ReturnType<typeof machine>) => void} [halfway]  called between two frames
+ * @param {number} [again]  the functions called once more after each so many frames
  */
-async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = undefined){
+async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = undefined,
+    again = Infinity)
+{
     let clock = 0;
     const DRIVER = 0x2000;
     const LOOP = 0x2800;
@@ -887,6 +892,11 @@ async function loadThenLoop(config, frames, budget = 200, idleMs = 0, halfway = 
             {
                 halfway?.(m);
             }
+            if (at % again === again - 1)
+            {
+                m.setReg(4, 0x80000);
+                await runToHalt(m, DRIVER, { turns: true, budget: 200 });
+            }
         }
         if (idleMs > 0)
         {
@@ -925,6 +935,16 @@ test('the modules of code the engine has not entered for `coldMs` are let go, th
     // 10 frames in, nothing has gone a whole age without an entry.
     const early = await loadThenLoop({ coldMs: 3 }, 10);
     assert.equal(early.d.evictedCold, 0);
+});
+
+test('code let go for its age that came back is kept longer, twice as long each time', async()=>{
+    // Called again after 4.8 ms of work: past the age of 3, and within twice that.
+    const kept = await loadThenLoop({ coldMs: 0 }, 400, 200, 0, undefined, 40);
+    const swept = await loadThenLoop({ coldMs: 3 }, 400, 200, 0, undefined, 40);
+    assert.deepEqual(swept.state, kept.state);
+    assert.equal(swept.d.evictedCold, 5, 'each let go the once');
+    assert.equal(swept.d.returns.regions, 5);
+    assert.equal(swept.loaded, 4);
 });
 
 test('every module let go at once comes back from the store, and the program runs as before',

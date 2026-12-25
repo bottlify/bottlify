@@ -43,6 +43,7 @@ import { createEntered } from './entered.js';
 import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
 import { createQueue } from './queue.js';
+import { bucketOf } from './candidates.js';
 import { createRegions } from './regions.js';
 import { createCodeWrites } from './code-writes.js';
 import { createModules } from './modules.js';
@@ -79,6 +80,11 @@ const KINDS = /** @type {ExitKind[]} */ (
 
 /** An address no program has code at: a page Windows keeps. */
 const NOWHERE = 0xffffffff;
+/** The steps of the translator an address is given to have its entry (`translateAt`): a relink's
+ * or another region's may come before its own. */
+const FIRST_STEPS = 64;
+/** The modules made for it after which it is taken to have none until its page is written. */
+const FIRST_MODULES = 4;
 
 /**
  * @param {Parameters<typeof baseState>[0]} env
@@ -120,15 +126,16 @@ export function createCorkRuntime(env){
         } });
     // The parts, each made over what the base and the parts before it hold (a part reads
     // what a later one makes through the state, when it runs).
-    const { noteStall, exits, untranslatedBy, interpretedAt, forcedStep, counters, counts,
-        figures, diagnostics
+    const { noteStall, stretches, exits, untranslatedBy, interpretedAt, forcedStep, refusedFirst,
+        counters, counts, figures, diagnostics
     } = join(rt, createDiagnostics(rt));
-    const { queue, buckets, heatOf, bucketOf, enqueue, barrenHas, misses, exitTargets, bornAt,
-        EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, inFlight, overdue
+    const { candidates, enqueue, barrenHas, misses, exitTargets, bornAt,
+        EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decay, decayMisses, overdue
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
-    join(rt, { madeLog: settings.madeLog ? createMadeLog(rt.nowMs) : null });
+    join(rt, { madeLog: settings.madeLog
+        ? createMadeLog(rt.nowMs, entry=>rt.entered.ever(entry)) : null });
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
         spansOf: record=>rt.facts.spans(record.facts),
@@ -144,11 +151,11 @@ export function createCorkRuntime(env){
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable, untestedFrom
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped, env.settled));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
-    const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
+    const { openTranslator, coveredOut, attachTranslator, detachTranslator,
         closeTranslators
     } = join(rt, createTranslators(rt));
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
@@ -271,29 +278,20 @@ export function createCorkRuntime(env){
         {
             return;
         }
-        const key = keyOf(eip, top & 7);
         rt.noteComing(eip);
-        const since = inFlight.get(key);
-        if (since !== undefined)
+        if (candidates.flying(eip, top & 7))
         {
-            if (!overdue(since))
+            if (!overdue(candidates.flyingSince(eip, top & 7)))
             {
                 return;
             }
-            inFlight.delete(key);
+            candidates.land(eip, top & 7);
         }
-        if (queue.has(key))
+        if (candidates.heatOf(eip, top & 7) >= 0)
         {
             // Noted again while it waits: the layer saw it run more, so
             // it moves up a bucket.
-            const b = bucketOf(hotness);
-            const was = heatOf.get(key) ?? 0;
-            if (b > was)
-            {
-                buckets[was].delete(key);
-                buckets[b].set(key, eip);
-                heatOf.set(key, b);
-            }
+            candidates.enqueue(eip, top & 7, bucketOf(hotness));
             return;
         }
         // A block closed in a live region's loop is that region's, formed
@@ -304,11 +302,11 @@ export function createCorkRuntime(env){
         // spent a seventh of the engine thread over a window so.
         if (entries.entryOf(eip, top & 7) >= 0 || barrenHas(eip, top & 7)
             || !translatable(eip) || closedIn.has(eip)
-            || coveredIn(coveredOut, eip, top & 7))
+            || coveredOut(eip, top & 7))
         {
             return;
         }
-        enqueue(key, eip, hotness);
+        enqueue(eip, top & 7, hotness);
     };
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
@@ -663,6 +661,43 @@ export function createCorkRuntime(env){
                 note(eip, top, hotness);
             }
         },
+        /**
+         * The entry at an address and top, its code formed, compiled and published here where it
+         * has none (`translateFirst`); -1 where the translator makes none of it.
+         * @param {number} eip @param {number} top @returns {number}
+         */
+        translateAt(eip, top){
+            const made = counts.modules;
+            for (let steps = 0; steps < FIRST_STEPS; steps++)
+            {
+                const entry = this.entryOf(eip, top);
+                if (entry >= 0)
+                {
+                    return entry;
+                }
+                if (counts.modules - made >= FIRST_MODULES)
+                {
+                    // Asked for again each time it is made, as one hot is: not at every visit.
+                    rt.barrenAdd(eip, top & 7, 'made, and no entry of it stood');
+                    return -1;
+                }
+                if (closedIn.has(eip))
+                {
+                    // Its region, formed again with a copy of it to enter.
+                    closedIn.of(eip).forEach(record=>copiesWanted.add(record));
+                }
+                else
+                {
+                    note(eip, top, 256);
+                    if (candidates.heatOf(eip, top & 7) < 0)
+                    {
+                        return -1;
+                    }
+                }
+                translateNow();
+            }
+            return this.entryOf(eip, top);
+        },
         seedRecords,
         attachTranslator,
         /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
@@ -683,6 +718,7 @@ export function createCorkRuntime(env){
             endStore();
             rt.releaseModules();
             entries.release();
+            candidates.release();
             rt.facts.release();
             rt.releaseClaims();
             if (workspaceOf !== undefined)
@@ -742,6 +778,7 @@ export function createCorkRuntime(env){
             return true;
         },
         noteStall,
+        noteSlice: stretches?.slice,
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
@@ -758,6 +795,7 @@ export function createCorkRuntime(env){
         noteStack,
         interpretedAt,
         forcedStep,
+        refusedFirst,
         counters,
         figures,
         diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
