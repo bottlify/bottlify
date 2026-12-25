@@ -322,9 +322,8 @@ export function createRelink(state){
         return false;
     };
     /**
-     * Regions with those of one stored module together, the hottest modules first: a relink
-     * inflates a module once for all of its regions.
-     * @param {RegionRecord[]} records
+     * Regions by the stored module they are in, the hottest modules first.
+     * @param {RegionRecord[]} records @returns {RegionRecord[][]}
      */
     const byModule = records=>{
         /** @type {Map<string | undefined, { heat: number, records: RegionRecord[] }>} */
@@ -336,7 +335,7 @@ export function createRelink(state){
             module.heat += record.heat ?? 0;
             module.records.push(record);
         }
-        return [...modules.values()].sort((a, b)=>b.heat - a.heat).flatMap(one=>one.records);
+        return [...modules.values()].sort((a, b)=>b.heat - a.heat).map(one=>one.records);
     };
 
     /** Whether enough regions have gathered to relink. */
@@ -345,8 +344,24 @@ export function createRelink(state){
     /** Whether none has come for a while, here or as another executor found. */
     const relinkQuiet = ()=>quietElsewhere
         || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
-    /** Whether a relink waits for a translator alone. */
-    const relinkDue = ()=>relinkQueue !== null || relinkGathered() && relinkQuiet();
+    /** What was retired as enough had gathered for the relink to come, -1 before. */
+    let gatheredAt = -1;
+    /** Whether a relink that has enough begins: at a quiet moment, or without one once it
+     * waited long. Call of Duty 4 met new code for two minutes and more, played on its small
+     * modules all the while, and had all 6 000 regions moved at once in the end. */
+    const relinkMayBegin = ()=>{
+        if (gatheredAt < 0)
+        {
+            gatheredAt = rt.corkRetired;
+        }
+        return relinkQuiet() || rt.corkRetired - gatheredAt >= settings.relinkWait;
+    };
+    /** When a relink's last module was let in (`relinkApplied`). */
+    let portionAt = -Infinity;
+    /** Whether it is too soon for another the program runs: only where frames pace the run. */
+    const pausing = ()=>rt.holding() && rt.nowMs() - portionAt < settings.relinkPauseMs;
+    const relinkDue = ()=>(relinkQueue !== null ? !pausing()
+        : relinkGathered() && relinkMayBegin());
     /** Whether a region waits to be formed again with its calls' callees, and need not wait
      * longer. */
     const reformDue = ()=>callsDue.size > 0
@@ -442,20 +457,11 @@ export function createRelink(state){
         // A single visit during load should not pin code to a busy loop.
         const waiting = [...regions].filter(record=>!record.linked);
         foldHeat(waiting, false);
-        const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
-            .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
+        const hot = waiting.filter(record=>(record.heat ?? 0) > 1);
         const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
-        const each = Math.min(settings.relinkCold, settings.relinkRegions);
-        // What ran lately apart from what did not: a module goes whole or stays, and one
-        // region entered now and then kept a load's code with it.
-        const lately = (/** @type {RegionRecord} */ { entry })=>rt.entered.lately(entry);
-        /** @param {(record: RegionRecord) => boolean} left */
-        const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
-            ...chunksOf(byModule(cold.filter(record=>left(record) && lately(record))), each),
-            ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
-                each)];
         waveBegins(hot, cold);
         rt.regionsGathered = 0;
+        gatheredAt = -1;
         quietElsewhere = false;
         adoptionLeft = false;
         counts.relinks++;
@@ -463,13 +469,13 @@ export function createRelink(state){
         // different bytes: what another relinked is taken as it made it.
         if (adopt(waiting, store, left=>{
             const rest = new Set(left);
-            relinkQueue = queue(record=>rest.has(record));
+            relinkQueue = portionsOf(waiting.filter(record=>rest.has(record)));
             bringBack(relinkQueue[0], store);
         }))
         {
             return false;
         }
-        relinkQueue = queue(()=>true);
+        relinkQueue = portionsOf(waiting);
         return true;
     };
 
@@ -503,11 +509,11 @@ export function createRelink(state){
             {
                 return lightenStep(store);
             }
-            // Not while the program is still reaching new code: every region is
+            // Rather not while the program is still reaching new code: every region is
             // emitted and compiled a second time, and runs in the engine's baseline
             // code again until that is done - a process that ends soon after pays
             // it and gets nothing back.
-            if (!relinkQuiet())
+            if (!relinkMayBegin())
             {
                 counts.relinkNotQuiet++;
                 return false;
@@ -529,20 +535,91 @@ export function createRelink(state){
                 return false;
             }
         }
-        // Each chunk waits for its functions on the run's disk, else emitted again.
-        const left = /** @type {RegionRecord[][]} */ (relinkQueue);
-        if (waitsStored(left[0], store))
+        return nextPortion(store);
+    };
+
+    /** Whether a region runs in the program's frames, as far as is known. @param {RegionRecord} one */
+    const runs = one=>(one.heat ?? 0) > 1 || rt.entered.lately(one.entry);
+    /** Of a chunk, the regions there still that run. @param {RegionRecord[]} chunk */
+    const liveOf = chunk=>chunk.filter(record=>regions.has(record) && runs(record));
+    /** A chunk without those gone, and without those that run past the most of a portion.
+     * @param {RegionRecord[]} chunk @param {RegionRecord[]} live  as `liveOf` says */
+    const portionOf = (chunk, live)=>{
+        const over = new Set(live.slice(settings.relinkLive));
+        return chunk.filter(record=>regions.has(record) && !over.has(record));
+    };
+    /**
+     * The next of `relinkQueue`, where its time has come. New code is slow until the engine has
+     * optimised it: 2 786 regions of Doom 3 moved in four seconds were frames of 95 to 211 ms,
+     * 44 left no mark. So of those the program runs a few go at a time, the last let in a while
+     * ago, their old modules serving till then; how many is asked as they go, as what was idle
+     * when the relink began may run by now.
+     *
+     * @param {any} store @returns {boolean} whether one was taken this call
+     */
+    const nextPortion = store=>{
+        const queue = /** @type {RegionRecord[][]} */ (relinkQueue);
+        if (queue.length === 0)
+        {
+            relinkQueue = null;
+            return false;
+        }
+        const live = liveOf(queue[0]);
+        if (live.length > 0 && pausing())
         {
             return false;
         }
-        const chunk = (left.shift() ?? []).filter(record=>regions.has(record));
-        if (left.length === 0)
+        // Each chunk waits for its functions on the run's disk, else emitted again.
+        if (waitsStored(queue[0], store))
+        {
+            return false;
+        }
+        const chunk = portionOf(queue.shift() ?? [], live);
+        if (live.length > settings.relinkLive)
+        {
+            queue.unshift(...chunksOf(live.slice(settings.relinkLive), settings.relinkLive));
+        }
+        if (queue.length === 0)
         {
             relinkQueue = null;
         }
         // The next chunk's functions come back while this one is relinked.
         bringBack(relinkQueue?.[0], store);
         return relinkChunk(chunk, store);
+    };
+    /** A relink's answer is let in: the next portion waits from now. */
+    const relinkApplied = ()=>{
+        portionAt = rt.nowMs();
+    };
+
+    /**
+     * Regions as modules to be made of them, each of one kind: the busy; those entered lately
+     * and seldom, which kept a load's code with them; and the idle. A few that run in each
+     * (`relinkLive`). Old module by old module, the hottest first, so that one whose regions
+     * were of all kinds is let go of soon and not with the wave's end.
+     *
+     * @param {RegionRecord[]} records @returns {RegionRecord[][]}
+     */
+    const portionsOf = records=>{
+        const live = Math.min(settings.relinkLive, settings.relinkRegions);
+        const most = [live, live, Math.min(settings.relinkCold, settings.relinkRegions)];
+        /** @type {RegionRecord[][]} */
+        const kinds = [[], [], []];
+        /** @type {RegionRecord[][]} */
+        const portions = [];
+        for (const module of byModule(records))
+        {
+            for (const record of module)
+            {
+                const kind = (record.heat ?? 0) > 1 ? 0 : rt.entered.lately(record.entry) ? 1 : 2;
+                if (kinds[kind].push(record) === most[kind])
+                {
+                    portions.push(kinds[kind]);
+                    kinds[kind] = [];
+                }
+            }
+        }
+        return [...portions, ...kinds.filter(({ length })=>length > 0)];
     };
 
     /** @param {RegionRecord[]} records @param {number} size @returns {RegionRecord[][]} */
@@ -775,7 +852,8 @@ export function createRelink(state){
         counts.lightened.steps++;
         counts.lightened.regions += chunk.length;
         counts.lightened.dead += dead;
-        return relinkChunk(chunk, store);
+        relinkQueue = portionsOf(chunk);
+        return nextPortion(store);
     };
 
     // Samples of one call before its callees are looked at: sixteen come in
@@ -1313,6 +1391,7 @@ export function createRelink(state){
         sweepHeat: ()=>foldHeat(regions, true),
         relinkStep,
         relinkEnded,
+        relinkApplied,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
         readModules,
         profileAt,
