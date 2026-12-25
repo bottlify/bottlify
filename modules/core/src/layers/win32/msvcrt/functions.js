@@ -1334,6 +1334,8 @@ export function createMsvcrtFunctions(host){
                     runtime: {
                         endthread: ()=>/** @type {(name: string) => number} */ (
                             host.addressOf)('_endthread'),
+                        endthreadex: ()=>/** @type {(name: string) => number} */ (
+                            host.addressOf)('_endthreadex'),
                         allocate: host.allocate,
                         free: host.free,
                         allocateCode: host.allocateCode,

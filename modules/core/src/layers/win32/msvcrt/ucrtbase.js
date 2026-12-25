@@ -38,6 +38,7 @@ import { fileLayout } from './stdio.js';
 import { STANDARD_TIME_FORMATS } from './time.js';
 import { UNIVERSAL_CXX } from './classes.js';
 import { UNIVERSAL_EH } from './eh.js';
+import { UNIVERSAL_THREADS, noThread } from './threads.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuestPrint from './inguest-print.js';
 import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
@@ -925,6 +926,16 @@ export function createUcrtbaseFunctions(crt, host){
         .../** @type {any} */ (crt)[UNIVERSAL_CXX] ?? {},
         // The thread's exception state, vcruntime's too.
         .../** @type {any} */ (crt)[UNIVERSAL_EH] ?? {},
+        // Threads that hold their library; no routine to start in is refused.
+        ...Object.fromEntries(Object.entries(/** @type {any} */ (crt)[UNIVERSAL_THREADS] ?? {})
+            .map(([name, spec])=>[name, { ...spec, handler: (/** @type {number[]} */ args)=>{
+                if (wholeAddress(args[name === '_beginthread' ? 0 : 2]) !== 0)
+                {
+                    return spec.handler(args);
+                }
+                fail(EINVAL);
+                return name === '_beginthread' ? noThread(pointer) : 0;
+            } }])),
     };
 
     // The `_o_`, `_l`, `_nolock` and long double names are the same entries

@@ -90,6 +90,7 @@ import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
 import { UNIVERSAL_CXX } from './msvcrt/classes.js';
 import { createWindowFunctions } from './user32/windows.js';
+import { GET_MODULE_HANDLE_EX_FROM_ADDRESS } from './ntdll/loader.js';
 import { createWindowDirectory } from './user32/directory.js';
 import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
@@ -4858,6 +4859,12 @@ export function createWin32Module(){
                                 libraries['KERNEL32.dll'].CreateThread.handler(
                                     [0, stackSize, entry, parameter, flags, threadIdOut]) >>> 0,
                             exit: code=>libraries['KERNEL32.dll'].ExitThread.handler([code]),
+                            hold: (address, out)=>libraries['KERNEL32.dll'].GetModuleHandleExW
+                                .handler([GET_MODULE_HANDLE_EX_FROM_ADDRESS, address, out]),
+                            release: module=>
+                                void libraries['KERNEL32.dll'].FreeLibrary.handler([module]),
+                            leave: (module, code)=>libraries['KERNEL32.dll']
+                                .FreeLibraryAndExitThread.handler([module, code]),
                             sleep: ms=>libraries['KERNEL32.dll'].Sleep.handler([ms]),
                         },
                         divergence: config?.divergence,

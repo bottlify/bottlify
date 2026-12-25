@@ -124,7 +124,8 @@ test('_beginthread starts in the runtime\'s start routine, and _endthread closes
     const block = request.parameter;
     assert.equal(memory.u32(block), 0x401000, 'the routine');
     assert.equal(memory.u32(block + 4), 0x1234, 'its argument');
-    assert.equal(memory.u32(block + 8), handle, 'the handle _endthread closes');
+    assert.equal(memory.u32(block + 8), 0, 'no library held');
+    assert.equal(memory.u32(block + 12), handle, 'the handle _endthread closes');
 
     current = 0x41;
     fns._endthread.handler([]);
@@ -173,12 +174,13 @@ test('an x86-64 process\'s _beginthread starts in a routine of its own conventio
     }));
     fns._beginthread.handler([0x140001000, 0, base + 0x800]);
     const [request] = started;
-    assert.deepEqual([...bytes.subarray(request.entry - base, request.entry - base + 29)], [
+    assert.deepEqual([...bytes.subarray(request.entry - base, request.entry - base + 31)], [
         0x48, 0x83, 0xec, 0x28,         // sub rsp, 40
         0x48, 0x89, 0xc8,               // mov rax, rcx
         0x48, 0x8b, 0x48, 0x08,         // mov rcx, [rax+8]
         0x48, 0x8b, 0x00,               // mov rax, [rax]
         0xff, 0xd0,                     // call rax
+        0x89, 0xc1,                     // mov ecx, eax
         0x48, 0xb8, 0x34, 0x12, 0x00, 0x80, 0x01, 0, 0, 0,   // mov rax, _endthread
         0xff, 0xd0,                     // call rax
         0xcc,
@@ -188,8 +190,8 @@ test('an x86-64 process\'s _beginthread starts in a routine of its own conventio
         + view.getUint32(at - base + 4, true) * 2 ** 32;
     assert.equal(quad(request.parameter), 0x140001000, 'the routine, whole');
     assert.equal(quad(request.parameter + 8), base + 0x800, 'its argument, whole');
-    assert.equal(view.getUint32(request.parameter + 16 - base, true), 0x204, 'the handle');
-    assert.equal(request.threadIdOut, request.parameter + 20);
+    assert.equal(view.getUint32(request.parameter + 24 - base, true), 0x204, 'the handle');
+    assert.equal(request.threadIdOut, request.parameter + 28);
     fns._beginthreadex.handler([0, 0, 0x140001000, base + 0x800, 0, base + 0x900]);
     assert.deepEqual([started[1].entry, started[1].parameter, started[1].threadIdOut],
         [0x140001000, base + 0x800, base + 0x900]);

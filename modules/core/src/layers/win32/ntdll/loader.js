@@ -30,7 +30,7 @@ const STATUS_INVALID_PARAMETER_3 = 0xc00000f1;
 /** GetModuleHandleEx's flags. */
 const GET_MODULE_HANDLE_EX_PIN = 0x1;
 const GET_MODULE_HANDLE_EX_UNCHANGED_REFCOUNT = 0x2;
-const GET_MODULE_HANDLE_EX_FROM_ADDRESS = 0x4;
+export const GET_MODULE_HANDLE_EX_FROM_ADDRESS = 0x4;
 /** LdrGetDllHandleEx's and LdrAddRefDll's. */
 const LDR_UNCHANGED_REFCOUNT = 0x1;
 const LDR_PIN = 0x2;
