@@ -1649,6 +1649,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
+- [`lib/made-twice.mjs`](lib/made-twice.mjs) - What one executor of a process translated that another had made already, and why it was not taken, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
 - [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot

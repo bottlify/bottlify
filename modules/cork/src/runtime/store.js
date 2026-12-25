@@ -53,7 +53,7 @@ const NO_MODULE = new Uint8Array(0);
  */
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
+    const { cacheVersion, emitLayout, entries, formHere, formedAs, found, leaveOut, profiling,
         guestBytes, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
@@ -91,6 +91,8 @@ export function createStore(state){
         + (settings.switchOnce === true ? 'c' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
+        // The same code cut otherwise: right for each other, but not what is asked for.
+        + formedAs
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
