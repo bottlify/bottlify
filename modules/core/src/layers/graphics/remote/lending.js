@@ -262,13 +262,15 @@ export function placeLending(run, stash = reservedOf(run)){
  *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`)
  * @param {() => boolean} [options.recordOpen]  whether a record is open, so nothing can be
  *     sent: a claim then waits for no lend not sent, which would never be read
+ * @param {import('./read-back.js').Outside} [options.outside]  how a wait for the played side is
+ *     made: what is lent stays, its pages held (`holdPages` pins their frames)
  * @param {() => number} [options.clock]  the clock both threads read: with it and a place to
  *     (`lending.watch`), the longest waits for room are kept with what the played side did
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
     entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false,
-    clock })
+    clock, outside = wait=>wait() })
 {
     const watch = clock && lending.watch !== undefined
         ? watchWaits(lending.memory, lending.watch, clock) : null;
@@ -409,31 +411,36 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
         return false;
     };
+    /** The range `claimWaiting` claims, which makes no closure of a claim. */
+    let waitedAt = 0;
+    let waitedFor = 0;
+    const claimWaiting = ()=>lender.claim(waitedAt, waitedFor);
+    const closeWaiting = ()=>lender.close();
     /** @param {number} place @param {number} length */
     const claimRun = (place, length)=>{
         try
         {
-            if (unsent.length > 0 && recordOpen())
+            // Most claims meet nothing still being read, and wait for nothing.
+            if (lender.claim(place, length, NO_WAIT) === 0)
             {
-                if (lender.claim(place, length, NO_WAIT) === 0)
+                return true;
+            }
+            if (unsent.length > 0 && recordOpen() && unsentOver(place, length))
+            {
+                if (mayOwe)
                 {
+                    owes = true;
                     return true;
                 }
-                if (unsentOver(place, length))
-                {
-                    if (mayOwe)
-                    {
-                        owes = true;
-                        return true;
-                    }
-                    lost(`a claim of ${length} bytes inside an open record: a lend not sent`
-                        + ' found no room in the stash for its copy, and is written under');
-                    safe = false;
-                    return true;
-                }
+                lost(`a claim of ${length} bytes inside an open record: a lend not sent`
+                    + ' found no room in the stash for its copy, and is written under');
+                safe = false;
+                return true;
             }
             // What reads it in place was sent: its read ends, or a read under way does.
-            lender.claim(place, length);
+            waitedAt = place;
+            waitedFor = length;
+            outside(claimWaiting);
         }
         catch (e){
             safe = timedOut(e) && safe;
@@ -668,7 +675,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             if (!closed)
             {
                 closed = true;
-                lender.close();
+                outside(closeWaiting);
                 giveRead();
                 // The rings close after this one: until then the place is the lending's.
                 atEnd = figures();
