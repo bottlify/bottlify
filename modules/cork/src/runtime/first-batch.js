@@ -15,7 +15,7 @@
  * the bytes there when the answer comes, and the rest chooses how much one region holds.
  */
 
-import { formRegion, formShared, formedWith, instructionCount, releaseBlocks } from '../region.js';
+import { formRegion, formShared, basesBy, instructionCount, releaseBlocks } from '../region.js';
 import { knownBy, noteStops } from './by-function.js';
 import { createClaims } from './claims.js';
 import { withCodeMap } from './code-maps.js';
@@ -33,8 +33,6 @@ import { spansOf } from './region-words.js';
 /** A page code is never formed on. */
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
-
-const TOPS = [0, 1, 2, 3, 4, 5, 6, 7];
 
 /**
  * Where the program's marks lie, each null where none are kept: `seen` a byte per four of code,
@@ -133,6 +131,21 @@ export function formBatch(request, progress = undefined){
 const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet();
 /** @type {Int16Array[]} */
 const RUNS = [];
+/** @type {[string, number][]} */
+const NO_REFUSED = [];
+
+/** Whether there is an instruction where a region is entered.
+ * @param {import('../region.js').Region} region */
+function startsWithCode({ entry, blocks }){
+    for (let i = 0; i < blocks.length; i++)
+    {
+        if (blocks[i].start === entry)
+        {
+            return instructionCount(blocks[i]) > 0;
+        }
+    }
+    return false;
+}
 
 /** @param {Parameters<typeof formBatch>[0]} request
  * @param {ReturnType<typeof createClaims> | null} claims
@@ -190,11 +203,15 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
      *     | null) => T} use @returns {T}
      */
     const known = (entry, use)=>{
+        if (maps === null)
+        {
+            return use(null);
+        }
         const address = entry + ram.codeBase;
         const image = (around.images ?? []).find(({ from: first, end })=>address >= first
             && address < end);
         /** @type {{ made: T } | undefined} */
-        const answer = maps === null || image?.place === undefined ? undefined
+        const answer = image?.place === undefined ? undefined
             : withCodeMap(maps, image.place, map=>({
                 made: use(knownBy(map, image.from, image.changed, ram.codeBase,
                     around.stopBytes ?? 0)) }));
@@ -205,52 +222,116 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
      * A region the batch makes: what is told of it, the job it is emitted by and its pages.
      * @param {number} index  its job's @param {import('../region.js').Region} region
      * @param {import('./summary.js').RegionSummary} summary
-     * @param {{ missed?: Missed }} [told]
+     * @param {Missed} [missed]
      */
-    const keep = (index, region, summary, told = {})=>{
+    const keep = (index, region, summary, missed = undefined)=>{
         const job = all[index];
         const { entry, entryTop } = job;
         const x87 = usesX87(region);
         const { hash, stops: given, bases, refused } = region;
-        for (const page of region.reads ?? region.pages)
+        const reads = /** @type {import('../page-set.js').PageSet} */ (region.reads);
+        const formable = /** @type {import('../page-set.js').PageSet} */ (region.formable);
+        for (let i = 0; i < reads.size; i++)
         {
-            PAGES.add(page) && pages.push(page);
+            PAGES.add(reads.at(i)) && pages.push(reads.at(i));
         }
-        const formedBy = { ...given === undefined ? {} : { stops: given },
-            ...bases === undefined ? {} : { bases } };
-        firsts.push({ entry, entryTop, hash, x87, summary: summary.slice(),
-            ...formedBy, refused: [...refused], ...told });
+        /** @type {First} */
+        const first = { entry, entryTop, hash, x87, summary,
+            refused: refused.size === 0 ? NO_REFUSED : [...refused] };
+        /** @type {import('./emit-built.js').RelinkJob} */
+        const emitted = { entry, entryTop, hash, copies: job.copies === true,
+            formable: formable.toArray(), ...compiledAs(job, x87) };
+        if (given !== undefined)
+        {
+            first.stops = emitted.stops = given;
+        }
+        if (bases !== undefined)
+        {
+            first.bases = emitted.bases = bases;
+        }
+        if (missed !== undefined)
+        {
+            first.missed = missed;
+        }
+        if (job.again !== undefined)
+        {
+            emitted.targets = job.again.targets;
+        }
+        firsts.push(first);
         from.push(index);
-        made.push({ entry, entryTop, hash, ...compiledAs(job, x87), copies: job.copies === true,
-            ...job.again === undefined ? {} : { targets: job.again.targets },
-            ...formedBy, formable: [...region.formable ?? region.pages] });
+        made.push(emitted);
         releaseBlocks(region);
+    };
+    // The place being formed, for what follows: made once, not for each.
+    /** @type {typeof all[number]} */
+    let job;
+    let entry = 0;
+    let onStubs = false;
+    const taken = (/** @type {number} */ key)=>covered.has(key)
+        || claims !== null && claims.taken(key, ticket);
+    /** @param {number} reg */
+    const registerNow = reg=>job.registers?.[reg] ?? null;
+    /** @type {NonNullable<Parameters<typeof formRegion>[2]>} */
+    const options = { ...form, records: false, once: true, translatable: address=>(onStubs
+        ? address >>> 12 === entry >>> 12 && open(address)
+        : !stubs.has(address >>> 12) && open(address) && brings(entry, address)) };
+    /** @param {Parameters<typeof import('../region.js').formedWith>[0]} told @param {boolean} [first] */
+    const formed = (told, first = false)=>{
+        const { targets, bases } = told;
+        options.shared = onStubs ? undefined : shared;
+        options.callTargets = targets === undefined ? undefined : new Map(targets);
+        options.stops = told.stops;
+        options.ran = told.ran;
+        options.baseOf = bases !== undefined ? basesBy(bases)
+            : first && job.registers !== undefined ? registerNow : undefined;
+        return formRegion(stable, entry, options);
+    };
+    /** @type {Parameters<typeof formFirst>[0]} */
+    const surroundings = { form: formed, seen: ran, running, known: null };
+    /** @param {import('./by-function.js').Known | null} functions */
+    const firstOf = functions=>{
+        surroundings.known = functions;
+        const first = formFirst(surroundings, job.entryTop, job.seam);
+        noteStops(stops.byMap, functions);
+        return first;
+    };
+    /** @param {number} callee */
+    const askedOrHeld = callee=>{
+        for (let top = 0; top < 8; top++)
+        {
+            if (asked.has(keyOf(callee, top))
+                || running !== null && running.holderAt(callee, top) !== NO_FACTS)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    /** @param {number} callee @param {number} top */
+    const addCallee = (callee, top)=>{
+        const key = keyOf(callee, top);
+        // At one top alone, as the engine's thread batches it (`formOn`).
+        if (all.length < most && (ran === null || ran(callee))
+            && !askedOrHeld(callee) && open(callee) && brings(entry, callee))
+        {
+            asked.add(key);
+            all.push({ ...fresh, entry: callee, entryTop: top });
+        }
     };
     for (let index = 0; index < all.length; index++)
     {
         progress?.(index);
-        const job = all[index];
-        const { entry, entryTop, registers } = job;
-        const { again } = job;
-        const keys = [keyOf(entry, ANY_TOP), keyOf(entry, entryTop)];
+        job = all[index];
+        ({ entry } = job);
+        const { entryTop, again } = job;
         // One formed again runs, and takes the place of itself alone.
-        if (again === undefined && keys.some(key=>covered.has(key) || claims?.taken(key, ticket)))
+        if (again === undefined && (taken(keyOf(entry, ANY_TOP)) || taken(keyOf(entry, entryTop))))
         {
             firsts.push({ entry, entryTop, none: 'covered' });
             continue;
         }
-        const home = entry >>> 12;
-        const onStubs = stubs.has(home);
+        onStubs = stubs.has(entry >>> 12);
         onStubs && alone.add(entry);
-        const translatable = onStubs
-            ? (/** @type {number} */ address)=>address >>> 12 === home && open(address)
-            : (/** @type {number} */ address)=>!stubs.has(address >>> 12) && open(address)
-                && brings(entry, address);
-        /** @param {Parameters<typeof formedWith>[0]} told @param {boolean} [first] */
-        const formed = (told, first = false)=>formRegion(stable, entry, { ...form,
-            records: false, translatable, shared: onStubs ? undefined : shared,
-            ...first && registers !== undefined
-                ? { baseOf: reg=>registers[reg] ?? null } : {}, ...formedWith(told) });
         if (again !== undefined)
         {
             const { region, missed } = formAgain(formed, again);
@@ -259,19 +340,13 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
                 firsts.push({ entry, entryTop, none: 'unformed', missed });
                 continue;
             }
-            keep(index, region, summaryOf(region, entryTop), { missed });
+            keep(index, region, summaryOf(region, entryTop), missed);
             continue;
         }
-        const { region, unrun, held: stopped } = known(entry, functions=>{
-            const first = formFirst({ form: formed, seen: ran, running, known: functions },
-                entryTop, job.seam);
-            noteStops(stops.byMap, functions);
-            return first;
-        });
+        const { region, unrun, held: stopped } = known(entry, firstOf);
         stops.unrun += unrun.length;
         stops.held += stopped.length;
-        const own = region.blocks.find(block=>block.start === entry);
-        if (own === undefined || instructionCount(own) === 0)
+        if (!startsWithCode(region))
         {
             firsts.push({ entry, entryTop, none: 'nothing' });
             releaseBlocks(region);
@@ -279,21 +354,11 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
         }
         const summary = summaryOf(region, entryTop);
         const x87 = usesX87(region);
-        eachCall(summary, entryTop, (callee, top)=>{
-            const key = keyOf(callee, top);
-            // At one top alone, as the engine's thread batches it (`formOn`).
-            if (all.length < most && (ran === null || ran(callee))
-                && !TOPS.some(other=>asked.has(keyOf(callee, other))
-                    || running !== null && running.holderAt(callee, other) !== NO_FACTS)
-                && open(callee) && brings(entry, callee))
-            {
-                asked.add(key);
-                all.push({ ...fresh, entry: callee, entryTop: top });
-            }
-        });
-        for (const start of region.entries)
+        eachCall(summary, entryTop, addCallee);
+        const { entries } = region;
+        for (let i = 0; i < entries.length; i++)
         {
-            const key = keyOf(start, x87 ? entryTop : ANY_TOP);
+            const key = keyOf(entries[i], x87 ? entryTop : ANY_TOP);
             covered.add(key);
             claims?.claim(key, ticket);
         }
@@ -304,17 +369,17 @@ function formAll({ jobs, ram, form, around, maps = null }, claims, progress){
         claims.await(claimed.before);
         for (let i = made.length - 1; i >= 0; i--)
         {
-            const { entry, entryTop } = made[i];
+            const { entry: at, entryTop } = made[i];
             const first = firsts[from[i]];
             if ('none' in first || all[from[i]].again !== undefined
-                || !claims.taken(keyOf(entry, ANY_TOP), ticket)
-                && !claims.taken(keyOf(entry, entryTop), ticket))
+                || !claims.taken(keyOf(at, ANY_TOP), ticket)
+                && !claims.taken(keyOf(at, entryTop), ticket))
             {
                 continue;
             }
             // A region of a batch before this one has the address: that one answers for it.
             eachKey(first, key=>claims.release(key, ticket));
-            firsts[from[i]] = { entry, entryTop, none: 'covered' };
+            firsts[from[i]] = { entry: at, entryTop, none: 'covered' };
             made.splice(i, 1);
             from.splice(i, 1);
         }

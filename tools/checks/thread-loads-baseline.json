@@ -364,6 +364,7 @@
   "cork/src/image.js",
   "cork/src/ir-x87.js",
   "cork/src/nan-bits.js",
+  "cork/src/page-set.js",
   "cork/src/region-switch64.js",
   "cork/src/region.js",
   "cork/src/runtime/address-set.js",

@@ -102,7 +102,7 @@ export function createPublish(state, onPublished){
     // relink waits until none has come for a while (`relinkQuiet`).
     let modulePublishedAt = 0;
 
-    /** @param {Set<number>} pages */
+    /** @param {import('../region.js').Region['pages']} pages */
     const touched = pages=>{
         for (const page of pages)
         {
