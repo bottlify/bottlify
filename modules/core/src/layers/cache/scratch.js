@@ -137,13 +137,16 @@ const SPARE_MS = 2000;
 
 /**
  * A room of the cache, one record as long as it is held: under a hold, then spare since `since`.
+ * `cut`: the view of it last made for a hold of fewer bytes, which the next as long takes again.
+ *
  * @typedef {{ name: string, key: string, size: number, got: NonNullable<ReturnType<Hold>>,
- *     since: number }} Room
+ *     since: number, cut: Uint8Array | null }} Room
  */
 
 /**
  * A hold's room: one record with `until` and `again` on the class, where a hold made a
- * closure for each. `rooms` is its holder's (`createScratches`).
+ * closure for each. `rooms` is its holder's (`createScratches`), whose holds lie in a list through
+ * them: a set of them made its table anew every few holds.
  */
 class HeldRoom {
     /**
@@ -156,7 +159,19 @@ class HeldRoom {
         // A block of the cache holds what its last holder left in it; shared memory, so
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
         whole || zero(got.bytes, 0, length);
-        this.bytes = got.bytes.length === length ? got.bytes : got.bytes.subarray(0, length);
+        this.bytes = got.bytes.length === length ? got.bytes
+            : room.cut?.length === length ? room.cut : (room.cut = got.bytes.subarray(0, length));
+        /** Whether it holds the room still. */
+        this.held = true;
+        /** The hold made before it and the one after, of those held. @type {HeldRoom | null} */
+        this.before = rooms.last;
+        /** @type {HeldRoom | null} */
+        this.after = null;
+        if (this.before !== null)
+        {
+            this.before.after = this;
+        }
+        rooms.last = this;
     }
 
     release(){
@@ -172,7 +187,7 @@ class HeldRoom {
     again(next, previous = 0, whole = false){
         const { size, got } = this.room;
         if (next > size || roomFor(Math.max(previous, next)) * 2 < size
-            || !this.rooms.holding.has(this))
+            || !this.held)
         {
             return null;
         }
@@ -182,7 +197,7 @@ class HeldRoom {
 
     /** @param {number} next @param {boolean} [whole] */
     refit(next, whole = false){
-        if (!this.rooms.holding.has(this))
+        if (!this.held)
         {
             return null;
         }
@@ -197,10 +212,10 @@ class HeldRoom {
 }
 
 /**
- * What a holder's rooms answer to: the rooms held now, the holds let go of as their owners
- * are collected, and a hold's letting go.
+ * What a holder's rooms answer to: the hold made last of those held, the holds let go of as their
+ * owners are collected, and a hold's letting go.
  *
- * @typedef {{ holding: Set<{ release: () => void }>,
+ * @typedef {{ last: HeldRoom | null,
  *     owned: FinalizationRegistry<{ release: () => void }>,
  *     letGo: (held: HeldRoom) => void, leave: (room: Room) => void,
  *     roomOf: (name: string, length: number) => Room }} HeldRooms
@@ -360,7 +375,7 @@ export function createScratches(hold, reserve = null){
         one.most = Math.max(one.most, one.bytes);
     };
     /**
-     * The scratches and holds holding a room now, for `releaseAll`.
+     * The scratches holding a room now, for `releaseAll`.
      * @type {Set<{ release: () => void }>}
      */
     const holding = new Set();
@@ -378,14 +393,30 @@ export function createScratches(hold, reserve = null){
     const freeKeys = new Map();
     /** @type {HeldRooms} */
     const rooms = {
-        holding,
+        last: null,
         owned,
         letGo(held){
-            if (holding.delete(held))
+            if (!held.held)
             {
-                owned.unregister(held);
-                rooms.leave(held.room);
+                return;
             }
+            held.held = false;
+            const { before, after } = held;
+            if (before !== null)
+            {
+                before.after = after;
+            }
+            if (after !== null)
+            {
+                after.before = before;
+            }
+            else
+            {
+                rooms.last = before;
+            }
+            held.before = held.after = null;
+            owned.unregister(held);
+            rooms.leave(held.room);
         },
         leave(room){
             counted(room.name, room.size, -1);
@@ -401,7 +432,7 @@ export function createScratches(hold, reserve = null){
                 return kept;
             }
             const key = freeKeys.get(name)?.pop() ?? `${name}/${++keys}`;
-            return { name, key, size, got: take(name, key, size), since: 0 };
+            return { name, key, size, got: take(name, key, size), since: 0, cut: null };
         },
     };
     /** Names of the cache's made for holds. */
@@ -597,9 +628,7 @@ export function createScratches(hold, reserve = null){
          */
         hold(name, length, whole = false){
             counts.holds++;
-            const held = new HeldRoom(rooms, rooms.roomOf(name, length), length, whole);
-            holding.add(held);
-            return held;
+            return new HeldRoom(rooms, rooms.roomOf(name, length), length, whole);
         },
         /** @returns {ScratchFigures & { spare: SpareFigures }} */
         figures: ()=>({ ...counts, byName: Object.fromEntries([...byName]
@@ -611,6 +640,10 @@ export function createScratches(hold, reserve = null){
             for (const one of [...holding])
             {
                 one.release();
+            }
+            while (rooms.last !== null)
+            {
+                rooms.last.release();
             }
             trimSpares(Infinity);
             going = false;
