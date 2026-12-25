@@ -23,6 +23,7 @@ import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTi
     bufferReaching, createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower,
     openLender, viewReaching,
 } from '@bottlify/cellar';
+import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
 import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
 
@@ -30,10 +31,11 @@ import { createWriteStamps } from './write-stamps.js';
 export const LEND_SLOTS = 4096;
 
 /**
- * The bytes the stash holds: the copies claims make of lends not read yet. A lend
- * takes none; a claim's copy that finds no room waits for the lend's read.
+ * The bytes the stash holds in a bottle of 1 GiB and more, fewer in a smaller one (`reservedOf`):
+ * the copies claims make of lends not read yet. A lend takes none; a claim's copy that finds no
+ * room waits for the lend's read.
  */
-export const STASH_BYTES = 16 << 20;
+export const STASH_BYTES = RESERVED_MOST;
 
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
@@ -161,12 +163,11 @@ function placeIn(table, base, address, length){
  * (`worker-watch.js`).
  *
  * @typedef {import('@bottlify/cellar').LendingMemory & { watch?: number }} Lending
- *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
- * @returns {Lending}
+ * @param {{ memory: WebAssembly.Memory, hot: number, place: (bytes: number) => number }} run
+ * @param {number} [stash]  its bytes, a power of two @returns {Lending}
  */
-export function placeLending(run){
-    const shape = { slots: LEND_SLOTS, stash: STASH_BYTES };
+export function placeLending(run, stash = reservedOf(run)){
+    const shape = { slots: LEND_SLOTS, stash };
     const bytes = lendingBytes(shape);
     const at = run.place(bytes + WATCH_BYTES);
     new Uint8Array(bufferReaching(run.memory, at + bytes + WATCH_BYTES), at + bytes, WATCH_BYTES)

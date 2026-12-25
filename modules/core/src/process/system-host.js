@@ -578,6 +578,7 @@ export async function buildSystemHost(deps){
             },
             /** @param {number} address @param {number} length */
             read: (address, length)=>ask('debug.read', [address, length]),
+            letGoModules: ()=>ask('debug.letGoModules'),
             /** @param {string} commandLine */
             start: commandLine=>ask('debug.start', [commandLine]),
             /** @param {number} [count] */

@@ -29,6 +29,7 @@ import {
     SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
+import { readWaited } from '../../system/waited.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -139,6 +140,9 @@ export const EXECUTORS_OPENED_KEY = 'cpu/executors-opened';
  * every frame of a game that runs fewer threads at once than it has processors.
  */
 export const EXECUTOR_IDLE_MS = 10_000;
+
+/** How many openings of executors a report names, the first of the run. */
+const OPENINGS_KEPT = 32;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired
@@ -548,6 +552,7 @@ export function createCpuModule(){
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null, ranAtOnce: number,
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
+             *          opened: { index: number, asked: number, open: number }[],
              *          closedIdle: number,
              *          idleWatch: any,
              *          stretches: ReturnType<typeof stretchRecorder> | null,
@@ -578,6 +583,9 @@ export function createCpuModule(){
                 // Those closed while idle (`closeExecutor`) whose workers are still going:
                 // one is opened again at its index only once its worker is gone.
                 closing: new Map(),
+                // When each was asked for and was open, on the clock the run's frames are
+                // timed by: what opening one costs a frame is read beside them.
+                opened: [],
                 // How many were closed while idle, and what they retired, still the process's.
                 closedIdle: 0,
                 retiredClosed: 0,
@@ -792,6 +800,8 @@ export function createCpuModule(){
                 executors: Math.min(MAX_EXECUTORS, Math.max(1, config?.executors ?? 1)),
                 // How long one past the first runs no thread before it is closed.
                 executorIdleMs: config?.executorIdleMs ?? EXECUTOR_IDLE_MS,
+                // Before which none is opened, for a run that measures what one costs.
+                executorsFrom: performance.now() + (config?.executorsAfterMs ?? 0),
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
@@ -885,7 +895,7 @@ export function createCpuModule(){
             const wantExecutor = (/** @type {number} */ index)=>{
                 const open = state.openExecutor;
                 if (open === null || state.disposed || !(index >= 1 && index < settings.executors)
-                    || state.unopened.has(index))
+                    || state.unopened.has(index) || performance.now() < settings.executorsFrom)
                 {
                     return false;
                 }
@@ -895,6 +905,7 @@ export function createCpuModule(){
                 }
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
+                const asked = performance.now();
                 state.opening.set(index, closing.then(()=>open(index)).then(remote=>{
                     state.closedRows.delete(index);
                     state.opening.delete(index);
@@ -905,6 +916,10 @@ export function createCpuModule(){
                     }
                     state.remotes = [...state.remotes, remote]
                         .sort((a, b)=>a.index - b.index);
+                    if (state.opened.length < OPENINGS_KEPT)
+                    {
+                        state.opened.push({ index, asked, open: performance.now() });
+                    }
                     executorsHeld();
                     // Its worker gone without the process ending it (the tab's
                     // memory, a crash): no thread is placed on it again, the one
@@ -1195,7 +1210,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const warmBody = (space, key)=>{
-                        if (cache.space(space).with(key, ()=>true, { wait: true }) === true)
+                        if (readWaited(cache.space(space), key, ()=>true) === true)
                         {
                             return true;
                         }
@@ -1210,8 +1225,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const bringBody = (space, key)=>{
-                        const here = ()=>cache.space(space).with(key, ()=>true, { wait: true })
-                            === true;
+                        const here = ()=>readWaited(cache.space(space), key, ()=>true) === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
@@ -1639,6 +1653,8 @@ export function createCpuModule(){
                  * @param {number} address @param {number} length
                  */
                 wordsLent: (address, length)=>state.host?.wordsLent?.(address, length),
+                /** Lets go the modules this thread's translator holds, for a tool: how many. */
+                letGoModules: ()=>state.host?.cork().letGoModules?.() ?? 0,
                 /** A frame was presented: marked in a stretch being recorded. */
                 presented: ()=>state.host?.presented?.(),
                 /**
@@ -1956,6 +1972,9 @@ export function createCpuModule(){
                  * from the start, before the others are made.
                  */
                 processors: ()=>processorsFor({ executors: settings.executors }),
+                /** `work` as one step beside the guest's split locks (`CorkHost.lockHeld`). */
+                lockHeld: (/** @type {() => any} */ work)=>(state.host?.lockHeld
+                    ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
                 /**
@@ -2651,6 +2670,7 @@ export function createCpuModule(){
                     // most this run's threads ran on at once, which its next run
                     // opens at its start (`EXECUTORS_OPENED_KEY`).
                     executorsClosed: instance.closedIdle,
+                    executorsOpened: [...instance.opened],
                     executorsRanAtOnce: instance.ranAtOnce,
                     // Collections brought forward on this thread for translated
                     // code let go (`releasedCode`), every process's on it together.

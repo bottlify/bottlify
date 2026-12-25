@@ -74,7 +74,7 @@ frame audit: 0 of 3890 entries disagree with their frame
   page file: 8.0 MiB held for 8 pieces being written (at most 9.0 MiB, put past 8.0 MiB), 26 holds taken; 12.0 MiB in 12 pieces in the cache, 12 put (12.0 MiB), 20 brought into memory to be written, 0 copied as another held them; 0 writes refused, 0 contents handed out
 ```
 
-From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the relinked functions line from 40 seeded functions in batches of 3, one translation worker, a store in a run's cache (as stored-functions.test.js runs them), Node 24.22.3 x64, 2026-12-22; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19; the page file line from a 32-bit program writing a word into each MiB of a 20 MiB file of its bundle (tools/fixtures/file-programs.mjs, createApp on one thread), Node 24.22.3 x64, 2026-12-24`. LOUD FIRST: `!!! oneRun: false, THE SLOW ROAD` is a bottle under 512 MB, in Safari 640, whose 32-bit code reads the frame table at each access (up to 1.45 times slower, 2026-12-24); its speed is not to be set beside a larger bottle's. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release. The page file line is what the programs wrote to their files: held is memory no disk relieves (its peak is what to look at when the cache ran out of room), in the cache is what may go to the disk; a refusal, a full disk or a piece not brought back ends the line with its reason.
+From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the relinked functions line from 40 seeded functions in batches of 3, one translation worker, a store in a run's cache (as stored-functions.test.js runs them), Node 24.22.3 x64, 2026-12-22; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19; the page file line from a 32-bit program writing a word into each MiB of a 20 MiB file of its bundle (tools/fixtures/file-programs.mjs, createApp on one thread), Node 24.22.3 x64, 2026-12-24`. LOUD FIRST: `!!! oneRun: false, THE SLOW ROAD` is a bottle too small for one run (the line names the size), whose 32-bit code reads the frame table at each access (up to 1.45 times slower, 2026-12-24); its speed is not to be set beside a larger bottle's. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release. The page file line is what the programs wrote to their files: held is memory no disk relieves (its peak is what to look at when the cache ran out of room), in the cache is what may go to the disk; a refusal, a full disk or a piece not brought back ends the line with its reason.
 
 ### Where is a Chromium whose native frames have names - the Electron release with public breakpad symbols - and is it fetched?
 
@@ -221,6 +221,50 @@ threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 read
 ```
 
 From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
+
+### Whose memory does a game hold on JavaScriptCore, Safari's engine: the bottle, translated code, the engine's own, garbage?
+
+[`run/jsc-owners.mjs`](run/jsc-owners.mjs): `node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB] [--cork JSON] [--executors 1] [--graphics worker] [--root DIR] [--minutes 6]`
+
+```
+Bun 1.5.0, WebKit 98ba5155977261a0fdb17431816ab17b7fff031b, doom3 stopped after 340921 calls, 74 s, the engine of <22530b96b>
+as it stopped: resident 1751 MB: the bottle 462, malloc and the heaps 1124, machine code 125, the rest 40; JS heap 49 live of 482, extra 258107; wasm 36.7 held in 48 modules, 93.2 alive
+    1231 MB by size class in 3475619 allocations: 16384 x 31187, 65536 x 4098, 262144 x 545, 32 x 1567222, 48 x 610321, 524288 x 36, 96 x 191192, 8192 x 1666, 12288 x 1089, 64 x 201302
+collected: resident 1554 MB: the bottle 462, malloc and the heaps 932, machine code 119, the rest 40; JS heap 55 live of 409, extra 86851; wasm 36.7 held in 48 modules, 37.1 alive
+    998 MB by size class in 1987656 allocations: 16384 x 26953, 65536 x 3402, 262144 x 413, 32 x 580521, 96 x 177295, 12288 x 1006, 48 x 244641, 14336 x 791, 2560 x 4104, 1280 x 8157
+its modules let go of: resident 1487 MB: the bottle 462, malloc and the heaps 866, machine code 118, the rest 40; JS heap 52 live of 360, extra 86851; wasm 0.0 held in 0 modules, 2.0 alive
+    935 MB by size class in 1613389 allocations: 16384 x 24162, 65536 x 3390, 262144 x 410, 96 x 168050, 12288 x 992, 14336 x 789, 32 x 329090, 2560 x 4009, 1280 x 8006, 112 x 85321
+the price of 35.1 MB of wasm let go of: 66 MB of malloc (1.9 a byte), 1 MB of machine code (0.0 a byte)
+```
+
+From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on 22530b96b with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest, and once more for every older length of it something still holds. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
+
+### How much memory does a program's tab take in WebKit, Safari's engine, without a Mac: over time, of what, and whose JavaScript heap grows?
+
+[`run/webkit.mjs`](run/webkit.mjs): `node tools/run/webkit.mjs <program.exe | bundle-id> [--dist DIR] [--seconds 180] [--every 5] [--args '...'] [--memory MB] [--executors 1] [--cork JSON] [--gc] [--json] [--browser webkit|chrome]`
+
+```
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15
+   20 s   1000 MB, frame 148
+   40 s   1116 MB, frame 296
+   60 s   1489 MB, frame 303
+   80 s   1547 MB, frame 325
+  100 s   1483 MB, frame 354
+  121 s   1615 MB, frame 359
+  141 s   1635 MB, frame 359
+  161 s   1831 MB, frame 359
+  181 s   1875 MB, frame 379
+at the end, MB: machine code 225, files 149; unnamed, by the size of the mapping: over 256 MB (the bottle) 518, 16 to 256 156, 1 to 16 310, under 1 512
+wasm held: 52.7 MB in 69 modules, 2183 regions; with what is let go of and not yet collected 86.7
+heap 0x7fc7cd68c0f8: 59 collections, 20 full; 67.3 MB of cells alive at the last full one, 64.1 made between two at the most; pauses 1152 ms in all, 72 the longest
+heap 0x7fc74abaa0f8: 23 collections, 12 full; 9.6 MB of cells alive at the last full one, 7.9 made between two at the most; pauses 410 ms in all, 49 the longest
+heap 0x7fc73494c0f8: 139 collections, 59 full; 5.2 MB of cells alive at the last full one, 58.2 made between two at the most; pauses 2701 ms in all, 213 the longest
+heap 0x7fc7cd4000f8: 3 collections, 2 full; 1.2 MB of cells alive at the last full one, 1.6 made between two at the most; pauses 7 ms in all, 2 the longest
+heap 0x7fc7cd6e00f8: 2 collections, 1 full; 0.5 MB of cells alive at the last full one, 0.5 made between two at the most; pauses 2 ms in all, 1 the longest
+no losses
+```
+
+From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --memory 512 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground' --gc, Doom 3's demo in its first level, WebKitGTK 2.52.6, dist of 549f04d74 with Cellar e1c50ba5, a 4-core Linux VM with a browser's test beside it, 2026-12-24`. The rows are the page's process, resident, with the frames the program has shown. The last reading is taken apart by what its mappings are: WebKit's allocator names none, so what is not a file, machine code or the bottle goes by the mapping's size; the JavaScript heaps, wasm's own tables and the engine's notes on our code are all in it. Real modules cost 2.6 bytes of the tab a byte of wasm compiled and 7.5 once all of it had run. With --gc a heap is a thread: `alive` small and `made` small mean garbage is not what fills the tab, and pauses are the engine's own. The run asks our engine for nothing until its last reading is taken. Switches of the engine go by the environment (JSC_useDFGJIT=0, JSC_useOMGJIT=0; without JSC_useBBQJIT the modules do not compile). Not in it: WebGPU, the GPU's process, OPFS, and how macOS compresses pages. Two runs differ by some 150 MB, and by how far the program came: set the frames beside.
 
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
@@ -932,6 +976,22 @@ From `pdb-hot.mjs dbg/leak/swapper-ngen-load-blocks.json clr.dll dbg/sym/clr.pdb
 
 From `disasm.mjs steam-231160-net clr.dll b5a08:8`. Offset in the module, bytes, instruction: the hottest clr.dll address of the ngen load is a function's epilogue (its security cookie check, then ret 4).
 
+### What does one exception cost a program, SEH and C++, by the frames it passes?
+
+[`translator/exception-bench.mjs`](translator/exception-bench.mjs): `node tools/translator/exception-bench.mjs [--rounds 3] [--bits 32|64]`
+
+```
+us an exception, the median of 1 rounds of 3000 (min..max); node 24.24.0, Intel(R) Xeon(R) Processor @ 2.80GHz, load 6.4 on 4 cores
+64-bit seh    0 frames    301.6  (301.6..301.6)
+64-bit c++    0 frames    518.9  (518.9..518.9)
+64-bit seh    8 frames    299.1  (299.1..299.1)
+64-bit c++    8 frames   1147.4  (1147.4..1147.4)
+64-bit seh   32 frames    744.7  (744.7..744.7)
+64-bit c++   32 frames   2846.9  (2846.9..2846.9)
+```
+
+From `exception-bench.mjs --rounds 1 --bits 64, on a machine doing other work (its load on the first line)`. us from the raise to the handler's block, 3000 of each after 200 to warm. The c++ rows destroy an object in every frame, so their growth by frames is what one destructor called in an unwind costs; the seh rows' growth is the walk alone. The first line's load says whether the times can be compared with another run's: on a busy machine compare CPU time, the two trees in turn.
+
 ### What does one call into the host, or one maths operation, cost?
 
 [`translator/host-call-bench.mjs`](translator/host-call-bench.mjs): `node tools/translator/host-call-bench.mjs [N] --call SPEC... | --math [--rows RE]`
@@ -956,6 +1016,35 @@ best of several executors: T=2 K=- H=- E=2  x1.53
 ```
 
 From `executor-sweep.mjs --threads 2 --executors 1,2 --host 0 --sync 0 --reps 3`. A row a point: the mean of its three fastest runs [each run], the ratio to one executor, MIPS, and the share run elsewhere. Here two threads ran 1.53 times as fast on two executors. Runs of one point that differ threefold (an earlier run of this sweep on the loaded machine gave 7.23 against 0.78 s) are the machine, not the engine: rerun on a quiet one.
+
+### What does a turn of the scheduler cost, and does it grow with the threads a program has made?
+
+[`bench/turn-bench.mjs`](bench/turn-bench.mjs): `node tools/bench/turn-bench.mjs [--root DIR]`
+
+```
+a turn, executors 1: 10 threads 1.66 us, 100 threads 1.99 us, 1000 threads 1.95 us
+a turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 us
+```
+
+From `node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24`. Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.
+
+### What does the road to the guest's memory cost a program that lives in its heap: at a constant, where the bottle's memory is one run, or by the frame table?
+
+[`bench/memory-road.mjs`](bench/memory-road.mjs): `node tools/bench/memory-road.mjs [--memory 512,1024] [--heap 200] [--stretch 32] [--repeats 16] [--passes 6] [--rounds 6] [--walk scattered,ordered] [--page]`
+
+```
+node v24.24.0: a heap of 200 MB, 32 KB 16 times and on
+scattered, 40.3 G instructions an arm:
+512 MB               oneRun false  0.81 G/s (0.78-0.82)
+1024 MB              oneRun true  1.28 G/s (1.23-1.42)  x1.58 of the first, faster in 6 of 6
+1024 MB, run off     oneRun false  0.84 G/s (0.78-0.86)  x1.04 of the first, faster in 5 of 6
+ordered, 20.1 G instructions an arm:
+512 MB               oneRun false  4.98 G/s (4.45-6.74)
+1024 MB              oneRun true  6.81 G/s (6.31-8.59)  x1.38 of the first, faster in 6 of 6
+1024 MB, run off     oneRun false  5.16 G/s (4.23-6.26)  x0.98 of the first, faster in 3 of 6
+```
+
+From `memory-road.mjs --rounds 6, core at 42fd8ff3b with Cellar e1c50ba5, node 24.24.0, 4-core VM, 2026-12-24`. Each arm is a bottle size and says the road it was on; the last is the largest size with the run off, and what a size gains by its road alone that arm loses again: here all of it. Judge by the rounds won against the first, not by the medians, on a machine that swings. Scattered, each access is looked at by itself; in order the translator looks at a loop's together, and a game lies between. `not measured` is an arm that did not get the road it was given.
 
 ### Does the translator do here the work recorded, to the unit, and how fast is it on this machine -- or how fast is one checkout against another?
 
@@ -1328,6 +1417,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
 - [`gates/player-gate.mjs`](gates/player-gate.mjs) - Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI) (`npm run cdp:player`)
+- [`gates/sound-gate.mjs`](gates/sound-gate.mjs) - Does the player page play a program's sound after a press as a person's: does the audio thread take its blocks, and is what goes to the loudspeaker no silence? (CI) (`npm run cdp:sound`)
 - [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/gl-stages-gate.mjs`](gates/gl-stages-gate.mjs) - Do the fixed stages act beside an OpenGL program as the specification has them? (`npm run cdp:stages`)
@@ -1387,7 +1477,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
-- [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
+- [`checks/check-signatures.mjs`](checks/check-signatures.mjs) - How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which) (`node tools/checks/check-signatures.mjs [--write] [--list [library]]`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
@@ -1422,6 +1512,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 ### `lib/`
 
+- [`lib/memory-road-arm.mjs`](lib/memory-road-arm.mjs) - One arm of bench/memory-road.mjs: a program at two lengths, their difference timed, and the road its memory was on, the same in node and in a page's worker
 - [`lib/capture-borrower.mjs`](lib/capture-borrower.mjs) - The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it
 - [`lib/piece-file.mjs`](lib/piece-file.mjs) - A gzip file written a piece at a time as a run makes it, whole up to its last piece however the run ended
 - [`lib/commit.mjs`](lib/commit.mjs) - The commit a tree is at, for what is written down from it
@@ -1493,6 +1584,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
+- [`fixtures/heap-program.mjs`](fixtures/heap-program.mjs) - A program that lives in its heap: VirtualAlloc of a size, each stretch gone through many times, in order or scattered, its exit code the sum
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)
 - [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]`)
@@ -1500,6 +1592,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/file-rounds-program.mjs`](fixtures/file-rounds-program.mjs) - A program that reads a file by 4 KB into its heap and writes each piece to another, for ever
+- [`fixtures/load-rounds-program.mjs`](fixtures/load-rounds-program.mjs) - A game that loads: opens a file and reads it, asks for one that is not there, takes a heap block and gives it back, for ever
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
 - [`fixtures/load-program.mjs`](fixtures/load-program.mjs) - A program that loads as a game does, a megabyte a step, and ends: files read by pieces and by views, unpacked, new code run hot, textures uploaded
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)

@@ -2383,7 +2383,7 @@ test('SetPixel makes nothing', async()=>{
         {
             drawing.setPixel(HDC, i & 15, i >> 4 & 15, i & 0xff);
         }
-    }) / PIXELS;
+    }, { windows: 4 }) / PIXELS;
     assert.ok(made < 8, `${made} bytes a pixel`);
 });
 
@@ -2720,6 +2720,18 @@ test('a blend from a source of no fourth byte leaves an opaque one', ()=>{
     fns.GdiAlphaBlend.handler([dc.made, 0, 0, 1, 1, from.made, 0, 0, 1, 1, 0xff0000]);
     fns.GdiAlphaBlend.handler([dc.made, 1, 0, 1, 1, from.made, 0, 0, 1, 1, 0x800000]);
     assert.deepEqual([0, 4].map(at=>guest.u32(dc.bits + at) >>> 24), [255, 128]);
+});
+
+test('a compatible bitmap nobody has drawn on is zero whole, its fourth byte too', ()=>{
+    // Wine's gdiplus graphics.c, the fills on a memory DC: the untouched pixels read 0.
+    const { fns, guest } = /** @type {any} */ (wiredGdi());
+    const [HEADER, OUT] = [0x2000, 0x3000];
+    const screen = fns.CreateCompatibleDC.handler([0]);
+    const bitmap = fns.CreateCompatibleBitmap.handler([fns.GetDC?.handler([0]) ?? screen, 2, 2]);
+    guest.set32s(HEADER, [40, 2, 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]);
+    guest.set32s(OUT, [-1, -1, -1, -1]);
+    assert.equal(fns.GetDIBits.handler([screen, bitmap, 0, 2, OUT, HEADER, 0]), 2);
+    assert.deepEqual([0, 4, 8, 12].map(at=>guest.u32(OUT + at) >>> 0), [0, 0, 0, 0]);
 });
 
 test('the fourth byte of a 32-bit picture stays with its pixel whichever way it is read', ()=>{
