@@ -134,7 +134,10 @@ flowchart TB
   from where it has come to. A closed slot is the AudioWorklet's to free, once it has begun its
   first block; the report's `slotsHeld` counts those not free, closed ones among them. A
   device that played and stops is not told from one between two bursts any sooner: each such stop
-  holds a program's cursor for that half second.
+  holds a program's cursor for that half second. The short wait has a price: of a looping tone of
+  a second whose device begins 400 ms late, 708 ms are heard. A page that opens its speaker in the
+  click begins far sooner, in at most 23 ms in Chrome and 38 in WebKitGTK (24 and 10 runs, Linux,
+  no sound card).
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the
