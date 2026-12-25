@@ -100,6 +100,7 @@ import {
     x87Prologue, x87StoreRegisters, x87DropExact, instructionFacts,
 } from './x87.js';
 import { isX87 } from './x87-stack.js';
+import { atan2 } from '../host-math.js';
 
 /**
  * The host functions a module imports for the transcendentals, by name; an
@@ -157,7 +158,7 @@ export const MARK_SHIFT = 16;
 /** The import object entries for `MATH_IMPORTS`. */
 export function mathImports(){
     return {
-        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2,
+        sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2,
         /** @param {number} x */
         exp2m1: x=>Math.expm1(x * Math.LN2),
         log2: Math.log2, log1p: Math.log1p, libm: libm(),
