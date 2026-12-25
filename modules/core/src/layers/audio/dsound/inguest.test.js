@@ -150,6 +150,8 @@ function played({ ahead = 0 } = {}){
     };
     const mixer = createMixer({ made: soundMemory() });
     const device = playedTable(mixer.table);
+    // A device that plays has begun: till its first block a stream goes by the clock.
+    mixBlock(device, new Float32Array(2), 1);
     const format = { channels: 2, sampleRate: 44100, bitsPerSample: 16, blockAlign: 4 };
     const bytes = 17640;
     const buffer = createSoundBuffer({ bytes, address: SAMPLES, format, now: ()=>time,

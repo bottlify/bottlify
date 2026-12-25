@@ -546,3 +546,62 @@ export function lockingThreads(){
         },
     });
 }
+
+/** The ring `cursorProgram` plays: ten blocks of 4096 frames at 44100, 16 bits, two channels. */
+export const CURSOR_RING = { rate: 44100, frame: 4, block: 4096 * 4, bytes: 4096 * 4 * 10 };
+
+/**
+ * A program that plays a ring of silence and asks for its cursors `looks` times, a Sleep of
+ * `sleep` ms before each, as a game that paces its sound by them does. It leaves in C:\out.bin,
+ * a look sixteen bytes: the play cursor, the write cursor, and the performance counter.
+ *
+ * @param {{ looks?: number, sleep?: number }} [options]
+ */
+export const cursorProgram = ({ looks = 100, sleep = 10 } = {})=>buildExe({
+    imports: { 'DSOUND.dll': ['DirectSoundCreate'], 'KERNEL32.dll': ['Sleep', 'ExitProcess',
+        'QueryPerformanceCounter', 'CreateFileA', 'WriteFile'] },
+    codeSize: 0x600,
+    data: {
+        format: [1, 0, 2, 0, ...u32(CURSOR_RING.rate), ...u32(CURSOR_RING.rate * 4), 4, 0, 16, 0,
+            0, 0],
+        desc: [...u32(36), ...u32(0x18000), ...u32(CURSOR_RING.bytes), ...u32(0), ...u32(0),
+            ...new Array(16).fill(0)],
+        device: u32(0), buffer: u32(0), done: u32(0), name: [...Buffer.from('C:\\out.bin\0')],
+        out: new Array(looks * 16).fill(0),
+    },
+    code: ({ iat, at })=>{
+        /** @type {number[]} */
+        const bytes = [];
+        let step = 0;
+        const check = ()=>{
+            step++;
+            bytes.push(0x85, 0xc0, 0x74, 11, ...push(step), 0xff, 0x15,
+                ...u32(iat('ExitProcess')));
+        };
+        /** `object->method(...)`, its arguments pushed. @param {string} object @param {number} slot */
+        const com = (object, slot)=>{
+            bytes.push(0xa1, ...u32(at(object)), 0x50, 0x8b, 0x08, 0xff, 0x91, ...u32(slot * 4));
+            check();
+        };
+        bytes.push(0x83, 0xec, 0x20, 0x89, 0xe5, // sub esp, 32; mov ebp, esp
+            ...call(iat, 'DirectSoundCreate', [0, at('device'), 0]));
+        check();
+        bytes.push(0xc7, 0x05, ...u32(at('desc') + 16), ...u32(at('format')),
+            ...pushArgs([at('desc'), at('buffer'), 0]));
+        com('device', 3);
+        bytes.push(...pushArgs([0, 0, 1])); // Play, looping
+        com('buffer', 12);
+        bytes.push(0xbf, ...u32(at('out')), 0xbe, ...u32(looks)); // mov edi, out; mov esi, looks
+        const loop = bytes.length;
+        bytes.push(...call(iat, 'Sleep', [sleep]), 0x8d, 0x45, 20, 0x50, 0x8d, 0x45, 16, 0x50);
+        com('buffer', 4);
+        bytes.push(0x8b, 0x45, 16, 0x89, 0x07, 0x8b, 0x45, 20, 0x89, 0x47, 4, // [edi], [edi + 4]
+            0x8d, 0x47, 8, 0x50, ...call(iat, 'QueryPerformanceCounter'),
+            0x83, 0xc7, 16, 0x4e, 0x0f, 0x85); // add edi, 16; dec esi; jnz
+        bytes.push(...u32(loop - (bytes.length + 4)),
+            ...call(iat, 'CreateFileA', [at('name'), 0x40000000, 0, 0, 2, 0x80, 0]),
+            ...pushArgs([at('out'), looks * 16, at('done'), 0]), 0x50, ...call(iat, 'WriteFile'),
+            ...call(iat, 'ExitProcess', [0]));
+        return bytes;
+    },
+});

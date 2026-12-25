@@ -847,6 +847,75 @@ test('a device reporting its position in bursts shows a cursor that moves each m
     }
 });
 
+/**
+ * A stream over a device whose blocks the test plays, looked at each millisecond: how far each
+ * cursor went at a look, and what they are.
+ */
+function streamed(){
+    const { time, sound } = buffer({ bytes: 0x10000 });
+    const rate = sound.format.sampleRate * sound.format.blockAlign / 1000;
+    const device = { begun: false, position: 0, laps: 0, ends: 0, held: 0, playing: true,
+        play(){}, stop(){}, write(){}, wrote(){} };
+    sound.attachDevice(/** @type {any} */ (device), ()=>{});
+    sound.play(DSBPLAY_LOOPING);
+    let last = sound.cursors();
+    /** @param {number} ms @param {boolean} [plays]  the device plays them */
+    const look = (ms, plays = false)=>Array.from({ length: ms }, ()=>{
+        time.advance(1);
+        if (plays)
+        {
+            device.position += Math.round(rate / sound.format.blockAlign) * sound.format.blockAlign;
+        }
+        const now = sound.cursors();
+        const went = { play: now.play - last.play, write: now.write - last.write };
+        last = now;
+        return went;
+    });
+    return { sound, device, look, rate, at: ()=>last };
+}
+/** Whether every look found the cursors on by about a millisecond. */
+const even = (/** @type {{ play: number, write: number }[]} */ looks, /** @type {number} */ rate)=>
+    looks.every(went=>[went.play, went.write].every(step=>step >= 0 && step < rate * 3));
+
+test('a stream given to a device that has not begun goes by the clock, and is played on from'
+    + ' where it stands', ()=>{
+    const { device, look, rate, at } = streamed();
+    const waited = look(100);
+    assert.ok(even(waited, rate), JSON.stringify(waited.find(went=>went.play < 0)));
+    assert.ok(Math.abs(at().play - 100 * rate) <= rate * 2, `${at().play} after 100 ms`);
+    // The first block: the voice is put where the program was told the sound is.
+    device.begun = true;
+    const told = at().play;
+    look(1);
+    assert.ok(device.position >= told && device.position < told + rate * 3, `${device.position}`);
+    assert.ok(even(look(50, true), rate), 'and on with the device');
+    // Begun while the engine was held up, it has played further: it is not put back.
+    const late = streamed();
+    late.look(10);
+    Object.assign(late.device, { begun: true, position: 0x4000 });
+    late.look(1);
+    assert.equal(late.device.position, 0x4000);
+    // Taken back before its first block it goes on as it went.
+    const other = streamed();
+    other.look(100);
+    assert.equal(other.sound.detachDevice(), other.device);
+    assert.ok(even(other.look(50), other.rate));
+});
+
+test('a stream taken back from a device that stopped goes on from what the program was shown', ()=>{
+    const { sound, device, look, rate, at } = streamed();
+    device.begun = true;
+    look(50, true);
+    // No more reports: the write cursor is carried on by the clock for a burst, and stands.
+    look(100);
+    const shown = at().write;
+    sound.detachDevice();
+    const after = sound.cursors();
+    assert.ok(after.write >= shown, `${after.write} after ${shown}: it went back`);
+    look(1);
+    assert.ok(even(look(50), rate));
+});
+
 test('a stream locks and gives back both halves without allocating', async()=>{
     const { sound } = buffer({ bytes: 4096 });
     const made = await bytesPerCall(()=>{

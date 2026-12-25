@@ -12,6 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
+import { mixBlock, playedTable } from '../output/mix.js';
 import { directSoundTone, lockingThreads } from '../../../../../../tools/fixtures/tone-program.mjs';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { listen } from '../../../../../../tools/lib/audio-thread.mjs';
@@ -22,6 +23,9 @@ const RATE = 48000;
 async function run(executable, { audio = {}, ...options } = {}){
     const app = await createApp({ executable, windows: 'win7', ...options,
         audio: { drained: true, sampleRate: RATE, ...audio } });
+    // A page's device plays before a program opens it: the first block as the output is made.
+    app.on('sound-table', (/** @type {{ table: Uint8Array }} */ { table })=>
+        void mixBlock(playedTable(table), new Float32Array(2), 1));
     const ear = await listen(app.soundOutput(), { rate: RATE });
     try
     {

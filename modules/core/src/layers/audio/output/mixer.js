@@ -622,6 +622,10 @@ function createSharedMixer(options){
                 get playing(){
                     return words[PLAY] !== 0 && device.look()[ENDED] !== words[PLAY];
                 },
+                /** Whether the device has taken a block, of any sound, since the output was made. */
+                get begun(){
+                    return counts.look()[BLOCKS] !== 0;
+                },
                 /** The play cursor, bytes into the buffer: the device's. */
                 get position(){
                     return position();

@@ -266,6 +266,11 @@ export function createSoundBuffer({
      */
     let device = null;
     /**
+     * Whether the voice waits for its device's first block (`waits`): a page whose sound the
+     * browser holds, or a device just made. It reports nothing till then.
+     */
+    let unbegun = false;
+    /**
      * Address of the committed effects output in the guest heap. Never
      * expose an effect's in-progress workspace to a device callback.
      */
@@ -521,19 +526,44 @@ export function createSoundBuffer({
         cursor[FOLLOWED] = -1;
     };
 
+    /** Where the clock has a buffer that plays, counted from its anchor. */
+    const clockCursor = ()=>alignDown((anchorByte
+        + Math.floor((now() - anchorMs) * byteRate() / 1000)) % bytes);
+
+    /**
+     * Whether a stream goes by the clock though it has a voice, its device not begun: half a
+     * second of a cursor that stood was a stream its program found stopped. With the device's
+     * first block the voice is put where the program was told the sound is. A one-shot waits,
+     * to be heard from its start.
+     */
+    const waits = ()=>{
+        if (!unbegun || !device)
+        {
+            return false;
+        }
+        const streams = playing && looping;
+        if (device.voice.begun !== false)
+        {
+            unbegun = false;
+            const told = clockCursor();
+            // On, never back: begun while the engine was held up, it has played further.
+            if (streams && (told - device.voice.position + bytes) % bytes < bytes / 2)
+            {
+                placeDevice(told);
+            }
+            return false;
+        }
+        return streams;
+    };
+
     /** The play cursor as a program sees it. */
     const playCursor = ()=>{
         settle();
-        if (device)
+        if (device && !waits())
         {
             return alignDown((playing ? device.voice.position : anchorByte) % bytes);
         }
-        if (!playing)
-        {
-            return alignDown(anchorByte % bytes);
-        }
-        const advanced = Math.floor((now() - anchorMs) * byteRate() / 1000);
-        return alignDown((anchorByte + advanced) % bytes);
+        return playing ? clockCursor() : alignDown(anchorByte % bytes);
     };
 
     /** @param {number} milliseconds */
@@ -548,7 +578,7 @@ export function createSoundBuffer({
         // The write cursor, which a writer paces itself by, moves on with the
         // clock between the device's reports; the play cursor stays the
         // device's own, which everything else here reckons from.
-        const from = device && playing ? alignDown(devicePosition() % bytes) : play;
+        const from = device && playing && !waits() ? alignDown(devicePosition() % bytes) : play;
         return alignDown((from + lead) % bytes);
     };
 
@@ -817,7 +847,8 @@ export function createSoundBuffer({
         cursorLine(into){
             const play = playCursor();
             // A position passed is told by the call that asks for the cursor.
-            if (notifications.length > 0 || bytes % format.blockAlign !== 0 || (playing && !device))
+            if (notifications.length > 0 || bytes % format.blockAlign !== 0
+                || (playing && (!device || waits())))
             {
                 return false;
             }
@@ -1202,18 +1233,20 @@ export function createSoundBuffer({
         attachDevice(voice, copy){
             const at = playCursor();
             device = { voice, copy };
+            unbegun = voice.begun === false;
             copy(0, bytes);
             placeDevice(at);
             seenLaps = voice.laps;
             anchorByte = at;
+            anchorMs = now();
             if (playing)
             {
                 voice.play(looping);
             }
         },
         /**
-         * Takes the buffer back from the sound device, the cursor kept where
-         * the device left it, and answers the voice for its owner to close.
+         * Takes the buffer back from the sound device, a stream's cursor kept where
+         * the program was shown it, and answers the voice for its owner to close.
          * A voice is what plays now, as a sound card's are: a buffer that is
          * not playing needs none, and the next Play attaches one again.
          */
@@ -1225,6 +1258,10 @@ export function createSoundBuffer({
             const { voice } = device;
             // From here by the clock, where it plays on.
             anchorByte = playCursor();
+            if (playing && looping && !waits())
+            {
+                anchorByte = alignDown(devicePosition());
+            }
             anchorMs = now();
             heldFrames += voice.held;
             device = null;
