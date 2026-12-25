@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { Tables, mmuAt, ownLayout, pagesFor, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
 import { Body, trimBodyBuffers } from '../wasm/encoder.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { eflagsOf } from '../emit/flags.js';
 import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';

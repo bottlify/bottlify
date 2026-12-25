@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PAGE, executorBytes, executorLayout, ownLayout, pagesFor, sharedLayout, tablesSize }
     from './layout.js';
-import { createCorkRuntime } from './runtime.js';
+import { createCorkRuntime } from './cork-runtime.js';
 import { sharedCodeBytes } from './shared-code.js';
 import { random } from '../testing/sequences.js';
 

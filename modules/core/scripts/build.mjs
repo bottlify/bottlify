@@ -225,7 +225,7 @@ const ENGINE_BUILD = {
     inject: [HOST_GLOBALS],
     define: {
         ...DIAGNOSTICS_OFF,
-        'import.meta.env.BOTTLIFY_CORK': '"./cork/index.js"',
+        'import.meta.env.BOTTLIFY_CORK': '"./cork/"',
     },
 };
 // The module a page imports and the workers, by family (`families.mjs`): what each loads from
@@ -282,6 +282,7 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     inject: [HOST_GLOBALS],
     define: DIAGNOSTICS_OFF,
 }, { 'cork-engine': { page: ['index.js'] },
+    'cork-engine-rust': { page: ['index-rust.js'] },
     'cork-translator': { worker: ['runtime/translator.worker.js'] },
     'cork-translator-rust': { worker: ['runtime/translator-rust.worker.js'] } });
 // The worklet, built below, is a script of its own on the browser's audio thread.

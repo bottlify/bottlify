@@ -33,7 +33,8 @@ import { LOW_ALONE, LOW_ZERO, ZERO_VECTOR, keepsFlags } from './region.js';
 import { Exit, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT } from './module.js';
 import { STORE_ONLY, THROUGH, accessAddress, beginWrite, finishWrite, fixedAddress,
     prepare, readOp, writeReg } from './integer.js';
-import { alignedAlready, checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
+import { alignedAlready, checkAccess, noteStore, ram, ramAt } from './memory.js';
+import { RARE } from './exit-vectors.js';
 import { x87Forget, x87FromMmx, x87TopZero } from './x87.js';
 import { hasMm } from './x87-stack.js';
 import { atState } from './bases.js';

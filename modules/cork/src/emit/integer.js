@@ -38,11 +38,12 @@ import { CallStack, sampleCall } from './calls.js';
 import { controlName, keepsFlags } from './region.js';
 import { Exit, Local, STATE_PARAMS } from './module.js';
 import {
-    addressUnasked, armsKnown, belowFourGiB, checkAccess,
-    emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedPointer, takeFrame, inFrame, placedIn, leadOf, fixedEnd,
-    isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
+    addressUnasked, armsKnown, belowFourGiB, checkAccess, emitStaleExit, leftUnwritten,
+    looseStackStore, noteStore, plannedDelta, stackAccess, stackLow, windowAddress, placedPointer,
+    takeFrame, inFrame, placedIn, leadOf, fixedEnd, isMm, wrapsRead, ram, ramAt,
 } from './memory.js';
+import { isXmm, registersChanged } from './register-values.js';
+import { RARE, TRAP_END_TURN } from './exit-vectors.js';
 import { Mechanism, NULL_RANGE } from '../runtime/layout.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
@@ -153,9 +154,6 @@ function endTurnIfAsked(e){
     e.endBudget();
     e.close();
 }
-
-/** What the trap import answers when the turn is to end there. */
-export const TRAP_END_TURN = 2;
 
 /**
  * The class a run may leave out: x87, MMX (an mm operand) or SSE (an xmm operand),

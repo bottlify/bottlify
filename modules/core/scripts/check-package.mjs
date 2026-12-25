@@ -52,6 +52,7 @@ export function packageProblems(files, manifest){
         // The translator, loaded by URL rather than exported: without it the
         // package starts no machine at all.
         'dist/cork/index.js',
+        'dist/cork/index-rust.js',
         'dist/cork/translator.worker.js',
         'dist/cork/translator-rust.worker.js',
         'LICENSE',

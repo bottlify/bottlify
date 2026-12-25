@@ -19,7 +19,6 @@
 import { bufferNow } from './buffer-now.js';
 import { CallSamples } from './call-samples.js';
 import { storedIn } from './stored-functions.js';
-import { relinkBatch } from './emit-built.js';
 import { relinkJob, relinkPages } from './emit-jobs.js';
 import { readableFrameOffset } from './pages.js';
 import { formAgain } from './first-form.js';
@@ -1555,6 +1554,10 @@ export function createRelink(state){
             return false;
         }
         const translator = freeTranslator();
+        if (translator === null && rt.emitter === null)
+        {
+            return false;
+        }
         // A region gone from the run before the relink is applied is dropped (`relinkOne`).
         const { given, transfer } = pagesFor(chunk.map(record=>rt.facts.reads(record.facts)),
             translator === null);
@@ -1579,7 +1582,7 @@ export function createRelink(state){
         }
         const relinkedAt = performance.now();
         storedHere ??= store?.recordIndex ? storedIn(store.recordIndex) : undefined;
-        const batch = relinkBatch(relink, emitLayout, found, emitOptions(), storedHere);
+        const batch = /** @type {NonNullable<typeof rt.emitter>} */ (rt.emitter).relinkBatch(relink, emitLayout, found, emitOptions(), storedHere);
         rt.emittedHereMs += performance.now() - relinkedAt;
         counts.emitMs += batch.emitMs;
         counts.encodeMs += batch.encodeMs;

@@ -14,7 +14,7 @@
  * `trapped`, and the program on past it.
  */
 
-import { createCorkRuntime } from '../runtime/runtime.js';
+import { createCorkRuntime } from '../runtime/cork-runtime.js';
 import { eflagsOf } from '../emit/flags.js';
 import { pageFlagsAt } from '../runtime/layout.js';
 import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
