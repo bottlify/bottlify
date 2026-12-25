@@ -13,13 +13,12 @@
  * One goes after a long rest of its own, next to nothing run on it or by who lives there.
  */
 
-/**
- * @typedef {Object} NeedRule
+/** @typedef {Object} NeedRule
  * @property {number} windowMs  how often it is looked at
  * @property {number} opening  host ms lost that are worth an opening
  * @property {number} fade  in how many ms what was lost falls to a third (by e)
- * @property {number} newCode  the part of all code, made or taken ready, whose newness is a load
- * @property {number} newCodeOver  made in how many windows that is
+ * @property {number} newCode  the part of all code, made in `newCodeOver` windows, that is a load
+ * @property {number} newCodeOver
  * @property {number} newCodeWait  the windows after which what was lost decides alone
  * @property {number} closeAfter  how many windows running one must rest
  * @property {number} used  the part of a window from which one is in use
