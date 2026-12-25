@@ -880,6 +880,7 @@
   "cork/src/emit/x87.js",
   "cork/src/hash.js",
   "cork/src/helpers.js",
+  "cork/src/host-math.js",
   "cork/src/image.js",
   "cork/src/ir-x87.js",
   "cork/src/nan-bits.js",
