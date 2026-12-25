@@ -69,7 +69,6 @@
   "sound": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/layers/audio/dsound/seam.js": 68.4,
      "(no JS caller)": 710,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 78.1,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 166,
@@ -87,10 +86,7 @@
     },
     "numbers": 611,
     "waits": 1.65,
-    "numbersWaits": 1.68,
-    "unread": {
-     "(anonymous) modules/core/src/layers/audio/dsound/seam.js": "sound: 0 before"
-    }
+    "numbersWaits": 1.68
    }
   },
   "sound-heard": {
@@ -133,7 +129,7 @@
      "(no JS caller)": 731,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 80,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 156,
-     "handler modules/core/src/layers/win32/kernel32/process.js": 125,
+     "handler modules/core/src/layers/win32/kernel32/process.js": 45.9,
      "js-to-wasm:iiiiii:i wasm": 82.3,
      "lookAsync cellar/src/bell.js": 154,
      "run modules/core/src/process/controller.js": 596,
@@ -196,8 +192,8 @@
    "engine": {
     "sites": {
      "(no JS caller)": 1090,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 87.3,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 172,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 36.5,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 72.7,
      "handler modules/core/src/layers/win32/kernel32/threading.js": 234,
      "js-to-wasm:iiiiii:i wasm": 69.5,
      "lookAsync cellar/src/bell.js": 196,
@@ -213,9 +209,7 @@
     "waits": 1.85,
     "numbersWaits": 1.87,
     "unread": {
-     "woken cellar/src/bell.js": "sound: 98.1 before",
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": "sound: 72.7 before",
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": "sound: 36.5 before"
+     "woken cellar/src/bell.js": "sound: 98.1 before"
     }
    },
    "audio": {
@@ -670,7 +664,6 @@
      "called modules/core/src/layers/graphics/remote/channel.js": 186,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 185,
      "enabledBit modules/core/src/layers/graphics/opengl/context-arrays.js": 16.6,
-     "enterRegion modules/cork/src/emit/region.js": 48.4,
      "finish modules/core/src/layers/bridge/internal/callback.js": 47.4,
      "frameOf modules/core/src/layers/cpu/internal/cork-host.js": 18.7,
      "goOn modules/core/src/layers/graphics/remote/ring.js": 128,
@@ -739,7 +732,7 @@
      "answered modules/core/src/layers/bridge/internal/callback.js": 202,
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 79.2,
      "called modules/core/src/layers/graphics/remote/channel.js": 262,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 266,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 156,
      "enterRegion modules/cork/src/emit/region.js": 32.8,
      "finish modules/core/src/layers/bridge/internal/callback.js": 99.8,
      "forcedStep modules/cork/src/runtime/diagnostics.js": 290,
@@ -767,7 +760,6 @@
    },
    "graphics": {
     "sites": {
-     "(anonymous) modules/core/src/layers/graphics/remote/worker.js": 110,
      "(no JS caller)": 18000,
      "Lease modules/core/src/layers/graphics/webgpu/internal/buffers.js": 79.5,
      "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 112,
@@ -795,10 +787,7 @@
      "record modules/core/src/layers/graphics/opengl/context.js": 61.3,
      "seenOf cellar/src/same-memory.js": 18.4
     },
-    "numbers": 719,
-    "unread": {
-     "(anonymous) modules/core/src/layers/graphics/remote/worker.js": "graphics: 0 before"
-    }
+    "numbers": 719
    }
   },
   "files": {
