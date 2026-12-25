@@ -13,6 +13,7 @@
 
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
 import { OPERATIONS, OWN } from './emit-rust.bytes.js';
+import { createRustFormer } from './emit-rust-former.js';
 import { FrameFallback } from './emit/region.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
@@ -94,17 +95,19 @@ const MINE = new Set(OPERATIONS.slice(0, OWN));
  *
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
  * @param {{ room?: number, module?: WebAssembly.Module, counts?: boolean,
- *     layers?: boolean }} [options]
+ *     layers?: boolean, guest?: boolean }} [options]
  *     room: the bytes there, `PLACE_BYTES` by default; counts: takes nothing, the JavaScript's
- *     time counted the same way; layers: what each region left needs is counted, at a cost in
- *     garbage
+ *     time counted the same way; layers: what each region left needs is counted, in garbage;
+ *     guest: the memory is the program's own, whose code it forms where it lies
  */
-export function rustEmitter(memory, place, { room, module, counts = false, layers = false } = {}){
+export function rustEmitter(memory, place, { room, module, counts = false, layers = false,
+    guest = false } = {})
+{
     const rust = createRustEmitter(memory, place, module, room);
     const { exports, words, bytes } = rust;
     const view = new Uint32Array(bytes.buffer);
     const config = exports.config_at() >>> 2;
-    const told = { taken: none(), left: none(), why: /** @type {Map<string, number>} */ (new Map()),
+    const told = { taken: none(), left: none(), formed: none(), why: /** @type {Map<string, number>} */ (new Map()),
         layers: /** @type {Map<string, number>} */ (new Map()) };
     /** @param {Map<string, number>} map @param {string} name */
     const note = (map, name)=>map.set(name, (map.get(name) ?? 0) + 1);
@@ -324,21 +327,27 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             folds: words[Answer.FOLDS], stackProofs: words[Answer.STACK_PROOFS] | 0 };
     };
 
+    const former = createRustFormer(rust, told.formed, why=>note(told.why, why));
+
+    /** @param {any} context @param {Region | null} region @param {number} length  of its code
+     * @param {EmitOptions} options */
+    const counted = (context, region, length, options)=>{
+        const began = performance.now();
+        const made = counts ? 'counted' : emit(context, region, options);
+        if (typeof made === 'string')
+        {
+            note(told.why, made);
+            return null;
+        }
+        told.taken.regions++;
+        told.taken.bytes += length;
+        told.taken.ms += performance.now() - began;
+        return made;
+    };
+
     /** @type {import('./emit/region.js').Emitter} */
     const emitter = {
-        ask(context, region, options){
-            const began = performance.now();
-            const made = counts ? 'counted' : emit(context, region, options);
-            if (typeof made === 'string')
-            {
-                note(told.why, made);
-                return null;
-            }
-            told.taken.regions++;
-            told.taken.bytes += region.bytes;
-            told.taken.ms += performance.now() - began;
-            return made;
-        },
+        ask: (context, region, options)=>counted(context, region, region.bytes, options),
         left(region, ms){
             told.left.regions++;
             told.left.bytes += region.bytes;
@@ -353,16 +362,24 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         },
     };
     return { emitter, told, rust,
+        /** Whether batches are to have it form their regions too. */
+        forms: guest && !counts,
+        former,
         /** Emits the region the Rust formed last, or says why not. */
         emitKept: (/** @type {any} */ context, /** @type {EmitOptions} */ options)=>
             emit(context, null, options),
+        /** The same as the emitter it is: counted, null where it is the JavaScript's.
+         * @param {any} context @param {EmitOptions} options */
+        emitFormed: (context, options)=>counted(context, null, former.region.bytes, options),
         /** What was told since it was last asked, as a message carries it. */
         take(){
-            const { taken, left, why, layers: needs } = told;
-            const out = { taken: { ...taken }, left: { ...left }, why: [...why],
+            const { taken, left, formed, why, layers: needs } = told;
+            const out = { taken: { ...taken }, left: { ...left },
+                formed: { ...formed }, why: [...why],
                 layers: [...needs] };
             Object.assign(taken, none());
             Object.assign(left, none());
+            Object.assign(formed, none());
             why.clear();
             needs.clear();
             return out;

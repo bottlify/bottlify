@@ -36,6 +36,8 @@ const SHUT: u8 = INACCESSIBLE | 16 | 32;
 
 /// Where no bytes are: they read as zeros.
 const NOWHERE: u32 = u32::MAX;
+/// Of the count of stubs' pages: they are all the pages code is formed on, whatever their flags.
+const ONLY: u32 = 1 << 31;
 /// The stacks' pages are told as bits, not as runs.
 const AS_BITS: u32 = u32::MAX;
 
@@ -45,8 +47,9 @@ pub struct Live {
     flags: u32,
     /// The memory's length.
     end: u64,
-    /// The pages on which only what is entered there forms.
+    /// The pages on which only what is entered there forms; or, `only`, all code is formed on.
     stubs: T<u32>,
+    only: bool,
     /// The threads' stacks' pages: runs, each the first and the one past the last, ascending.
     stacks: T<u32>,
     /// Or a bit each.
@@ -70,7 +73,7 @@ impl Live {
     /// 64 KB the memory has, how many stubs' pages and they, and how many words tell the stacks'
     /// runs and they, or `AS_BITS` and where the bits lie.
     pub fn of(arena: &mut Arena, words: T<u32>) -> Self {
-        let stubs = words[4] as usize;
+        let stubs = (words[4] & !ONLY) as usize;
         let told = words[5 + stubs];
         let after = 6 + stubs;
         let (stacks, stack_bits) = if told == AS_BITS {
@@ -79,7 +82,7 @@ impl Live {
             (words.part(after, told as usize), T::none())
         };
         Live { ram_base: words[0], mmu: words[1], flags: words[2], end: (words[3] as u64) << 16,
-            stubs: words.part(5, stubs), stacks, stack_bits, runs: arena.aside(RUNS + 1), count: 0,
+            stubs: words.part(5, stubs), only: words[4] & ONLY != 0, stacks, stack_bits, runs: arena.aside(RUNS + 1), count: 0,
             buckets: arena.aside_table(BUCKETS, 0), last: 0, page: NOWHERE, place: NOWHERE }
     }
 
@@ -159,6 +162,9 @@ impl Live {
     pub fn open(&self, address: u32, entry: u32) -> bool {
         let (page, own) = (address / PAGE, entry / PAGE);
         let stubs = self.stubs.items();
+        if self.only {
+            return stubs.contains(&page);
+        }
         let inside = if stubs.contains(&own) { page == own } else {
             !stubs.contains(&page) && (!self.on_stack(page) || self.on_stack(own))
         };

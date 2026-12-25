@@ -13,21 +13,25 @@
  * region of the corpus and 115 KB for half of them. One past it is the JavaScript's. */
 export const RUST_BYTES = 1 << 20;
 
+/** Where a worker's emitter lies and how it is asked (`rustEmitter`).
+ * @typedef {{ at: number, bytes: number, counts: boolean, layers: boolean,
+ *     guest: boolean }} RustPlace */
+
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
-/** By emitter its regions, their code's bytes and the time; by why, and by the layers a region
- * lacks, how many the Rust left. */
-export const noEmitters = ()=>({ taken: none(), left: none(),
+/** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;
+ * by why, and by the layers a region lacks, how many the Rust left. */
+export const noEmitters = ()=>({ taken: none(), left: none(), formed: none(),
     why: /** @type {Record<string, number>} */ ({}),
     layers: /** @type {Record<string, number>} */ ({}) });
 
 /** @typedef {{ regions: number, bytes: number, ms: number }} Count */
 
 /** What a worker tells with a batch.
- * @typedef {{ taken: Count, left: Count, why: [string, number][],
+ * @typedef {{ taken: Count, left: Count, formed: Count, why: [string, number][],
  *     layers: [string, number][] }} EmittersTold */
 /** @param {ReturnType<typeof noEmitters>} into @param {EmittersTold} told */
 export function addEmitters(into, told){
-    for (const side of /** @type {const} */ (['taken', 'left']))
+    for (const side of /** @type {const} */ (['taken', 'left', 'formed']))
     {
         into[side].regions += told[side].regions;
         into[side].bytes += told[side].bytes;
