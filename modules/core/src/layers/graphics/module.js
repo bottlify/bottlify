@@ -2118,6 +2118,8 @@ export function createGraphicsModule(){
                         // And the rooms of the graphics worker by who asked for them, its roots'
                         // and its backend's; the program's thread's are the cache's `heldByName`.
                         workerHeld: worker?.gpuMemory?.roomsHeld ?? null,
+                        // What it asked in one piece over 1 MiB; this thread's are the cache's.
+                        workerLargeRooms: worker?.gpuMemory?.largeRooms ?? null,
                         // State the program set in the guest, and the calls that never
                         // crossed: the saving is a number here, not a belief.
                         shadow: instance.seam.shadow(),
