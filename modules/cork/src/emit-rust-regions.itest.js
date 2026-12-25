@@ -166,7 +166,8 @@ test('seeded x87 programs, entered at any top under each precision: every one ta
 test('seeded SSE programs, on hosts of either NaN and either kind: every one taken, the same', ()=>{
     // What a processor's own NaN and its loads of a lane decide (`owesLoads` in simd.js).
     const hosts = [{ defaultNaNNegative: true }, { defaultNaNNegative: false },
-        { defaultNaNNegative: false, armHost: false }];
+        { defaultNaNNegative: false, armHost: false },
+        { defaultNaNNegative: false, armHost: true }];
     const sets = SEEDED.map(batchOptions);
     const met = new Set();
     const asked = Array.from({ length: SIMD_SEEDS }, (_, seed)=>{

@@ -29,13 +29,17 @@ const KINDS = ['', 'fallthrough', 'jcc', 'jump', 'call', 'indirect', 'ret', 'hlt
 
 before(placeTestWorkspace);
 
+/** The slot a call of an import's stub goes through. @param {any} last */
+const stubOf = last=>(last?.thunk === undefined ? [] : [last.operands[0].disp]);
+
 /** A region as the words of `told.rs`, by the format's description and not by the writer's code.
  * @param {import('./region.js').Region} region */
 const wordsOf = region=>[region.entry, region.blocks.length, ...region.blocks.flatMap(
-    ({ start, end, exit })=>[start, end, KINDS.indexOf(exit.kind)
+    ({ start, end, exit, instructions })=>[start, end, KINDS.indexOf(exit.kind)
         | (exit.predicted ? 0x100 : 0) | (exit.quiet ? 0x200 : 0)
+        | (stubOf(instructions.at(-1)).length > 0 ? 0x400 : 0)
         | exit.targets.reduce((bits, to, k)=>bits | (exit.cold?.includes(to) ? 1 << 16 + k : 0), 0),
-    exit.next, exit.targets.length,
+    exit.next, ...stubOf(instructions.at(-1)), exit.targets.length,
     ...exit.targets, exit.table?.entries.length ?? 0, ...exit.table === undefined ? []
         : [exit.table.index, exit.table.address, ...exit.table.entries]])];
 
@@ -150,6 +154,12 @@ function flowProgram(seed){
             at += bytes.length;
         };
         const any = ()=>pick(FUNCTIONS) * APART;
+        if (f > 0 && pick(6) === 0)
+        {
+            // An import's stub.
+            put(0xff, 0x25, ...u32(FLOW_AT + SLOTS_AT + 4 * pick(FUNCTIONS)));
+            continue;
+        }
         for (let left = 1 + pick(f === 0 ? 24 : 9); left > 0; left--)
         {
             put(0x40 + pick(4), 0x8b, 0x44, 0x24, 4 * pick(8));
