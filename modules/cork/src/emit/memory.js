@@ -2266,7 +2266,8 @@ function newPlanner(){
         const count = blocks.length;
         ({ startOf, inherit, slots } = plan);
         into = reach && count > 1 ? inheritance(blocks, entry, heads,
-            options.edges ?? new BlockEdges(blocks, returns ?? new Map(), false), inherit) : null;
+            options.edges ?? new BlockEdges().over(blocks, returns ?? new Map(), false),
+            inherit) : null;
         child = wordTable(count, -1);
         sibling = wordTable(count, -1);
         depth = wordTable(count);
