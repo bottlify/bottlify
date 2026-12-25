@@ -20,19 +20,18 @@ test('a module runs as the build writes it, and its places are the sources\'', (
     const file = join(src, 'a.js');
     writeFileSync(file, '/** why */\nexport const table = { handler: ([a, , b])=>a + b };\n\n'
         + 'export function kept(){\n    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)\n'
-        + '    {\n        return \'measured\';\n    }\n    return \'shipped\';\n}\n');
+        + '    {\n        return \'measured\';\n    }\n    return \'shipped\';\n}\n'
+        + 'export const where = ()=>new Error(\'here\').stack;\n');
     const { stdout, stderr } = spawnSync(process.execPath, ['--import', FORM,
-        '--input-type=module', '-e', `const { table, kept } = await import(${
+        '--input-type=module', '-e', `const { table, kept, where } = await import(${
             JSON.stringify(pathToFileURL(file).href)});
-        const { sourceLine } = await import(${JSON.stringify(pathToFileURL(FORM).href)});
-        const lines = kept.toString().split('\\n').length;
         console.log(JSON.stringify([table.handler([1, 2, 3]), table.handler.toString(), kept(),
-            kept.name, sourceLine(${JSON.stringify(pathToFileURL(file).href)}, 4, 0), lines]));`],
+            kept.name, where()]));`],
     { encoding: 'utf8' });
     assert.notEqual(stdout, '', stderr);
-    const [sum, text, said, name, line] = JSON.parse(stdout);
+    const [sum, text, said, name, at] = JSON.parse(stdout);
     assert.equal(sum, 4);
     assert.match(text, /\$arguments\[0\]/);
     assert.deepEqual([said, name], ['shipped', 'kept']);
-    assert.equal(line, 3, stdout);
+    assert.match(at, /a\.js:11:/);
 });
