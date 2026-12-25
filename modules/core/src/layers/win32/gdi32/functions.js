@@ -427,6 +427,9 @@ const DIB_RGB_COLORS = 0;
 const DIB_PAL_COLORS = 1;
 const DIB_PAL_INDICES = 2;
 
+/** What frees an object's memory. @param {{ release(): void }} held */
+const freeOf = held=>()=>held.release();
+
 /** Entries an indexed DIB's colour table holds, by depth. */
 const colorTableSize = (/** @type {number} */ bitCount)=>1 << bitCount;
 
@@ -2395,7 +2398,7 @@ export function createGdiFunctions(host){
                 guest.snapshot(source, pixels.length, pixels);
             }
             const shape = { width, height, planes, bitCount, bits: 0, section: 0,
-                pixels, free: ()=>held.release() };
+                pixels, free: freeOf(held) };
             bitmap = isStock ? objects.defineStock('bitmap', shape)
                 : objects.create('bitmap', shape);
             return bitmap;
@@ -2538,7 +2541,7 @@ export function createGdiFunctions(host){
             }
             pattern.pixels = pixels;
             brush = objects.create('brush', { style, color: 0, hatch,
-                free: ()=>held.release(), pattern });
+                free: freeOf(held), pattern });
             return brush;
         }
         finally

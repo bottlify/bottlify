@@ -89,8 +89,7 @@
   "(anonymous)",
   "diagnostics",
   "executorRow",
-  "wantExecutor",
-  "watchIdle"
+  "wantExecutor"
  ],
  "modules/core/src/layers/filesystem/internal/iso/source.js": [
   "reader"
@@ -274,11 +273,9 @@
   "CreateVolumeTexture",
   "GetFrontBuffer",
   "Reset",
-  "SetClipPlane",
   "UpdateTexture",
   "presentChain",
   "reportRefusedFormat",
-  "setConstants",
   "targetPixels"
  ],
  "modules/core/src/layers/graphics/d3d8/process.js": [
@@ -726,15 +723,12 @@
   "snapshotTexture",
   "surfacesFor",
   "targetsOf",
-  "uploadBlockLevel",
   "uploadWaiting"
  ],
  "modules/core/src/layers/graphics/opengl/level-spill.js": [
   "takeBack"
  ],
  "modules/core/src/layers/graphics/opengl/objects.js": [
-  "markDirty",
-  "noteBlocks",
   "ownsBytes"
  ],
  "modules/core/src/layers/graphics/opengl/pipeline.js": [
@@ -767,10 +761,6 @@
  ],
  "modules/core/src/layers/graphics/opengl/texture-views.js": [
   "viewCompatible"
- ],
- "modules/core/src/layers/graphics/opengl/texture.js": [
-  "imageRows",
-  "unpackImage"
  ],
  "modules/core/src/layers/graphics/opengl/wgsl.js": [
   "clipDistances",

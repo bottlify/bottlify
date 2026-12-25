@@ -85,11 +85,13 @@ export function createUploads({ device, queue, atMost = UPLOADS_AT_MOST, usage =
         }
         flying += bytes;
         figures.mostFlying = Math.max(figures.mostFlying, flying);
-        const done = ()=>{
-            flying = Math.max(0, flying - bytes);
-            roomy();
-        };
+        const done = landing(bytes);
         queue.onSubmittedWorkDone().then(done, done);
+    };
+    /** Apart from `counted`, which made a scope for every frame. @param {number} bytes */
+    const landing = bytes=>()=>{
+        flying = Math.max(0, flying - bytes);
+        roomy();
     };
 
     /** What was written is the GPU's to read: before any submit that copies from it. */
