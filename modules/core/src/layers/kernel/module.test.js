@@ -1195,9 +1195,9 @@ test('a 64-bit thread starts with a parameter and a routine past 4 GiB whole', a
     );
     const high = kernel.createThread({ entry: 0x402000, start: 0x140001740,
         parameter: 0x140003010 });
-    assert.deepEqual([high.context.reg32[1], high.context.reg32[2]], [0x40003010, 0x40001740]);
+    assert.deepEqual([high.context.reg32[1], high.context.reg32[2]], [0x40001740, 0x40003010]);
     assert.equal(set.length, 1);
-    assert.deepEqual([set[0].gpr[1], set[0].gpr[2]], [0x140003010n, 0x140001740n]);
+    assert.deepEqual([set[0].gpr[1], set[0].gpr[2]], [0x140001740n, 0x140003010n]);
     assert.equal(0 in set[0].gpr, false, 'no other register is touched');
     kernel.createThread({ entry: 0x402000, start: 0x401000, parameter: 0x90000000 });
     assert.equal(set.length, 1, 'a thread below 4 GiB starts as it always did');

@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import {
-    DLL_THREAD_ATTACH, DLL_THREAD_DETACH, WALK_OFFSET, createThreadCalls, threadCallsCode,
+    DLL_THREAD_ATTACH, DLL_THREAD_DETACH, WALK_OFFSET, createThreadCalls, longThreadCallsCode,
+    threadCallsCode,
 } from './thread-calls.js';
 
 /** @param {Uint8Array} bytes @param {number} at */
@@ -35,6 +36,14 @@ test('a thread begins by walking the attach list, then jumps to the word above i
     assert.equal(code[2], 0xe8);
     assert.equal((0x20000 + 7 + (u32(code, 3) | 0)) >>> 0, 0x20000 + WALK_OFFSET, 'call walk');
     assert.deepEqual([...code.slice(7, 11)], [0xff, 0x64, 0x24, 0x08], 'jmp dword [esp+8]');
+});
+
+test('a 64-bit thread\'s start routine is entered from RCX with its parameter from RDX', ()=>{
+    const code = longThreadCallsCode({ at: 0x20000, trap: 0x105000, lock: LOCK });
+    assert.deepEqual([...code.slice(0, 10)], [0x48, 0x89, 0x4c, 0x24, 0x08,
+        0x48, 0x89, 0x54, 0x24, 0x10], 'mov [rsp+8], rcx; mov [rsp+16], rdx');
+    assert.deepEqual([...code.slice(28, 37)], [0x48, 0x8b, 0x4c, 0x24, 0x10,
+        0xff, 0x64, 0x24, 0x08], 'mov rcx, [rsp+16]; jmp qword [rsp+8]');
 });
 
 test('the walk takes the loader lock around the trap and the calls, and returns its argument', ()=>{

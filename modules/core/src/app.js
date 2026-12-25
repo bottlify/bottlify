@@ -1031,6 +1031,7 @@ export const ALWAYS_LOADED = ['ntdll', 'kernel32'];
  * @type {Readonly<Record<string, string[]>>}
  */
 const SYSTEM_IMPORTS = Object.freeze({
+    kernel32: ['kernelbase'],
     user32: ['gdi32', 'advapi32'],
     gdi32: ['user32'],
     advapi32: ['rpcrt4'],
@@ -3277,24 +3278,21 @@ async function buildApp(options){
     /**
      * Takes back what the loader wrote into the process that Windows writes
      * only once the process runs, and answers the work that puts it back.
-     * 32-bit only: a 64-bit process keeps it all from its creation.
      *
      * @returns {() => void}
      */
     const holdLoaderState = ()=>{
-        if (long)
-        {
-            return ()=>{};
-        }
         const fields = blockLayouts(pointerSize).peb;
+        /** The dwords of a field of so many pointers. @param {number} at */
+        const dwords = (at, pointers = 1)=>Array.from({ length: pointers * pointerSize / 4 },
+            (_, index)=>process.peb + at + index * 4);
         /** @type {[number, number, number][]} each dword's place, as built, as held */
         const held = [
-            process.peb + fields.LDR,
-            process.peb + fields.PROCESS_HEAP,
-            process.peb + fields.LOADER_LOCK,
+            ...dwords(fields.LDR),
+            ...dwords(fields.PROCESS_HEAP),
+            ...dwords(fields.LOADER_LOCK),
             // CSDVersion's UNICODE_STRING: its lengths and its buffer.
-            process.peb + fields.CSD_VERSION,
-            process.peb + fields.CSD_VERSION + 4,
+            ...dwords(fields.CSD_VERSION, 2),
         ].map(at=>[at, memory.readU32(at), 0]);
         // As the file left each slot, taken by the loader before it bound them.
         for (const { rva, value } of image.unbound)
