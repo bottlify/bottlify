@@ -6072,6 +6072,10 @@ export function createCorkHost(config){
         eip,
         /** Bytes this executor's translator made for code that had none before. */
         newCodeBytes: ()=>runtime.newCodeBytes?.() ?? 0,
+        /** Where the program ran lately here (`warm`). @returns {number[]} */
+        enteredLately: ()=>runtime.enteredLately?.() ?? [],
+        /** Asks for a region before it is run. @param {number} entry @param {number} top */
+        warm: (entry, top)=>(runtime.warm ? runtime.warm(entry, top) : false),
         /** And those it took ready. */
         readyCodeBytes: ()=>runtime.readyCodeBytes?.() ?? 0,
         trapCrossings: ()=>trapCrossings,
