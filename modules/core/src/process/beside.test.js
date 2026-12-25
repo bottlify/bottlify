@@ -11,6 +11,7 @@ import { readImageNow, CapturedProgram } from './image-resources.js';
 import { trackedRun } from '../system/byte-range.fixture.js';
 import { NoRoom } from '@bottlify/cellar';
 import { classServers } from './servers.js';
+import { liesIn } from '../system/buffer-now.js';
 
 test('a process in a worker of its own starts with the run\'s Steam account, not its network', ()=>{
     // A Steam game run first in a worker of its own (concurrency 2) was told no
@@ -107,7 +108,7 @@ test('same-thread child and COM starts return their run range on loader failure'
         async build({ executable }){
             await Promise.resolve();
             assert.equal(run.count(), 1);
-            assert.equal(executable.buffer, run.memory.buffer);
+            assert.ok(liesIn(executable, run.memory));
             assert.deepEqual(executable, Uint8Array.of(1, 2, 3));
             starts++;
             throw new NoRoom('test', 3, 'held');

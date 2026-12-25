@@ -235,7 +235,10 @@ const PROCESS = `
             const granted = await root.ask('b', 4096);
             root.put('b', new Uint8Array(4096).fill(8));
             parentPort.postMessage({ type: 'held', room, resource: resource.bytes, put, granted,
-                inCache: served.channel.buffer === workerData.joined.shared.memory.buffer,
+                // Its head, a number of its own drawn in it, read through the memory.
+                inCache: Buffer.compare(served.channel.slice(0, 64),
+                    new Uint8Array(workerData.joined.shared.memory.buffer,
+                        served.channel.byteOffset, 64).slice()) === 0,
                 texels: texels.prefix, root: served.prefix });
             const { word } = await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);

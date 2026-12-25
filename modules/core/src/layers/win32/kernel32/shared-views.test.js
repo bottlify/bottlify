@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
     quietBytes, RoomRefused } from '@bottlify/cellar';
 import { createSharedViews } from './shared-views.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -437,7 +438,7 @@ test('flat snapshots live in the run and the last handle releases every retained
     shared.attach(mapping, 16384, a);
     one.bytes[0] = 123;
     shared.attach(mapping, 16384, b);
-    assert.ok(a.section.pages.get(0).buffer === run.memory.buffer);
+    assert.ok(liesIn(a.section.pages.get(0), run.memory));
     shared.detach(b);
     assert.equal(shared.diagnostics().storedBytes, 0);
     shared.detach(a);

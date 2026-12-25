@@ -33,6 +33,7 @@ import { makeStream } from './asi/layer3-frames.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 import { copyOf } from '../../system/seqlock-copy.js';
 import { reservedOf } from '../../system/reserved.js';
+import { liesIn } from '../../system/buffer-now.js';
 
 /**
  * A run's memory with room for one sound output (its table and arena, 21 MiB)
@@ -273,7 +274,7 @@ test('the sound output is placed in the run\'s memory: its table and its arena\'
         'what crosses to a worker: the table alone');
     assert.ok(table instanceof Uint8Array, 'a view of memory, not a buffer of its own');
     assert.equal(table.byteLength, TABLE_BYTES, 'the table: its words and rings');
-    assert.equal(table.buffer, run.memory.buffer, 'in the run\'s memory');
+    assert.ok(liesIn(table, run.memory), 'in the run\'s memory');
     assert.equal(placed(run), 2, 'the table and its arena, each a place of the run\'s');
     const { arenaAt } = tableViews(table);
     assert.equal(run.spansAt(arenaAt).bytes, reservedOf(run), 'an arena, the bottle\'s share');

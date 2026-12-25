@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gdiplusMachine } from './machine.fixture.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const Ok = 0;
 const InvalidParameter = 2;
@@ -67,7 +68,7 @@ test('DC painting keeps the clip and alpha across a mid-row band and restores th
             bands++;
         }
         write(address, length, (part, offset)=>{
-            assert.equal(part.buffer, m.memory.buffer);
+            assert.ok(liesIn(part, m.memory));
             assert.equal(part.byteOffset, address + offset);
             make(part, offset);
         }, preserve);

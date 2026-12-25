@@ -12,6 +12,7 @@ import { createAudioClients, readStreamFormat, validateFormat } from './audio-cl
 import { LONG_RSP, callLong } from '../../bridge/internal/long-machine.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
 import { SLOTS, mixBlock, playedTable, tableViews } from '../../audio/output/mix.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -564,7 +565,7 @@ test('the grouping GUID is retained in the session run across clients', ()=>{
     const snapshot = s.guest.snapshot;
     let writes = 0;
     s.guest.snapshot = (address, length, into)=>{
-        assert.equal(into?.buffer, s.guest.run?.memory.buffer);
+        assert.ok(into && liesIn(into, s.guest.run?.memory));
         writes++;
         return snapshot(address, length, into);
     };

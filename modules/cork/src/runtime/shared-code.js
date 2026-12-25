@@ -33,6 +33,7 @@
  * for the same bytes in every worker of a process, and regions cut out of them are other bytes.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { Tables } from './layout.js';
 
 const PAGES = Tables.PAGE_FLAGS_SIZE;
@@ -108,17 +109,19 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     {
         throw new Error(`shared code: executor ${index} at ${at}`);
     }
-    const holders = new Uint32Array(memory.buffer, at, PAGES);
-    const head = new Int32Array(memory.buffer, at + HEAD_AT, 16);
-    const stacks = new Int32Array(memory.buffer, at + STACKS_AT, STACK_WORDS);
-    const marks = new Int32Array(memory.buffer, at + FORMING_AT, FORMING_SLOTS * 4);
+    const buffer = bufferReaching(memory, at + sharedCodeBytes(index + 1));
+    const holders = new Uint32Array(buffer, at, PAGES);
+    const head = new Int32Array(buffer, at + HEAD_AT, 16);
+    const stacks = new Int32Array(buffer, at + STACKS_AT, STACK_WORDS);
+    const marks = new Int32Array(buffer, at + FORMING_AT, FORMING_SLOTS * 4);
     /** A key's slot, its first word. @param {number} key */
     const markAt = key=>(Math.imul((key | 0) ^ Math.floor(key / 2 ** 32), 0x9e3779b1) >>> 21) * 4;
     const bit = 1 << index;
     /** By executor that opened the record, its marks. @type {Int32Array[]} */
     const written = [];
     /** @param {number} reader */
-    const marksOf = reader=>(written[reader] ??= new Int32Array(memory.buffer,
+    const marksOf = reader=>(written[reader] ??= new Int32Array(
+        bufferReaching(memory, at + sharedCodeBytes(reader + 1)),
         at + MARKS_AT + reader * MARKS_BYTES, TOP + 1));
     const own = marksOf(index);
     const block = codeBase / 2 ** 32 + 1;
@@ -129,8 +132,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         throw new Error(`shared code: a record of block ${opened - 1}, opened for ${block - 1}:`
             + ' a process of several executors has one block of code');
     }
-    const writer = new Int32Array(memory.buffer, at + MODULES_AT, 1);
-    const modules = new Int32Array(memory.buffer, at + MODULES_AT + 64, MODULE_PLACES * 4);
+    const writer = new Int32Array(buffer, at + MODULES_AT, 1);
+    const modules = new Int32Array(buffer, at + MODULES_AT + 64, MODULE_PLACES * 4);
     /** The change made with no other executor writing there; `otherwise` where none could be.
      * @template T @param {() => T} change @param {T} otherwise */
     const alone = (change, otherwise)=>{

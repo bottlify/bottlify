@@ -22,6 +22,7 @@ import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { readIntoBy, writeAt } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
+import { liesIn } from '../../../system/buffer-now.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -1389,7 +1390,7 @@ for (const cold of [false, true])
                 [handle, 1, 0x300, 48, 0x340]), 0);
             assert.equal(dword(bytes, 0x300 + 40), input.length);
             const held = handles.get(handle)?.object.image;
-            assert.equal(held.headers.buffer, run.memory.buffer);
+            assert.ok(liesIn(held.headers, run.memory));
             assert.equal(run.count(), 2);
             held.dispose();
             run.close();
