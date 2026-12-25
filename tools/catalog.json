@@ -3354,6 +3354,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/launched-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program's options for a run where it stands in a worker of its own, started by a launcher, and its tables read there",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/spawn-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

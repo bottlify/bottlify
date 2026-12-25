@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { launched } from './launched.fixture.js';
+import { launched } from '../../../tools/fixtures/launched-program.mjs';
 import { createApp } from './app.js';
 import { countedBundle, patterned, programOf } from '../../../tools/fixtures/file-programs.mjs';
 

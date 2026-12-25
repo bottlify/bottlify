@@ -13,7 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { launched, tablesOfLaunched } from '../../../launched.fixture.js';
+import { launched, tablesOfLaunched } from '../../../../../../tools/fixtures/launched-program.mjs';
 import { createApp } from '../../../app.js';
 import {
     JOURNAL, countedBundle, patterned, programOf, sweptOf, wordAt, wordsOf,
