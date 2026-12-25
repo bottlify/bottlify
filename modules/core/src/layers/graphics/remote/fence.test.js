@@ -19,6 +19,7 @@ import { GL } from '../opengl/constants.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
+import { fencedLine } from './connect.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { createLocker } from './fence.js';
@@ -195,6 +196,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
         sent: ()=>/** @type {any} */ (sender).sent(),
+        fencedFor: ()=>/** @type {any} */ (sender).fencedFor(),
         close(){
             gl('wglMakeCurrent', 0, 0);
             sender?.close();
@@ -718,8 +720,13 @@ for (const missing of [0, 2])
             const given = bufferWrites(h).map(bytes=>Buffer.from(bytes, 'base64'));
             assert.ok(given.some(bytes=>bytes.equals(Buffer.alloc(length, 0x5a))));
             assert.ok(!given.some(bytes=>bytes.includes(0xee)));
-            const { fences, unlent } = h.sent();
+            const { fences, unlent, fenceMs } = h.sent();
             assert.deepEqual({ fences, unlent }, { fences: 1, unlent: length });
+            const { ms, mostMs, ...one } = h.fencedFor()['pages not held, past 1 MiB'];
+            assert.deepEqual(one, { fences: 1, bytes: length, kind: 'buffers' });
+            assert.ok(ms === fenceMs && mostMs === ms);
+            assert.match(fencedLine([h, h]), new RegExp('^pages not held, past 1 MiB 2 \\(.* ms,'
+                + ` at most .* for ${length} bytes of buffers\\)$`));
             assert.equal(h.losses.length, missing > 0 ? 1 : 0);
             missing > 0 && assert.match(h.losses[0], /2 frames of 1081344 bytes at 0x10000/);
         }
