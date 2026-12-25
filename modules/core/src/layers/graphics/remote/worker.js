@@ -103,6 +103,7 @@ import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createReserve, createScratches, heldLine } from '../../cache/scratch.js';
+import { largeRooms } from '../../cache/writes.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
 import { FNV_OFFSET } from '../../../system/hash.js';
@@ -1119,6 +1120,7 @@ export function serveGraphics(scope, deps){
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: `${heldLine([backendRooms, ...roomsOpen]
                     .map(one=>one.figures().byName))}; ${reserve.line()}`,
+                largeRooms: largeRooms(),
                 screen: screenOn.figures() } : null),
             holding: ()=>ledger?.held ?? null,
             times: latency.times,
