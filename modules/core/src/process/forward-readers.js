@@ -17,8 +17,7 @@ const JUMPS_AWAY = 3;
  * `absent`: neither here nor on its way; `lastOf`: the last block of its file; `depth`: how much
  * to have ahead of a reader, packed; `most`: ahead of all of them together, unpacked, at most.
  *
- * @typedef {{ block: (index: number) => { index: number, offset: number, packed: number,
- *         length: number },
+ * @typedef {{ block: (index: number) => { offset: number, packed: number, length: number },
  *     absent: (index: number) => boolean, lastOf: (index: number) => number,
  *     depth: () => number, most: number, ask: Ask }} ReadersDeps
  */
@@ -88,7 +87,8 @@ export function createForwardReaders({ block, absent, lastOf, depth, most, ask }
         {
             if (absent(index))
             {
-                blocks.push(block(index));
+                const { offset, packed } = block(index);
+                blocks.push({ index, offset, packed });
             }
         }
         if (blocks.length > 0)

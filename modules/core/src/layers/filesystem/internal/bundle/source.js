@@ -22,7 +22,6 @@
  * promise -- and a block decoded once is read in place by every read after.
  */
 
-import { putPart } from '../../../../system/put.js';
 import { createRecent } from '../../../../system/recent.js';
 import { ErrorCode, fsError } from '../errors.js';
 import { foldName } from '../paths.js';
@@ -185,7 +184,7 @@ export function createBundleSource({
         // Taken before `put` is called: a read made inside it sets its own.
         const { from, to, into, put } = part;
         part.put = null;
-        put && putPart(put, body, from, to - from, into);
+        put?.(body.subarray(from, to), into);
         return true;
     };
     /**

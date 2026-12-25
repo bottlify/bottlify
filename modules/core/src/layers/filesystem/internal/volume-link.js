@@ -24,7 +24,6 @@
 import { LinkRecordRefused } from '@bottlify/cellar';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 import { ROOM_TRIES } from '../../../system/byte-range.js';
-import { putPart } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
 import { createSharing } from './handles.js';
 import { PIECE_SIZE } from './memory-store.js';
@@ -243,7 +242,7 @@ function keptDrive(ask, words, index, space){
                     const to = Math.min(bytes.length, end - chunk * CHUNK);
                     if (to > from)
                     {
-                        putPart(put, bytes, from, to - from, chunk * CHUNK + from - offset);
+                        put(bytes.subarray(from, to), chunk * CHUNK + from - offset);
                         count += to - from;
                     }
                     return bytes.length;

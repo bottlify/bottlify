@@ -77,18 +77,6 @@ export function guestTarget(guest){
             to.inGuest = false;
         }
     };
-    put.part = (bytes, from, length, at)=>{
-        if (typeof target !== 'number')
-        {
-            target.copy(bytes.subarray(from, from + length), at);
-        }
-        else if (length > 0)
-        {
-            to.inGuest = true;
-            guest.setBytes(target + at, bytes, from, length);
-            to.inGuest = false;
-        }
-    };
     put.into = (at, length)=>{
         to.inGuest = true;
         const start = typeof target === 'number' ? target + at : target.address(at, length);

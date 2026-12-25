@@ -330,6 +330,37 @@ test('the thread lost in the middle of a request: what it was asked for is broug
     }
 });
 
+test('many reads apart have on their way what they want and no more ahead than its bound',
+    async()=>{
+        const small = 64 << 10;
+        const { file, container } = await containerOf('S'.repeat(512), small);
+        const source = fromBytes(container);
+        let out = 0;
+        let most = 0;
+        const run = await mounted(async(offset, places)=>{
+            const bytes = inBlocks(offset, container) ? placesLength(places) : 0;
+            most = Math.max(most, out += bytes);
+            await new Promise(resolve=>setTimeout(resolve, 20));
+            await source(offset, places);
+            out -= bytes;
+        }, { budget: 64 << 20 });
+        try
+        {
+            const reads = 14;
+            await Promise.all(Array.from({ length: reads }, async(_, k)=>{
+                const at = k * READ_AHEAD_BYTES + 5 * small;
+                assert.ok(Buffer.from(file.buffer, at, small).equals(
+                    await readOf(run.bundle, at, small)), `read ${k}`);
+            }));
+            assert.ok(most > 4 * READ_AHEAD_BYTES, `${most} bytes: read ahead still`);
+            assert.ok(most <= (16 << 20) + reads * small, `${most} bytes on their way at once`);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
 test('an answer short or long is a failure asked for again', async()=>{
     const { file, container } = await containerOf('SS');
     for (const cut of [-1, 1])

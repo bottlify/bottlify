@@ -24,7 +24,7 @@ function following({ depth = 8, most = 32, here = [] } = {}){
     const signals = [];
     const looked = { times: 0 };
     const readers = createForwardReaders({ depth: ()=>depth * PACKED, most: most * 2 * PACKED,
-        block: index=>({ index, offset: index * PACKED, packed: PACKED, length: 2 * PACKED }),
+        block: index=>({ offset: index * PACKED, packed: PACKED, length: 2 * PACKED }),
         absent: index=>{
             looked.times++;
             return !kept.has(index);

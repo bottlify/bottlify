@@ -258,7 +258,7 @@ test('a lone miss becomes its aligned window, minus what is already here', ()=>{
     const widened = withWindow([layout[11]], bundle, resident);
 
     assert.deepEqual(widened.map(block=>block.index), [8, 10, 11, 12, 13, 15]);
-    assert.ok(widened.every(block=>block === layout[block.index]), 'the bundle\'s own records');
+    assert.ok(widened.filter(block=>block.index !== 11).every(block=>block.ahead === true));
     assert.equal(groupBlocks(widened).length, 3,
         'a resident block wider than a bridged gap splits the request, and is not fetched again');
     assert.equal(groupBlocks(withWindow([layout[11]], bundle, ()=>false)).length, 1,
