@@ -37,7 +37,7 @@ import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRA
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
-import { exceptionName, hostFault } from './faults.js';
+import { exceptionName, hostFault, toldWhere } from './faults.js';
 import { releasedCode, runsJavaScriptCore, runsV8 } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
@@ -4412,6 +4412,9 @@ export function createCorkHost(config){
             gatherRun();
             followRun();
             return runSliceInside(maxInstructions, exact);
+        }
+        catch (e){
+            throw toldWhere(e, eip());
         }
         finally
         {

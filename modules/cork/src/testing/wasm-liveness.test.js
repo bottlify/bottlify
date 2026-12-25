@@ -64,9 +64,10 @@ test('a branch to a dispatch goes on by the case its label names, by any where i
         /**
          * loop: case 0 reads the local, case 1 leaves; then the mark and a jump back.
          * @param {(b: Body) => Body} label  puts the label in local 0
+         * @param {number[]} [before]  what the table has before the two, for the fallback
          */
-        const dispatch = label=>live(b=>{
-            b.block().loop().block().block().block().localGet(0).brTable([0, 1], 2);
+        const dispatch = (label, before = [])=>live(b=>{
+            b.block().loop().block().block().block().localGet(0).brTable([...before, 0, 1], 2);
             read(b.end()).br(3);
             b.end().br(2);
             label(mark(b.end())).br(0);
@@ -80,6 +81,13 @@ test('a branch to a dispatch goes on by the case its label names, by any where i
             .i32const(1).drop()), 1, 'set on one way alone');
         assert.equal(dispatch(b=>b.i32const(0).localSet(0).localGet(0).if().i32const(1)
             .localSet(0).br(1).end()), 1, 'the jump inside takes 1, the one after it 0');
+        // Those before the first come off the label, and are the fallback's still.
+        const before = new Array(9).fill(2);
+        for (const [at, found] of [[0, 0], [8, 0], [9, 1], [10, 0], [11, 0]])
+        {
+            assert.equal(dispatch(b=>b.i32const(at).localSet(0), before), found, `${at} of 11`);
+        }
+        assert.equal(dispatch(b=>b.localGet(0).localSet(0), before), 1, 'not known: any case');
     });
 
 test('a call comes back, a return and a trap do not', ()=>{

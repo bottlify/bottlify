@@ -329,9 +329,21 @@ const EMITTED = {
     277: '176ceb2f97bee55d',
     // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
     278: '1435940af8cae515',
+    // A dispatch's table has the labels its function is entered with.
+    279: '37e2b10f0d621dab',
+    // A dispatch no jump goes back to is a block, not a loop.
+    280: '7eca19c25e167776',
+    // An if of a branch alone is a br_if.
+    283: '2e6d50784a96c30b',
+    // A region's function reads each place its instance is given once.
+    291: '684d6296a525ccd1',
+    // A label a function is not entered with stops the run.
+    292: '30bbc5fa4c71d21b',
     293: '1435940af8cae515',
     // By the frame table a region takes its frames to have no closed page, and leaves at one.
     294: '0c888749317b2062',
+    // Those of 279 to 292 over 294.
+    296: '7a90acd63f2a3118',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

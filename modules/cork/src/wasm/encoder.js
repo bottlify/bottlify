@@ -361,6 +361,32 @@ export const RANGE_GLOBAL = 0;
 /** The import a module's range's place comes from (`RANGE_GLOBAL`). */
 export const RANGE_IMPORT = Object.freeze({ module: 'env', field: 'rangeAt' });
 
+const I32_SUB = 0x6b;
+/** How many targets the constant and the subtraction that leave them out are worth. */
+const START_COST = 4;
+
+/** Where a `br_table`'s targets end, what goes to the fallback after them left out.
+ * @param {ArrayLike<number>} depths @param {number} fallback */
+export function tableEnd(depths, fallback){
+    let end = depths.length;
+    while (end > 0 && depths[end - 1] === fallback)
+    {
+        end--;
+    }
+    return end;
+}
+
+/** Where they start: past those to the fallback, where these pay for being left out.
+ * @param {ArrayLike<number>} depths @param {number} fallback @param {number} end */
+export function tableStart(depths, fallback, end){
+    let first = 0;
+    while (first < end && depths[first] === fallback)
+    {
+        first++;
+    }
+    return first > START_COST ? first : 0;
+}
+
 export class Body {
     /** @param {number | Uint8Array} [capacity] Initial capacity or storage from the module.
      * @param {ModuleBuilder | null} [owner] A chunk stays with its module when the body grows.
@@ -397,6 +423,11 @@ export class Body {
         /** Where the last push of a local or a constant starts and ends (`lift`). */
         this.pushAt = -1;
         this.pushEnd = -1;
+        /** Where the last `if` without a result ends, and where the branch that is all there is in
+         * it does, that branch's depth beside it (`leapAlone`); -1 for none. */
+        this.ifEnd = -1;
+        this.leapEnd = -1;
+        this.leapDepth = 0;
         this.depth = 0;
         // A pair of bits per local, read or written and written.
         this.allocate = allocate;
@@ -412,6 +443,9 @@ export class Body {
         this.ranged = false;
         /** The parameter that carries where the range lies, else -1 (`rangeAt`). */
         this.range = -1;
+        /** Who holds the places an instance is given in locals, by their globals (`base`).
+         * @type {{ heldBase: (global: number) => number } | null} */
+        this.bases = null;
         /**
          * Where the locals written from now on are added too, when given: the
          * region emitter's account of what each block writes.
@@ -468,7 +502,7 @@ export class Body {
 
     /** A position may mark a fixup, so a tee cannot fuse across it. */
     get length(){
-        this.setEnd = this.pushEnd = -1;
+        this.setEnd = this.pushEnd = this.ifEnd = this.leapEnd = -1;
         return this.size;
     }
 
@@ -568,11 +602,14 @@ export class Body {
         this.setEnd = -1;
         this.constantEnd = -1;
         this.pushEnd = -1;
+        this.ifEnd = -1;
+        this.leapEnd = -1;
         this.hints = NO_HINTS;
         this.calls = spareCalls(this.calls);
         this.called = 0;
         this.ranged = false;
         this.range = -1;
+        this.bases = null;
         return this;
     }
 
@@ -639,7 +676,14 @@ export class Body {
             return this.localGet(this.range);
         }
         this.ranged = true;
-        return this.globalGet(RANGE_GLOBAL);
+        return this.base(RANGE_GLOBAL);
+    }
+
+    /** One of the places an instance is given, on the stack: a region's function holds each it
+     * reads in a local (`bases`), any other body reads its global. @param {number} global */
+    base(global){
+        const local = this.bases === null ? -1 : this.bases.heldBase(global);
+        return local < 0 ? this.globalGet(global) : this.localGet(local);
     }
 
     /** The range's place added to the i32 address on the stack: in a memory64 each access adds it. */
@@ -729,7 +773,7 @@ export class Body {
         }
         source.spanStart = end;
         this.size = end + shift;
-        this.setEnd = this.constantEnd = this.pushEnd = -1;
+        this.setEnd = this.constantEnd = this.pushEnd = this.ifEnd = this.leapEnd = -1;
         this.ranged ||= source.ranged;
         return this;
     }
@@ -963,10 +1007,19 @@ export class Body {
         return this.byte(0x03).byte(type);
     }
 
+    /** The loop that starts `at` made a block, where nothing went back to it.
+     * @param {number} at */
+    loopAsBlock(at){
+        this.buffer[at] = 0x02;
+        return this;
+    }
+
     /** @param {number} type */
     if(type = EMPTY){
         this.depth++;
-        return this.byte(0x04).byte(type);
+        this.byte(0x04).byte(type);
+        this.ifEnd = type === EMPTY ? this.size : -1;
+        return this;
     }
 
     else(){
@@ -983,12 +1036,28 @@ export class Body {
             throw new Error('encoder: end with no block open');
         }
         this.depth--;
+        if (this.leapEnd === this.size)
+        {
+            return this.leapAlone();
+        }
         return this.byte(0x0b);
+    }
+
+    /** An `if` of a branch alone is a `br_if`, of which JavaScriptCore holds 9 bytes less. */
+    leapAlone(){
+        const depth = this.leapDepth;
+        this.size = this.ifEnd - 2;
+        this.leapEnd = this.ifEnd = -1;
+        return this.brIf(depth - 1);
     }
 
     /** @param {number} depth */
     br(depth){
-        return this.byte(0x0c).u32(depth);
+        const alone = this.ifEnd === this.size && depth > 0;
+        this.byte(0x0c).u32(depth);
+        this.leapEnd = alone ? this.size : -1;
+        this.leapDepth = depth;
+        return this;
     }
 
     /** @param {number} depth */
@@ -996,10 +1065,21 @@ export class Body {
         return this.byte(0x0d).u32(depth);
     }
 
-    /** @param {ArrayLike<number>} depths @param {number} fallback */
+    /**
+     * The ends of the table that go where an index past it does are not written: JavaScriptCore
+     * holds 12 bytes a target beside the code. Those before the first come off the index, which
+     * wraps below it.
+     * @param {ArrayLike<number>} depths @param {number} fallback
+     */
     brTable(depths, fallback){
-        this.byte(0x0e).u32(depths.length);
-        for (let i = 0; i < depths.length; i++)
+        const end = tableEnd(depths, fallback);
+        const first = tableStart(depths, fallback, end);
+        if (first > 0)
+        {
+            this.i32const(first).byte(I32_SUB);
+        }
+        this.byte(0x0e).u32(end - first);
+        for (let i = first; i < end; i++)
         {
             this.u32(depths[i]);
         }

@@ -10,6 +10,7 @@ import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64
     leb128u, trimBodyBuffers } from './encoder.js';
 import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
+import { random } from '../testing/sequences.js';
 
 /**
  * Instantiates a built module, saying why when the engine refuses it: a
@@ -128,6 +129,81 @@ test('br_table dispatches to the case asked and to the fallback beyond them', ()
     m.function(type, [], b.toBytes(), { exportAs: 'pick' });
     const { pick } = /** @type {any} */ (instantiate(m));
     assert.deepEqual([pick(0), pick(1), pick(2), pick(3), pick(-1)], [10, 20, 30, 99, 99]);
+});
+
+test('a br_table goes where it said for every index, its ends to the fallback not written', ()=>{
+    // Eight blocks, each told by the number after its end; the last is the fallback's.
+    const FALLBACK = 7;
+    const next = random(0x7ab1e);
+    let shorter = 0;
+    for (let round = 0; round < 200; round++)
+    {
+        const inside = Array.from({ length: next() * 12 | 0 }, ()=>next() * 8 | 0);
+        const ends = [0, 0].map(()=>new Array(next() * 90 | 0).fill(FALLBACK));
+        const depths = [...ends[0], ...inside, ...ends[1]];
+        const m = new ModuleBuilder();
+        const type = m.type({ params: [ValType.i32], results: [ValType.i32] });
+        const b = new Body();
+        for (let k = 0; k < 8; k++)
+        {
+            b.block(EMPTY);
+        }
+        b.localGet(0);
+        const before = b.length;
+        b.brTable(depths, FALLBACK);
+        const size = b.length - before;
+        assert.ok(size <= 3 + depths.length + Number(depths.length > 127), `${size} bytes`);
+        assert.ok(size <= 8 + inside.length + 3, `${size} bytes for ${inside.length} inside`);
+        shorter += Number(size < 3 + depths.length);
+        for (let k = 0; k < 8; k++)
+        {
+            b.end().i32const(k).return();
+        }
+        b.unreachable();
+        m.function(type, [], b.toBytes(), { exportAs: 'pick' });
+        const { pick } = /** @type {any} */ (instantiate(m));
+        for (const index of [-1, -0x80000000, 0x7fffffff,
+            ...Array.from({ length: depths.length + 3 }, (_, i)=>i)])
+        {
+            assert.equal(pick(index), depths[index] ?? FALLBACK, `${index} of ${depths}`);
+        }
+    }
+    assert.ok(shorter > 150, `${shorter}`);
+});
+
+test('an if of a branch alone is a br_if, and one with more in it stays', ()=>{
+    /** @param {(b: Body) => void} write */
+    const bytesOf = write=>{
+        const b = new Body();
+        write(b);
+        return [...b.toBytes()];
+    };
+    const plain = bytesOf(b=>b.block(EMPTY).localGet(0).brIf(0).end());
+    assert.deepEqual(bytesOf(b=>b.block(EMPTY).localGet(0).if(EMPTY).br(1).end().end()), plain);
+    // Three deep the branch passes the others by as well.
+    assert.deepEqual(bytesOf(b=>b.block().block().localGet(0).if(EMPTY).br(2).end().end().end()),
+        bytesOf(b=>b.block().block().localGet(0).brIf(1).end().end()));
+    const kept = [
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).br(0).end(), // out of itself
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).i32const(1).localSet(0).br(1).end(),
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).br(1).else().end(),
+        (/** @type {Body} */ b)=>b.localGet(0).if(EMPTY).nop().br(1).end(),
+        // Its length was read inside: a place there is held by someone.
+        (/** @type {Body} */ b)=>{
+            b.localGet(0).if(EMPTY);
+            assert.ok(b.length > 0);
+            b.br(1).end();
+        },
+    ];
+    for (const [k, write] of kept.entries())
+    {
+        const bytes = bytesOf(b=>{
+            b.block(EMPTY);
+            write(b);
+            b.end();
+        });
+        assert.ok(bytes.includes(0x04) && !bytes.includes(0x0d), `case ${k}: ${bytes}`);
+    }
 });
 
 test('a loop with locals counts down and returns', ()=>{
