@@ -105,7 +105,7 @@ import {
     fvfOfElements, validateElements,
 } from './declaration.js';
 import {
-    CONSTANT_FILE, SHADER_KIND, createConstantFile, createShader, parseShader, validateShader,
+    CONSTANT_FILE, SHADER_KIND, createConstantFile, createShader, readPassing, validateShader,
     versionOf,
 } from './shader.js';
 import {
@@ -5600,7 +5600,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const version = versionOf(tokens[0]);
             // Read whole and of a version this device runs, it was refused for
             // a constant register past its version's last.
-            const past = version !== null && version.kind === kind && !parseShader(tokens).error
+            const past = version !== null && version.kind === kind && !readPassing(tokens).error
                 && (version.major < supported.major || (version.major === supported.major
                     && version.minor <= supported.minor) || (version.major === 2
                     && version.minor === 1 && supported.major >= 2));
