@@ -14,9 +14,18 @@
 import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
-import { commandCode } from './routines/command.js';
+import { fromBase64 } from '../../../system/base64.js';
+import { CODE, LENGTHS } from './opengl-routines.js';
 
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
+
+/** The build's routine of each call the ring carries. @returns {Record<string, Uint8Array>} */
+export function builtRoutines(){
+    const bytes = fromBase64(CODE);
+    let at = 0;
+    return Object.fromEntries(Object.entries(LENGTHS).map(([name, length])=>
+        [name, bytes.subarray(at, at += length)]));
+}
 
 /** @param {import('./library-services.js').LibraryServices} services */
 export function createOpenglLibraries(services){
@@ -68,7 +77,8 @@ export function createOpenglLibraries(services){
         // the ring of the calling thread's context (`opengl/commands.js`),
         // falling back on the same handler when it has none or no room. They run
         // unbroken: another thread's entry into the host may read what they write.
-        for (const [name, shape] of Object.entries(GL_COMMANDS.COMMANDS))
+        const routines = builtRoutines();
+        for (const name of Object.keys(GL_COMMANDS.COMMANDS))
         {
             const entry = openglEntries[name];
             Object.assign(entry, {
@@ -77,8 +87,7 @@ export function createOpenglLibraries(services){
                 code: builder=>{
                     const trap = builder.register({ ...entry, code: undefined,
                         convention: 'stdcall', lastError: false });
-                    const code = commandCode(0, 0,
-                        { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
+                    const code = routines[name];
                     builder.jump(code.length - 4, trap);
                     return code;
                 },
