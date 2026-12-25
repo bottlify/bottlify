@@ -1109,6 +1109,42 @@ export function createCpuModule(){
                     started().traceWrite(at, length, name, store),
             } : null;
             current = state;
+            /**
+             * The clock of the program's writes over one machine. Apart from `watchWrites`, which
+             * every draw asks: JavaScriptCore makes the scope of a closure at each call.
+             *
+             * @param {any} host
+             */
+            const writeClockOf = host=>{
+                /** @type {number[]} */
+                const epochCounts = [];
+                return createWriteClock({
+                    // Every page, where the engine cannot say which.
+                    take(from, bytes, out){
+                        const count = host.takeWrites(from, bytes, out);
+                        if (count !== null)
+                        {
+                            return count;
+                        }
+                        for (let at = 0; at < bytes / 4096; at++)
+                        {
+                            out[at] = from / 4096 + at;
+                        }
+                        return bytes / 4096;
+                    },
+                    // One list, filled again: the clock reads it at once.
+                    epochs: ()=>{
+                        // An executor gone counts none, as one never there.
+                        epochCounts.fill(0);
+                        for (const remote of state.remotes)
+                        {
+                            epochCounts[remote.index] = remote.epoch?.() ?? 0;
+                        }
+                        return epochCounts;
+                    },
+                }, forLife);
+            };
+
             return {
                 ...(trace ? { writeTrace: trace } : {}),
                 layout: {
@@ -2464,33 +2500,7 @@ export function createCpuModule(){
                     let writes = state.writes;
                     if (writes === null || writes.host !== host)
                     {
-                        /** @type {number[]} */
-                        const epochCounts = [];
-                        writes = state.writes = { host, clock: createWriteClock({
-                            // Every page, where the engine cannot say which.
-                            take(from, bytes, out){
-                                const count = host.takeWrites(from, bytes, out);
-                                if (count !== null)
-                                {
-                                    return count;
-                                }
-                                for (let at = 0; at < bytes / 4096; at++)
-                                {
-                                    out[at] = from / 4096 + at;
-                                }
-                                return bytes / 4096;
-                            },
-                            // One list, filled again: the clock reads it at once.
-                            epochs: ()=>{
-                                // An executor gone counts none, as one never there.
-                                epochCounts.fill(0);
-                                for (const remote of state.remotes)
-                                {
-                                    epochCounts[remote.index] = remote.epoch?.() ?? 0;
-                                }
-                                return epochCounts;
-                            },
-                        }, forLife) };
+                        writes = state.writes = { host, clock: writeClockOf(host) };
                     }
                     return whole ? writes.clock.lastWrite(address, length)
                         : writes.clock.watch(address, length);
