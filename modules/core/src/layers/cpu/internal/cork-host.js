@@ -5610,6 +5610,13 @@ export function createCorkHost(config){
                     low = page;
                 }
                 high = page + 1;
+                // The pin may have brought it back to another place than its home, memory short:
+                // marked held there it would be known for held no more, and never opened.
+                if (elsewhere(page >>> 4))
+                {
+                    success = false;
+                    break;
+                }
             }
             // Publish one contiguous hold at a time. On failure release
             // exactly this call's pins, including the unfinished span.
