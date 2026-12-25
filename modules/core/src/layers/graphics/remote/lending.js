@@ -54,19 +54,17 @@ const frameOf = address=>(address < 2 ** 32 ? address >>> 16 : Math.floor(addres
 const LEND_MOST = 0x7fffffff;
 
 /**
- * A call's lend's options: a claim's copy in one room, never in pieces, as the played side
- * reads a call's lends by number (`in-place.js`) and Cellar reads one in pieces by number
- * only whole. A copy that finds no room waits for the call's read.
+ * A call's lend's options: a claim's copy in one room, read where it lies with no copy more
+ * (`in-place.js`). A copy that finds no such room waits for the call's read.
  */
 const WHOLE = Object.freeze({});
 
 /**
  * A lend made ahead of the call that reads it may never be read, so its claim must not
- * wait for a read: the room for its copy is taken at the lend (Cellar's `room`). Temporary, till
- * the Cellar core takes has `readBegun`: in one room and never in pieces, so one no single room
- * holds is refused and fenced (`roadmap/decisions.md` A349).
+ * wait for a read: the room for its copy is taken at the lend (Cellar's `room`), in pieces
+ * where the stash has no one room for it.
  */
-const AHEAD = Object.freeze({ room: true });
+const AHEAD = Object.freeze({ room: true, pieces: true });
 
 /**
  * A call's lend over pages whose stores no hold would stop (`untested`): whole, as a call's,
@@ -196,8 +194,8 @@ export function placeLending(run, stash = reservedOf(run)){
  *     a lend of the range, or -1 where it is not whole in the memory or Cellar refused it
  *     (no slot free, a frame that would not pin): then the call is fenced. One made `ahead`
  *     of the call that reads it may never be read: it takes its copy's room at the lend, so
- *     its claim never waits for that read; where the stash has no one room
- *     it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
+ *     its claim never waits for that read; where the stash has not so
+ *     much free it is refused (`aheadRoomless`), but one longer than the stash. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
  * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
