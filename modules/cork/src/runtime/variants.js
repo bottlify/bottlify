@@ -267,15 +267,14 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     };
     /** The regions that wrapped their reads into RAM go. */
     const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
-    /** The regions a change of how code is made leaves behind go.
+    /** The regions a change of how code is made leaves behind go, and no other of their pages: no
+     * byte was written. Told as writes, two changes had every page of code taken for one of stubs,
+     * whose regions stay on it (`stubPage`).
      * @param {(record: import('./state.js').RegionRecord) => boolean} which */
     const dropWhere = which=>{
-        const on = new Set([...regions].filter(which)
-            .flatMap(record=>rt.facts.pages(record.facts)));
-        for (const page of on)
-        {
-            rt.invalidatePage(page);
-        }
+        const going = [...regions].filter(which);
+        counts.formChanges += going.length;
+        rt.unpublish(going);
     };
 
     /**
