@@ -1664,11 +1664,11 @@ function describe(result, context, calls, symbols){
                 value !== null && typeof value === 'object' ? JSON.stringify(value) : value}`)
             .join(' ');
         say(`  ${layer.name} [${layer.status}] ${metrics}`);
-        const idle = layer.metrics?.idleRounds;
-        if (idle?.['row ms'] >= IDLE_ROW_MS)
+        const row = layer.metrics?.idleRow;
+        if (row?.ms >= IDLE_ROW_MS)
         {
-            say(`  !!! THE RUN LOOP WENT ROUND IDLE ${idle['row ms']} ms on end, ${idle.row} rounds;`
-                + ' why is in idleRounds above, `row ...` (process/idle-rounds.js) !!!');
+            say(`  !!! THE RUN LOOP WENT ROUND IDLE ${row.ms} ms on end, ${row.rounds} rounds:`
+                + ' idleRow above says why (process/idle-rounds.js) !!!');
         }
     }
     // What the graphics worker's lends cost the program (memory/internal/page-holds.js):
