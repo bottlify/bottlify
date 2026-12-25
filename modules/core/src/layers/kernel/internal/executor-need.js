@@ -7,29 +7,30 @@
 /**
  * When a process needs one executor more, and which of them it can do without, by load.
  *
- * Need is time a thread stood ready while every open executor was busy, as a share of a window,
- * and it has to last: an executor is dear to open and a burst is over before one runs. One goes
- * after a long rest of its own: next to nothing ran on it, nor did the threads that live there.
- * That the others were idle says nothing: a game's main thread filled one while the process's own
- * played its graphics between turns, busy with no thread, and lost its executor every half minute.
+ * Need is time a thread stood ready while every open executor was busy, or the one that fills an
+ * executor was kept from it by what else that one does - graphics played between turns, short
+ * visitors. It has to last, as an executor is dear to open. One goes after a long rest of its own:
+ * next to nothing ran on it, nor did the threads that live there. That the others were idle says
+ * nothing: a game's main thread filled one, the process's own playing its graphics, and lost it.
  */
 
 /**
  * @typedef {Object} NeedRule
  * @property {number} windowMs
  * @property {number} share  the part of a window a thread waited that is need
- * @property {number} openAfter  for how many windows running
+ * @property {number} crowd  the part the thread that fills an executor was kept from it
+ * @property {number} openAfter  for how many windows running either
  * @property {number} closeAfter  how many windows running one must rest
  * @property {number} used  the part of a window from which one is in use
  */
 
-/** @type {Readonly<NeedRule>} `share`, `openAfter` and `used` are chosen, not measured yet. */
-export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, openAfter: 3,
+/** @type {Readonly<NeedRule>} Chosen, not measured yet. */
+export const NEED_RULE = Object.freeze({ windowMs: 1000, share: 0.3, crowd: 0.1, openAfter: 3,
     closeAfter: 30, used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
-const [FROM, WAITED, SHARE, OVER, COLUMNS] = [0, 1, 2, 3, 4];
+const [FROM, WAITED, SHARE, OVER, CROWDED, CROWD, COLUMNS] = [0, 1, 2, 3, 4, 5, 6];
 
 /** @param {Readonly<NeedRule>} [rule] */
 export function createExecutorNeed(rule = NEED_RULE){
@@ -45,6 +46,10 @@ export function createExecutorNeed(rule = NEED_RULE){
         /** Host ms a thread stood ready with every executor busy. @param {number} ms */
         waited(ms){
             now[WAITED] += ms;
+        },
+        /** Host ms the thread that fills an executor could run and did not. @param {number} ms */
+        crowded(ms){
+            now[CROWDED] += ms;
         },
         /**
          * Host ms a thread ran on executor `index`, or one that lives there ran anywhere.
@@ -77,7 +82,9 @@ export function createExecutorNeed(rule = NEED_RULE){
             const took = at - now[FROM];
             const windows = Math.floor(took / rule.windowMs);
             now[SHARE] = Math.min(1, now[WAITED] / took);
-            now[OVER] = now[SHARE] >= rule.share && !opening ? now[OVER] + windows : 0;
+            now[CROWD] = Math.min(1, now[CROWDED] / took);
+            now[OVER] = (now[SHARE] >= rule.share || now[CROWD] >= rule.crowd) && !opening
+                ? now[OVER] + windows : 0;
             wantsMore = now[OVER] >= rule.openAfter;
             for (let which = 0; which < open.length; which++)
             {
@@ -88,6 +95,7 @@ export function createExecutorNeed(rule = NEED_RULE){
             usedMs.fill(0);
             now[FROM] = at;
             now[WAITED] = 0;
+            now[CROWDED] = 0;
             return true;
         },
         /** Whether one more is needed. */
@@ -100,7 +108,8 @@ export function createExecutorNeed(rule = NEED_RULE){
             rested.fill(0);
             wantsMore = false;
         },
-        /** The last window's share. */
+        /** The last window's share, and the filler's (`crowded`). */
         share: ()=>now[SHARE],
+        crowd: ()=>now[CROWD],
     };
 }
