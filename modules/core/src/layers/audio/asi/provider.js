@@ -25,7 +25,6 @@
 
 import { id3Length, parseFrameHeader, scanFrames } from './mp3.js';
 import { decodeLayer3Frame, resetLayer3, LAYER3_STATE_BYTES } from './layer3.js';
-import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
 /** The provider's file name, which is how the library finds it. */
@@ -510,7 +509,7 @@ export function createMp3Provider(host){
     };
 
     /** @param {number} handle */
-    const streamOf = handle=>streams.get(handle >>> 0) ?? null;
+    const streamOf = handle=>streams.get(handle) ?? null;
 
     /**
      * The stream offset of the frame last decoded - before the first, of the
@@ -629,9 +628,9 @@ export function createMp3Provider(host){
                     /** @type {Stream} */
                     const stream = {
                         handle: nextHandle++,
-                        user: user >>> 0,
-                        fetch: fetch >>> 0,
-                        totalSize: totalSize >>> 0,
+                        user: user,
+                        fetch: fetch,
+                        totalSize: totalSize,
                         // Aligned to its size, so it lies whole in one of the
                         // guest's 64 KiB frames and its views are the bytes themselves.
                         region: allocate(REGION_BYTES, REGION_BYTES),
@@ -701,10 +700,10 @@ export function createMp3Provider(host){
                         return 0;
                     }
                     const thread = currentThread();
-                    const wanted = Math.max(0, Math.floor((request | 0) / 2));
+                    const wanted = Math.max(0, Math.floor(request / 2));
                     const progress = { given: 0 };
                     const answered = ()=>{
-                        note(`process #${stream.handle} asked=${request | 0}`
+                        note(`process #${stream.handle} asked=${request}`
                             + ` gave=${progress.given * 2} read=${stream.furthest}`
                             + ` frames=${stream.frames} done=${stream.done}`);
                         return progress.given * 2;
@@ -746,7 +745,7 @@ export function createMp3Provider(host){
                     }
                     resetLayer3(regionOf(stream).state);
                     // -1 asks for the decoder's state to be dropped and nothing else.
-                    if ((offset | 0) === -1)
+                    if (offset === -1)
                     {
                         note(`seek #${stream.handle} reset`);
                         return ASI_NOERR;
@@ -808,11 +807,10 @@ export function createMp3Provider(host){
                     // 22050 as 0x5622 -- where a later one passes its address. The low
                     // 64 KiB are never mapped in a Win32 process, so an argument there
                     // is a value and not a pointer.
-                    const address = wholeAddress(value);
-                    let chosen = address;
-                    if (address >= 0x10000)
+                    let chosen = value;
+                    if (value >= 0x10000)
                     {
-                        const bytes = window(address, 4);
+                        const bytes = window(value, 4);
                         chosen = (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24);
                     }
                     stream.preferences.set(which | 0, chosen);

@@ -6,6 +6,7 @@
 
 import { loadGuestCode } from '../../system/guest-code.js';
 import { apiCode, DRAWING_LIBRARIES } from './api-code.js';
+import { WINDOW_PROCEDURE } from '../win32/common/message.js';
 import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
@@ -1594,7 +1595,7 @@ export function createGraphicsModule(){
                 cover: (/** @type {number} */ hwnd)=>win32.coverWindow(hwnd),
                 procedure: (/** @type {string} */ name,
                     /** @type {(args: number[]) => unknown} */ handler)=>
-                    bridge.register(`<${name}>`, { argBytes: 16, handler }),
+                    bridge.register(`<${name}>`, { sig: WINDOW_PROCEDURE, handler }),
                 answering: (/** @type {unknown} */ thread, /** @type {() => any} */ fn)=>
                     bridge.answering(thread, fn),
                 free: config?.free,
