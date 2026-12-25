@@ -656,9 +656,16 @@ const ONE = Float64Array.of(1);
 /** @param {number} v */
 const unit = v=>(Number.isNaN(v) ? 0 : Math.min(1, Math.max(0, v)));
 
-/** @param {number} v @param {number} max @param {boolean} integer */
-const packedField = (v, max, integer)=>(integer
-    ? Math.min(max, Math.max(0, Math.trunc(v))) : Math.round(unit(v) * max));
+/**
+ * A value as an unsigned field, read here from `values` as `writeValue` reads its own.
+ *
+ * @param {Float64Array} values @param {number} from @param {number} max @param {boolean} integer
+ */
+function packedField(values, from, max, integer){
+    const v = values[from];
+    return integer ? Math.min(max, Math.max(0, Math.trunc(v)))
+        : Number.isNaN(v) ? 0 : Math.round(Math.min(1, Math.max(0, v)) * max);
+}
 
 /**
  * The internal format's bytes for four values a texel (8.5): a normalised
@@ -685,10 +692,10 @@ export function encodeStorage(values, sized, into){
         {
             case 'rgb10a2': {
                 const integer = sized.kind === 'uint';
-                view.setUint32(at, (packedField(values[t], 1023, integer)
-                    | (packedField(values[t + 1], 1023, integer) << 10)
-                    | (packedField(values[t + 2], 1023, integer) << 20)
-                    | (packedField(values[t + 3], 3, integer) << 30)) >>> 0, true);
+                view.setUint32(at, (packedField(values, t, 1023, integer)
+                    | (packedField(values, t + 1, 1023, integer) << 10)
+                    | (packedField(values, t + 2, 1023, integer) << 20)
+                    | (packedField(values, t + 3, 3, integer) << 30)) >>> 0, true);
                 break;
             }
             case 'r11g11b10':
