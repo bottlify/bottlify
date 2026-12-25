@@ -4268,8 +4268,9 @@ test('a range producer writes into disjoint guest frames and releases them on fa
     const h = spaceHost({ run: await spaceRun() });
     backDisjoint(h, 0x40010000);
     const at = 0x4000fffe;
-    const first = h.readPhysical(at, 2);
+    // The one that may lengthen the memory first, so that both views are of one buffer.
     const second = h.readPhysical(at + 2, 2);
+    const first = h.readPhysical(at, 2);
     assert.notEqual(first.byteOffset + 2, second.byteOffset);
     /** @type {import('../../../system/port.js').WriteInto} */
     const fill = h.writePhysicalInto;
