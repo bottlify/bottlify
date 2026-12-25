@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScreen } from './screen.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 const WIDTH = 12;
@@ -98,3 +99,41 @@ test('surfaces made before and after the memory grew are composed by words once 
     screen.compose();
     assert.equal(made.views, views, 'and none taken again');
 });
+
+test('surfaces whose views lie over different buffers of the memory are composed with no view made',
+    async()=>{
+        const memory = new WebAssembly.Memory({ initial: 1, maximum: 8, shared: true });
+        // Low surfaces are seen through the short buffer for good, high ones through the long.
+        const short = memory.buffer;
+        memory.grow(4);
+        const long = memory.buffer;
+        let next = 64;
+        let views = 0;
+        const windows = [1, 2].map(hwnd=>({ hwnd, shown: true,
+            rect: { left: hwnd, top: 1, right: hwnd + 7, bottom: 7 },
+            shape: [{ left: hwnd, top: 1, right: hwnd + 7, bottom: 7 }] }));
+        const screen = createScreen({ size: ()=>({ width: WIDTH, height: HEIGHT }),
+            allocate: bytes=>(next += bytes) - bytes,
+            memory: { ...pixelMemory().memory, contiguous(at, length){
+                views++;
+                return new Uint8Array(at + length <= short.byteLength ? short : long, at, length);
+            } },
+            windows: ()=>windows });
+        screen.background();
+        const low = /** @type {any} */ (screen.windowSurface(1, windows[0].rect)).surface;
+        next = short.byteLength + 64;
+        const high = /** @type {any} */ (screen.windowSurface(2, windows[1].rect)).surface;
+        assert.notEqual(low.bytes.buffer, high.bytes.buffer);
+        const compose = ()=>{
+            screen.invalidate();
+            return /** @type {any} */ (screen.compose()).surface;
+        };
+        low.write(0, 0, 0x123456);
+        high.write(3, 2, 0x654321);
+        const shown = compose();
+        assert.deepEqual([shown.read(1, 1), shown.read(5, 3)], [0x123456, 0x654321]);
+        const before = views;
+        const made = await bytesPerCall(compose);
+        assert.equal(views, before, 'no view taken');
+        assert.ok(made < 200, `${made} bytes a frame`);
+    });

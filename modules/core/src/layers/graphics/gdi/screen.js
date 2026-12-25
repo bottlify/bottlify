@@ -81,23 +81,6 @@ export function createScreen(options){
         }
         return held;
     };
-    /**
-     * Two surfaces seen through the one buffer the memory has now: grown between
-     * the two, it has another over the same bytes, and their rows would go view
-     * by view for good. One in frames apart has no view.
-     *
-     * @param {HeldSurface} one @param {HeldSurface} other
-     */
-    const seenAlike = (one, other)=>{
-        if (one.surface.bytes.buffer !== other.surface.bytes.buffer && one.surface.words
-            && other.surface.words)
-        {
-            for (const held of [one, other])
-            {
-                held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
-            }
-        }
-    };
     /** @param {HeldSurface | null} held @returns {HeldSurface | null} it at the display's size */
     const displaySized = held=>{
         const size = options.size();
@@ -116,7 +99,8 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        seenAlike(fresh(from), fresh(to));
+        fresh(from);
+        fresh(to);
         // The second, read back from the disk, may have sent the first there: by rows then.
         const both = from.surface.stands?.() && to.surface.stands?.();
         const one = both ? from.surface : rowsAt(options.memory, from);
@@ -136,7 +120,10 @@ export function createScreen(options){
             }
             return;
         }
-        const words = wordsOf(source.buffer);
+        // Both lie in the program's memory, which has another buffer over the same bytes for
+        // each size it had: the longer of the two has both, and no view is made for a copy.
+        const words = wordsOf(source.buffer.byteLength >= target.buffer.byteLength
+            ? source.buffer : target.buffer);
         let at = (source.byteOffset + fromY * from.pitch) / 4 + fromX;
         let into = (target.byteOffset + toY * to.pitch) / 4 + toX;
         for (let y = 0; y < height; y++)
