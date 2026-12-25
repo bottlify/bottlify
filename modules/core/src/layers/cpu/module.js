@@ -526,7 +526,7 @@ export function createCpuModule(){
              * @type {{ host: any, thunks: any, running: boolean, tableWritten: boolean,
              *          memorySize: number,
              *          worstInterpreted: number, worstInterpretedAt: number,
-             *          interpretedBefore: number, lastFault: any, disposed: boolean,
+             *          lastFault: any, disposed: boolean,
              *          samples: ReturnType<typeof createSampleTable>,
              *          cork: import('./engine.js').Runtime | null,
              *          corkFrame: { instructions: number, retired: number, translateMs: number,
@@ -576,7 +576,7 @@ export function createCpuModule(){
                 memorySize: 0,
                 // The translations' store the run gave, for its figures.
                 store: null,
-                worstInterpreted: 0, worstInterpretedAt: 0, interpretedBefore: 0,
+                worstInterpreted: 0, worstInterpretedAt: 0,
                 lastFault: null, disposed: false,
                 samples: createSampleTable(log.metrics.table('cpu', 'samples', SAMPLE_TABLE)),
                 cork: null,
@@ -2101,7 +2101,6 @@ export function createCpuModule(){
                 runSlice(maxInstructions){
                     state.running = true;
                     const machine = started();
-                    const from = machine.eip();
                     let instructions = 0;
                     try
                     {
@@ -2130,18 +2129,16 @@ export function createCpuModule(){
                         machine.halt();
                     }
                     // Folds the machine's word into the count before it can wrap.
-                    machine.instructionCount();
+                    machine.foldCount();
                     takeHostFault();
                     // One counter read and one comparison per slice, so that a
                     // frame can name the code the interpreter was in. The slice is
                     // already thousands of times more expensive than this.
-                    const interpreted = machine.interpretedSteps();
-                    const ran = interpreted - state.interpretedBefore;
-                    state.interpretedBefore = interpreted;
+                    const ran = machine.takeInterpreted();
                     if (ran > state.worstInterpreted)
                     {
                         state.worstInterpreted = ran;
-                        state.worstInterpretedAt = from;
+                        state.worstInterpretedAt = machine.sliceStart();
                     }
                     // Where the slice left the guest, weighted by what it retired
                     // getting there -- the only boundary this layer owns. Only a
@@ -2779,7 +2776,6 @@ export function createCpuModule(){
                 current.tableWritten = false;
                 current.worstInterpreted = 0;
                 current.worstInterpretedAt = 0;
-                current.interpretedBefore = 0;
                 current.lastFault = null;
                 current.samples.buckets.clear();
                 current.samples.first = current.samples.last = null;
