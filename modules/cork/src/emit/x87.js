@@ -66,10 +66,11 @@ import { helperMemory } from './bases.js';
 import { blockIndex, callsOut, endsInCall, inlineReturns, instructionCount } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
-import { closeTables, i32Table, openTables, u8Table } from './workspace.js';
+import { closeTables, fillWords, openTables, u8Table, wordTable } from './workspace.js';
 import { IDENTITY, afterBlock, hasMm, isX87, slotOf, stackUse, stackUseRecord, stepPacked,
     withTop } from './x87-stack.js';
 
+/** @typedef {import('./workspace.js').Words} Words */
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../decode/decoder.js').Instruction} Instruction */
 /** @typedef {import('../decode/decoder.js').Operand} Operand */
@@ -325,13 +326,13 @@ export function topAfterCall(block, top){
 function successorTable(region, index){
     const { blocks } = region;
     const returns = inlineReturns(region, index);
-    const first = i32Table(blocks.length + 1);
+    const first = wordTable(blocks.length + 1);
     let bound = 0;
     for (let i = 0; i < blocks.length; i++)
     {
         bound += blocks[i].exit.targets.length + 1 + (returns.get(blocks[i].start)?.length ?? 0);
     }
-    const to = i32Table(bound);
+    const to = wordTable(bound);
     let count = 0;
     for (let i = 0; i < blocks.length; i++)
     {
@@ -408,8 +409,8 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     const entry = index.get(region.entry) ?? 0;
     // By call block, its return address's block when the call is a wasm call, or -1; by
     // block, the call block whose return address it is, or -1.
-    const returnOf = i32Table(count).fill(-1);
-    const callerOf = i32Table(count).fill(-1);
+    const returnOf = wordTable(count, -1);
+    const callerOf = wordTable(count, -1);
     for (let i = 0; i < count; i++)
     {
         const block = blocks[i];
@@ -429,8 +430,8 @@ function trackTables(region, entryTop, callReturn, guess, paths){
      * became seeds: the entry, and every block guarded. None of them is cut by an edge
      * that arrives with another top.
      */
-    const seed = i32Table(count).fill(-1);
-    const seeds = i32Table(count);
+    const seed = wordTable(count, -1);
+    const seeds = wordTable(count);
     seed[entry] = withTop(IDENTITY, entryTop);
     seeds[0] = entry;
     /** @type {Map<number, number>} */
@@ -438,8 +439,8 @@ function trackTables(region, entryTop, callReturn, guess, paths){
     /** @type {Set<number>} */
     const cut = new Set();
     const tables = { blocks, first, to, returnOf, seed, seeds, seedCount: 1, cut, guarded,
-        pending: i32Table(count), ends: i32Table(count), seen: u8Table(count),
-        work: i32Table(2 * count) };
+        pending: wordTable(count), ends: wordTable(count), seen: u8Table(count),
+        work: wordTable(2 * count) };
     // A block met with two tops is guarded as the propagation meets it. What
     // no tracked edge reaches is guessed after, and the propagation run again
     // from it: a pass for each such block in a chain of them, at most.
@@ -496,10 +497,10 @@ function trackTables(region, entryTop, callReturn, guess, paths){
 }
 
 /**
- * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Int32Array,
- *     to: Int32Array, returnOf: Int32Array, seed: Int32Array, seeds: Int32Array,
+ * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Words,
+ *     to: Words, returnOf: Words, seed: Words, seeds: Words,
  *     seedCount: number, cut: Set<number>, guarded: Map<number, number>,
- *     pending: Int32Array, ends: Int32Array, seen: Uint8Array, work: Int32Array }} Tracking
+ *     pending: Words, ends: Words, seen: Uint8Array, work: Words }} Tracking
  *     `pending`: by block, its packed state, -1 for none (a cut block), -2 not reached
  */
 
@@ -530,9 +531,9 @@ function propagate(t, guess){
     // block, since every round that does not stop the loop adds a cut.
     for (let round = 0; round <= count; round++)
     {
-        pending.fill(-2);
+        fillWords(pending, -2, 0, count);
         seen.fill(0);
-        ends.fill(-1);
+        fillWords(ends, -1, 0, count);
         let head = 0;
         let tail = 0;
         for (let s = 0; s < t.seedCount; s++)
@@ -703,7 +704,7 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     const count = blocks.length;
     const { index, first, to } = paths;
     // The tracker's states packed, -1 for none.
-    const packed = i32Table(count);
+    const packed = wordTable(count);
     for (let i = 0; i < count; i++)
     {
         const state = states[i];
@@ -713,10 +714,10 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     // By block, its predecessors (`before[from[i]]` up to `before[from[i + 1]]`), then the
     // calls made as wasm calls whose return comes back to it (up to `from[i + 1]` in
     // `returned`, from `returnedFrom[i]`).
-    const from = i32Table(count + 1);
-    const before = i32Table(to.length);
-    const returnedFrom = i32Table(count + 1);
-    const returned = i32Table(count);
+    const from = wordTable(count + 1);
+    const before = wordTable(first[count]);
+    const returnedFrom = wordTable(count + 1);
+    const returned = wordTable(count);
     for (let e = 0; e < first[count]; e++)
     {
         from[to[e] + 1]++;
@@ -758,10 +759,10 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     returnedFrom[0] = 0;
     // What each block reads or pushes into that it has not set itself, what it sets, and
     // the state it ends in (`walkOwn`).
-    const needHeld = i32Table(count);
-    const needEmpty = i32Table(count);
-    const set = i32Table(count);
-    const end = i32Table(count);
+    const needHeld = wordTable(count);
+    const needEmpty = wordTable(count);
+    const set = wordTable(count);
+    const end = wordTable(count);
     for (let i = 0; i < count; i++)
     {
         walkOwn(blocks[i].instructions, packed[i]);
@@ -787,8 +788,8 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
         // at each place, so what one path from a place needs every run
         // through it has, and a branch that does no x87 on one side does not
         // take the need away from the other.
-        const aheadHeld = i32Table(count);
-        const aheadEmpty = i32Table(count);
+        const aheadHeld = wordTable(count);
+        const aheadEmpty = wordTable(count);
         for (let changed = true; changed;)
         {
             changed = false;
@@ -850,8 +851,8 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     }
     // What is known at each block's start: the greatest fixed point, every
     // block starting from everything, so a loop keeps what its body keeps.
-    const known = i32Table(count).fill(EVERYTHING);
-    const after = i32Table(count).fill(EVERYTHING);
+    const known = wordTable(count, EVERYTHING);
+    const after = wordTable(count, EVERYTHING);
     for (let changed = true; changed;)
     {
         changed = false;
@@ -901,8 +902,8 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
  * Whether a block that runs and gets to its end comes to block i along `list`, from
  * `starts[i]` up to `starts[i + 1]`.
  *
- * @param {Int32Array} starts @param {Int32Array} list @param {number} i
- * @param {Uint8Array} runs @param {Int32Array} end
+ * @param {Words} starts @param {Words} list @param {number} i
+ * @param {Uint8Array} runs @param {Words} end
  */
 function reached(starts, list, i, runs, end){
     for (let e = starts[i]; e < starts[i + 1]; e++)
@@ -1128,13 +1129,15 @@ function planCarried(region, states, cut, guarded, shapes, paths){
             mask &= Math.max(takes[to[e]], 0);
             top &= takes[to[e]] >= 0 ? 1 : 0;
         }
-        keeps[i] = interned(KEEPS, mask | top << 8, at=>({ mask: at & 0xff, top: at > 0xff }));
+        keeps[i] = interned(KEEPS, mask | top << 8, keepOf);
     }
     return { takes, keeps };
 }
 
 /** @type {Map<number, { mask: number, top: boolean }>} */
 const KEEPS = new Map();
+/** @param {number} at */
+const keepOf = at=>({ mask: at & 0xff, top: at > 0xff });
 
 /**
  * The emitter's x87 state for one region.
@@ -1450,7 +1453,7 @@ function planFloats(region, analysis, returns){
     const { blocks } = region;
     const count = blocks.length;
     const indexOf = analysis.paths.index;
-    const packed = i32Table(count);
+    const packed = wordTable(count);
     for (let index = 0; index < count; index++)
     {
         const state = states[index];
@@ -1464,8 +1467,8 @@ function planFloats(region, analysis, returns){
         bound += blocks[from].exit.targets.length + 1
             + (returns.get(blocks[from].start)?.length ?? 0);
     }
-    const first = i32Table(count + 1);
-    const edgeTo = i32Table(bound);
+    const first = wordTable(count + 1);
+    const edgeTo = wordTable(bound);
     const carries = u8Table(bound);
     // Whether any edge of the region comes into the block.
     const entered = u8Table(count);
@@ -1513,9 +1516,9 @@ function planFloats(region, analysis, returns){
     first[count] = edges;
     // Only a register the plan knows held at the block's start (`planStack`) is a float
     // there: an empty one's double is whatever was last in it.
-    const holds = i32Table(count);
-    const held = i32Table(count);
-    const numeric = i32Table(count);
+    const holds = wordTable(count);
+    const held = wordTable(count);
+    const numeric = wordTable(count);
     for (let index = 0; index < count; index++)
     {
         const shape = shapes[index] ?? NOTHING;
@@ -1534,11 +1537,11 @@ function planFloats(region, analysis, returns){
         }
     }
     // By block, what it ends with (`floatsAcross`), and what its edges in leave.
-    const endHeld = i32Table(count);
-    const endNumeric = i32Table(count);
-    const endState = i32Table(count);
-    const inHeld = i32Table(count);
-    const inNumeric = i32Table(count);
+    const endHeld = wordTable(count);
+    const endNumeric = wordTable(count);
+    const endState = wordTable(count);
+    const inHeld = wordTable(count);
+    const inNumeric = wordTable(count);
     for (let changed = true, passes = 0; changed && passes < count * 16 + 16; passes++)
     {
         changed = false;
@@ -1800,8 +1803,8 @@ export function x87EntryCheck(e){
     const x = e.x87;
     const count = e.region.blocks.length;
     // The labels tested, in order, and by label its test's place or -1.
-    const labels = i32Table(count);
-    const testOf = i32Table(count).fill(-1);
+    const labels = wordTable(count);
+    const testOf = wordTable(count, -1);
     let tests = 0;
     for (let label = 0; label < count; label++)
     {

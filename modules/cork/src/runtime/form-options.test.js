@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { memoryTranslationStore } from './cache.js';
-import { formOptionsOf } from './form-options.js';
+import { formOptionsOf, formingKey } from './form-options.js';
 import { runtimeSettings } from './settings.js';
 import { REGION_BLOCKS } from '../region.js';
 import { machine, translateUntil } from '../testing/seeded-pieces.js';
@@ -96,4 +96,17 @@ test('a store gives a run no region formed under other settings, whichever it is
             assert.equal(await hits(config), expected, JSON.stringify(config));
         }
     }
+});
+
+test('a key says in a few letters that a host has functions of its own', ()=>{
+    // It stands in every record kept: a host's list of a hundred, written out, was six times
+    // the record.
+    const layout = /** @type {any} */ ({ bits: 32 });
+    const own = Array.from({ length: 100 }, (_, k)=>(
+        { name: `own${k}`, does: /** @type {const} */ ('memcpy'), code: [0x90, k, 0xc3] }));
+    const keyOf = (/** @type {typeof own} */ helpersAlso)=>formingKey(
+        formOptionsOf(runtimeSettings({ helpersAlso }), layout), layout);
+    assert.ok(keyOf(own).length < 32, keyOf(own));
+    assert.notEqual(keyOf(own), keyOf(own.slice(1)));
+    assert.equal(keyOf(own), keyOf(own.map(one=>({ ...one }))));
 });

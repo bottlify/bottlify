@@ -11,6 +11,7 @@
  */
 
 import { MODE_64 } from '../decode/decoder.js';
+import { digestOfText } from '../hash.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { DEFAULTS } from './settings.js';
 
@@ -38,7 +39,8 @@ export function formOptionsOf(settings, layout){
 
 /**
  * The options that are not what the defaults give, as the keys name them: empty where all are,
- * whose regions stores hold under keys without a name.
+ * whose regions stores hold under keys without a name. A list by its digest, for the key
+ * stands in every record.
  * @param {ReturnType<typeof formOptionsOf>} options
  * @param {import('./state.js').EngineEnv['layout']} layout
  */
@@ -47,5 +49,6 @@ export function formingKey(options, layout){
     const usual = formOptionsOf(/** @type {Settings} */ (DEFAULTS), layout);
     return Object.entries(options).filter(([name, value])=>value !== usual[name])
         .map(([name, value])=>`-${name}${Array.isArray(value)
-            ? value.map(({ does, hash })=>`.${does}${hash}`).join('') : value}`).join('');
+            ? digestOfText(value.map(({ does, hash })=>`.${does}${hash}`).join('')) : value}`)
+        .join('');
 }

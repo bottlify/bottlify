@@ -18,7 +18,7 @@
  * clone carries.
  */
 
-import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
+import { digestOfText } from '../hash.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { DecodeWorkspace } from '../decode/decoder.js';
 import { formRegion, formShared, formationOf, formedWith } from '../region.js';
@@ -76,21 +76,12 @@ function contextKey(layout, features, options, leaveOut){
 let lastOptions = '';
 let lastHash = '';
 
-/** `contextKey` as a record says it: sixteen digits, two lanes of FNV-1a over its characters.
- * @param {string} text */
+/** `contextKey` as a record says it. @param {string} text */
 function optionsOf(text){
     if (text !== lastOptions)
     {
-        let low = FNV_OFFSET;
-        let high = POSITION_OFFSET;
-        for (let i = 0; i < text.length; i++)
-        {
-            const unit = text.charCodeAt(i) & 0xff;
-            low = fnv1aStep(low, unit);
-            high = positionStep(high, unit, i);
-        }
         lastOptions = text;
-        lastHash = [high, low].map(lane=>(lane >>> 0).toString(16).padStart(8, '0')).join('');
+        lastHash = digestOfText(text);
     }
     return lastHash;
 }

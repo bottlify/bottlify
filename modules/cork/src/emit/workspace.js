@@ -17,6 +17,9 @@
  * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
 const ALIGN = 128;
 
+/** The words the view of the shortest `wordTable` spans: what its alignment takes anyway. */
+const LEAST_WIDE = ALIGN / 4;
+
 // A view can serve the same span again after its scope closes. Bound the number of headers
 // independently of the range size and drop them with it: a batch meets under a thousand spans,
 // and a place for four times as many leaves few that push each other out.
@@ -342,6 +345,7 @@ function take(bytes, lasting = false){
 
 /** The views of a range this thread has left. */
 function dropViews(){
+    ranged = NO_CHUNK;
     words.fill(undefined);
     bytes8.fill(undefined);
     doubles.fill(undefined);
@@ -353,6 +357,18 @@ function dropViews(){
 const slotOf = (at, length, kept)=>Math.imul((at - base) / ALIGN << 14 ^ length, 0x9e3779b1)
     >>> Math.clz32(kept - 1);
 
+/** @type {Int32Array} */
+const NO_CHUNK = new Int32Array(0);
+/** The whole of the range the tables are taken from now. */
+let ranged = NO_CHUNK;
+function rangeWords(){
+    if (ranged.buffer !== buffer || ranged.byteOffset !== base || ranged.length !== size >>> 2)
+    {
+        ranged = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), base, size >>> 2);
+    }
+    return ranged;
+}
+
 /** @param {number} at @param {number} length */
 function wordsAt(at, length){
     const slot = slotOf(at, length, words.length);
@@ -363,6 +379,53 @@ function wordsAt(at, length){
         words[slot] = view;
     }
     return view;
+}
+
+/** @type {((view: Int32Array, length: number) => Words) | null} */
+let guard = null;
+
+/**
+ * Has each `wordTable` handed out through `watch`, for a test that nothing reads or writes past
+ * the words asked for: past them the view goes on into another table's. Null ends it.
+ * @param {((view: Int32Array, length: number) => Words) | null} watch
+ */
+export function guardTables(watch){
+    guard = watch;
+}
+
+/** A table read and written by number, and asked nothing else: what it is told by (`length`,
+ * `fill`) is not its own. @typedef {{ [at: number]: number }} Words */
+
+/**
+ * A table whose view may run on past its end, over a power of two of words. A kept view
+ * is met by where it lies and its length, and lengths are a region's counts: in SQLite 974 of
+ * them made a view anew at every other table, the most of what emitting left the collector.
+ * @param {number} length @param {number} [value]  what each word begins as
+ * @returns {Words}
+ */
+export function wordTable(length, value = 0){
+    const at = take(length * 4);
+    const wide = length <= LEAST_WIDE ? LEAST_WIDE : 1 << 32 - Math.clz32(length - 1);
+    const view = wordsAt(at, at + wide * 4 <= base + size ? wide : length);
+    view.fill(value, 0, length);
+    return guard === null ? view : guard(view, length);
+}
+
+/** A table's first `count` words as a list. @param {Words} table @param {number} count */
+export const listOf = (table, count)=>Array.from({ length: count }, (_, at)=>table[at]);
+
+/** The words of a table from `from` to `to`, all `value`.
+ * @param {Words} table @param {number} value @param {number} from @param {number} to */
+export function fillWords(table, value, from, to){
+    if (guard !== null)
+    {
+        for (let at = from; at < to; at++)
+        {
+            table[at] = value;
+        }
+        return;
+    }
+    /** @type {Int32Array} */ (table).fill(value, from, to);
 }
 
 /** @param {number} length @returns {Int32Array} */
@@ -390,15 +453,17 @@ export function lastingI32Table(length){
 
 /** The words of a chunk of `LastingWords`. */
 const CHUNK = 256;
-const NO_CHUNK = new Int32Array(0);
 
 /**
  * Words that grow until the translation ends, a chunk at a time: a table that doubled left
  * each one it outgrew in the workspace, more than the last held.
  */
 export class LastingWords {
-    /** @type {Int32Array[]} */
+    /** By chunk, the range it lies in and where in it: a view of its own for each would be made
+     * anew wherever the tables around it end elsewhere. @type {Int32Array[]} */
     chunks = [];
+    /** @type {number[]} */
+    starts = [];
     /** The words there is room for. */
     room = 0;
 
@@ -412,19 +477,21 @@ export class LastingWords {
     reserve(end){
         while (this.room < end)
         {
-            this.chunks[this.room >>> 8] = lastingI32Table(CHUNK);
+            const at = take(CHUNK * 4, true);
+            this.chunks[this.room >>> 8] = rangeWords();
+            this.starts[this.room >>> 8] = (at - base) / 4;
             this.room += CHUNK;
         }
     }
 
     /** @param {number} at @returns {number} */
     get(at){
-        return this.chunks[at >>> 8][at & CHUNK - 1];
+        return this.chunks[at >>> 8][this.starts[at >>> 8] + (at & CHUNK - 1)];
     }
 
     /** @param {number} at @param {number} value */
     set(at, value){
-        this.chunks[at >>> 8][at & CHUNK - 1] = value;
+        this.chunks[at >>> 8][this.starts[at >>> 8] + (at & CHUNK - 1)] = value;
     }
 }
 

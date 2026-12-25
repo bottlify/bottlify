@@ -31,6 +31,7 @@
  */
 
 import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
+import { flagsDefined } from './decode/flag-word.js';
 import { Fault, Unsupported, condition } from './ir.js';
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
@@ -298,7 +299,7 @@ function write(state, instruction, operand, value){
 /** @param {State64} state @param {import('./decode/decoder.js').Instruction} instruction
  * @param {number} flags @param {number} [written] */
 function setFlags(state, instruction, flags,
-    written = instruction.flagsWritten & ~instruction.flagsUndefined)
+    written = flagsDefined(instruction))
 {
     state.rflags = (state.rflags & ~written | flags & written) >>> 0;
 }
