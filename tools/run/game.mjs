@@ -33,6 +33,7 @@
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--as-shipped]
+ *                                  [--profile-load]  (the window ends as the load does)
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations] [--watch-left]
@@ -103,7 +104,7 @@ import { hotBytesOf, modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { flatBytesOf } from '../../modules/core/src/app.js';
-import { describeOpening, openingOf } from '../lib/run-opening.mjs';
+import { describeLoadWindow, describeOpening, openingOf } from '../lib/run-opening.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
@@ -409,6 +410,7 @@ function parse(argv){
         // runtime, the layers -- the engine thread's time went to.
         cpuProfile: number('--cpu-profile', 0),
         cpuProfileFrom: number('--cpu-profile-from', 0),
+        profileLoad: argv.includes('--profile-load'),
         // With --cpu-profile: the same workers' allocations sampled over the
         // same window, garbage included (`old`: only what lived to be
         // promoted), and their heaps read every second -- what a long
@@ -2972,8 +2974,12 @@ export async function game(options){
                     .catch(()=>{});
             }, 1000)
             : null;
-        const stopProfiling = async()=>{
-            if (profiler === null || cpuProfiles !== null)
+        /** @type {Promise<void> | null} */
+        let stopping = null;
+        // Once, whoever asks: a second stop has nothing to read, and would take the first's place.
+        const stopProfiling = ()=>stopping ??= readProfiles();
+        const readProfiles = async()=>{
+            if (profiler === null)
             {
                 return;
             }
@@ -2992,6 +2998,21 @@ export async function game(options){
             : setTimeout(()=>{
                 stopProfiling().catch(()=>{});
             }, (options.cpuProfileFrom + options.cpuProfile) * 1000);
+        /** Where the program began to play, as told when the profile ended there. */
+        let loadedAt = /** @type {number | null} */ (null);
+        const loadTimer = profiler === null || !options.profileLoad ? null : setInterval(()=>{
+            /** @type {CdpEndpoint} */ (cdp).send('Runtime.evaluate', { returnByValue: true,
+                awaitPromise: true, expression: 'window.__bottlify__.seconds?.() ?? []' },
+            sessionId).then(told=>{
+                const opening = openingOf(told.result.value);
+                if (opening !== null && stopping === null)
+                {
+                    loadedAt = opening.at;
+                    return stopProfiling();
+                }
+            }).catch(()=>{});
+        }, 1000);
+        loadTimer?.unref();
         if (profiler !== null && options.cpuProfileFrom > 0)
         {
             setTimeout(()=>{
@@ -3019,7 +3040,8 @@ export async function game(options){
                         JSON.stringify({ ...one.allocations, bottlify: { name: one.name,
                             url: one.url, seconds: one.windowMs / 1000,
                             frames: presents ? framesIn(one, presents) : null,
-                            garbage: options.heapProfile, interval: HEAP_INTERVAL } }));
+                            garbage: options.heapProfile, interval: HEAP_INTERVAL,
+                            ...options.profileLoad ? { loadedAt } : {} } }));
                 }
             }
             if (heapSeries.length > 0)
@@ -3515,6 +3537,10 @@ the run as it stands: ${path}`;
         }
         await stopProfiling().catch(()=>{});
         saveProfiles(stamp, result.presentTimes ?? []);
+        if (options.profileLoad)
+        {
+            console.log(`  ${describeLoadWindow(loadedAt, openingOf(result.seconds ?? []))}`);
+        }
         // Every present's wall-clock time, for comparing two runs over the same
         // frames rather than the same seconds (tools/run/frame-span.mjs).
         writeFileSync(join(REPORTS_DIR, `game-${stamp}-presents.json`),

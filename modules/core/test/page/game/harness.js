@@ -1744,6 +1744,8 @@ export function createHarness(canvas, how = {}){
     let theRun = null;
     /** @type {any} */
     let running = null;
+    /** The run's seconds so far (`run-opening.mjs`). @type {{ at: number, frames: number, files: number }[]} */
+    let secondsSoFar = [];
     /** Ends the run being made now, as though its time were up. @type {(() => void) | null} */
     let endRun = null;
     /** What the run in progress has said so far, for `standing`. @type {string[]} */
@@ -2298,6 +2300,7 @@ export function createHarness(canvas, how = {}){
         /** @type {{ at: number, frames: number, files: number }[]} */
         const seconds = [];
         const figures = createLogReader({ memory: app.log.memory() });
+        secondsSoFar = seconds;
         const eachSecond = setInterval(()=>{
             seconds.push({ at: performance.now() - started, frames: presentState.presents,
                 files: figures.counters('filesystem').opened });
@@ -2728,6 +2731,8 @@ export function createHarness(canvas, how = {}){
             return true;
         },
         tabHeld: ()=>tabHeld?.() ?? null,
+        // Asked as the run goes on: a profile of the load ends as they tell its end.
+        seconds: ()=>secondsSoFar,
         frameReport: ()=>frameReport ? frameReport() : JSON.stringify({ ready: false }),
         // What a driver sends while the run goes on (`game.mjs --control`):
         // a pointer move, a button or a key, as the page's own input sends it.

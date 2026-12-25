@@ -84,3 +84,22 @@ export function describeOpening(seconds, opening){
             + ` ${opening.after.toFixed(1)} frames a second over the ${opening.seconds.toFixed(0)}`
             + ` s after; ${opening.before.toFixed(1)} before, of its load and no speed`;
 }
+
+/**
+ * Whether a profile that ended when the load was told to be over holds the load: a loading screen
+ * may look like play for a while, and the whole run says so.
+ *
+ * @param {number | null} endedAt  the opening it ended by, ms @param {Opening | null} opening  the
+ *     whole run's
+ */
+export function describeLoadWindow(endedAt, opening){
+    if (endedAt === null)
+    {
+        return 'the profile: NOT THE LOAD, the end of which was not told while it ran';
+    }
+    const told = `${(endedAt / 1000).toFixed(0)} s`;
+    return opening !== null && Math.abs(opening.at - endedAt) <= 2000
+        ? `the profile: the whole load, to ${told}, and the ${PLAYS} s of play that told its end`
+        : `the profile: NOT THE LOAD, it ended by ${told}, and the program began to play at ${
+            opening === null ? 'no time told' : `${(opening.at / 1000).toFixed(0)} s`}`;
+}
