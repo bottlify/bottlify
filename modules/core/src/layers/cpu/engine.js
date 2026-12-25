@@ -1022,6 +1022,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => number} [newCodeBytes]  Bytes made for code that had none before, all told.
+ * @property {() => number} [readyCodeBytes]  Bytes taken ready from the store or a neighbour.
  * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
  *     walk of what it holds, so it may be asked while the program plays.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'

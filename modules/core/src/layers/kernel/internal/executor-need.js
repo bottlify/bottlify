@@ -7,11 +7,10 @@
 /**
  * When a process needs one executor more, and which of them it can do without, by load.
  *
- * One is opened once the time lost for want of it comes to what an opening costs: the time a thread
- * stood ready while every open executor was busy, or the one that fills an executor was kept from
- * it by what else that one does. What was lost fades, so scattered moments never add up, and a
- * burst counts whole however it falls on the windows. One goes after a long rest of its own, next
- * to nothing run on it or by who lives there: that the others were idle says nothing of it.
+ * One is opened once the time lost for want of it, by a thread that stood ready or by the one that
+ * fills an executor, comes to what an opening costs. It fades, so scattered moments never add up.
+ * Nor while the program's code is still being made, as at a load: the new one makes it all again.
+ * One goes after a long rest of its own, next to nothing run on it or by who lives there.
  */
 
 /**
@@ -19,18 +18,24 @@
  * @property {number} windowMs  how often it is looked at
  * @property {number} opening  host ms lost that are worth an opening
  * @property {number} fade  in how many ms what was lost falls to a third (by e)
+ * @property {number} newCode  the part of all code, made or taken ready, whose newness is a load
+ * @property {number} newCodeOver  made in how many windows that is
+ * @property {number} newCodeWait  the windows after which what was lost decides alone
  * @property {number} closeAfter  how many windows running one must rest
  * @property {number} used  the part of a window from which one is in use
  */
 
 /** @type {Readonly<NeedRule>} An opening made a game's load 4 to 5 s longer, measured: the new one
- * translates again what the first has. A steady loss of 8 % comes to that in the end. */
+ * translates again what the first has. A steady loss of 8 % comes to that in the end. Of the code
+ * made, ten seconds of two games' loads were 5 % and more, of their play under 2 %; a load may
+ * go on for a minute after enough was lost. */
 export const NEED_RULE = Object.freeze({ windowMs: 1000, opening: 5000, fade: 60_000,
-    closeAfter: 30, used: 0.01 });
+    newCode: 0.04, newCodeOver: 10, newCodeWait: 120, closeAfter: 30, used: 0.01 });
 
 /** The most executors a process has (`cpu.cores`). */
 const MOST = 32;
-const [FROM, WAITED, SHARE, LOST, CROWDED, CROWD, COLUMNS] = [0, 1, 2, 3, 4, 5, 6];
+const [FROM, WAITED, SHARE, LOST, CROWDED, CROWD, NEW_CODE, HELD_OFF, COLUMNS]
+    = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /** @param {Readonly<NeedRule>} [rule] */
 export function createExecutorNeed(rule = NEED_RULE){
@@ -40,6 +45,8 @@ export function createExecutorNeed(rule = NEED_RULE){
     /** By executor: the host ms used in this window, and the windows it rested. */
     const usedMs = new Float64Array(MOST);
     const rested = new Float64Array(MOST);
+    /** The code made by each of the last windows' ends, the oldest first. */
+    const madeBy = new Float64Array(rule.newCodeOver);
     // Asked at every turn, so kept as an answer and not worked out. One that costs nothing is
     // wanted before anything was lost.
     let wantsMore = rule.opening <= 0;
@@ -73,9 +80,11 @@ export function createExecutorNeed(rule = NEED_RULE){
          * @param {number} at  the host's clock @param {{ index: number }[]} open  the executors
          *     past the process's own @param {boolean} opening  one asked for is on its way: what
          *     waits meanwhile is waiting for that one
+         * @param {number} [made]  the bytes of code made so far @param {number} [ready]  and
+         *     those taken ready, which a program started before has nearly all of
          * @returns {boolean} whether a window ended
          */
-        look(at, open, opening){
+        look(at, open, opening, made = 0, ready = 0){
             if (!this.over(at))
             {
                 return false;
@@ -87,7 +96,14 @@ export function createExecutorNeed(rule = NEED_RULE){
             // The greater of the two: a visitor's slice that keeps the filler waiting is in both.
             now[LOST] = opening ? 0 : now[LOST] * Math.exp(-took / rule.fade)
                 + took * (now[SHARE] > now[CROWD] ? now[SHARE] : now[CROWD]);
-            wantsMore = !opening && now[LOST] >= rule.opening;
+            now[NEW_CODE] = made > madeBy[0] ? (made - madeBy[0]) / (made + ready) : 0;
+            // An idle stretch made none: its windows all end with what there is.
+            madeBy.copyWithin(0, Math.min(windows, madeBy.length));
+            madeBy.fill(made, Math.max(0, madeBy.length - windows));
+            const enough = !opening && now[LOST] >= rule.opening;
+            now[HELD_OFF] = enough ? now[HELD_OFF] + windows : 0;
+            wantsMore = enough && (rule.opening <= 0 || now[NEW_CODE] < rule.newCode
+                || now[HELD_OFF] > rule.newCodeWait);
             for (let which = 0; which < open.length; which++)
             {
                 const { index } = open[which];
@@ -107,11 +123,16 @@ export function createExecutorNeed(rule = NEED_RULE){
         /** One was asked for or let go: all is counted afresh. */
         changed(){
             now[LOST] = 0;
+            now[HELD_OFF] = 0;
             rested.fill(0);
             wantsMore = rule.opening <= 0;
         },
         /** Host ms lost for want of one more, faded. */
         lost: ()=>now[LOST],
+        /** For how many windows an opening that was lost for waits on new code. */
+        heldOff: ()=>Math.max(0, now[HELD_OFF] - 1),
+        /** The part of all code there is that the last windows made (`newCodeOver`). */
+        newCode: ()=>now[NEW_CODE],
         /** The last window's share of it by threads that stood ready, and by the filler. */
         share: ()=>now[SHARE],
         crowd: ()=>now[CROWD],

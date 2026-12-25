@@ -22,11 +22,11 @@
  * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
  * between slices. `EMITTED` is the milliseconds its translator emitted on its own thread: what a
  * pool lending it a worker reads as a want. `GIVEN` is when the process gave it the slice
- * (`clockUs`).
+ * (`clockUs`). `NEW_CODE` and `READY_CODE` are the KiB of code its translator made and took ready.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
-    GIVEN: 5 });
-export const STATE_WORDS = 6;
+    GIVEN: 5, NEW_CODE: 6, READY_CODE: 7 });
+export const STATE_WORDS = 8;
 
 /** Microseconds on the clock every thread shares, in 31 bits: a difference of two is whole for
  * half an hour. */

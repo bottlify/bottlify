@@ -850,6 +850,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         recallTranslator: loans.recall,
         /** The milliseconds its translator emitted on its own thread, ever. */
         translatedHere: ()=>state.load(Word.EMITTED),
+        /** The bytes of code its translator made, and took ready, by its last slice's end. */
+        newCodeBytes: ()=>state.load(Word.NEW_CODE) * 1024,
+        readyCodeBytes: ()=>state.load(Word.READY_CODE) * 1024,
         /** Why its worker went after it was ready, the process not ending it; null while it runs. */
         lost: ()=>lost,
         /**
