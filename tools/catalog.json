@@ -222,7 +222,7 @@
    "kind": "instrument",
    "browser": false,
    "question": "Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?",
-   "command": "node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR [--seconds 180] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]",
+   "command": "node tools/run/webkit-holds.mjs <program.exe | bundle-id> --symbols DIR [--seconds 180] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]",
    "tests": [
     "tools/run/webkit-holds.test.js"
    ],

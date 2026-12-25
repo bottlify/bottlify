@@ -269,7 +269,7 @@ From `node tools/run/webkit.mjs doom3 --seconds 180 --every 20 --dist <549f04d74
 
 ### Whose is the memory of a program's tab in WebKit, by the function that asked for it: our JavaScript, its compilers, wasm's records, machine code?
 
-[`run/webkit-holds.mjs`](run/webkit-holds.mjs): `node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR [--seconds 180] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]`
+[`run/webkit-holds.mjs`](run/webkit-holds.mjs): `node tools/run/webkit-holds.mjs <program.exe | bundle-id> --symbols DIR [--seconds 180] [--args '...'] [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]`
 
 ```
 Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15

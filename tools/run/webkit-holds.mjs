@@ -18,7 +18,7 @@
  *     apt-get install -y gcc llvm, and what webkit.mjs needs; the symbols of this very build:
  *     http://ddebs.ubuntu.com/pool/main/w/webkit2gtk/libjavascriptcoregtk-6.0-1-dbgsym_VERSION
  *     and libwebkitgtk-6.0-4-dbgsym_VERSION, each unpacked by dpkg-deb -x into one folder
- *     node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR [--seconds 180] [--args '...']
+ *     node tools/run/webkit-holds.mjs <program.exe | bundle-id> --symbols DIR [--seconds 180] [--args '...']
  *         [--dist DIR] [--memory MB] [--cork JSON] [--places 3] [--stacks FILE]
  *
  * `--places` stacks under each owner; `--stacks` writes them all as JSON. The build must be the
@@ -215,11 +215,11 @@ if (isMain(import.meta.url))
         console.error(`not measured: ${why}`);
         process.exit(1);
     };
-    const bundle = argv[0] ?? '';
+    const named = argv[0] ?? '';
     const symbols = option(argv, '--symbols') ?? null;
-    if (bundle === '' || bundle.startsWith('--') || symbols === null)
+    if (named === '' || named.startsWith('--') || symbols === null)
     {
-        fail('usage: node tools/run/webkit-holds.mjs <bundle-id> --symbols DIR');
+        fail('usage: node tools/run/webkit-holds.mjs <program.exe | bundle-id> --symbols DIR');
     }
     if (!existsSync(join(/** @type {string} */ (symbols), 'usr/lib/debug/.build-id')))
     {
@@ -232,8 +232,10 @@ if (isMain(import.meta.url))
             MALLOC_LEDGER: directory, MALLOC_LEDGER_ONLY: 'WebKitWebProcess' });
         const run = await runInBrowser({ dist: resolve(/** @type {string} */ (option(argv,
             '--dist', join(REPO_ROOT, 'modules/core/dist')))),
-        entry: await ensureEntry(bundleDir(bundle)),
-        ...placementOf(JSON.parse(readFileSync(join(bundleDir(bundle), 'manifest.json'), 'utf8'))),
+        ...existsSync(named)
+            ? { entry: named, imagePath: 'C:\\App\\program.exe', prefix: null }
+            : { entry: await ensureEntry(bundleDir(named)), ...placementOf(JSON.parse(
+                readFileSync(join(bundleDir(named), 'manifest.json'), 'utf8'))) },
         args: option(argv, '--args', '') ?? '', memory: number(argv, '--memory', 512),
         executors: 1, cork: JSON.parse(/** @type {string} */ (option(argv, '--cork', '{}'))),
         seconds: number(argv, '--seconds', 180), every: 5, gc: false,
