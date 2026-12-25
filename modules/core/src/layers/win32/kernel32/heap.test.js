@@ -490,6 +490,46 @@ test('HEAP_ZERO_MEMORY zeroes the memory it hands over', ()=>{
         'arena nobody has had is zero already, and a memset over it is time the program pays');
 });
 
+test('a block of zeroes is zero to the end of its last pointer, whoever hands it over', ()=>{
+    // Wine's heap.c, test_heap_tail_zeroing: the bytes past an odd size are read as Windows
+    // leaves them, zero too.
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const host = fakeHost({ base: ARENA.base, size: 0x100000 }, undefined, width);
+        const fns = /** @type {Record<string, any>} */ (createHeapFunctions(host));
+        const heap = fns.GetProcessHeap.handler();
+        /** @type {Record<string, (size: number) => number>} */
+        const ways = {
+            HeapAlloc: size=>fns.HeapAlloc.handler([heap, HEAP_ZERO_MEMORY, size]),
+            GlobalAlloc: size=>fns.GlobalAlloc.handler([GMEM_ZEROINIT, size]),
+            LocalAlloc: size=>fns.LocalAlloc.handler([GMEM_ZEROINIT, size]),
+            'HeapReAlloc in place': size=>fns.HeapReAlloc.handler([heap, HEAP_ZERO_MEMORY,
+                fns.HeapAlloc.handler([heap, 0, size - 1]), size]),
+            'HeapReAlloc elsewhere': size=>{
+                const from = fns.HeapAlloc.handler([heap, 0, 1]);
+                fns.HeapAlloc.handler([heap, 0, 1]);
+                return fns.HeapReAlloc.handler([heap, HEAP_ZERO_MEMORY, from, size]);
+            },
+        };
+        for (const [name, allocate] of Object.entries(ways))
+        {
+            for (const size of [3, 17, 1025, 4097, 8193, 16385])
+            {
+                const whole = Math.ceil(size / width) * width;
+                const dirty = fns.HeapAlloc.handler([heap, 0, whole]);
+                assert.ok(dirty !== 0);
+                host.dirty(dirty, whole);
+                fns.HeapFree.handler([heap, 0, dirty]);
+                const at = allocate(size);
+                assert.ok(at !== 0);
+                // What it grew from is the program's; the last byte is asked for in every way.
+                assert.deepEqual([...host.bytes.subarray(at + size - 1, at + whole)],
+                    new Array(whole - size + 1).fill(0), `${name}, ${size}, ${width * 8} bits`);
+            }
+        }
+    }
+});
+
 test('memory handed out again does not carry the last owner\'s data into this one', ()=>{
     const { host, fns } = setup();
     const heap = fns.GetProcessHeap.handler();
