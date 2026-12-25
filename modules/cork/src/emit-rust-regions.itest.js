@@ -82,6 +82,104 @@ SETS.forEach((set, which)=>{
     });
 });
 
+/** What a translator's thread gives the Rust for all of it. */
+const THREAD_ROOM = 1 << 20;
+/** Where the guest's code is put, past the emitter. */
+const CODE_AT = 2 << 20;
+
+/** Ways out few programs have: a write to the host's port, bytes that are no instruction, one
+ * that always faults, a `loop`; and a callee of three calls, which each get a copy of it. */
+const ENDS = [[0x40, 0xef, 0x40, 0xc3], [0x40, 0x0f, 0x04, 0xc3], [0x40, 0x0f, 0x0b, 0xc3],
+    [0x40, 0xe2, 0xfd, 0xc3],
+    // call 24; test eax, eax; jnz 0; call 24; call 24; ret; then at 24 a branch over `inc`.
+    [0xe8, 19, 0, 0, 0, 0x85, 0xc0, 0x75, 0xf7, 0xe8, 10, 0, 0, 0, 0xe8, 5, 0, 0, 0, 0xc3,
+        0xcc, 0xcc, 0xcc, 0xcc, 0x85, 0xc9, 0x74, 1, 0x40, 0x49, 0x75, 0xf8, 0xc3]]
+    .map(code=>({ code: Uint8Array.from(code), at: 0x80000, entry: 0x80000 }));
+
+SETS.forEach((set, which)=>{
+    test(`option set ${which}: a region formed by the Rust and emitted by it untold is the same`,
+        ()=>{
+            /** @type {Map<any, { code: Uint8Array, at: number, entry: number }>} */
+            const cases = new Map();
+            const seeded = Array.from({ length: SEEDS }, (_, seed)=>({
+                code: integerProgram(seed + 1, undefined, 0, seed % 2 / 3), at: 0x80000,
+                entry: 0x80000 }));
+            for (const one of [...corpus(32, 40, 40), ...ENDS, ...seeded])
+            {
+                cases.set(formRegion(address=>one.code[address - one.at] ?? 0xf4, one.entry), one);
+            }
+            const { layout, features, options, job } = batchOptions(set);
+            const { emitter, told, rust, emitKept } = rustEmitter(memory, 1024,
+                { room: THREAD_ROOM });
+            let copies = false;
+            /** By region, whether each of the two took it. @type {boolean[][]} */
+            let met = [];
+            /** @param {any} first */
+            const batches = first=>{
+                emitFirstBy(first);
+                try
+                {
+                    const regions = [...cases.keys()];
+                    return Array.from({ length: Math.ceil(regions.length / BATCH) }, (_, k)=>{
+                        const { module, rows, bodies } = emitBatch(regions.slice(k * BATCH,
+                            (k + 1) * BATCH).map(region=>({ region, entryTop: 0, copies, ...job })),
+                        layout, features, options);
+                        return { module: Buffer.from(module), rows: structuredClone(rows), bodies };
+                    });
+                }
+                finally
+                {
+                    emitFirstBy(null);
+                }
+            };
+            /** @type {boolean[]} */
+            const own = [];
+            /** The region kept, as it is told to the JavaScript. */
+            const words = ()=>{
+                rust.exports.tell_kept();
+                return Buffer.from(rust.bytes.slice(rust.formed[2],
+                    rust.formed[2] + 4 * rust.formed[3]));
+            };
+            /** Forms the region again in the Rust and has it emit what it kept. */
+            const formedAgain = (/** @type {any} */ context, /** @type {any} */ region,
+                /** @type {any} */ under)=>
+            {
+                const { code, at, entry } = /** @type {any} */ (cases.get(region));
+                rust.bytes.set(code, CODE_AT);
+                const asked = [0, 0, 128, 8192, 0, 0, 0, 0];
+                const from = rust.exports.input(asked.length, 0);
+                new Uint32Array(rust.bytes.buffer, from, asked.length).set(asked);
+                assert.equal(rust.exports.form_region(CODE_AT, code.length, at, entry, 0, from,
+                    asked.length), 0);
+                const said = words();
+                const made = emitKept(context, under);
+                assert.ok(words().equals(said), 'told the same after it was emitted');
+                own.push(typeof made !== 'string');
+                return typeof made === 'string' ? null : made;
+            };
+            for (copies of [false, true])
+            {
+                const wanted = batches(null);
+                own.length = 0;
+                const got = batches({ left(){}, ask: formedAgain });
+                got.forEach((batch, k)=>{
+                    assert.ok(batch.module.equals(wanted[k].module), `batch ${k}: the module`);
+                    assert.deepEqual(batch.rows, wanted[k].rows, `batch ${k}: the rows`);
+                    assert.deepEqual(batch.bodies, wanted[k].bodies, `batch ${k}: the bodies`);
+                });
+                met = [[...own], []];
+                const ask = (/** @type {any[]} */ ...asked)=>{
+                    const made = /** @type {any} */ (emitter).ask(...asked);
+                    met[1].push(made !== null);
+                    return made;
+                };
+                batches({ left(){}, ask });
+                assert.deepEqual(met[0], met[1], 'the same regions taken as told to it');
+            }
+            assert.ok(set.precise === true || told.taken.regions >= LEAST * cases.size);
+        });
+});
+
 test('where the Rust runs out of room the region is the JavaScript\'s, and the next is whole', ()=>{
     /** What an emitter with so much room takes and leaves. @type {number[][]} */
     const met = [];

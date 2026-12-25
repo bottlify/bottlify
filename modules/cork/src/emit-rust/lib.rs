@@ -48,6 +48,7 @@ mod x87_plan;
 mod x87_stack;
 
 use arena::{Arena, T};
+use shape::Region;
 use core::ptr::{addr_of, addr_of_mut};
 
 /// A fault of this emitter's own: JavaScript reads the line and the file's name.
@@ -96,6 +97,9 @@ pub enum Why {
 const ANSWER: usize = 39;
 static mut OUT: [u32; ANSWER] = [0; ANSWER];
 static mut ARENA: Arena = Arena::new();
+/// The same of the region formed last, that region, and where the room past it begins.
+static mut FORMED: [u32; ANSWER] = [0; ANSWER];
+static mut KEPT: Option<(Region, usize)> = None;
 /// A region is being emitted: still so as the next begins where the last one was left halfway.
 static mut WITHIN: bool = false;
 
@@ -125,10 +129,7 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
     let config = config::Config::of(unsafe { &*addr_of!(CONFIG) });
     let told = T::over(at as *mut u32, words);
     let code = T::over(unsafe { at.add(4 * words) }, bytes);
-    if unsafe { WITHIN } {
-        region::close_all();
-    }
-    unsafe { WITHIN = true };
+    begin();
     let (why, detail) = region::translate_formed(arena, config, told, code, copies != 0, out);
     unsafe { WITHIN = false };
     out[0] = why as u32;
@@ -136,16 +137,17 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
     out[0]
 }
 
-/// Forms the region at `entry` and emits nothing, under the conditions `words` tell (`Asked` of
-/// `form.rs`, put in by `input`); answers `Why`, the words that tell the region where the answer
-/// has a module, whether it is to be formed again and the
-/// stops it has (`Left`), its summary entered at the x87 top `top`, how many
-/// stops a first forming gave it of code never run and of code held, and what is kept of it.
+/// Forms the region at `entry` and keeps it, for `emit_kept` and `tell_kept`, under the conditions
+/// `words` tell (`Asked` of `form.rs`, put in by `input`). Answers `Why`; at `formed_at`: that,
+/// whether it is to be formed again and the stops it has (`Left`), its summary entered at the x87
+/// top `top`, how many stops a first forming gave it of code never run and of code held, and what
+/// is kept of it.
 #[no_mangle]
-pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
+pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
     asked: *mut u32, words: usize) -> u32
 {
-    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
+    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(FORMED)) };
+    unsafe { KEPT = None };
     let asked = form::Asked::of(T::over(asked, words));
     let code = T::over(from, length);
     let formed = if asked.first { form::form_first(arena, code, at, entry, top, asked) }
@@ -153,9 +155,6 @@ pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, 
     let (why, detail) = match formed {
         Ok((region, left, given)) => {
             let summary = summary::summarise(arena, &region, left.stubs.items(), top);
-            let words = told::tell(arena, &region);
-            out[2] = words.t.address();
-            out[3] = words.n as u32;
             out[4] = left.moved as u32;
             out[5] = left.stops.t.address();
             out[6] = left.stops.n as u32;
@@ -163,6 +162,7 @@ pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, 
             out[8] = summary.len() as u32;
             out[9..11].copy_from_slice(&given);
             region::keep(&region, out);
+            unsafe { KEPT = Some((region, arena.mark())) };
             (Why::Emitted, 0)
         }
         Err(why) => why,
@@ -170,6 +170,55 @@ pub extern "C" fn form_alone(from: *mut u8, length: usize, at: u32, entry: u32, 
     out[0] = why as u32;
     out[1] = detail;
     out[0]
+}
+
+/// Where the words of a region formed here are.
+#[no_mangle]
+pub extern "C" fn formed_at() -> *const u32 {
+    addr_of!(FORMED) as *const u32
+}
+
+/// The region formed last, and the room again as it was when that was whole: what an emitting that
+/// refused it, or fell, had taken is given back.
+fn kept(arena: &mut Arena) -> Region {
+    let Some((region, mark)) = (unsafe { *addr_of!(KEPT) }) else { unreachable!() };
+    arena.clear();
+    arena.back_to(mark);
+    region
+}
+
+/// Emits the region formed last, as `emit_formed` does one it is told. It can be asked again,
+/// under other words of the configuration.
+#[no_mangle]
+pub extern "C" fn emit_kept(copies: u32) -> u32 {
+    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(OUT)) };
+    let config = config::Config::of(unsafe { &*addr_of!(CONFIG) });
+    let region = kept(arena);
+    begin();
+    let (why, detail) = region::translate_kept(arena, config, &region, copies != 0, out);
+    unsafe { WITHIN = false };
+    out[0] = why as u32;
+    out[1] = detail;
+    out[0]
+}
+
+/// Tells the region formed last to JavaScript, which emits it where this one has no code for it:
+/// the words' place and count at the third and fourth of `formed_at`.
+#[no_mangle]
+pub extern "C" fn tell_kept() {
+    let (arena, out) = unsafe { (&mut *addr_of_mut!(ARENA), &mut *addr_of_mut!(FORMED)) };
+    let region = kept(arena);
+    let words = told::tell(arena, &region);
+    out[2] = words.t.address();
+    out[3] = words.n as u32;
+}
+
+/// A region's emitting begins: the last one may have been left halfway.
+fn begin() {
+    if unsafe { WITHIN } {
+        region::close_all();
+    }
+    unsafe { WITHIN = true };
 }
 
 /// Gives the emitter the room its tables are taken from.

@@ -84,7 +84,8 @@ function keptOf(region, top){
 }
 
 /** @param {ReturnType<typeof createRustEmitter>} rust */
-function answered({ words, bytes }){
+function answered({ exports, formed: words, bytes }){
+    exports.tell_kept();
     const list = (/** @type {number} */ at, by = 1)=>Array.from(new Uint32Array(bytes.buffer,
         words[at], words[at + 1] * by));
     const hex = (/** @type {number} */ at)=>words[at].toString(16).padStart(8, '0');
@@ -119,7 +120,7 @@ function formHere(rust, asked, places, how = [0, 0]){
         ...[...callTargets ?? []].flatMap(([site, seen])=>[site, seen.length, ...seen])];
     const at = rust.exports.input(words.length, 0);
     new Uint32Array(rust.bytes.buffer, at, words.length).set(words);
-    return rust.exports.form_alone(places.code, asked.code.length, asked.at, asked.entry,
+    return rust.exports.form_region(places.code, asked.code.length, asked.at, asked.entry,
         asked.top ?? 0, at, words.length);
 }
 
@@ -135,7 +136,7 @@ function compare(regions){
     {
         if (formHere(rust, asked, PLACES) !== 0)
         {
-            const why = rust.refusal().replace(/ at .*/, '');
+            const why = rust.refusal(rust.formed).replace(/ at .*/, '');
             left[why] = (left[why] ?? 0) + 1;
             continue;
         }
@@ -428,7 +429,7 @@ test('formed for the first time beside regions that run: the same stops, and the
                 stops: seam === undefined ? [] : [seam] } }, places,
             [1 | (switchOnce ? 2 : 0), told]);
             assert.equal(why, 0, one.name);
-            assert.deepEqual([rust.words[9], rust.words[10]], [unrun.length, held.length],
+            assert.deepEqual([rust.formed[9], rust.formed[10]], [unrun.length, held.length],
                 one.name);
             assert.deepEqual(answered(rust), keptOf(wanted.region, top), one.name);
             met.held += held.length > 0 ? 1 : 0;

@@ -26,6 +26,7 @@ use crate::shape::{guest_of, Block, Kind, Region, SITE};
 use crate::simd::SimdState;
 use crate::tables::*;
 use crate::x87::{self, X87State};
+use crate::form::outside;
 use crate::{form, sites, told, Why};
 
 /// The function's locals: the parameters first, then what every region has.
@@ -571,7 +572,35 @@ pub fn translate_formed(arena: &mut Arena, config: Config, words: T<u32>, code: 
         Ok(region) => region,
         Err(why) => return why,
     };
-    let (mut e, function, copies) = match emit_formed(arena, &formed, config, copies) {
+    emit_region(arena, config, &formed, copies, out)
+}
+
+/// `translate_formed` of a region formed here for whoever emits it, or why it is not this
+/// emitter's: an operation, a form or a way out it has no code for.
+pub fn translate_kept(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
+    out: &mut [u32; crate::ANSWER]) -> (Why, u32)
+{
+    for one in formed.ins.items() {
+        if one.op >= MINE || one.odd {
+            return (Why::Operation, one.op as u32);
+        }
+        if outside(one) {
+            return (Why::Form, one.op as u32);
+        }
+    }
+    for block in formed.blocks.items() {
+        let trap = block.exit.kind == Kind::Trap && config.trap_port == 0;
+        if block.count == 0 || trap {
+            return (Why::Forming, block.start as u32);
+        }
+    }
+    emit_region(arena, config, formed, copies, out)
+}
+
+fn emit_region(arena: &mut Arena, config: Config, formed: &Region, copies: bool,
+    out: &mut [u32; crate::ANSWER]) -> (Why, u32)
+{
+    let (mut e, function, copies) = match emit_formed(arena, formed, config, copies) {
         Ok(made) => made,
         Err(why) => return why,
     };
@@ -3741,7 +3770,7 @@ impl<'a> Emitter<'a> {
                 self.charge();
                 self.jump_to(block.exit.next);
             }
-            Kind::Cut => {
+            Kind::Cut | Kind::Refused => {
                 self.charge();
                 self.exit_at(block.exit.next, exit::UNTRANSLATED, 0);
             }

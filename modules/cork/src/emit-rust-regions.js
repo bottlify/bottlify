@@ -237,13 +237,14 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
-    /** Has the Rust emit a region: null, or why not. `more` is of the configuration's flags.
-     * @param {any} context @param {Region} region @param {any} options @param {boolean} copies
-     * @param {number} more @returns {string | null} */
+    /** Has the Rust emit a region, the one it formed last where none is given: null, or why not.
+     * `more` is of the configuration's flags.
+     * @param {any} context @param {Region | null} region @param {any} options
+     * @param {boolean} copies @param {number} more @returns {string | null} */
     const run = (context, region, options, copies, more)=>{
         configure(context, options);
         view[config] |= more;
-        const at = put(region, context);
+        const at = region === null ? null : put(region, context);
         if (typeof at === 'string')
         {
             return at;
@@ -251,7 +252,8 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
         words[0] = words[3] = 0;
         try
         {
-            exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
+            at === null ? exports.emit_kept(copies ? 1 : 0)
+                : exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
         }
         catch (e){
             if (!(e instanceof WebAssembly.RuntimeError))
@@ -267,8 +269,9 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
     };
 
-    /** Emits a region into the module, or says why not.
-     * @param {any} context @param {Region} region @param {EmitOptions} options */
+    /** Emits a region into the module, the one the Rust formed last where none is given, or says
+     * why not.
+     * @param {any} context @param {Region | null} region @param {EmitOptions} options */
     const emit = (context, region, options)=>{
         const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false } = options;
         const why = ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames'
@@ -344,7 +347,10 @@ export function rustEmitter(memory, place, { room, module, counts = false, layer
             note(told.layers, [...lacks].sort().join(' + ') || 'none');
         },
     };
-    return { emitter, told,
+    return { emitter, told, rust,
+        /** Emits the region the Rust formed last, or says why not. */
+        emitKept: (/** @type {any} */ context, /** @type {EmitOptions} */ options)=>
+            emit(context, null, options),
         /** What was told since it was last asked, as a message carries it. */
         take(){
             const { taken, left, why, layers: needs } = told;
