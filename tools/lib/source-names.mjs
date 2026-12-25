@@ -109,6 +109,18 @@ export function functionsOf(text){
 }
 
 /**
+ * A source's file. A build may write its output lower than the bundler was told, and the map's
+ * paths are then from the folder above.
+ *
+ * @param {string} from @param {string} source
+ */
+function placeOfSource(from, source){
+    const near = resolve(from, source);
+    const above = resolve(from, '..', source);
+    return existsSync(near) || !existsSync(above) ? near : above;
+}
+
+/**
  * @param {string} dist  a build with its source maps inside
  * @param {string} root  what the paths are told from
  * @returns {Map<string, string>}  by hash, `name file:line`; two places of one text by both
@@ -152,8 +164,7 @@ export function sourceNames(dist, root){
             {
                 continue;
             }
-            const path = resolve(dirname(join(dist, file)), map.sourceRoot ?? '',
-                map.sources[segment[1]]);
+            const path = placeOfSource(dirname(join(dist, file)), map.sources[segment[1]]);
             const known = ofSource(path);
             const at = (known[0]?.starts[segment[2]] ?? 0) + segment[3];
             const inner = known.filter(one=>one.start <= at + 1 && at < one.end).reduce(

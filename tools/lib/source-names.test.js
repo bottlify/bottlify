@@ -46,5 +46,10 @@ export const table = { handler(event){ return event.detail; } };
         names.get(codeHash(code)));
     assert.deepEqual(told.sort(), ['(no name) one.js:3', 'firstOfAll one.js:1',
         'handler one.js:5']);
+    mkdirSync(join(home, 'dist', 'low'));
+    writeFileSync(join(home, 'dist', 'low', 'out.js'), text);
+    rmSync(join(home, 'dist', 'out.js'));
+    assert.deepEqual([...sourceNames(join(home, 'dist'), home).values()].sort(),
+        [...names.values()].sort(), 'an output written lower than the map was made for');
     assert.throws(()=>sourceNames(join(home, 'shipped'), home), /no source maps/);
 });
