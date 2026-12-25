@@ -907,6 +907,7 @@
      "(no JS caller)": 0.0652,
      "account modules/core/src/layers/kernel/internal/threads.js": 0.148,
      "allocate modules/core/src/layers/win32/kernel32/guest-heap.js": 29.1,
+     "byBackslashes modules/core/src/layers/win32/kernel32/path-text.js": 104,
      "close modules/core/src/layers/filesystem/internal/handles.js": 109,
      "decode modules/core/src/system/text.js": 280,
      "findByte modules/core/src/layers/memory/internal/accessors.js": 71.4,
