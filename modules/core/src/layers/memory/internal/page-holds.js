@@ -36,8 +36,8 @@
  *     its range where it lies (not stashed, not done): one load, the look a closed range
  *     makes before asking `reads`
  * @property {() => boolean} closed  whether it closed: it reads nothing then
- * @property {() => void} [send]  has the other thread told of the lends it has not heard of, where
- *     that can be now
+ * @property {() => void} [send]  has the other thread told of the lends it has not heard of, or
+ *     copies them where that cannot be now: they read their ranges in place no more
  * @property {(() => void) | null} [look]  set by the first hold: opens the ranges whose reads
  *     have ended, a few loads, to be called where the reader hears of its lends' progress
  */
@@ -479,7 +479,11 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 reader.closed() || reader.send?.();
             }
-            lookEnded();
+            // All of them, not the few a store looks at: any page serves the wait.
+            if (making === null || making.lend >= 0)
+            {
+                lookAt(left());
+            }
             return left() > 0;
         },
         /**

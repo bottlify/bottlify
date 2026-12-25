@@ -451,6 +451,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
         return true;
     };
+    /** The lends over a run copied, those the stash has room for. @param {number} place @param {number} length */
+    const stashRun = (place, length)=>{
+        lender.claim(place, length, NO_WAIT);
+        return true;
+    };
     /** @param {number} address @param {number} length */
     const claim = (address, length)=>{
         if (closed)
@@ -539,9 +544,24 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         readsInPlace: lend=>!closed && lender.readsInPlace(lend),
         closed: ()=>closed,
         send(){
-            if (!closed && unsent.length > 0)
+            if (closed || unsent.length === 0)
+            {
+                return;
+            }
+            if (!recordOpen())
             {
                 beforeWait?.();
+                return;
+            }
+            // Half a call is never played: its lends, and those of the calls before it in the
+            // batch, are copied as far as the stash has room.
+            for (let k = 0; k < unsent.length; k++)
+            {
+                const slot = unsent.at(k) % LEND_SLOTS;
+                if (lender.readsInPlace(unsent.at(k)))
+                {
+                    eachRun(starts[slot], lengths[slot], stashRun);
+                }
             }
         },
         look: null,
