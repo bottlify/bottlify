@@ -14,3 +14,9 @@
         +map game/demo_mc_underground' --run-seconds 120 --cork-config '{"timings":true,
         "engine":"JavaScriptCore","codeByBytes":false,"flatSpace":false,"maxRegionBlocks":16,
         "relinkAfter":0,"callDepth":64}'
+
+`looks-and-tries.txt`: another run, 4,856 steps in 35 s of the level, with how each `stopAtSeam`
+ended, by address (the last lines). The two busiest are loops whose first block has one access:
+`mov ecx, [esi+240h]`, then in later blocks `[esi+0c0h]` and `[esi+254h]`, esi 1089ff34h: the
+window of the loop spans 1089fff4h to 108a0188h over a seam, and the look plans the first block
+alone, where one access makes no window.

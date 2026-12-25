@@ -1,0 +1,156 @@
+steps 4856 addresses 14
+0x3f13ac0 2030 top 0 at ms [65009, 71404, 77788, 84224]
+   8b 8e 40 02 00 00 85 c9 74 1c f6 86 c0 00 00 00 20 75 08 8b 11 ff 92 b0 00 00 00 8b 8e 40 02 00 00 8b 01 ff 50 68 8b b6 54 02 00 00 85 f6 75 d0 8b 7c 24 18 8b f3 8b 8e 40
+    eax 40caf84 entry 4470002 pages 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+    ecx 108a03cc entry fe380000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edx 40caf84 entry 4470002 pages 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+    ebx 1069faa4 entry fc400002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esp 4ffebc8 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp a4c0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esi 1089ff34 entry fc970002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 40ee840 entry fe650002 pages 4 4 4 40 40 40 40 40 40 40 40 40 40 40 40 40
+0x3f13b70 2030 top 0 at ms [65009, 71404, 77788, 84225]
+   8b 8e 40 02 00 00 85 c9 74 11 f6 86 c0 00 00 00 20 75 08 8b 01 ff 90 b4 00 00 00 8b b6 54 02 00 00 85 f6 75 db 8b 44 24 14 85 c0 0f 84 c9 00 00 00 3b d8 8b f3 74 2f eb 07
+    eax 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ecx 108a03cc entry fe380000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edx 40bd9fc entry fea80002 pages 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+    ebx 1069faa4 entry fc400002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esp 4ffebc8 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp a4c0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esi 1089ff34 entry fc970002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+0x652038 320 top 0 at ms [69669]
+   f3 0f 10 46 08 0f 16 06 0f c6 c0 4e 0f 29 44 07 10 0f 56 c4 0f 29 04 07 83 c6 3c 83 c0 20 7c e0 8b 45 0c 5f 03 c0 5e 8b e5 5d c2 08 00 90 90 90 90 90 90 90 90 90 90 90 55
+    eax -40 entry a30001 pages 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+    ecx 8d081f0 entry f9bc0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edx 4ff7320 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 446 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4ff7304 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 4ff7310 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esi 114ab130 entry fe7a0000 pages 11 11 11 11 11 11 11 11 11 11 11 11 0 0 0 0
+    edi 4fffbe0 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+0x499a21 146 top 6 at ms [65002]
+   d8 4e 08 de c1 d8 46 0c d8 1d 80 c3 70 00 df e0 f6 c4 01 75 06 b2 01 84 db eb 04 b3 01 84 d2 0f 85 0c 01 00 00 d9 41 fc d8 0e d9 41 04 d8 4e 08 de c1 d9 46 04 d8 09 de c1
+    eax 18 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ecx 4ffe994 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edx e440000 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4ffe7b8 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 3 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esi e44fff8 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+0x499a5a 146 top 7 at ms [65002]
+   d8 46 0c d8 1d 80 c3 70 00 df e0 f6 c4 01 75 06 b2 01 84 db eb 04 b3 01 84 d2 0f 85 d8 00 00 00 d9 41 0c d8 4e 04 d9 41 10 d8 4e 08 de c1 d9 41 08 d8 0e de c1 d8 46 0c d8
+    eax 100 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ecx 4ffe994 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edx e440000 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4ffe7b8 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 3 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esi e44fff8 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+0x49997d 114 top 0 at ms [65002]
+   8b 46 18 83 f8 fe 74 15 8b 57 30 8d 0c c0 a1 34 0d 2e 01 39 44 ca 10 0f 84 34 02 00 00 8b 6c 24 20 d9 45 08 d8 4e 08 d9 45 04 d8 4e 04 de c1 d9 45 00 d8 0e de c1 d8 46 0c
+    eax 94a4a80 entry fb260000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ecx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    edx e4400b0 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4ffe7b8 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 4ffe954 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esi e44fff8 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 8caed00 entry f9bc0000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+0x4999a7 26 top 6 at ms [65002]
+   d8 4e 04 de c1 d9 45 00 d8 0e de c1 d8 46 0c d8 55 0c df e0 f6 c4 01 75 12 8b 46 10 dd d8 85 c0 0f 84 01 02 00 00 e9 b9 01 00 00 d9 45 0c d9 e0 d9 c9 de d9 df e0 f6 c4 41
+    eax -2 entry a30001 pages 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+    ecx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    edx e4400b0 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4ffe7b8 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 4ffe954 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esi e44fff8 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 8caed00 entry f9bc0000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+0x4999b3 24 top 7 at ms [67502]
+   d8 46 0c d8 55 0c df e0 f6 c4 01 75 12 8b 46 10 dd d8 85 c0 0f 84 01 02 00 00 e9 b9 01 00 00 d9 45 0c d9 e0 d9 c9 de d9 df e0 f6 c4 41 7a 10 8b 46 14 85 c0 0f 84 e1 01 00
+    eax -2 entry a30001 pages 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+    ecx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    edx e4400b0 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 1 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4ffe818 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 4ffe954 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esi e44fff8 entry fdd50002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 8caed00 entry f9bc0000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+0x4ccea2 15 top 0 at ms [65741]
+   89 68 04 eb 03 89 6f 04 8b 45 00 99 8b f0 33 f2 2b f2 8b 57 08 83 7a 14 04 89 74 24 10 0f 8c 01 01 00 00 8d 4f 0c e8 b3 bd 00 00 8b f0 89 1e 89 5e 14 89 5e 18 89 5e 1c 89
+    eax 120e79d0 entry fdc70002 pages 40 4 4 4 4 4 4 15 15 15 15 15 15 15 15 15
+    ecx 120e79d0 entry fdc70002 pages 40 4 4 4 4 4 4 15 15 15 15 15 15 15 15 15
+    edx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ebx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4fffe1c entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 120d5dd0 entry fdc70000 pages 0 0 0 0 40 40 40 40 40 40 4 4 4 4 4 4
+    esi af80 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    edi 15f78e8 entry 470002 pages 4 4 4 4 4 4 4 40 4 4 4 4 4 4 4 4
+0x4ca49d 1 top 0 at ms [83309]
+   89 7e 74 eb 11 8b 4e 78 51 b9 48 15 2e 01 e8 e0 85 fd ff 89 7e 78 8b 46 70 3b c7 74 0e 50 b9 48 15 2e 01 e8 cb 85 fd ff 89 7e 70 8b 46 7c 3b c7 74 18 39 7e 64 75 05 39 7e
+    eax 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ecx 12e1548 entry 990002 pages 40 40 40 4 4 40 4 4 4 4 4 4 4 4 4 4
+    edx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ebx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4fffe3c entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 4fffeac entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esi 120d4298 entry fdc70000 pages 0 0 0 0 15 15 15 15 15 15 15 15 15 4 4 4
+    edi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+0x4ca4b0 1 top 0 at ms [90309]
+   89 7e 78 8b 46 70 3b c7 74 0e 50 b9 48 15 2e 01 e8 cb 85 fd ff 89 7e 70 8b 46 7c 3b c7 74 18 39 7e 64 75 05 39 7e 28 74 0e 50 b9 48 15 2e 01 e8 ac 85 fd ff 89 7e 7c 5f 5e
+    eax 1203c598 entry fda50000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ecx 12e1548 entry 990002 pages 40 40 40 4 4 40 4 4 4 4 4 4 4 4 4 4
+    edx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ebx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4fffe3c entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 4fffeac entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    esi 120d4190 entry fdc70000 pages 0 0 0 0 15 15 15 15 15 15 15 15 15 4 4 4
+    edi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+0x4cce53 1 top 0 at ms [82651]
+   89 5d 0c 8b 57 30 8b 4f 34 4a 89 57 30 8b 45 00 99 33 c2 2b c2 2b c8 89 4f 34 8b 4d 00 8b c1 99 8b f0 8b 44 24 20 8b 00 33 f2 2b f2 99 33 c2 2b c2 3b cb 8d 44 06 10 7d 02
+    eax 9a2cd78 entry f6930002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ecx 9a2ca14 entry f6930002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edx 18 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ebx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4fffe1c entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 12100980 entry fdcb0000 pages 51 4 4 4 40 4 4 4 40 4 4 4 40 40 4 4
+    esi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    edi 15f78e8 entry 470002 pages 4 4 4 4 4 4 4 40 4 4 4 4 4 4 4 4
+0x4cd414 1 top 0 at ms [74616]
+   89 41 0c ff 47 30 8b 01 8b 4f 34 99 33 c2 2b c2 03 c8 89 4f 34 5f 5e 5d 5b 83 c4 0c c2 04 00 3b 16 8b 44 24 10 7f 2f 8b 56 10 3b d3 74 14 89 42 0c 8b 56 10 89 50 10 89 70
+    eax 9a2c7b4 entry f6930002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ecx 11f92c00 entry fd6c0002 pages 15 15 15 40 0 4 0 0 0 4 4 4 4 4 4 4
+    edx 9a2c8f8 entry f6930002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    esp 4fffe1c entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 11f90010 entry fd6c0002 pages 15 15 15 40 0 4 0 0 0 4 4 4 4 4 4 4
+    esi 9a2c7fc entry f6930002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 15f78e8 entry 470002 pages 4 4 4 4 4 4 4 40 4 4 4 4 4 4 4 4
+0x3fccfca 1 top 0 at ms [91341]
+   8b 4b 1c 8b 53 18 8b 6c 24 20 8d 43 14 89 51 04 8b 48 04 8b 50 08 89 51 08 89 40 04 89 40 08 89 00 8b 44 24 24 89 2b 3b 45 10 74 16 8b 4d 00 51 68 3c 4a 0c 04 68 40 e8 0e
+    eax 43dfffc entry ff800002 pages 40 4 4 4 40 40 40 40 40 40 40 4 4 4 40 40
+    ecx 40e58c0 entry fe650002 pages 4 4 4 40 40 40 40 40 40 40 40 40 40 40 40 40
+    edx 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+    ebx 43dffe8 entry ff800002 pages 40 4 4 4 40 40 40 40 40 40 40 4 4 4 40 40
+    esp 4ffeb24 entry fc5f0002 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    ebp 40b0503 entry fea80002 pages 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4 4
+    esi 1205d12c entry fda50000 pages 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+    edi 0 entry 480007 pages 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11 11
+tries 23 [('no window at its first instruction', 12), ('stopped at a seam', 9), ('no window over a seam now', 2)]
+  0x3f13ac0 2030 ['no window at its first instruction', 'no window at its first instruction']
+  0x3f13b70 2030 ['no window at its first instruction', 'no window at its first instruction']
+  0x652038 320 ['no window over a seam now']
+  0x499a21 146 ['no window over a seam now']
+  0x499a5a 146 ['no window at its first instruction']
+  0x49997d 114 ['no window at its first instruction']
+  0x4999a7 26 ['stopped at a seam']
+  0x4999b3 24 None
+  0x4ccea2 15 None
+  0x4ca49d 1 None
+  0x4ca4b0 1 None
+  0x4cce53 1 None
+  0x4cd414 1 None
+  0x3fccfca 1 None
