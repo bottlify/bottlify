@@ -102,7 +102,7 @@ export function createFilterMapper(host, store, devices){
     const guidOf = words=>formatGuid(new Uint8Array(Uint32Array.from(words).buffer));
 
     /** @param {number} array @param {number} count @returns {[string, string][]} */
-    const readTypes = (array, count)=>Array.from({ length: count >>> 0 }, (_, i)=>{
+    const readTypes = (array, count)=>Array.from({ length: count }, (_, i)=>{
         const at = array + i * PT.SIZE;
         return [guidAt(guest.ptr(at + PT.clsMajorType)),
             guidAt(guest.ptr(at + PT.clsMinorType))];

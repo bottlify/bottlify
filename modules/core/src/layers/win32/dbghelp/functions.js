@@ -18,7 +18,7 @@
  */
 
 import { fieldsOf, read, struct, write } from '../../../system/layout.js';
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const ERROR_INVALID_ADDRESS = 487;
 /** The signatures an image begins with: MZ, and PE with two zero bytes. */
@@ -244,7 +244,7 @@ export function createDbghelpFunctions(host){
         {
             return fail(0, ERROR_INVALID_PARAMETER);
         }
-        const context = forwarded(args, 2);
+        const context = args[2];
         const thread = host.callerThread?.();
         for (const { base, name } of host.modules()
             .filter(each=>session.all || session.bases.has(each.base)))
@@ -271,8 +271,7 @@ export function createDbghelpFunctions(host){
      */
     const describeModule = (address, info, layout)=>{
         const module = moduleAt(address);
-        const at = wholeAddress(info);
-        const size = at === 0 ? 0 : Number(read(guest, at, layout, 'SizeOfStruct'));
+        const size = info === 0 ? 0 : Number(read(guest, info, layout, 'SizeOfStruct'));
         if (!module || size < layout.TimeDateStamp)
         {
             return fail(0, module ? ERROR_INVALID_PARAMETER : ERROR_MOD_NOT_FOUND);
@@ -293,11 +292,11 @@ export function createDbghelpFunctions(host){
             }
             if (typeof value === 'string')
             {
-                guest.writeAnsi(at + offset, value, count);
+                guest.writeAnsi(info + offset, value, count);
             }
             else
             {
-                write(guest, at, layout, name, value);
+                write(guest, info, layout, name, value);
             }
         }
         return 1;
@@ -403,7 +402,7 @@ export function createDbghelpFunctions(host){
             sig: 'DWORD SymSetOptions(DWORD SymOptions)',
             /** @param {number[]} args */
             handler: ([value])=>{
-                options = value >>> 0;
+                options = value;
                 return options;
             },
         },
@@ -485,7 +484,7 @@ export function createDbghelpFunctions(host){
                 + 'DWORD SearchPathLength)',
             /** @param {number[]} args */
             handler: ([, out, room])=>{
-                if (!out || (room >>> 0) < searchPath.length + 1)
+                if (!out || room < searchPath.length + 1)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
@@ -563,12 +562,12 @@ export function createDbghelpFunctions(host){
                 + 'PCSTR ModuleName, DWORD BaseOfDll, DWORD SizeOfDll)',
             /** @param {number[]} args */
             handler: ([, , , , base])=>{
-                if ((base >>> 0) === 0)
+                if (base === 0)
                 {
                     return fail(0, ERROR_MOD_NOT_FOUND);
                 }
-                session.bases.add(base >>> 0);
-                return base >>> 0;
+                session.bases.add(base);
+                return base;
             },
         },
 
@@ -665,7 +664,7 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SymGetModuleInfo(HANDLE hProcess, DWORD dwAddr, '
                 + 'PIMAGEHLP_MODULE ModuleInfo)',
             /** @param {number[]} args */
-            handler: ([, address, info])=>describeModule(address >>> 0, info, MODULE),
+            handler: ([, address, info])=>describeModule(address, info, MODULE),
         },
         SymGetModuleInfo64: {
             sig: 'BOOL SymGetModuleInfo64(HANDLE hProcess, DWORD64 qwAddr, '
@@ -692,7 +691,7 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SymEnumerateSymbols(HANDLE hProcess, DWORD BaseOfDll, '
                 + 'PSYM_ENUMSYMBOLS_CALLBACK EnumSymbolsCallback, PVOID UserContext)',
             /** @param {number[]} args */
-            handler: ([, base])=>(moduleBase(base >>> 0) !== 0 ? 1 : fail(0, ERROR_MOD_NOT_FOUND)),
+            handler: ([, base])=>(moduleBase(base) !== 0 ? 1 : fail(0, ERROR_MOD_NOT_FOUND)),
         },
 
         /**
@@ -743,11 +742,11 @@ export function createDbghelpFunctions(host){
             /** @param {number[]} args */
             handler: ([name, output, size])=>{
                 const text = name === 0 ? '' : guest.cstr(name, 260);
-                if (text.startsWith('?') || !output || (size >>> 0) === 0)
+                if (text.startsWith('?') || !output || size === 0)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
-                return guest.writeAnsi(output, text, size >>> 0);
+                return guest.writeAnsi(output, text, size);
             },
         },
     };

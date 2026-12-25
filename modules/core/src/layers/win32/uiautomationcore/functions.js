@@ -21,6 +21,7 @@
 import { createComObject } from '../ole32/objects.js';
 import { UIA_IDS } from './ids.js';
 import { partsOf } from '../../../system/signature.js';
+import { VARIANT } from '../common/variant.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057;
@@ -36,7 +37,6 @@ const NATIVE_WINDOW_HANDLE = 30020;
 /** VARIANT's types: VT_EMPTY, VT_I4. */
 const VT_EMPTY = 0;
 const VT_I4 = 3;
-const VARIANT_SIZE = 16;
 
 /**
  * @typedef {Object} UiaHost
@@ -132,7 +132,7 @@ export function createUiaFunctions(host){
                     return E_POINTER;
                 }
                 const handle = (property >>> 0) === NATIVE_WINDOW_HANDLE;
-                guest.fill(out, 0, VARIANT_SIZE);
+                guest.fill(out, 0, VARIANT.at(guest.pointerSize).SIZE);
                 guest.set16(out, handle ? VT_I4 : VT_EMPTY);
                 if (handle)
                 {
@@ -207,12 +207,12 @@ export function createUiaFunctions(host){
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (!host.isWindow(hwnd >>> 0))
+                if (!host.isWindow(hwnd))
                 {
                     return E_INVALIDARG;
                 }
                 const object = createComObject(IID_RAW_ELEMENT_PROVIDER_SIMPLE, {
-                    interfaces: [hostDescriptor], state: { hwnd: hwnd >>> 0 } });
+                    interfaces: [hostDescriptor], state: { hwnd } });
                 const pointer = host.vtables.publish(object, IID_RAW_ELEMENT_PROVIDER_SIMPLE);
                 if (pointer === 0)
                 {

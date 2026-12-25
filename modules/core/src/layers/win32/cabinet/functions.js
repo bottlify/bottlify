@@ -309,7 +309,7 @@ export function createCabinetFunctions(host){
             sig: 'BOOL FDIDestroy(HFDI hfdi)',
             convention: 'cdecl',
             /** @param {number[]} args */
-            handler: ([hfdi])=>(contexts.delete(hfdi >>> 0) ? 1 : 0),
+            handler: ([hfdi])=>(contexts.delete(hfdi) ? 1 : 0),
         },
 
         FDIIsCabinet: {
@@ -317,7 +317,7 @@ export function createCabinetFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: async([hfdi, file, info])=>{
-                const context = contexts.get(hfdi >>> 0);
+                const context = contexts.get(hfdi);
                 if (!context)
                 {
                     return 0;
@@ -365,7 +365,7 @@ export function createCabinetFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: async([hfdi, cabinetName, cabinetPath, , notify, , user])=>{
-                const context = contexts.get(hfdi >>> 0);
+                const context = contexts.get(hfdi);
                 if (!context)
                 {
                     return 0;

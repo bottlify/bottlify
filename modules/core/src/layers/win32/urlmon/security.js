@@ -16,7 +16,6 @@
  */
 
 import { canonicalUrl } from './monikers.js';
-import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -136,7 +135,7 @@ export function createSecurityManager(host){
                         sayOnce('IInternetSecurityManager::ProcessUrlAction',
                             'an action outside the local machine zone is refused');
                     }
-                    if (policy !== 0 && (policySize >>> 0) >= 4)
+                    if (policy !== 0 && policySize >= 4)
                     {
                         guest.set32(policy, local ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW);
                     }
@@ -173,7 +172,7 @@ export function createSecurityManager(host){
                 + 'IInternetSecurityManager **ppSM, DWORD dwReserved)',
             /** @param {number[]} args */
             handler: ([, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }

@@ -133,7 +133,7 @@ export function createLzFunctions(host){
             files.close(node);
             const handle = next++;
             open.set(handle, { path: asked, source: false, writable: true });
-            writeOfStruct(reopen >>> 0, asked);
+            writeOfStruct(reopen, asked);
             return handle;
         }
         let path = asked;
@@ -147,7 +147,7 @@ export function createLzFunctions(host){
         }
         if ((mode & OF_EXIST) !== 0)
         {
-            writeOfStruct(reopen >>> 0, path);
+            writeOfStruct(reopen, path);
             return 1;
         }
         const handle = next++;
@@ -156,7 +156,7 @@ export function createLzFunctions(host){
             source: true,
             writable: (mode & (OF_WRITE | OF_READWRITE)) !== 0,
         });
-        writeOfStruct(reopen >>> 0, path);
+        writeOfStruct(reopen, path);
         return handle;
     };
 
@@ -194,8 +194,8 @@ export function createLzFunctions(host){
             sig: 'LONG LZCopy(INT hfSource, INT hfDest)',
             /** @param {number[]} args */
             handler: ([source, destination])=>{
-                const from = open.get(source | 0);
-                const to = open.get(destination | 0);
+                const from = open.get(source);
+                const to = open.get(destination);
                 if (!from)
                 {
                     return LZERROR_BADINHANDLE >>> 0;
@@ -212,7 +212,7 @@ export function createLzFunctions(host){
             sig: 'void LZClose(INT hFile)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                open.delete(handle | 0);
+                open.delete(handle);
                 return 0;
             },
         },
