@@ -78,8 +78,7 @@ const DIRECT = reply=>reply();
  * @property {boolean} halted
  * @property {boolean} [stopped]  an answer to one of its calls halted or stopped it
  * @property {any | null} fault  a fault no handler took, as the executor's host recorded it
- * @property {string} [lost]  why its worker went in the middle of the slice: the thread's
- *     state is what its block held then, the instructions what the slice had counted
+ * @property {string} [lost]  why its worker went in the slice, which has what was held then
  */
 
 /**
