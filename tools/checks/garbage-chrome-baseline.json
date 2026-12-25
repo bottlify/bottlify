@@ -544,8 +544,7 @@
      "sleptAsync cellar/src/bell.js": 24.8,
      "soon modules/core/src/layers/graphics/remote/channel.js": 79.8,
      "tick modules/core/src/host/pool/pool.js": 3.13,
-     "turn cellar/src/bell.js": 75.6,
-     "watchWrites modules/core/src/layers/cpu/module.js": 1150
+     "turn cellar/src/bell.js": 75.6
     },
     "numbers": 1120,
     "waits": 0.691,
@@ -744,8 +743,7 @@
      "sleptAsync cellar/src/bell.js": 25.5,
      "soon modules/core/src/layers/graphics/remote/channel.js": 77.4,
      "tick modules/core/src/host/pool/pool.js": 6.69,
-     "turn cellar/src/bell.js": 70.4,
-     "watchWrites modules/core/src/layers/cpu/module.js": 1080
+     "turn cellar/src/bell.js": 70.4
     },
     "numbers": 26700,
     "waits": 0.681,
@@ -815,8 +813,7 @@
      "soon modules/core/src/layers/graphics/remote/channel.js": 514,
      "stepAt cellar/src/buddy.js": 10.7,
      "tick modules/core/src/host/pool/pool.js": 10.4,
-     "turn cellar/src/bell.js": 97.6,
-     "watchWrites modules/core/src/layers/cpu/module.js": 2130
+     "turn cellar/src/bell.js": 97.6
     },
     "numbers": 4730,
     "waits": 0.439,
@@ -862,15 +859,10 @@
      "handler modules/core/src/layers/win32/kernel32/files.js": 95.5,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0193,
      "read modules/core/src/layers/filesystem/internal/page-file.js": 84.3,
-     "read modules/core/src/layers/win32/kernel32/mailslots.js": 38.6,
-     "readInto modules/core/src/layers/win32/kernel32/vfs.js": 34.2,
      "stat modules/core/src/layers/filesystem/internal/page-file.js": 19.7,
      "tick modules/core/src/host/pool/pool.js": 0.0186,
      "viewAt modules/core/src/layers/win32/module.js": 77.7,
-     "write modules/core/src/layers/filesystem/internal/page-file.js": 26.5,
-     "write modules/core/src/layers/win32/kernel32/mailslots.js": 19.1,
-     "write modules/core/src/layers/win32/kernel32/vfs.js": 31,
-     "writeOrFetch modules/core/src/layers/win32/kernel32/vfs.js": 27.1
+     "write modules/core/src/layers/win32/kernel32/mailslots.js": 19.1
     },
     "numbers": 15.5
    },
@@ -1098,10 +1090,6 @@
     "numbers": 0
    },
    "audio": {
-    "sites": {},
-    "numbers": 0
-   },
-   "executor": {
     "sites": {},
     "numbers": 0
    }
