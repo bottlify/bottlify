@@ -4714,9 +4714,8 @@ export function createCorkHost(config){
                     // are read before it, as the region found them.
                     forcedRegisters.set(reg32);
                     const forced = interpretRange(at, remaining, true);
-                    runtime.forcedStep(at, x87Top(),
-                        `region ran nothing (${exit.kind} ${exit.vector})`,
-                        readForcedRegisters);
+                    runtime.forcedStep(at, x87Top(), exit.kind, readForcedRegisters,
+                        exit.vector);
                     if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
                         && (pastRun || runSeen === RUN_AWAY))
                     {
@@ -6585,8 +6584,9 @@ function twoBlockRuntime(image, low){
     /** @param {number} at */
     const below = at=>at < 2 ** 32;
     /** @param {string} name */
-    const byRip = name=>(/** @type {number} */ at, /** @type {any} */ a, /** @type {any} */ b)=>
-        (below(at) ? low : image)[name]?.(at, a, b);
+    const byRip = name=>(/** @type {number} */ at, /** @type {any} */ a, /** @type {any} */ b,
+        /** @type {any} */ c, /** @type {any} */ d)=>
+        (below(at) ? low : image)[name]?.(at, a, b, c, d);
     // Asked for at every crossing: taken once, not through the image's proxy each time.
     const { entryOf: imageEntryOf, run: imageRun } = image;
     /** The two runtimes' slice counters, summed (`counters`). @type {Record<string, any>} */
@@ -6755,8 +6755,9 @@ function codeBlockRuntime(runtime, codeBase){
         }
         if (byRip.has(/** @type {string} */ (key)))
         {
-            return (/** @type {number} */ at, /** @type {any[]} */ ...rest)=>(inside(at)
-                ? value.call(target, at - codeBase, ...rest) : undefined);
+            return (/** @type {number} */ at, /** @type {any} */ a, /** @type {any} */ b,
+                /** @type {any} */ c, /** @type {any} */ d)=>(inside(at)
+                ? value.call(target, at - codeBase, a, b, c, d) : undefined);
         }
         return typeof value === 'function' ? value.bind(target) : value;
     }
