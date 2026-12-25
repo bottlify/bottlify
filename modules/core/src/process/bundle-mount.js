@@ -54,22 +54,62 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 
 /** @typedef {{ blocks: number, bytes: number, requests: number, opened: number,
  *     lost: number }} UnpackCounts */
-/** @typedef {{ promise: Promise<void>, done: () => void, fail: (e: any) => void }} Arrival */
 
 /**
- * A promise and what settles it, its failure heard whether or not anybody waits.
- *
- * @returns {Arrival}
+ * What comes later, a block or a request's end, and those who wait for it: the promise is made
+ * for the first who does. Most blocks come ahead of any read, and none waits for them.
  */
-function arrival(){
-    /** @type {any} */
-    const one = {};
-    one.promise = new Promise((resolve, reject)=>{
-        one.done = resolve;
-        one.fail = reject;
-    });
-    one.promise.catch(()=>{});
-    return one;
+class Arrival {
+    /** @type {(() => void) | null} */
+    #resolve = null;
+    /** @type {((e: unknown) => void) | null} */
+    #reject = null;
+    /** @type {Promise<void> | null} */
+    #promise = null;
+    #over = false;
+    /** @type {{ by: unknown } | null} */
+    #failed = null;
+
+    /** @returns {Promise<void>} */
+    get promise(){
+        return this.#promise ??= this.#made();
+    }
+
+    #made(){
+        if (this.#over)
+        {
+            return this.#failed ? Arrival.#refused(this.#failed.by) : Promise.resolve();
+        }
+        /** @type {Promise<void>} */
+        const promise = new Promise((resolve, reject)=>{
+            this.#resolve = resolve;
+            this.#reject = reject;
+        });
+        promise.catch(()=>{});
+        return promise;
+    }
+
+    /** @param {unknown} by */
+    static #refused(by){
+        const refused = Promise.reject(by);
+        refused.catch(()=>{});
+        return refused;
+    }
+
+    done(){
+        this.#over = true;
+        this.#resolve?.();
+    }
+
+    /** @param {unknown} e */
+    fail(e){
+        if (!this.#over)
+        {
+            this.#over = true;
+            this.#failed = { by: e };
+            this.#reject?.(e);
+        }
+    }
 }
 
 /**
@@ -133,6 +173,8 @@ async function unlessStalled(fetch, offset, places, stallMs, { filled, version, 
     }
 }
 
+/** `send`'s way on the virtual clock. */
+const ONE_AT_ONCE = Object.freeze({ atOnce: 1 });
 /** How much further a range is to be for its line to be one that works, only broken. */
 const STEP_BYTES = 256 << 10;
 
@@ -379,14 +421,19 @@ export function windowFor(roundTripMs){
  * @returns {any[]} the same blocks and the rest of their windows, ascending
  */
 export function withWindow(blocks, bundle, resident, bytes = READ_AHEAD_BYTES){
-    /** @type {Map<number, any>} */
-    const chosen = new Map(blocks.map(block=>[block.index, block]));
-    /** @param {number} index */
-    const add = index=>{
-        if (!chosen.has(index) && !resident(index))
+    /** @type {any[]} */
+    const chosen = [...blocks];
+    const seen = new Set();
+    for (const block of blocks)
+    {
+        seen.add(block.index);
+    }
+    /** @param {number} index @param {any} block */
+    const add = (index, block)=>{
+        if (!seen.has(index) && !resident(index))
         {
-            const block = bundle.block(index);
-            chosen.set(index, { index, offset: block.offset, packed: block.packed, ahead: true });
+            seen.add(index);
+            chosen.push(block);
         }
     };
     // A neighbour by index is a neighbour in the container only while the
@@ -399,27 +446,29 @@ export function withWindow(blocks, bundle, resident, bytes = READ_AHEAD_BYTES){
         const start = Math.floor(block.offset / bytes) * bytes;
         for (let index = block.index - 1, after = block.offset; index >= 0; index--)
         {
-            const offset = bundle.block(index).offset;
+            const near = bundle.block(index);
+            const { offset } = near;
             if (offset < start || offset >= after)
             {
                 break;
             }
-            add(index);
+            add(index, near);
             after = offset;
         }
         for (let index = block.index + 1, before = block.offset; index < bundle.blockCount;
             index++)
         {
-            const offset = bundle.block(index).offset;
+            const near = bundle.block(index);
+            const { offset } = near;
             if (offset >= start + bytes || offset <= before)
             {
                 break;
             }
-            add(index);
+            add(index, near);
             before = offset;
         }
     }
-    return [...chosen.values()].sort((left, right)=>left.offset - right.offset);
+    return chosen.sort((left, right)=>left.offset - right.offset);
 }
 
 /**
@@ -1219,7 +1268,7 @@ async function mountOneBundle(deps){
                 /** @type {Uint8Array | null} */ into: null,
                 /** @type {Promise<string | null> | null} */ landing: null, pinned: false };
         });
-        const request = { over: arrival(), stuck: false };
+        const request = { over: new Arrival(), stuck: false };
         requests.add(request);
         try
         {
@@ -1441,9 +1490,11 @@ async function mountOneBundle(deps){
         const gone = !spare ? undefined
             : left ? AbortSignal.any([left, spared.signal]) : spared.signal;
         /** @type {Map<number, Arrival>} */
-        const sent = new Map(blocks.map(({ index })=>[index, arrival()]));
-        for (const [index, one] of sent)
+        const sent = new Map();
+        for (const { index } of blocks)
         {
+            const one = new Arrival();
+            sent.set(index, one);
             inFlight.set(index, one);
         }
         /** @type {any} */
@@ -1588,10 +1639,19 @@ async function mountOneBundle(deps){
             // On the disk, and no room to bring it back to.
             await makeWay();
         }
-        const absent = [...new Map(needed
-            .filter(block=>!cache.has(block.index))
-            .map(block=>[block.index, block])).values()]
-            .sort((left, right)=>left.offset - right.offset);
+        const absent = [];
+        const asked = new Set();
+        for (const block of needed)
+        {
+            if (!asked.has(block.index) && !cache.has(block.index))
+            {
+                asked.add(block.index);
+                absent.push(block);
+                // A view's reads are seen here alone.
+                taken.bytes += block.packed;
+            }
+        }
+        absent.sort((left, right)=>left.offset - right.offset);
 
         // Wide only where the blocks are kept: a cache in the heap is a few
         // windows, and windows of 16 MiB evicted each other's blocks before
@@ -1599,31 +1659,55 @@ async function mountOneBundle(deps){
         // four times its bundle and never got going.
         const window = cache.backed && !untimed ? windowFor(line.roundTrip())
             : READ_AHEAD_BYTES;
-        // A stored block of a bottle read from the device is read there when it
-        // is wanted: brought in ahead, it would be a body no read takes.
-        const asked = new Set(absent.map(block=>block.index));
-        // A view's reads are seen here alone.
-        taken.bytes += absent.reduce((sum, block)=>sum + block.packed, 0);
-        const reaching = withWindow(absent, bundle, has, window)
-            .filter(block=>!device || asked.has(block.index)
-                || bundle.block(block.index).codec !== Codec.STORED);
         // A read waits for its own blocks, not for what comes with them. Over a line
         // they lead one request with what follows them; what its window has before
         // them is another. A file on this device costs no round trip: they alone are
         // asked for, and the rest comes in behind.
         const lead = untimed ? 0 : spec.local === true ? Infinity : absent[0]?.offset ?? 0;
-        const free = reaching.filter(block=>!inFlight.has(block.index));
+        /** @type {any[]} */
+        const first = [];
+        /** @type {any[]} */
+        const behind = [];
         // Each block has its room before its bytes come, past what the blocks here are held to
         // (`BLOCKS_HOT`): what a read wants always goes, what comes with it as far as the
         // blocks on their way leave of `MAX_AHEAD_BYTES`.
-        let spare = MAX_AHEAD_BYTES - bundle.blockSize * (inFlight.size
-            + free.filter(block=>asked.has(block.index)).length);
-        const fits = ()=>(spare -= bundle.blockSize) >= 0;
-        const first = free.filter(block=>asked.has(block.index) || block.offset > lead && fits());
-        const behind = free.filter(block=>!asked.has(block.index) && block.offset <= lead
-            && fits());
-        ahead += first.length + behind.length
-            - free.filter(block=>asked.has(block.index)).length;
+        let spare = Math.floor(MAX_AHEAD_BYTES / bundle.blockSize) - inFlight.size - asked.size;
+        /** What a read here waits for: its own blocks, of this request or on their way. */
+        const own = [];
+        for (const block of withWindow(absent, bundle, has, window))
+        {
+            const { index } = block;
+            const wanted = asked.has(index);
+            // A stored block of a bottle read from the device is read there when it
+            // is wanted: brought in ahead, it would be a body no read takes.
+            if (!wanted && device && bundle.block(index).codec === Codec.STORED)
+            {
+                continue;
+            }
+            const under = inFlight.get(index);
+            if (under !== undefined)
+            {
+                // Another read's request that fails is that read's failure to
+                // report; this one comes back for the block if it is still absent.
+                wanted && own.push(under.promise.catch(()=>{}));
+            }
+            else if (wanted)
+            {
+                first.push(block);
+            }
+            else if (block.offset <= lead)
+            {
+                behind.push(block);
+            }
+            else if (spare > 0)
+            {
+                spare--;
+                ahead++;
+                first.push(block);
+            }
+        }
+        behind.length = Math.min(behind.length, Math.max(0, spare));
+        ahead += behind.length;
         for (const index of asked)
         {
             waitedOn.add(index);
@@ -1631,25 +1715,29 @@ async function mountOneBundle(deps){
         filler.readWaits();
         try
         {
-            const others = absent.filter(block=>inFlight.has(block.index))
-                .map(block=>inFlight.get(block.index)?.promise);
-            const request = send(first, untimed ? { atOnce: 1 } : {});
-            const own = untimed ? [request] : first.filter(block=>asked.has(block.index))
-                .map(block=>inFlight.get(block.index)?.promise);
-            for (const one of [request, send(behind, { spare: true })])
+            const missed = first.filter(block=>asked.has(block.index));
+            const request = first.length === 0 ? null : send(first, untimed ? ONE_AT_ONCE : {});
+            if (untimed && request)
             {
-                // What nobody waits for is asked for again by the read that wants it.
-                one.catch(()=>{});
+                own.push(request);
             }
-            for (const block of absent)
+            for (const { index } of untimed ? [] : missed)
+            {
+                own.push(/** @type {Arrival} */ (inFlight.get(index)).promise);
+            }
+            // What nobody waits for is asked for again by the read that wants it.
+            request?.catch(()=>{});
+            if (behind.length > 0)
+            {
+                send(behind, { spare: true }).catch(()=>{});
+            }
+            for (const block of readers ? absent : [])
             {
                 // One on its way already is late, not missed.
-                readers?.read(block.index, { missed: first.includes(block),
+                readers?.read(block.index, { missed: missed.includes(block),
                     end: first.at(-1)?.index });
             }
-            // Another read's request that fails is that read's failure to
-            // report; this one comes back for the block if it is still absent.
-            await Promise.all([...own, ...others.map(one=>one?.catch(()=>{}))]);
+            await Promise.all(own);
         }
         finally
         {
