@@ -327,6 +327,47 @@ for (const executors of [2, 3])
     });
 }
 
+test('an executor a thread works on is not closed, though the process\'s own runs nobody', ()=>{
+    for (const [ms, closed] of [[40, 0], [0.05, 1]])
+    {
+        const { cpu } = twoExecutors();
+        const [remote] = cpu.executors();
+        let wall = 0;
+        let released = 0;
+        cpu.releaseExecutor = ()=>{
+            released++;
+            return false;
+        };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+            wall: ()=>wall, now: ()=>wall });
+        const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
+        sound.home = 1;
+        remote.step = ()=>{
+            if (remote.started === 0)
+            {
+                return null;
+            }
+            remote.started = 0;
+            wall += ms;
+            sched.block(sound, 'a buffer');
+            return { instructions: 1000, fault: null };
+        };
+        // Both wait nearly all the time: they are never busy at once, nor does one stand ready.
+        for (let round = 0; round < 2000; round++)
+        {
+            sched.runOnce();
+            sched.block(main, 'a frame');
+            sched.wake(sound);
+            sched.wake(main);
+            sched.runOnce();
+            sched.lookAtNeed();
+            wall += 100;
+        }
+        assert.equal(Math.min(released, 1), closed, `${ms} ms of work a tenth of a second`);
+    }
+});
+
 test('a woken thread\'s wait to run is counted where it ran, once a wake', ()=>{
     const { cpu } = twoExecutors();
     const [remote] = cpu.executors();
