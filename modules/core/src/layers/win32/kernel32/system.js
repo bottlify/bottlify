@@ -508,30 +508,26 @@ export function createSystemFunctions(host){
         return 1;
     };
 
-    /** A string to its terminator. @param {number} at @param {boolean} wide */
-    const wholeText = (at, wide)=>program.text(wholeAddress(at), wide,
-        MAX_STRING * (wide ? 2 : 1));
-
     /**
      * lstrcmp in one form: the sign of CompareString's answer.
      *
      * @param {string} sig
      * @param {boolean} wide @param {number} flags
      */
-    const lstrcmpOf = (sig, wide, flags)=>({
-        sig,
-        /** @param {number[]} args */
-        handler: survivesFault(([first, second])=>{
+    const lstrcmpOf = (sig, wide, flags)=>{
+        const unit = wide ? 2 : 1;
+        const read = (/** @type {number} */ at)=>program.text(wholeAddress(at), wide,
+            MAX_STRING * unit);
+        const handler = survivesFault((/** @type {number[]} */ [first, second])=>{
             if ((first >>> 0) === 0 || (second >>> 0) === 0)
             {
                 return Math.sign((first >>> 0 === 0 ? 0 : 1) - (second >>> 0 === 0 ? 0 : 1));
             }
-            const width = wide ? 2 : 1;
-            return compareAscii(program, wholeAddress(first), -1, wholeAddress(second), -1, width,
-                flags) ?? compareStrings(wholeText(first, wide), wholeText(second, wide),
-                flags) - 2;
-        }),
-    });
+            return compareAscii(program, wholeAddress(first), -1, wholeAddress(second), -1, unit,
+                flags) ?? compareStrings(read(first), read(second), flags) - 2;
+        });
+        return { sig, handler };
+    };
 
     /**
      * What SetThreadExecutionState holds for each thread, by its record; a
