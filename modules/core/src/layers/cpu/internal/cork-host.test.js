@@ -1015,6 +1015,34 @@ test('a clean frame of a source let go of is filled again, one written is kept a
             'only the clean frame filled again');
     });
 
+// A graphics worker reads a lent range where it lies: a frame on the disk was refused a hold, the
+// range not lent, and the worker found it nowhere and drew zeros.
+test('pages of a frame on the disk are held for their reader, brought back, though another thread'
+    + ' is at one just then', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    [0x50, 0x51].forEach((byte, k)=>h.writePhysical(0x40000000 + k * 0x10000,
+        Uint8Array.of(byte)));
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 2);
+    // What Cellar answers while another thread puts the frame out or no page is ready yet.
+    const { pin } = frames;
+    let asked = 0;
+    frames.pin = (/** @type {[number, number]} */ ...range)=>(asked++ === 1 ? 'later'
+        : pin(...range));
+    assert.equal(h.holdPages(0x40000000, 0x20000, true), true);
+    frames.pin = pin;
+    assert.ok(asked > 32, `${asked} asks: a pin a page, and one again`);
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.deepEqual([0, 1].map(k=>h.readPhysical(0x40000000 + k * 0x10000,
+        1)[0]), [0x50, 0x51]);
+    assert.equal(h.holdPages(0x40000000, 0x20000, false), true);
+});
+
 // A program's write to a clean page is its own only once it made the page writable
 // (VirtualProtect, `own`): before, the page is the file's, filled again as it was.
 test('a program\'s write to a source\'s frame survives its going out once the frame is owned',
