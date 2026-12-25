@@ -118,13 +118,17 @@ const underUs = us=>{
 
 /** Those waits that came out long, and the page file's and the account's asks, by what was asked. */
 const long = createLongAnswers();
+/** What the process's executor is at (`Bell.DOING`), once this worker is bound to it. */
+let doingNow = ()=>0;
 /**
  * Notes an ask of the process that is no answer of a slice's own, if it took long.
+ *
  * @param {string} what @param {number} at  when it was asked
+ * @param {number} during  what the process's executor was at then
  */
-const askedAt = (what, at)=>{
+const askedAt = (what, at, during)=>{
     const ms = performance.now() - at;
-    ms > LONG_ANSWER_MS && long.note(what, ms, at);
+    ms > LONG_ANSWER_MS && long.note(what, ms, at, during);
 };
 
 /** Whether guest code runs here: a slice is on, perhaps waiting in a trap's answer. */
@@ -213,17 +217,19 @@ function framesAcross(link){
     };
     return {
         evict(prefix, frame, generation, at, length){
+            const during = doingNow();
             const asked = performance.now();
             const answer = link.ask('frames', 'evict',
                 [spaceOf(prefix), frame, generation, at, length]);
-            askedAt('a frame put out', asked);
+            askedAt('a frame put out', asked, during);
             return answer === 1;
         },
         restore(prefix, frame, generation, at, length){
+            const during = doingNow();
             const asked = performance.now();
             const answer = link.ask('frames', 'restore',
                 [spaceOf(prefix), frame, generation, at, length]);
-            askedAt('a frame brought back', asked);
+            askedAt('a frame brought back', asked, during);
             return answer === 1;
         },
         drop: (prefix, frame, generation)=>link.ask('frames', 'drop',
@@ -247,12 +253,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);
     storeRelay.join(cache, records);
+    const bellWords = openWords(bell);
+    doingNow = ()=>bellWords.load(Bell.DOING);
     // Its takes of the run's account ask the process across the link, which
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
     const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>{
+        const during = doingNow();
         const asked = performance.now();
         const answer = link.ask('executor', method, args);
-        askedAt(method, asked);
+        askedAt(method, asked, during);
         return answer;
     };
     const host = createCorkHost({ ...config, engine, memory, run: here,
@@ -311,7 +320,6 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             }
         },
     });
-    const bellWords = openWords(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
@@ -369,14 +377,16 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
      *
      * @param {number} ms @param {string | number} what  a host call by its trap's number
      * @param {number} at  when it was asked
+     * @param {number} during  what the process's executor was at then
      */
-    const noteWaited = (ms, what, at)=>{
+    const noteWaited = (ms, what, at, during)=>{
         spent.answerWaitMs += ms;
         spent.answerWaits[underUs(Math.round(ms * 1000))]++;
-        ms > LONG_ANSWER_MS && long.note(what, ms, at);
+        ms > LONG_ANSWER_MS && long.note(what, ms, at, during);
     };
     const waitForAnswer = ()=>link.waitWords();
     host.onTrap((/** @type {number} */ value)=>{
+        const during = doingNow();
         const asked = performance.now();
         words.add(Word.EPOCH, 1);
         // The process's slice ends at its next back edge to answer (`afterSend`),
@@ -385,7 +395,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         link.sendWords();
         host.outsideFrames(waitForAnswer);
         words.add(Word.EPOCH, 1);
-        noteWaited(performance.now() - asked, value, asked);
+        noteWaited(performance.now() - asked, value, asked, during);
         spent.traps++;
         const flags = link.answer[0];
         if ((flags & Said.HALTED) !== 0)
@@ -399,19 +409,21 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // A held page is held by the process (`holdPages`): its wait is the process's.
     host.onHeldPage((/** @type {number} */ address)=>{
+        const during = doingNow();
         const asked = performance.now();
         const flags = host.outsideFrames(()=>link.ask('executor', 'held', [address]));
         const ms = performance.now() - asked;
-        noteWaited(ms, 'a held page', asked);
+        noteWaited(ms, 'a held page', asked, during);
         spent.heldWaitMs += ms;
         spent.held++;
         return (flags & Said.CLAIMED) !== 0;
     });
     host.onFault((/** @type {any} */ fault)=>{
+        const during = doingNow();
         const asked = performance.now();
         const flags = host.outsideFrames(()=>link.ask('executor', 'fault', [fault]));
         const ms = performance.now() - asked;
-        noteWaited(ms, 'a fault', asked);
+        noteWaited(ms, 'a fault', asked, during);
         spent.faultWaitMs += ms;
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;
