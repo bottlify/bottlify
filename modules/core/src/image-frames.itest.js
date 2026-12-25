@@ -111,7 +111,7 @@ test('each executor tells its runtime of an image by one word, gone with the ima
     };
     const first = host({ run, cacheSpace, warmBody: ()=>false,
         cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
-    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt(),
+    const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1),
         cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
     /** @type {any[]} */
     const [here, there] = [[], []];
@@ -155,7 +155,7 @@ test('a frame of an image is told apart as it is made the program\'s, by any exe
     const run = await createMemory({ memory: { hot: RAM } });
     const { cacheSpace } = blocksOf(file);
     const first = host({ run, cacheSpace });
-    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt() });
+    const other = host({ run, cacheSpace, executor: 1, ...first.makeRoomFor(1) });
     /** @type {any} */
     let told;
     first.cork().imageMapped = (/** @type {any} */ one)=>{

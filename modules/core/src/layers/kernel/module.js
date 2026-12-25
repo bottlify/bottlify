@@ -409,6 +409,7 @@ export function createKernelModule(){
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
                 needRule: { ...NEED_RULE, ...config?.needRule },
+                fillerBeside: config?.fillerBeside,
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
