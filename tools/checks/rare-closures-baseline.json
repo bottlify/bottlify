@@ -1471,7 +1471,6 @@
  ],
  "modules/core/src/layers/win32/msvcrt/guest-code.js": [
   "code",
-  "handler",
   "joined",
   "long"
  ],

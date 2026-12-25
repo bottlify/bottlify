@@ -596,7 +596,8 @@ test('vswprintf is swprintf from a list: no count, the text and its terminator',
 });
 
 test('the wide printers of Wine\'s test_vswprintf, test_vscwprintf and test_vsnwprintf_s', ()=>{
-    const { fns, host } = setup();
+    const { host, ...made } = setup();
+    const fns = /** @type {Record<string, any>} */ (made.fns);
     const view = new DataView(host.bytes.buffer);
     /** @param {number} address @param {string} text */
     const wide = (address, text)=>{
@@ -641,7 +642,8 @@ test('the wide printers of Wine\'s test_vswprintf, test_vscwprintf and test_vsnw
 
 test('_vsprintf_p reads the arguments by the positions the format names', ()=>{
     // Wine's msvcrt test_vsprintf_p.
-    const { fns, host, put, at } = setup();
+    const { host, put, at, ...made } = setup();
+    const fns = /** @type {Record<string, any>} */ (made.fns);
     const view = new DataView(host.bytes.buffer);
     /** @param {number[]} values */
     const list = values=>{
@@ -1080,7 +1082,8 @@ test('sprintf_s and vsprintf_s write what fits with its terminator, and refuse t
     host.bytes.fill(0x7f, 0x400, 0x408);
     assert.equal(fns.sprintf_s.handler([0x400, 4, format, name, 42]), -1,
         'no room for the terminator');
-    assert.deepEqual([...host.bytes.subarray(0x400, 0x402)], [0, 0x7f]);
+    assert.deepEqual([...host.bytes.subarray(0x400, 0x405)], [0, 0x3d, 0x34, 0, 0x7f],
+        'what fits stays behind the emptied first character, as Microsoft\'s leaves it');
     assert.equal(u32(errno), ERANGE);
     host.bytes[0x400] = 0x7f;
     assert.equal(fns.vsprintf_s.handler([0x400, 2, format, 0x140]), -1);
