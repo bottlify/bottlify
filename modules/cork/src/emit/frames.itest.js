@@ -450,8 +450,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The frame below esp's is not readable (CHECK, a closed page): the thread's run,
         // which core names readable (decisions B13), starts at esp's frame, and the push
         // lands below it.
-        view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
-        view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
+        writeStackBounds(view, layout, 0x40000, sp + 0x1000);
         view.setUint8(pageFlagsAt(layout) + 0x3f, PageFlag.INACCESSIBLE);
         view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_CLOSED, true);
         const enter = translatedRead(memory, layout, bits, pc);
@@ -461,7 +460,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // The frame readable and the run grown over it: the cached delta serves.
         view.setUint8(pageFlagsAt(layout) + 0x3f, 0);
         view.setUint32(mmuAt(layout) + 3 * 4, 0, true);
-        view.setUint32(/** @type {number} */ (layout.stackLo), sp - 0x1000, true);
+        writeStackBounds(view, layout, sp - 0x1000, sp + 0x1000);
         assert.equal(enter() & 0xff, Exit.HALT);
     });
 
@@ -563,8 +562,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 // inside a run of its own.
                 const sp = stackMiss ? 0x40002 : 0x48000;
                 view.setUint32(layout.regs + 4 * (bits / 8), sp, true);
-                view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
-                view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
+                writeStackBounds(view, layout, 0x40000, sp + 0x1000);
                 view.setUint32(mmuAt(layout) + 4 * 4, 0x10000, true);
                 view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
                 if (stackMiss)
@@ -627,8 +625,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         new Uint8Array(memory.buffer).set(code, layout.ramBase + pc);
         // The push lands below the stack's run, on a closed page (as above).
         const sp = 0x40002;
-        view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
-        view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
+        writeStackBounds(view, layout, 0x40000, sp + 0x1000);
         view.setUint8(pageFlagsAt(layout) + 0x3f, PageFlag.INACCESSIBLE);
         view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_CLOSED, true);
         const region = formRegion(a=>code[a - pc] ?? 0xf4, pc,
@@ -716,8 +713,7 @@ for (const atEntry of [false, true])
             machine.runtime.framesWritten?.(4, 5);
             view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
             view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
-            view.setUint32(/** @type {number} */ (layout.stackLo), STACK - 0x10000, true);
-            view.setUint32(/** @type {number} */ (layout.stackHi), STACK + 0x10000, true);
+            writeStackBounds(view, layout, STACK - 0x10000, STACK + 0x10000);
             // mov ecx,100; loop: mov esp,0x3fffc; pop eax; pop ebx; dec ecx; jnz loop; hlt
             if (atEntry)
             {
@@ -935,8 +931,7 @@ for (const indexed of [false, true])
             machine.runtime.framesWritten?.(4, 5);
             view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
             view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
-            view.setUint32(/** @type {number} */ (layout.stackLo), 0x30000, true);
-            view.setUint32(/** @type {number} */ (layout.stackHi), 0x40000, true);
+            writeStackBounds(view, layout, 0x30000, 0x40000);
             // mov ecx,100; mov ebx,0x8000; loop: mov eax,fs:[esp+ebx]; dec ecx; jnz loop; hlt
             const load = indexed ? [0x64, 0x8b, 0x04, 0x1c] : [0x8b, 0x84, 0x24, ...le(0x8000)];
             machine.load(CODE, [0xb9, ...le(100), 0xbb, ...le(0x8000), ...load,
@@ -963,8 +958,7 @@ test('balanced pushes below a fiber stack top write the previous virtual frame',
         const view = new DataView(memory.buffer);
         view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
         machine.runtime.framesWritten?.(4, 5);
-        view.setUint32(/** @type {number} */ (layout.stackLo), STACK - 0x10000, true);
-        view.setUint32(/** @type {number} */ (layout.stackHi), STACK + 0x10000, true);
+        writeStackBounds(view, layout, STACK - 0x10000, STACK + 0x10000);
         // mov ecx,100; loop: push ecx; pop ebx; dec ecx; jnz loop; hlt
         machine.load(CODE, [0xb9, ...le(100), 0x51, 0x5b, 0x49, 0x75, 0xfb, 0xf4]);
         machine.setReg('esp', 0x40000);
@@ -987,9 +981,7 @@ test('the prologue rejects a push before the first byte of a stack run', ()=>{
     machine.write(pc, [0x51, 0x5b, 0xf4]);
     machine.setReg('esp', 0x40000);
     const { memory, layout } = machine;
-    const view = new DataView(memory.buffer);
-    view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
-    view.setUint32(/** @type {number} */ (layout.stackHi), 0x50000, true);
+    writeStackBounds(new DataView(memory.buffer), layout, 0x40000, 0x50000);
     assert.deepEqual(machine.translate(pc).run(pc),
         { kind: Exit.UNTRANSLATED, vector: STACK_FRAME_MISS });
     assert.equal(machine.reg('esp'), 0x40000);
