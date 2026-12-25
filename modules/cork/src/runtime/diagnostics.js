@@ -242,6 +242,7 @@ export function createDiagnostics(state){
         takenUnformed: 0, storedFormed: 0, sharedModules: 0,
         toStoredRegion: 0, precisionSwitches: 0,
         readSwitches: 0,
+        runHoled: 0,
         mapSwitches: 0,
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
@@ -795,6 +796,8 @@ export function createDiagnostics(state){
             // Reads tested since the program's first fault on a page it
             // cannot reach (1), or not (0).
             readSwitches: counts.readSwitches,
+            // Of them, as a page of the space's run went away (`runHoled`).
+            runHoled: counts.runHoled,
             // Switches from flat addressing to the frame table (`framesWritten`), and whether
             // regions read it now.
             mapSwitches: counts.mapSwitches,

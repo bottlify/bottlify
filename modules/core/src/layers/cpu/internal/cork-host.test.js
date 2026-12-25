@@ -1767,32 +1767,71 @@ test('a short file is read as it is mapped into a space\'s run, a long one as it
         assert.deepEqual(from(0x510000), { eax: read });
     });
 
-test('a space\'s reads test no page again once every page of its run has come back', async()=>{
+test('code made once every page of a space\'s run has come back tests none, what ran stays, and'
+    + ' it goes back but once', async()=>{
     const { h, from } = await flatHost(READ);
     const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
         /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
-    const before = h.corkDiagnostics().moduleBytes;
-    const long = testSource();
-    assert.ok(h.source(0x1000000, 0x2100000, long));
+    const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1100));
+    const wrapped = (/** @type {number} */ at)=>
+        h.cork().recordOf(h.cork().entryOf(at, 0)).wrapped;
+    const translate = async(/** @type {number} */ at)=>{
+        h.cork().noteHot(at, 0);
+        assert.ok(await h.cork().translatePending() >= 1);
+    };
+    /** A file too long to be read as it is mapped, and all of it read. */
+    const mapped = (/** @type {number} */ at)=>{
+        assert.ok(h.source(at, at + 0x1100000, testSource()));
+        assert.deepEqual(from(at + 0x40000).eax, h.readU32(at + 0x40000));
+        assert.equal(state(), 1, 'most of the file is not read yet');
+        for (let frame = at; frame < at + 0x1100000; frame += 0x10000)
+        {
+            h.readU32(frame);
+        }
+    };
+    assert.equal(wrapped(0x20000), true);
+    mapped(0x1000000);
+    await translate(0x20000);
+    assert.equal(wrapped(0x20000), false);
+    await turn();
+    const { dropped } = h.corkDiagnostics();
     assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 1);
-    await new Promise(resolve=>setTimeout(resolve, 1100));
+    assert.equal(state(), 0);
+    const steps = h.interpretedSteps();
+    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
+    assert.equal(h.interpretedSteps(), steps, 'translated');
+    assert.equal(wrapped(0x20000), false, 'the region that ran');
+    assert.equal(h.corkDiagnostics().dropped, dropped);
+    h.writePhysical(0x28000, Uint8Array.from(READ));
+    await translate(0x28000);
+    assert.equal(wrapped(0x28000), true);
+    mapped(0x2200000);
+    await turn();
+    assert.deepEqual(from(0x2240000).eax, h.readU32(0x2240000));
+    assert.equal(state(), 1, 'a second time it stays');
+    assert.equal(h.corkDiagnostics().runHoled, 2);
+});
+
+test('a run that put a page out for want of RAM has its reads tested to the end', async()=>{
+    const { h, from } = await flatHost(READ, {}, { pageFile: testPageFile() });
+    const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
+        /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
+    h.writeU32Data(0x410000, 7);
+    // A file mapped, whose frames are read later, lets others of the run go.
+    assert.ok(h.source(0x1000000, 0x2100000, testSource()));
     assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 1, 'most of the file is not read yet');
+    const frames = /** @type {any} */ (h.frames());
+    assert.equal(frames.evictNow(0x410000, 0x10000), 1);
+    frames.settle();
     for (let at = 0x1000000; at < 0x2100000; at += 0x10000)
     {
         h.readU32(at);
     }
+    assert.deepEqual(from(0x410000), { eax: 7 });
     await new Promise(resolve=>setTimeout(resolve, 1100));
-    assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
-    assert.equal(state(), 0);
-    h.cork().noteHot(0x20000, 0);
-    assert.ok(await h.cork().translatePending() >= 1);
-    const steps = h.interpretedSteps();
-    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
-    assert.equal(h.interpretedSteps(), steps, 'translated');
-    assert.equal(h.cork().readsChecked?.(), false);
-    assert.ok(h.corkDiagnostics().moduleBytes > before);
+    assert.deepEqual(from(0x410000), { eax: 7 });
+    assert.equal(state(), 1);
+    assert.equal(h.corkDiagnostics().runHoled, 1);
 });
 
 test('a read past what a space\'s run holds is made by the table, and by code once it holds more',

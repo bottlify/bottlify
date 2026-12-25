@@ -612,8 +612,8 @@ export function createCorkRuntime(env){
         closedReached(){
             heldAt = -1;
         },
-        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read is
-         * compared with the run's ends and tests no page. */
+        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read made
+         * from here on is compared with the run's ends and tests no page. */
         runWhole: ()=>rt.runWhole(),
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
