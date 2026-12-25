@@ -208,31 +208,31 @@ From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 
 
 ```
 Bun 1.4.5, the engine of <checkout>
-gl, 412 steps in 1.5 s, 16.6 KB a frame, objects: Function 97.7, Object 58.2, JSLexicalEnvironment 53.0, Array 31.9, string 21.0, Uint8Array 14.1, BigInt 10.0, Cell Butterfly 7.4, Map Iterator 4.7, Set 4.3, Promise 3.7, DataView 3.3, FullPromiseReaction 1.3, FunctionCodeBlock 1.1
+gl, 1456 steps in 1.5 s, 2.5 KB a frame, objects: Object 13.3, JSLexicalEnvironment 11.0, Function 8.8, BigInt 7.1, Array 4.8, Promise 3.5, FullPromiseReaction 1.3, Cell Butterfly 1.2, Map Iterator 1.1, ArrayIterator 1.0, Immediate 1.0, string 0.2, FunctionCodeBlock 0.2, Structure 0.1
   by file, KB, the bytes of each reckoned by its kind:
-     13.46  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
       2.90  modules/core/src/layers/graphics/opengl/exports.js
       0.44  modules/core/src/layers/graphics/webgpu/internal/run-screen.js
       0.38  modules/core/src/layers/graphics/opengl/gpu.js
-      0.31  modules/core/src/layers/cpu/internal/cork-host.js
-      0.22  modules/core/src/layers/memory/module.js
+      0.22  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js
+      0.19  modules/core/src/layers/graphics/webgpu/internal/latency.js
+      0.14  modules/cork/src/runtime/relink.js
   by place:
-      4.83  103.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:804 setPipeline
-      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
-      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:713 beginRenderPass
-      0.61  2.0 Set modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:792 beginRenderPass
-      0.38  8.0 Object modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:388 object
-      0.31  5.0 Uint8Array modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1279 writeBuffer
-  JSLexicalEnvironment: made 53.0, by place 92.3
-     53.00  modules/core/src/layers/graphics/opengl/exports.js:2904 (anonymous) {answered}
-      4.01  modules/core/src/layers/memory/module.js:1011 compareExchangeU32 {address, expected, value}
+      2.90  53.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}
+      0.22  4.0 JSLexicalEnvironment modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
+      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}
+      0.05  1.0 JSLexicalEnvironment modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}
+      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:299 showNow
+      0.05  1.0 Array modules/core/src/layers/graphics/webgpu/internal/run-screen.js:468 keep
+  JSLexicalEnvironment: made 11.0, by place 66.2
+     53.00  modules/core/src/layers/graphics/opengl/exports.js:2999 (anonymous) {answered}
       4.00  modules/core/src/layers/graphics/opengl/gpu.js:6790 drawArraysNumbered block {start, type, bytes}
-      3.50  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:858 setBindGroup {offsets}
-      3.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:998 createCommandEncoder {encoder, deferred}
-      2.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:487 moveTexels {from, to}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {queuedAt}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/latency.js:102 submittedAt {onQueueAt}
+      1.00  modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js:1232 (anonymous) {resolve}
+      1.00  modules/cork/src/runtime/relink.js:438 relinkStep {store}
 ```
 
-From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/jsc-objects 5754ca27d, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
+From `node tools/run/jsc-objects.mjs --bun <bun 1.4.5> --program gl --top 6 --kind all,JSLexicalEnvironment, on cloud/tools, dev 3c83717b4 with the fake GPU's still frames, Cellar 70ff01c5, a 4-core Linux VM, 2026-12-25`. The first line is exact: what the heap grew by, and Bun's own count of every object made a step, by kind, its collections off. A place's figure is how often the expression that makes the object was reached, so places add up to more than was made only where the optimising compiler left some out: the kind's line says both. By weight, the bytes of one are reckoned by its kind, not measured. JSLexicalEnvironment is the scope of a closure, made at each call of a function whose closure catches a variable, reached or not; the cure is the rare road in a function of its own. What the engine's own built-ins make (a promise's reactions, a rope of two strings) is in the kinds and at no place. fake-device*.fixture.js is the stand-in GPU's, not ours. The engine's thread alone: executors and the graphics worker are not counted.
 
 ### How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?
 
@@ -1784,6 +1784,8 @@ From `held-for-room.itest.js with the cure of 147c385a2 taken out, Node 24.24.0,
 - [`lib/garbage-scene.mjs`](lib/garbage-scene.mjs) - An endless program of the garbage gate at work, the same in node and in a page's worker: the fake GPU, a mark of how far it is, and garbage made on purpose for the window to find.
 - [`lib/thread-time.mjs`](lib/thread-time.mjs) - What a thread did with its time by its CPU profile: worked, waited in a spin, slept in a wait, by who asked for it, or was idle. In every profile's report; a wait under a name it does not know fails its test.
 - [`lib/threads-stand.mjs`](lib/threads-stand.mjs) - Where every thread of a page stands when no frame comes: the word it sleeps on, or the function it runs, told from outside, the engine asked nothing (`game.mjs --stands S`, off unless asked for: a look stops them)
+- [`lib/run-opening.mjs`](lib/run-opening.mjs) - When did a program finish loading and begin to play, by general signs, and how many frames a second came after? In the reports of `game.mjs` and `webkit.mjs`, whose averages leave the load out
+- [`lib/webkit-threads.mjs`](lib/webkit-threads.mjs) - Where each worker of a WebKit page stands when no frame comes: its wait in the kernel and its stack by gdb, nothing put into the page (`webkit.mjs --stands S`)
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
 - [`lib/jsc-places.mjs`](lib/jsc-places.mjs) - Where JavaScriptCore makes objects in a source, and the source with a counter at every function and block
 - [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run
