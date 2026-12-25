@@ -12,7 +12,7 @@
  * -Embedding as the server, which registers its class object and serves the
  * call from its message loop. The client checks what it was handed and what
  * the call wrote back, one property per line, and the server leaves once the
- * client let go. With processes at once each is in a worker of its own, and
+ * client let go. With processes at once the server is in a worker of its own, and
  * the class table is the run's (`com-link.js`). A client and a server of
  * different widths are `com-pairs.itest.js`'s.
  */

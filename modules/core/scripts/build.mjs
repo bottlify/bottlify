@@ -5,6 +5,7 @@
  */
 
 import { build } from 'esbuild';
+import { bareGlobals } from './lib/bare-globals.mjs';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -199,6 +200,9 @@ if (keepDiagnostics)
 {
     console.log('diagnostics: kept in the bundle');
 }
+/** What a bundle takes from the host's global object once, in place of every use: here and not
+ * in the sources, as it is one engine's fault and every reading of the clock would have to know. */
+const HOST_GLOBALS = join(ROOT, 'scripts', 'lib', 'host-globals.js');
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
@@ -218,6 +222,7 @@ const ENGINE_BUILD = {
     sourcemap: false,
     // The built module's own directory holds the translator (below), so the
     // engine finds it without being told.
+    inject: [HOST_GLOBALS],
     define: {
         ...DIAGNOSTICS_OFF,
         'import.meta.env.BOTTLIFY_CORK': '"./cork/index.js"',
@@ -251,10 +256,8 @@ const writeFamilies = async(dir, from, options, families)=>{
 await writeFamilies(DIST, SRC, ENGINE_BUILD, {
     core: {
         page: ['index.js'],
-        // The thread a run's processes have in common.
-        engine: ['host/engine.worker.js'],
-        // A program's own thread and a child process's: a machine's layers and libraries.
-        program: ['host/program.engine.worker.js', 'host/process.worker.js'],
+        // A process's thread, the run's first or a child's: a machine's layers and libraries.
+        engine: ['host/engine.worker.js', 'host/process.worker.js'],
     },
     'core-graphics': { worker: ['host/graphics.worker.js'] },
     'core-executor': { worker: ['layers/cpu/internal/executor.worker.js'] },
@@ -276,9 +279,28 @@ await writeFamilies(join(DIST, 'cork'), CORK_SRC, {
     external: ['node:worker_threads', 'node:zlib'],
     minify: !readable,
     sourcemap: false,
+    inject: [HOST_GLOBALS],
     define: DIAGNOSTICS_OFF,
 }, { 'cork-engine': { page: ['index.js'] },
     'cork-translator': { worker: ['runtime/translator.worker.js'] } });
+// The worklet, built below, is a script of its own on the browser's audio thread.
+if (!readable)
+{
+    const built = new Map();
+    for (const dir of [DIST, join(DIST, 'cork')])
+    {
+        for (const name of (await readdir(dir)).filter(file=>file.endsWith('.js')
+            && file !== 'worklet.js'))
+        {
+            built.set(name, await readFile(join(dir, name), 'utf8'));
+        }
+    }
+    const bare = bareGlobals(built);
+    if (built.size === 0 || bare.length > 0)
+    {
+        throw new Error(`build: ${built.size} bundles; ${bare.join('; ')}`);
+    }
+}
 const vendored = await copyVendor();
 // The audio worklet runs on the browser's audio thread, loaded by URL rather
 // than imported, so it ships as a file of its own beside the module: bundled
@@ -300,7 +322,7 @@ for (const name of LEGAL)
     await copyFile(join(REPO, name), join(ROOT, name));
 }
 await writeChecksums();
-console.log('dist: core.js + engine.worker.js + program.engine.worker.js'
+console.log('dist: core.js + engine.worker.js'
     + ' + log.worker.js + graphics.worker.js'
     + ' + process.worker.js + executor.worker.js + unpacker.worker.js + cork/ + '
     + `${vendored} vendor artifacts + checksums.json`);

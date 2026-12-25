@@ -11,7 +11,7 @@ use crate::module::IMPORTED;
 use crate::x87::math;
 
 /// The words, in the order `emit-rust-regions.js` writes them.
-pub const WORDS: usize = 39;
+pub const WORDS: usize = 41;
 
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -27,6 +27,10 @@ pub struct Config {
     pub check_reads: bool,
     /// A store leaves before a page a watch is kept of: each access is tested by itself.
     pub watch_writes: bool,
+    /// The region left windows of several accesses too often: each has its own.
+    pub own_windows: bool,
+    /// A frame may have a closed page: its entry is then asked for (`frame_entry`).
+    pub closed: bool,
     /// The state and the tables lie where the instance is told, the pages' flags in a range
     /// a parameter places.
     pub placed: bool,
@@ -49,6 +53,8 @@ pub struct Config {
     pub run_top: u32,
     /// The word other executors store when they need an answer, or 0 with none beside.
     pub interrupt: u32,
+    /// Held for an access no atomic spans, or 0 where nobody is to be kept out.
+    pub lock_word: u32,
     pub state_global: u32,
     pub tables_global: u32,
     /// The page flags no access is let through with.
@@ -60,6 +66,7 @@ pub struct Config {
     pub code_hit: u32,
     pub span_hit: u32,
     pub window_hit: u32,
+    pub frame_entry: u32,
     pub transfer: u32,
     pub guest_call: u32,
     /// The call that notes where it went, and where notes go in the state block, or 0.
@@ -110,12 +117,12 @@ impl Config {
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
             flat: false, hash: false, loose: false, by_table: false, check_reads: false,
-            watch_writes: false, placed: false, moved: false, shared: false,
+            watch_writes: false, own_windows: false, closed: false, placed: false, moved: false, shared: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
-            run_top: 0, interrupt: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
+            run_top: 0, interrupt: 0, lock_word: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
             materialise: 9, code_hit: 13,
-            span_hit: 17, window_hit: 18, transfer: 0, guest_call: 0, sampled_call: 0,
+            span_hit: 17, window_hit: 18, frame_entry: 19, transfer: 0, guest_call: 0, sampled_call: 0,
             profile: 0, trap_port: 0, trap: 0, rdtsc: 0, atomic: false, tail_calls: true, roomy: true, arm_host: false,
             first: IMPORTED, entry_top: 0, checked: true, wide: false,
             narrow: false, floats: false, signs_nan: false, owes_loads: false,
@@ -145,6 +152,7 @@ impl Config {
             trap_port: words[35], trap: words[36], rdtsc: words[37], atomic: flag(13),
             tail_calls: flag(14), roomy: flag(15), check_reads: flag(16),
             watch_writes: flag(17), interrupt: words[38],
+            closed: flag(24), own_windows: flag(25), frame_entry: words[39], lock_word: words[40],
             arm_host: flag(19),
         }
     }

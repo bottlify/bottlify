@@ -23,6 +23,7 @@
 import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
+import { placeLeaving, whenLeaving } from '../system/leaving.js';
 import { journalPlaces } from './journal-places.js';
 import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
@@ -358,6 +359,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {ReturnType<typeof openEngineEnd> | null}
      */
     let pageLink = null;
+    /** Where the page says that it goes for good (`leaving.js`), in the run's memory. */
+    let leavingAt = 0;
+    /** Listens for it no more. @type {(() => void) | null} */
+    let deafToLeaving = null;
     /** @param {number} base */
     const publishJournal = async base=>{
         if (!pageLink)
@@ -407,7 +412,16 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             }
         });
         // And the page's link to its log keeper, both ends the page's to hand on.
-        post({ type: 'page-link', end: memory.b, keeper: placePageLink(run) });
+        leavingAt = placeLeaving(run);
+        deafToLeaving?.();
+        // For a device of this thread's: the graphics worker listens for its own.
+        deafToLeaving = whenLeaving(run.memory, leavingAt, ()=>{
+            // A canvas given to the graphics worker is that one's to let go of.
+            device && !canvasGiven && contextOf(viewport)?.unconfigure?.();
+            device?.destroy?.();
+        });
+        post({ type: 'page-link', end: memory.b, keeper: placePageLink(run),
+            leaving: leavingAt });
         for (const [name, payload] of toldEarly)
         {
             emit(name, payload);
@@ -607,6 +621,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     drawing = answer.worker;
                     drawingRun = run;
                     drawingLink = answer.link;
+                    drawingLink?.link.tell('graphics', 'leaving', [leavingAt]);
                     facts = answer.adapter;
                 }
                 else if (canvasGiven)
@@ -888,6 +903,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 const gpuDevice = device;
                 const run = drawingRun;
                 drawing = drawingRun = drawingLink = transport = device = null;
+                deafToLeaving?.();
+                deafToLeaving = null;
                 runs++;
                 try
                 {
@@ -1078,13 +1095,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         visibility: pageHidden=>{
             hidden = pageHidden;
         },
-        /** The page goes for good: the devices are destroyed, and nothing else is ended. */
-        leaving: ()=>{
-            drawingLink?.link.tell('graphics', 'leaving', []);
-            // A canvas given to the graphics worker is that one's to let go of.
-            device && !canvasGiven && contextOf(viewport)?.unconfigure?.();
-            device?.destroy?.();
-        },
     } };
     // Only start precedes the link. The run request itself always uses it.
     const start = async(/** @type {{ data: import('./messages.js').ToEngine }} */ { data })=>{
@@ -1113,6 +1123,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 port.onmessage = null;
             }
+            deafToLeaving?.();
             pageLink?.close();
         },
     };

@@ -29,6 +29,8 @@
  * origin is zero, and is wrong for every other one.
  */
 
+import { bySize } from '../../internal/by-size.js';
+
 /** @param {import('../contract.js').ViewportRect} rect */
 export function checkExtent(rect){
     if (!(rect.width > 0) || !(rect.height > 0))
@@ -64,8 +66,7 @@ export function viewportState(rect){
  * latched on the passes that follow.
  *
  * @param {{ width: number, height: number }} target
- * @returns {import('../contract.js').ViewportState}
+ * @returns {import('../contract.js').ViewportState}  shared by the targets of its size
  */
-export function fullTarget(target){
-    return viewportState({ x: 0, y: 0, width: target.width, height: target.height });
-}
+export const fullTarget = target=>wholeViewports(target.width, target.height);
+const wholeViewports = bySize((width, height)=>viewportState({ x: 0, y: 0, width, height }));

@@ -23,8 +23,9 @@
  *   buffer identity so a stale group cannot rebind the wrong one.
  */
 
+import { liesIn } from '../../../../system/buffer-now.js';
 import { fnv1aKey } from '../../../../system/hash.js';
-import { Use } from '../../../cache/scratch.js';
+import { Use, onNow } from '../../../cache/scratch.js';
 import { UniformBlock } from './kept-block.js';
 import { ObjectCache, generationOf } from './object-cache.js';
 
@@ -324,8 +325,7 @@ const alignTo = size=>Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
 /**
  * @typedef {{ gpu: any, taken: boolean[] }} SharedBuffer  `taken`: its places, a page each
  * @typedef {{ buffer: any, base: number, shared: SharedBuffer | null, floats: Float32Array,
- *     bytes: Uint8Array, holders: number,
- *     generation: number,
+ *     words: Uint32Array, bytes: Uint8Array, holders: number, generation: number,
  *     room: import('../../../cache/scratch.js').Scratch, busy: boolean,
  *     use: Use }} UniformPage  `base`: where in the buffer it begins, whose `shared` place that
  *     is; `use`: of the frames of late, the most of it one took
@@ -518,8 +518,15 @@ export function createUniformPool(options){
             staging = room.bytes(size, true);
             page = { ...placeOf(size), room, holders: 0, busy: false, generation: 1, use: new Use(),
                 floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2),
+                words: new Uint32Array(staging.buffer, staging.byteOffset, size >>> 2),
                 bytes: staging };
             pages.push(page);
+            const mine = page;
+            room.renewed = buffer=>{
+                mine.floats = onNow(mine.floats, buffer);
+                mine.bytes = onNow(mine.bytes, buffer);
+                staging = page.bytes;
+            };
         }
         capacity = staging.byteLength;
         ring = page.buffer;
@@ -671,7 +678,7 @@ export function createUniformPool(options){
             for (const target of pages)
             {
                 const offset = view.byteOffset - target.floats.byteOffset;
-                if (target.holders && view.buffer === target.floats.buffer && offset >= 0
+                if (target.holders && liesIn(view, target.floats) && offset >= 0
                     && offset + view.byteLength <= target.floats.byteLength)
                 {
                     addressNow.gpu = target.buffer;

@@ -111,14 +111,14 @@ const lendHeld = (model, address, length, kind)=>{
 
 test('a store that waits on a held page is counted with how long it waited and by what was'
     + ' lent, and a hold that cannot close its pages is counted refused', ()=>{
-    let closable = true;
+    let closable = /** @type {true | string} */ (true);
     /** @type {string[]} */
     const lost = [];
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
         timedOut: 0, refused: 0, untested: 0, faulted: 0, raced: 0, rewritten: 0, holds: 0,
-        waitedBy: '' });
+        refusedFor: '', waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
     const claim = reader.claim;
@@ -144,9 +144,13 @@ test('a store that waits on a held page is counted with how long it waited and b
     assert.ok(holds.hold(0x3000, 0x1000, reader));
     holds.writing(0x3000, 4);
     assert.equal(holds.figures().waited, 1);
-    closable = false;
+    closable = 'closed';
     assert.equal(holds.hold(0x5000, 0x1000, reader), null);
-    assert.equal(holds.figures().refused, 1, 'a page that could not be closed');
+    closable = 'away from home';
+    holds.hold(0x5000, 0x1000, reader);
+    holds.hold(0x6000, 0x1000, reader);
+    assert.deepEqual([holds.figures().refused, holds.figures().refusedFor],
+        [3, 'away from home 2, closed 1'], 'a page that could not be closed, and why');
     assert.deepEqual(lost, []);
 });
 
@@ -296,9 +300,12 @@ test('a range whose stores test no page is answered untested, none of it closed,
     ()=>{
         /** @type {number[]} */
         const closed = [];
-        const holds = createPageHolds({ close: address=>closed.push(address) > 0,
-            open: ()=>{}, lost: detail=>assert.fail(detail),
-            untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
+        const holds = createPageHolds({ close: address=>{
+            closed.push(address);
+            return true;
+        },
+        open: ()=>{}, lost: detail=>assert.fail(detail),
+        untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
         const { reader } = lendsReader();
         const hold = holds.hold(0x1f000, 0x2000, reader);
         assert.equal(hold && 'untested' in hold && hold.untested, true);

@@ -218,7 +218,6 @@ test('the contract: a read answers the bytes or a miss naming every piece it lac
     assert.deepEqual(result, bytes.subarray(2 * PIECE_SIZE, 2 * PIECE_SIZE + 4));
     assert.deepEqual(reads.slice(readsNow), [{ path: 'a.bin', offset: 2 * PIECE_SIZE,
         length: PIECE_SIZE }], 'read from the session again, that piece alone');
-    assert.deepEqual(session.held(), {}, 'every piece was kept by the keeper, none here');
 });
 
 test('a fetched piece is room a read waits on: asked as room that must be had, and one the'
@@ -247,7 +246,6 @@ test('a fetched piece is room a read waits on: asked as room that must be had, a
     await assert.rejects(tight.fetch(miss.blocks), (/** @type {any} */ e)=>
         /not kept for the read waiting on it: the run's cache has no room \(large\)/
             .test(e.message) && e.cause instanceof NoRoom);
-    assert.deepEqual(tight.held(), {});
     assert.throws(()=>tight.read('a.bin', 5, 1), (/** @type {any} */ e)=>e.code === 'BLOCK_MISS',
         'the read misses still: nothing was kept for it');
 

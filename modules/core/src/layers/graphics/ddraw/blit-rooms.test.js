@@ -61,7 +61,8 @@ const FORMATS = [
 /** @param {Uint8Array} bytes */
 const memoryOver = bytes=>({
     readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>bytes.slice(at, at + length),
-    writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>bytes.set(value, at),
+    writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value, from = 0,
+        length = value.length)=>bytes.set(value.subarray(from, from + length), at),
     windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
         bytes.subarray(at, at + length),
 });

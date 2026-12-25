@@ -26,6 +26,7 @@ mod edges;
 mod flags;
 mod form;
 mod integer;
+mod locked;
 mod memory;
 mod mmx;
 mod module;
@@ -37,6 +38,7 @@ mod shape;
 mod simd;
 mod sites;
 mod stops;
+mod strings;
 mod summary;
 // An operation matched by its range is named nowhere else.
 #[allow(dead_code)]

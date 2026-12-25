@@ -1164,8 +1164,9 @@ test('a turn that calls the host in a loop ends once it has held the processor t
     const ended = turn({ turnMs: 0.25 });
     assert.ok(ended >= 0.25 && ended < 0.25 + 0.13, `ended by the clock (${ended} ms)`);
     assert.ok(turn({ turnMs: 0.25, readied: true }) < 0.6, 'and for one made ready during it');
-    assert.ok(turn({ turnMs: 0.25, priority: -1 }) > 4.9,
-        'not for a lower thread, which the next turn would pass over');
+    const alone = turn({ turnMs: 0.25, priority: -1 });
+    assert.ok(alone >= 4 && alone < 4.13, 'not for a lower thread, which the next turn would pass'
+        + ` over: that one ends as the host is due its look (${alone} ms)`);
     assert.ok(turn({ turnMs: 0.25, priority: -1, starvation: 1 }) < 1.2,
         'until that one has starved');
 });
@@ -1185,7 +1186,7 @@ test('a thread parked on a host call is not a candidate for a turn', ()=>{
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
 
@@ -1222,7 +1223,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
         skipTo: deadline=>{
             const jump = Math.max(0, deadline - clock);
             clock = deadline;
-            return jump;
+            return jump > 0;
         },
     });
     const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
@@ -2047,6 +2048,7 @@ test('a thread of higher priority woken by the running one takes the processor a
     assert.equal(cpu.stops, 1);
     assert.equal(sched.runOnce().ran, worker, 'and the worker has the next turn');
     assert.equal(sched.diagnostics().preemptions, 1);
+    assert.deepEqual(sched.diagnostics().recentWakes, ['worker by main (running) preempting']);
 });
 
 test('a thread woken at the same priority or lower waits for the slice to end', ()=>{
@@ -2333,7 +2335,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;
-            return skipped;
+            return skipped > 0;
         } });
     const long = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'long' });
     long.home = home;

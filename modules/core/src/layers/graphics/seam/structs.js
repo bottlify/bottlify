@@ -581,19 +581,21 @@ function putColour(floats, at, colour){
  */
 const fieldOrders = new WeakMap();
 
+/** @type {string[]} */
+const NO_FIELDS = [];
+
 /** @param {Record<string, number>} layout */
-function fieldOrder(layout){
-    let known = fieldOrders.get(layout);
-    if (!known)
-    {
-        /** @type {[string, number][]} */
-        const order = Object.entries(layout).filter(([name])=>name !== 'SIZE');
-        order.sort((a, b)=>a[1] - b[1]);
-        const shared = order.some(([, offset], i)=>i > 0 && order[i - 1][1] + 4 > offset);
-        const pointers = order.map(([name])=>name).filter(name=>wideKind(layout, name) === 'ptr');
-        known = { order, shared, pointers: pointers.length > 0 ? pointers : null };
-        fieldOrders.set(layout, known);
-    }
+const fieldOrder = layout=>fieldOrders.get(layout) ?? orderFields(layout);
+
+/** Apart from the look each structure makes. @param {Record<string, number>} layout */
+function orderFields(layout){
+    /** @type {[string, number][]} */
+    const order = Object.entries(layout).filter(([name])=>name !== 'SIZE');
+    order.sort((a, b)=>a[1] - b[1]);
+    const shared = order.some(([, offset], i)=>i > 0 && order[i - 1][1] + 4 > offset);
+    const pointers = order.map(([name])=>name).filter(name=>wideKind(layout, name) === 'ptr');
+    const known = { order, shared, pointers: pointers.length > 0 ? pointers : null };
+    fieldOrders.set(layout, known);
     return known;
 }
 
@@ -613,7 +615,8 @@ const wideKind = (layout, name)=>{
 /**
  * The run a structure is put together in (Cellar's memory): a place of its memory, given back.
  *
- * @typedef {{ memory: { buffer: ArrayBufferLike }, place: (bytes: number) => number,
+ * @typedef {{ memory: { buffer: ArrayBufferLike },
+ *     place: (bytes: number, options?: { name?: string }) => number,
  *     give: (at: number) => void }} StagingRun
  */
 
@@ -661,7 +664,7 @@ export function createFields(memory){
                     + ' put together in');
             }
             const bytes = Math.max(STAGED_LEAST, count * 4);
-            const at = run.place(bytes);
+            const at = run.place(bytes, { name: 'com' });
             if (placedAt >= 0)
             {
                 run.give(placedAt);
@@ -769,7 +772,7 @@ export function createFields(memory){
          * @param {string[]} [floats]  Fields to read as floats rather than dwords.
          * @returns {Record<string, number>}
          */
-        readStruct(address, layout, floats = []){
+        readStruct(address, layout, floats = NO_FIELDS){
             /** @type {Record<string, number>} */
             const out = {};
             const { order, pointers } = fieldOrder(layout);
@@ -877,3 +880,11 @@ export function createFields(memory){
         return scratch.getFloat32(0, true);
     }
 }
+
+/**
+ * What a map gave: the address handed out, and the distance between its rows and its slices.
+ *
+ * @typedef {{ hr: number, address: number, rowPitch: number, depthPitch: number }} Mapped
+ * @typedef {(mapped: Mapped, out: number, resource: any) => number} MapAnswer  writes it where
+ *     the program asked, and answers the call
+ */

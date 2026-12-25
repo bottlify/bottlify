@@ -5,111 +5,49 @@
  */
 
 /**
- * Resources one device makes and another opens: a texture made shared is
- * named by a handle, and a device that opens the handle has an object of its
- * own over the same storage (the renderer's backing, `render.js`). Every
- * device a root makes shares one GPU, so the storage is one texture and the
- * devices see each other's writes in the order their work reaches it.
- *
- * A legacy (KMT) handle is a number in the system's range for them
- * (0xc0000000 and up), not a handle of the process: it is never closed or
- * duplicated. An NT handle is a kernel object of the process (`DxgkSharedResource`),
- * made by IDXGIResource1::CreateSharedHandle, which names the same share.
- *
- * A keyed mutex is the share's: one key, and the device whose object holds
- * it. It is acquired with the key it was last released with (zero at first),
- * held by one device at a time, and abandoned when the object that held it
- * goes: from then on it answers WAIT_ABANDONED (test_keyed_mutex).
+ * What a share (`internal/sharing.js`) is to Direct3D 10: how it describes a texture of
+ * Direct3D 9's, and the keyed mutex. That is one key, and the device whose object holds it:
+ * acquired with the key it was last released with (zero at first), and abandoned when the object
+ * that held it goes (test_keyed_mutex).
  */
 
 import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
-import { DXGI_ERROR_INVALID_CALL, S_OK } from './constants.js';
+import { wake } from '../internal/sharing.js';
+import {
+    D3D10_BIND, D3D10_RESOURCE_MISC, D3D10_USAGE, DXGI_ERROR_INVALID_CALL, DXGI_FORMAT, S_OK,
+} from './constants.js';
+
+/** @typedef {import('../internal/sharing.js').Share} Share */
 
 const WAIT_ABANDONED = 0x80;
 const WAIT_TIMEOUT = 0x102;
 const INFINITE = 0xffffffff;
 
-/** Where the legacy handles start: is_kmt_handle in Windows' tests is `h & 0xc0000000`. */
-const FIRST_KMT = 0xc0000100;
+/**
+ * The formats both name, by D3DFORMAT, where the GPU keeps a surface of either as the same
+ * texture: BGRA alone of the eight-bit ones (test_shared_resource_d3d9, d3d11).
+ */
+const DXGI_OF = Object.freeze({ 21: DXGI_FORMAT.B8G8R8A8_UNORM, 22: DXGI_FORMAT.B8G8R8X8_UNORM,
+    113: DXGI_FORMAT.R16G16B16A16_FLOAT });
+
+/** @param {number} format  a DXGI_FORMAT @returns {number} its D3DFORMAT, or 0 */
+export const d3dFormatOf = format=>Number(Object.entries(DXGI_OF)
+    .find(([, one])=>one === format)?.[0] ?? 0);
 
 /**
- * @typedef {Object} Share
- * @property {number} key  The legacy handle; also what an NT handle names.
- * @property {boolean} nt  Made with SHARED_NTHANDLE: opened only by an NT handle.
- * @property {any} resource  The object it was made as.
- * @property {any} backing  The renderer's storage every object of it shares.
- * @property {readonly string[]} interfaces  What every object of it answers to.
- * @property {number} holders  Objects over it that are alive.
- * @property {{ key: number, owner: any, abandoned: boolean,
- *     waiters: Set<() => void> } | null} mutex
+ * A texture of Direct3D 9's as Direct3D 10 describes it, or null where it has no format for it.
+ *
+ * @param {number} width @param {number} height @param {number} levels @param {number} format
  */
-
-export function createSharing(){
-    let next = 0;
-    /** @type {Map<number, Share>} */
-    const shares = new Map();
-
-    return {
-        /**
-         * @param {any} resource @param {any} backing
-         * @param {{ nt: boolean, keyed: boolean, interfaces: readonly string[] }} kind
-         * @returns {Share}
-         */
-        share(resource, backing, kind){
-            const key = (FIRST_KMT + 4 * next++) >>> 0;
-            /** @type {Share} */
-            const made = { key, nt: kind.nt, resource, backing, interfaces: kind.interfaces,
-                holders: 1,
-                mutex: kind.keyed ? { key: 0, owner: null, abandoned: false, waiters: new Set() }
-                    : null };
-            shares.set(key, made);
-            return made;
-        },
-
-        /** @param {number} key @returns {Share | null} */
-        find(key){
-            return shares.get(key >>> 0) ?? null;
-        },
-
-        /** @param {Share} share */
-        hold(share){
-            share.holders++;
-        },
-
-        /**
-         * An object over a share is gone: a mutex it held is abandoned, and the
-         * share with its last object.
-         *
-         * @param {Share} share @param {any} device  the device the object was of
-         * @returns {boolean} whether it was the last
-         */
-        letGo(share, device){
-            const mutex = share.mutex;
-            if (mutex && mutex.owner === device)
-            {
-                mutex.owner = null;
-                mutex.abandoned = true;
-                wake(mutex);
-            }
-            share.holders--;
-            if (share.holders > 0)
-            {
-                return false;
-            }
-            shares.delete(share.key);
-            return true;
-        },
-    };
-}
-
-/** @param {NonNullable<Share['mutex']>} mutex */
-function wake(mutex){
-    for (const waiter of mutex.waiters)
-    {
-        waiter();
-    }
-}
+export const describedShare = (width, height, levels, format)=>{
+    const Format = /** @type {Record<number, number>} */ (DXGI_OF)[format];
+    return Format === undefined ? null : Object.freeze({
+        Width: width, Height: height, MipLevels: levels, ArraySize: 1, Format,
+        SampleDesc: Object.freeze({ Count: 1, Quality: 0 }), Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.SHADER_RESOURCE | D3D10_BIND.RENDER_TARGET, CPUAccessFlags: 0,
+        MiscFlags: D3D10_RESOURCE_MISC.SHARED });
+};
 
 /**
  * IDXGIKeyedMutex::AcquireSync for a device's object.

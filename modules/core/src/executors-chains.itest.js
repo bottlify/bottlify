@@ -18,6 +18,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { launched, tablesOfLaunched } from '../../../tools/fixtures/launched.mjs';
 import { createApp } from './app.js';
 import { EXECUTORS_WAIT_MS } from './layers/kernel/internal/threads.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -314,17 +315,15 @@ test('a process in a worker of its own opens the executors its threads want, as 
             ],
         };
     });
-    // Concurrency 2 puts the process in a worker that joined the run's memory, as
-    // the launcher runs every process; the cores are what an unnamed count gives.
-    const app = await createApp({ executable, cpu: atOnce(3),
-        concurrency: 2 });
+    // The cores are what an unnamed count gives.
+    const app = await createApp(launched({ executable, cpu: atOnce(3) }));
+    const tables = tablesOfLaunched(app);
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
-        const tables = await app.diagnostics();
-        const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
-        assert.equal(cpu?.metrics?.executors?.length, 2, 'executors open; did not open:'
-            + ` ${JSON.stringify(cpu?.metrics?.executorsUnopened)}`);
+        const cpu = tables('cpu', true);
+        assert.equal(cpu?.executors?.length, 2, 'executors open; did not open:'
+            + ` ${JSON.stringify(cpu?.executorsUnopened)}`);
     }
     finally
     {
@@ -938,8 +937,8 @@ test('a process that pins itself to the second processor and sleeps runs on ther
     }
 });
 
-test('a launcher in a worker of its own whose executors fail under its threads starts its game and'
-    + ' exits, the run unbroken', { timeout: 120000 }, async t=>{
+test('a launcher whose executors fail under its threads starts its game, in a worker, and exits,'
+    + ' the run unbroken', { timeout: 120000 }, async t=>{
     // Each executor's worker fails at its first slice asked while it sleeps between
     // slices, and closes its side of the link (`executor-failed.fixture.js`): the
     // next pump of the process's side threw Fenced into the launcher's run, and the

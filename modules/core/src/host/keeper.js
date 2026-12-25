@@ -25,8 +25,8 @@
  * crash popup is built from -- is answered at once.
  *
  * Where processes run in workers of their own, each hands over its own tables
- * (`process`) and takes them back before it goes; the block is then the run's
- * journal alone, and the derived views are of the process that presents.
+ * (`process`) and takes them back before it goes; the block is the journal of them all and the
+ * tables of the program on the engine's thread. The derived views are of the one that presents.
  *
  * It is deliberately not a transport for the writer: a record never crosses as
  * a message on the way in. `attach` hands over memory, and the keeper reads it
@@ -107,9 +107,8 @@ export function serveKeeper(port, options = {}){
     /** The reader over the current block, or null before one is attached. */
     /** @type {ReturnType<typeof createLogReader> | null} */
     let reader = null;
-    /** Whether the block above holds no program: the run's processes are in workers. */
-    let across = false;
-    /** Each such process's tables, by its id, the last started last. @type {Map<number,
+    /** The tables of each process in a worker of its own, by its id, the last started last.
+     * @type {Map<number,
      *     ReturnType<typeof createLogReader>>} */
     const processes = new Map();
     /** The next sequence the poll cursor reads from. */
@@ -175,13 +174,13 @@ export function serveKeeper(port, options = {}){
     };
 
     /**
-     * The tables of the run's program: of the processes in workers the one
-     * that presents - the most frames in its table, the later of two alike -
-     * or the block's, where they run on the engine's thread.
+     * The tables of the run's program: of the block's, whose program runs on the engine's
+     * thread, and of the processes in workers, the one that presents - the most frames in
+     * its table, the later of two alike.
      */
     const program = ()=>{
-        let presenting = across ? null : reader;
-        let most = 0;
+        let presenting = reader;
+        let most = reader?.table('log', 'frames')?.used() ?? 0;
         for (const each of processes.values())
         {
             const frames = each.table('log', 'frames')?.used() ?? 0;
@@ -369,10 +368,8 @@ export function serveKeeper(port, options = {}){
             },
             /**
              * @param {unknown} places @param {number} sequenceBase
-             * @param {boolean} [alone]  the run's journal alone, its processes in workers
              */
-            attach(places, sequenceBase, alone = false){
-                across = alone;
+            attach(places, sequenceBase){
                 // Drain the old journal once more before switching readers.
                 poll();
                 reader = createLogReader({ memory: journalPlaces(places, end.memory) });
