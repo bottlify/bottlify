@@ -10,7 +10,7 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
-    closeTables, f64Table, fillWords, i32Table, lastingI32Table, LastingWords, leaveWorkspace,
+    atWorkspaceEnd, closeTables, f64Table, fillWords, i32Table, lastingI32Table, LastingWords, leaveWorkspace,
     listOf, openTables, optionalTables, placeWorkerWorkspace, placeWorkspace, placeWorkspaceIn,
     releaseWorkspace, u8Table, wordTable, workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
@@ -25,6 +25,23 @@ test('a thread with no workspace placed refuses to translate, naming the thread'
     const said = await new Promise(resolve=>worker.once('message', resolve));
     await worker.terminate();
     assert.match(String(said), /no translation workspace was placed on thread 'emitter'/);
+});
+
+test('a worker placed again in its range of a memory that grew meanwhile keeps what it kept', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 8, maximum: 32, shared: true });
+    let left = 0;
+    atWorkspaceEnd(()=>left++);
+    placeWorkerWorkspace(memory, 65536, 65536);
+    left = 0;
+    for (let batch = 0; batch < 3; batch++)
+    {
+        memory.grow(1);
+        placeWorkerWorkspace(memory, 65536, 65536);
+    }
+    assert.equal(left, 0);
+    placeWorkerWorkspace(memory, 2 * 65536, 65536);
+    assert.equal(left, 1, 'another range');
+    releaseWorkspace();
 });
 
 test('a table taken outside every scope is an error', ()=>{
