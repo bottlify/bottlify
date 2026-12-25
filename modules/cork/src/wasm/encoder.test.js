@@ -426,7 +426,7 @@ test('a body done with hands its buffer to the next as big, its bytes taken firs
     const first = new Body(4096);
     for (let i = 0; i < 3000; i++)
     {
-        first.byte(i & 0x7f);
+        first.look().byte(i & 0x7f);
     }
     const kept = first.toBytes();
     first.release();
@@ -434,12 +434,12 @@ test('a body done with hands its buffer to the next as big, its bytes taken firs
     const second = new Body(4096);
     for (let i = 0; i < 3000; i++)
     {
-        second.byte(0x7f - (i & 0x7f));
+        second.look().byte(0x7f - (i & 0x7f));
     }
     assert.deepEqual(kept.subarray(0, 3), Uint8Array.of(0, 1, 2), 'taken bytes are a copy');
     assert.deepEqual(second.toBytes().subarray(0, 3), Uint8Array.of(0x7f, 0x7e, 0x7d));
     // Written again, a released body takes a buffer of its own.
-    first.byte(5);
+    first.look().byte(5);
     assert.deepEqual([...first.toBytes()], [5, 0x0b]);
 });
 
@@ -833,7 +833,8 @@ test('idle body buffers have a byte ceiling across all sizes and never include a
         trimBodyBuffers();
         const active = new Body(4096);
         active.byte(7);
-        // Five at once to exercise both the per-size count and the largest class.
+        // Five at once to exercise both the per-size count and the largest class. The least a
+        // body has is 8 KB.
         for (let size = 128; size <= 1 << 20; size *= 2)
         {
             const bodies = Array.from({ length: 5 }, ()=>new Body(size));
@@ -842,14 +843,14 @@ test('idle body buffers have a byte ceiling across all sizes and never include a
                 body.release();
             }
         }
-        assert.equal(trimBodyBuffers(), 4 * (2 * 128 * 1024 - 128));
+        assert.equal(trimBodyBuffers(), 4 * (2 * 128 * 1024 - 8192));
         assert.equal(trimBodyBuffers(), 0);
         assert.deepEqual([...active.toBytes()], [7, 0x0b]);
         active.release();
         const reused = new Body(4096);
         assert.equal(trimBodyBuffers(), 0, 'a borrowed buffer is no longer idle');
         reused.release();
-        assert.equal(trimBodyBuffers(), 4096);
+        assert.equal(trimBodyBuffers(), 8192);
         new Body(1024 * 1024).release();
         assert.equal(trimBodyBuffers(), 0, 'a large batch leaves no spare');
     });
@@ -891,7 +892,7 @@ function batchModule(seed, regions){
             }
             else
             {
-                b.localGet(next(3)).i32const(next(1 << 20)).op(0x6a).localSet(next(3));
+                b.look().localGet(next(3)).i32const(next(1 << 20)).op(0x6a).localSet(next(3));
             }
         }
         const out = m.layout(b);
@@ -900,7 +901,7 @@ function batchModule(seed, regions){
         {
             for (let i = next(200); i > 0; i--)
             {
-                out.i32const(i).drop();
+                out.look().i32const(i).drop();
             }
         }
         const index = m.function(type, [ValType.i32, ValType.i32, ValType.i64], out,
@@ -955,10 +956,11 @@ test('a batch\'s module is made with its own bytes and little beside them', ()=>
         + ` ${made.largest}`;
     console.log(report);
     // Beside the module, the chunks its bodies are copied into and the buffers its biggest
-    // bodies grew through: no buffer grows with the batch (it was 2.95x, up to 16 MiB).
+    // bodies grew through: no buffer grows with the batch (it was 2.95x, up to 16 MiB), and
+    // none passes the longest body, of 250 KB here, and the room for its fixups.
     assert.ok(beside <= module.length * 1.3, report);
     assert.ok(made.sizes.filter(size=>size !== module.length + 128)
-        .every(size=>size <= 1 << 18), report);
+        .every(size=>size <= 300 * 1024), report);
     trimBodyBuffers();
 });
 
@@ -1022,7 +1024,7 @@ function randomModule(seed, prepared = false){
             {
                 b.hint(b.length);
             }
-            b.byte(next(256));
+            b.look().byte(next(256));
         }
         const locals = Array.from({ length: next(12) }, ()=>[ValType.i32, ValType.i64][next(2)]);
         const at = next(5) === 0 && reserved.length > 0 ? reserved.pop() : undefined;
@@ -1086,7 +1088,7 @@ test('a layout keeps its bytes through chunk growth and other functions until en
             const count = next(2) ? next(64) : 150000 + next(1000);
             for (let j = 0; j < count; j++)
             {
-                body.nop();
+                body.look().nop();
             }
             if (layout)
             {
@@ -1178,7 +1180,10 @@ test('a body taken again is as one just made, whatever it held', ()=>{
     for (let turn = 0; turn < 3; turn++)
     {
         const draft = m.draft(64);
-        assert.deepEqual({ ...draft }, { ...new Body(64) }, `draft ${turn}`);
+        const { buffer, limit, ...held } = draft;
+        const { buffer: other, limit: most, ...fresh } = new Body(64);
+        assert.ok(limit > most && buffer.length > other.length, 'the largest room there is');
+        assert.deepEqual(held, fresh, `draft ${turn}`);
         draft.unlikely().localGet(0).if().call(0).end().localGet(0).localSet(0);
         Object.assign(draft, { written: {}, exposed: {}, must: {}, mustDepth: 1, space: {},
             frames: {}, memory64: {}, range: 3, bases: {}, ranged: true });
@@ -1206,4 +1211,20 @@ test('a region\'s function is named by its address as by the same text', ()=>{
         assert.deepEqual(module((m, index)=>m.nameRegion(index + 1, address, true)),
             module((m, index)=>m.nameFunction(index + 1, `${text}-copies`)));
     }
+});
+
+test('a body written past the room it looked for is refused, not cut short', ()=>{
+    const long = (/** @type {Body} */ b)=>{
+        // More than any buffer it may have been given holds.
+        for (let i = 0; i < 40_000; i++)
+        {
+            b.nop();
+        }
+        return b;
+    };
+    const past = /bytes written from one look for room to the next/;
+    assert.throws(()=>long(new Body()).look(), past);
+    assert.throws(()=>long(new Body()).toBytes(), past);
+    const m = new ModuleBuilder();
+    assert.throws(()=>m.function(m.type({ params: [], results: [] }), [], long(new Body())), past);
 });

@@ -7567,6 +7567,7 @@ export class RegionEmitter extends Reused {
             this.flagsAfter = flags & ~LIVE;
             this.flagsAfterOf = instruction;
             this.current = instruction;
+            this.b.look();
             this.at = i;
             this.owesResult = i === block.instructions.length - 2 && this.owesTo(block);
             this.staleCheck = false;
