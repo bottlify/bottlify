@@ -230,10 +230,12 @@ test('every runtime routine a call is made as, called and through an import: the
             const known = { name, does, lead, precise, body: helper.body, length: body.length,
                 hash: fingerprint(at=>body[at], 0, body.length),
                 ...helper.word === undefined ? {} : { word: 2 } };
-            const held = new Map([[FUNCTION, body], [SLOT, dword(FUNCTION)],
-                [STUB, [0xff, 0x25, ...dword(SLOT)]]].flatMap(([at, bytes])=>
-                /** @type {number[]} */ (bytes).map((byte, k)=>
-                    [(at) + k, byte])));
+            const held = new Map();
+            for (const [at, bytes] of /** @type {[number, number[]][]} */ ([[FUNCTION, body],
+                [SLOT, dword(FUNCTION)], [STUB, [0xff, 0x25, ...dword(SLOT)]]]))
+            {
+                bytes.forEach((byte, k)=>held.set(at + k, byte));
+            }
             // Two on the x87's stack, a push, a byte written, the call, the flags left.
             const first = [0xd9, 0xe8, 0xd9, 0xeb, 0x53, 0xb0, 5];
             const at = 0x80000 + first.length;
