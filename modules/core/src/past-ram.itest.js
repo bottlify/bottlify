@@ -73,7 +73,7 @@ for (const [heap, ram] of [[260, 256], [330, 256], [500, 256], [700, 512]])
             const short = await run(program, { ram, cores });
             assert.equal(short.code, roomy.code);
             assert.ok(short.given > ram * MIB && short.frames.pagesIn > 0, `${short.given} given`);
-            assert.deepEqual(ownLosses(short.lost), []);
+            assert.deepEqual(short.lost, []);
         });
     }
 }
