@@ -98,7 +98,8 @@ export function placeCommandRing(block, ring, guest, bytes = COMMAND_RING_BYTES)
  * A device's lock (`SHADOW.HELD`) as the host takes it: once, however deep
  * its calls into one another go, the host being one thread; a routine on
  * another executor may hold it for some instructions, and one held past
- * `HELD_WAIT_MS` (a thread that faulted inside it) is taken from it, said.
+ * `HELD_WAIT_MS` (a thread put off inside it: the program's memory is read before
+ * it is taken) is taken from it, said.
  * Let go with an atomic store, as a routine's own is: what the host wrote
  * under it is there for the routine that takes it next; a routine that found
  * it taken wrote its mark over the host's, so the word is cleared whatever

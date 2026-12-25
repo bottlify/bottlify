@@ -348,6 +348,9 @@ flowchart TB
   word, with `xchg`: the engine makes both atomic there. The host reads each length with an
   atomic load before the record, and lets the lock go with an atomic swap. What the routine
   wrote before, the vertices the program wrote before the call included, is then there too.
+  A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
+  a pointer that faults is the program's fault there, with nothing left half done. Every version's
+  does so.
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
