@@ -355,6 +355,8 @@ const EMITTED = {
     302: '33c0b4116ae1d266',
     // A region's copies look at the x87 top before they go back into it.
     311: '4f9a2de6d64d4681',
+    // Where the flags are known dead past a way out, of the record its kind alone is stored: none.
+    314: 'b0fa5f1b97379be0',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

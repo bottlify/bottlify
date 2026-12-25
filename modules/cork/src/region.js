@@ -147,6 +147,12 @@ const TERMINAL = new Set(['ret', 'indirect', 'call', 'trap', 'hlt', 'refused', '
 /** The blocks of a region, at most, unless forming says otherwise (the runtime's
  * `maxRegionBlocks`). */
 export const REGION_BLOCKS = 128;
+/**
+ * The kinds of way out a region's epilogue stores for (`planPaths`): all it
+ * writes, and the sets of locals most of its ways out need. Each kind's stores
+ * are written once in the epilogue, the kinds joining after them.
+ */
+export const EXIT_KINDS = 8;
 const REGION_BYTES = 8192;
 /** The callee a direct call is formed into its caller with, at most: a leaf,
  * or one with direct calls of its own (formed one level deep; the runtime's

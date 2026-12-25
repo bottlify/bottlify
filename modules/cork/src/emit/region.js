@@ -97,7 +97,8 @@ const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { BlockEdges, FLAGS, JUMP, TEST } from './edges.js';
 import { owedInto, owesBytes, touch, writesLow } from './low-bytes.js';
-import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../region.js';
+import { EXIT_KINDS, SITE, callsOut, guestOf, inlineReturns, sited, withBlocks }
+    from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
@@ -318,13 +319,6 @@ export const Local = Object.freeze({
  * it leaves for the host.
  */
 export const STATE_PARAMS = 6;
-
-/**
- * The kinds of way out a region's epilogue stores for (`planPaths`): all it
- * writes, and the sets of locals most of its ways out need. Each kind's stores
- * are written once in the epilogue, the kinds joining after them.
- */
-const EXIT_KINDS = 8;
 
 // Only scratch can have several types in one function. Numeric wasm types
 // run down from i32 to v128.
@@ -581,6 +575,7 @@ const NO_BLOCKS = [];
  * @property {number} [guestCall]  with `callReturn`, the module's function a call out of a region
  *     goes by (`addGuestCall`)
  * @property {number} [sampledCall]  with a call profile, an indirect call's
+ * @property {number} exitKinds  the groups of stores a region's ways out share (`EXIT_KINDS`)
  * @property {boolean} [crossTailCalls] false: a transfer to a region of another module leaves
  *     for the host's loop rather than tail-calling into the other instance (`finishModule`)
  * @property {boolean} [countTransfers] each transfer through the hash adds one to the
@@ -725,7 +720,8 @@ export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
  *     resume?: boolean, callReturn?: boolean,
  *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean, flat?: boolean,
  *     watchWrites?: boolean,
- *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
+ *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean,
+ *     exitKinds?: number }}
  *     [options]  expansion: told every instruction's wasm bytes as it is emitted
  *     (`tools/translator/cork-asm.mjs --expansion`), in a diagnostic build only; markBlocks: each block
  *     marked for the machine code (`blockMark`), likewise; checkReads: an
@@ -757,7 +753,8 @@ export function prepareModule(m, given, features, memory = {},
         place = 0, profileCalls = false, resume = false, callReturn = false,
         looseStacks = false, atomic = false,
         checkReads = false, watchWrites = false, flat = false, expansion = null,
-        markBlocks = false, crossTailCalls = true, checkTransfers = false } = {})
+        markBlocks = false, crossTailCalls = true, checkTransfers = false,
+        exitKinds = EXIT_KINDS } = {})
 {
     const layout = flat ? flatLayout(given) : given;
     const width = widthOf(layout, features);
@@ -815,7 +812,7 @@ export function prepareModule(m, given, features, memory = {},
     const context = {
         shut: shutTo(layout, flat), given,
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
-        leaveOut, ...bases, ...helpers,
+        leaveOut, exitKinds, ...bases, ...helpers,
     };
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && hashed && checkTransfers)
     {
@@ -1789,7 +1786,9 @@ const NO_ADDRESSES = Object.freeze([]);
 // then the tail's branch depth.
 const AT = 0, DEPTH = 1, CODE = 2, EMPTY_RECORD = 3, POINT = 4, LINK = 5, EXIT_WORDS = 6;
 const DYNAMIC = -1;
-const SOURCE = 0, SNAPSHOT = 1, STORES = 2, POINT_WORDS = 3;
+/** A point's row: its block or call, what some way to it wrote and what every way did as
+ * `storeBit`s, and what it stores. */
+const SOURCE = 0, WRITTEN = 1, MUST = 2, STORES = 3, POINT_WORDS = 4;
 const RETURN_STORE = -1, FULL_STORE = -2;
 /** The columns of a tail's row (`exitTails`): the ways out alike, chained through `LINK`. */
 const TAIL_CODE = 0, TAIL_EMPTIED = 1, TAIL_ENTRY = 2, TAIL_HEAD = 3, TAIL_WAYS = 4;
@@ -1866,26 +1865,16 @@ class Fixups {
     }
 }
 
-// In a placed 32-bit layout the range takes ebx's parameter and ebx
-// moves past local 31. The snapshot keeps ebx in its usual bit.
-const EBX_BIT = WIDTH_32.regLocal[3];
+/** Where a register's local past 31 (long mode's upper ones, a placed layout's ebx) has its
+ * bit in a word of the state's locals (`LocalSet.stateBits`): 40 to 47 at bits 24 to 31,
+ * whose own locals are scratch. */
+const UPPER_BIT = 16;
 
-/** @param {number} local */
-const storeBit = local=>1 << (local >= 32 ? EBX_BIT : local);
+/** A local of the guest's state as a bit. @param {number} local */
+const storeBit = local=>1 << (local >= 32 ? local - UPPER_BIT : local);
 
 /** The record's fields as `storeBit`s. */
 const RECORD_BITS = RECORD_FIELDS.reduce((bits, { local })=>bits | storeBit(local), 0);
-
-/** The `storeBit`s of the locals of `stored` a mask names, bit k its k-th.
- * @param {Int32Array} stored @param {number} mask */
-function storesOf(stored, mask){
-    let bits = 0;
-    for (let k = 0; k < stored.length; k++)
-    {
-        bits |= mask & 1 << k ? storeBit(stored[k]) : 0;
-    }
-    return bits;
-}
 
 /** @param {number} mask */
 function bitsIn(mask){
@@ -2361,8 +2350,6 @@ export class RegionEmitter extends Reused {
         /** Whether some store of the record may follow a way that did not write
          * it (`planPaths`): then its fields are loaded, not left in the block. */
         this.recordMixed = false;
-        // Only i386 uses path stores. Its registers and flags fit in the
-        // low sixteen local bits, so two snapshots share a word.
         this.points = this.kept.points;
         this.pointWords = 0;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
@@ -2624,6 +2611,8 @@ export class RegionEmitter extends Reused {
         /** What the ways out store and each kind's part of it, as bits (`planPaths`).
          * @type {Int32Array} */
         this.storedLocals = NO_WORDS;
+        /** They as `storeBit`s. */
+        this.storedBits = 0;
         /** @type {Words} */
         this.kindMasks = NO_WORDS;
         /** The codes several ways out share (`exitTails`). @type {Words} */
@@ -3906,11 +3895,11 @@ export class RegionEmitter extends Reused {
                 }
                 const code = exits.get(at + CODE);
                 const emptied = exits.get(at + EMPTY_RECORD) !== 0;
+                const entry = this.exitEntry(at);
                 if (code !== DYNAMIC)
                 {
-                    this.exitCode(code, emptied && this.pathStores);
+                    this.exitCode(code, emptied && this.pathStores, this.kindMasks[entry]);
                 }
-                const entry = this.exitEntry(at);
                 b.br(!this.pathStores && emptied ? depth - 1
                     : entry === 0 ? depth : depth + tailBlocks + entry);
                 continue;
@@ -4275,7 +4264,8 @@ export class RegionEmitter extends Reused {
             const at = k * TAIL_WORDS;
             const entry = this.tails[at + TAIL_ENTRY];
             b.byte(0x0b);
-            this.exitCode(this.tails[at + TAIL_CODE], this.tails[at + TAIL_EMPTIED] !== 0);
+            this.exitCode(this.tails[at + TAIL_CODE], this.tails[at + TAIL_EMPTIED] !== 0,
+                kindMasks[entry]);
             if (k < tails - 1 || entry > 0)
             {
                 b.br(tails - 1 - k + entry);
@@ -4293,7 +4283,7 @@ export class RegionEmitter extends Reused {
             }
             for (let k = 0; k < storedLocals.length; k++)
             {
-                if (kindMasks[j] & 1 << k)
+                if (kindMasks[j] & storeBit(storedLocals[k]))
                 {
                     this.storeLocal(b, storedLocals[k]);
                 }
@@ -4641,39 +4631,29 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * What a point must store, as bits of `storedLocals`.
+     * What a point must store, as `storeBit`s.
      * @param {number} point @param {boolean} returning @param {ArrayLike<LocalSet>} onEntry
+     * @param {boolean} [emptied]  the flags are written before they are read past it: of the
+     *     record its kind alone, which says that there is none, or whoever looks before that
+     *     write (a fault's handler) would take an earlier one for the flags
      */
-    dirtyAt(point, returning, onEntry){
-        const { points, storedLocals: stored } = this;
+    dirtyAt(point, returning, onEntry, emptied = false){
+        const { points } = this;
         const source = points.get(point + SOURCE);
-        const entered = source > 0 ? onEntry[source - 1] : null;
-        const written = points.get(point + SNAPSHOT) & 0xffff;
-        const must = points.get(point + SNAPSHOT) >>> 16;
+        const entered = source > 0 ? onEntry[source - 1].stateBits() : -1;
         // Exit tails share their stores. Only a return can omit fields
         // of a record its own block wrote on every path.
-        const mine = returning && (must & 1 << Local.kind) !== 0;
-        let due = 0;
-        for (let k = 0; k < stored.length; k++)
-        {
-            const local = stored[k];
-            if ((written & storeBit(local)) || ((entered === null || entered.has(local))
-                && (!mine || !this.isRecordField(local))))
-            {
-                due |= 1 << k;
-            }
-        }
-        return due;
+        const mine = returning && (points.get(point + MUST) & 1 << Local.kind) !== 0;
+        return this.storedBits & (emptied ? ~RECORD_BITS | 1 << Local.kind : -1)
+            & (points.get(point + WRITTEN) | entered & (mine ? ~RECORD_BITS : -1));
     }
 
-    /** A store's read of `local`, which its stretch of code exposes unless it wrote it.
-     * @param {LocalSet | undefined} exposed @param {number} local @param {number} must */
-    noteRead(exposed, local, must){
-        this.recordMixed ||= this.isRecordField(local) && !(must & 1 << Local.kind);
-        if (!(must & storeBit(local)))
-        {
-            exposed?.add(local);
-        }
+    /** A store's reads of the locals of `bits`, which its stretch of code exposes unless it
+     * wrote them. @param {LocalSet | undefined} exposed @param {number} bits
+     * @param {number} must */
+    noteReads(exposed, bits, must){
+        this.recordMixed ||= (bits & RECORD_BITS) !== 0 && !(must & 1 << Local.kind);
+        exposed?.addState(bits & ~must);
     }
 
     /**
@@ -4683,7 +4663,7 @@ export class RegionEmitter extends Reused {
      * call's return, after which the block holds everything -- of what lives in
      * the state block between regions: the registers the parameters do not
      * carry, the record's fields and the flags word. The ways out share one
-     * epilogue: its stores are of a few kinds (`EXIT_KINDS`), all the region
+     * epilogue: its stores are of a few kinds (`exitKinds`), all the region
      * writes and the sets most ways out need, each in a block of its own after
      * `$out` that joins the rest after its stores, and a way out branches to the
      * least kind that holds what it needs. A chain of stores, each way out
@@ -4705,60 +4685,75 @@ export class RegionEmitter extends Reused {
         const { width } = this;
         const stored = this.storedOf(main);
         this.storedLocals = stored;
+        let all = 0;
+        for (let k = 0; k < stored.length; k++)
+        {
+            all |= storeBit(stored[k]);
+        }
+        this.storedBits = all;
         let carried = 0;
         for (let k = 0; k < width.carried.length; k++)
         {
-            carried |= 1 << width.regLocal[width.carried[k]];
+            carried |= storeBit(width.regLocal[width.carried[k]]);
         }
-        // A set of `stored` as bits, bit k its k-th: a way out's need
-        // is one number, where a list was made for each.
-        const all = 2 ** stored.length - 1;
         const { exits, points } = this;
         const { kept: sites, count: calls } = this.callSites;
-        // Only i386 plans these paths. At most five non-carried registers,
-        // five record fields and the flags word give 2048 possible masks.
-        const ways = wordTable(all + 1);
+        // The masks the ways out need and how many need each, by open addressing: two words a
+        // slot, a mask one more than it is, so that 0 is a free one.
+        const slots = 1 << 33 - Math.clz32(this.exitWords / EXIT_WORDS + 1);
+        const ways = wordTable(2 * slots);
+        const slotOf = (/** @type {number} */ mask)=>{
+            let slot = Math.imul(mask, 0x9e3779b1) >>> 1 & slots - 1;
+            while (ways[2 * slot] !== 0 && ways[2 * slot] !== (mask + 1 | 0))
+            {
+                slot = slot + 1 & slots - 1;
+            }
+            ways[2 * slot] = mask + 1;
+            return 2 * slot + 1;
+        };
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const need = this.dirtyAt(exits.get(row + POINT), false, onEntry);
+            const need = this.dirtyAt(exits.get(row + POINT), false, onEntry,
+                exits.get(row + EMPTY_RECORD) !== 0);
             exits.set(row + LINK, need);
-            ways[need]++;
+            ways[slotOf(need)]++;
         }
         // Keep the most frequent masks in stable order. A negative count
         // marks a mask already considered, including the mandatory first one.
-        const masks = wordTable(EXIT_KINDS);
+        const most = this.context.exitKinds;
+        const masks = wordTable(most);
         this.kindMasks = masks;
         masks[0] = all;
         let kinds = 1;
-        ways[all] = -ways[all];
+        ways[slotOf(all)] *= -1;
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const need = exits.get(row + LINK);
-            const count = ways[need];
+            const count = ways[slotOf(need)];
             if (count <= 0)
             {
                 continue;
             }
-            ways[need] = -count;
+            ways[slotOf(need)] = -count;
             let at = kinds;
-            while (at > 1 && count > -ways[masks[at - 1]])
+            while (at > 1 && count > -ways[slotOf(masks[at - 1])])
             {
-                if (at < EXIT_KINDS)
+                if (at < most)
                 {
                     masks[at] = masks[at - 1];
                 }
                 at--;
             }
-            if (at < EXIT_KINDS)
+            if (at < most)
             {
                 masks[at] = need;
             }
-            kinds = Math.min(kinds + 1, EXIT_KINDS);
+            kinds = Math.min(kinds + 1, most);
         }
         const kindStores = wordTable(kinds);
         for (let j = 0; j < kinds; j++)
         {
-            kindStores[j] = carried | storesOf(stored, masks[j]);
+            kindStores[j] = carried | masks[j];
         }
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
@@ -4784,34 +4779,24 @@ export class RegionEmitter extends Reused {
             let stores = points.get(point + STORES);
             if (stores === RETURN_STORE)
             {
-                stores = carried | storesOf(stored, this.dirtyAt(point, true, onEntry));
+                stores = carried | this.dirtyAt(point, true, onEntry);
                 points.set(point + STORES, stores);
             }
             else if (stores === FULL_STORE)
             {
                 stores = kindStores[0];
             }
-            for (; stores; stores &= stores - 1)
-            {
-                const bit = 31 - Math.clz32(stores & -stores);
-                this.noteRead(exposed, bit === EBX_BIT ? width.regLocal[3] : bit,
-                    points.get(point + SNAPSHOT) >>> 16);
-            }
+            this.noteReads(exposed, stores, points.get(point + MUST));
         }
         for (let k = 0; k < calls; k++)
         {
             const site = sites[k];
-            const entered = onEntry[site.block];
-            const must = /** @type {LocalSet} */ (site.must);
-            for (let n = 0; n < stored.length; n++)
-            {
-                const local = stored[n];
-                if ((site.written.has(local) || entered.has(local))
-                    && this.recordTakes(must, site.written, local))
-                {
-                    this.noteRead(site.exposed, local, this.snapshot(must));
-                }
-            }
+            // What `fillStore` stores there: of a record the block's own code wrote on every way
+            // the fields it wrote (`recordTakes`).
+            const must = /** @type {LocalSet} */ (site.must).stateBits();
+            const written = site.written.stateBits();
+            this.noteReads(site.exposed, all & (written | onEntry[site.block].stateBits())
+                & (must & 1 << Local.kind ? ~RECORD_BITS | written : -1), must);
         }
         // What is read before written from the start of each block on, the way a
         // call's return goes on into its block after the call, its reloads.
@@ -5572,7 +5557,6 @@ export class RegionEmitter extends Reused {
             groups[at + TAIL_WAYS]++;
         }
         const tails = wordTable(count * TAIL_WORDS);
-        const recordBytes = this.recordFields.length * 2 + 1;
         let kept = 0;
         // The most ways first, equal ones as met: the most left is taken each time.
         for (let k = 0; k < count; k++)
@@ -5584,7 +5568,8 @@ export class RegionEmitter extends Reused {
             }
             const ways = groups[at + TAIL_WAYS];
             const own = (groups[at + TAIL_CODE] < 64 ? 2 : 3) + 2
-                + (groups[at + TAIL_EMPTIED] ? recordBytes : 0);
+                + (groups[at + TAIL_EMPTIED] ? 2 * bitsIn(RECORD_BITS
+                    & (this.kindMasks[groups[at + TAIL_ENTRY]] ?? -1)) : 0);
             const share = (ways - 1) * own - 6 >= 10;
             if (share)
             {
@@ -5607,24 +5592,26 @@ export class RegionEmitter extends Reused {
     }
 
     /**
-     * A way out's code into `t0`, the record emptied first where it hands on an
-     * empty one past `$emptied`.
+     * The code of a way out into its local. One past which the flags are written before they are
+     * read stores of the record its kind, none (`dirtyAt`), and the fields in the group of
+     * stores it shares: all empty, as some way to it may have left them unwritten.
      *
      * @param {number} code @param {boolean} emptied
+     * @param {number} [stores]  the group's, as `storeBit`s; all of them where none is known
      */
-    exitCode(code, emptied){
-        if (emptied)
+    exitCode(code, emptied, stores = -1){
+        if (emptied && (stores & RECORD_BITS) !== 0)
         {
-            this.clearRecord();
+            this.clearRecord(undefined, stores);
         }
         this.b.i32const(code).localSet(Local.t0);
     }
 
     /**
      * The record's locals emptied: all of them, or those a finished body names.
-     * @param {Body} [used]
+     * @param {Body} [used] @param {number} [stores]  of them those of these `storeBit`s
      */
-    clearRecord(used = undefined){
+    clearRecord(used = undefined, stores = -1){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
         for (let turn = 0; turn < 2; turn++)
@@ -5633,7 +5620,8 @@ export class RegionEmitter extends Reused {
             for (let n = 0; n < this.recordFields.length; n++)
             {
                 const field = this.recordFields[n];
-                if (field.wide === wide && (used === undefined || used.uses(field.local)))
+                if (field.wide === wide && (stores & storeBit(field.local)) !== 0
+                    && (used === undefined || used.uses(field.local)))
                 {
                     (wide ? b.i64const(0n) : b.i32const(0)).localSet(field.local);
                 }
@@ -6597,17 +6585,6 @@ export class RegionEmitter extends Reused {
         }
     }
 
-    /** @param {LocalSet | null | undefined} set */
-    snapshot(set){
-        if (!set)
-        {
-            return 0;
-        }
-        const ebx = this.width.regLocal[3];
-        const bits = set.lowWord();
-        return ebx === EBX_BIT ? bits : bits & ~(1 << EBX_BIT) | (set.has(ebx) ? 1 << EBX_BIT : 0);
-    }
-
     /** A way out without a fixup takes the full epilogue. A call
      * returning to it must reload every field that epilogue can read.
      * @param {LastingWords} rows @param {number} end */
@@ -6652,12 +6629,12 @@ export class RegionEmitter extends Reused {
         this.pointWords += POINT_WORDS;
         // A return starts a segment whose exposed reads belong to the
         // call site, independently of other copies of its block.
-        const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
+        const written = !segment || segment.entry ? 0 : this.b.written?.stateBits() ?? 0;
         this.points.set(at + SOURCE, !segment ? 0 : segment.after === null
             ? segment.block + 1 : ~segment.after.number);
         const zeroed = emptied ? RECORD_BITS : 0;
-        this.points.set(at + SNAPSHOT, (written & 0xffff)
-            | (this.snapshot(segment?.must) | zeroed) << 16);
+        this.points.set(at + WRITTEN, written);
+        this.points.set(at + MUST, (segment?.must.stateBits() ?? 0) | zeroed);
         this.points.set(at + STORES,
             kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
@@ -6674,10 +6651,10 @@ export class RegionEmitter extends Reused {
         {
             return;
         }
-        const written = this.snapshot(this.b.written) & 0xffff;
+        const written = this.b.written?.stateBits() ?? 0;
         for (let at = this.loopPoints; at < this.pointWords; at += POINT_WORDS)
         {
-            points.set(at + SNAPSHOT, points.get(at + SNAPSHOT) | written);
+            points.set(at + WRITTEN, points.get(at + WRITTEN) | written);
         }
     }
 
@@ -8219,7 +8196,8 @@ export class RegionEmitter extends Reused {
         if (emptied && this.pathStores && code === undefined)
         {
             // Its kind of way out stores the record's fields from the locals
-            // (`planPaths`): emptied here, as `emptied` cannot come before them.
+            // (`planPaths`): emptied here, as `emptied` cannot come before them, and whole, as
+            // the group it takes is not known.
             this.clearRecord();
         }
         // This way out has the owed lanes; the block's way on still owes them.
@@ -8256,8 +8234,7 @@ export class RegionEmitter extends Reused {
             {
                 for (let m = 0; m < this.recordFields.length; m++)
                 {
-                    const { local } = this.recordFields[m];
-                    this.b.touch(local, 3);
+                    this.b.touch(this.recordFields[m].local, 3);
                 }
             }
             this.b.touch(Local.t0, 3);
