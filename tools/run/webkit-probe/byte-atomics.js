@@ -21,9 +21,10 @@
  */
 
 (async()=>{
-    const say = globalThis.probeSays ?? (typeof console === 'object' ? console.log : print);
+    const say = /** @type {any} */ (globalThis).probeSays ?? (typeof console === 'object' ? console.log : print);
     const COUNT = 1 << 18;
     const ROUNDS = 12;
+    /** @type {any[]} */
     const ARRAYS = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
         BigInt64Array, BigUint64Array];
     // The operation on element p, by v; what the elements hold before, v, and what they hold after.
@@ -52,7 +53,7 @@
     for (const array of ARRAYS)
     {
         const big = array.name.startsWith('Big');
-        const number = value=>(big ? BigInt(value) : value);
+        const number = (/** @type {number} */ value)=>(big ? BigInt(value) : value);
         // A page that is not isolated has no shared arrays: the others are lost alike.
         for (const shared of typeof SharedArrayBuffer === 'function' ? [true, false] : [false])
         {
@@ -88,7 +89,7 @@
                         const all = new array(buffer,
                             round % 4 * COUNT * array.BYTES_PER_ELEMENT, COUNT);
                         all.fill(number(before));
-                        const change = make(empty=>(empty ? new array(0)
+                        const change = make((/** @type {boolean} */ empty)=>(empty ? new array(0)
                             : new array(buffer, all.byteOffset, COUNT)), number(0));
                         const v = number(by);
                         for (let p = 0; p < COUNT; p += 16)
