@@ -487,6 +487,32 @@ export function createMathFunctions(host){
     const ftol = host.setRegisters
         ? guestEntry(inGuest._ftol, COMPILED._ftol, host) : guestExport(COMPILED._ftol);
 
+    /**
+     * lldiv and imaxdiv: sixteen bytes are answered through a pointer the caller passes first,
+     * at either width. Zero and an overflow trap as `idiv` does.
+     */
+    const divideLong = {
+        convention: 'cdecl',
+        /** @param {number[]} args */
+        handler: ([result, low, high, by, byHigh])=>{
+            const [n, d] = [[low, high], [by, byHigh]].map(([half, upper])=>
+                BigInt.asIntN(64, BigInt(upper >>> 0) << 32n | BigInt(half >>> 0)));
+            if (d === 0n)
+            {
+                throw guestException(STATUS_INTEGER_DIVIDE_BY_ZERO);
+            }
+            const quotient = n / d;
+            if (BigInt.asIntN(64, quotient) !== quotient)
+            {
+                throw guestException(STATUS_INTEGER_OVERFLOW);
+            }
+            const at = wholeAddress(result);
+            guest.set64(at, quotient);
+            guest.set64(at + 8, n - quotient * d);
+            return at;
+        },
+    };
+
     const { setRegisters } = host;
     /** div and ldiv: the code, and a handler where the host can set EDX. */
     const divide = {
@@ -544,6 +570,11 @@ export function createMathFunctions(host){
 
         div: signed('div_t div(int numerator, int denominator)', divide),
         ldiv: signed('ldiv_t ldiv(long numerator, long denominator)', divide),
+        lldiv: signed('lldiv_t *lldiv(lldiv_t *result, __int64 numerator, __int64 denominator)',
+            divideLong),
+        imaxdiv: signed(
+            'imaxdiv_t *imaxdiv(imaxdiv_t *result, intmax_t numerator, intmax_t denominator)',
+            divideLong),
 
         /**
          * In the guest, which reads y's

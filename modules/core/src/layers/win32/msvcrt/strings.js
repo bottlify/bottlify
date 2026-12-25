@@ -363,6 +363,10 @@ export function createStringFunctions(host){
             `int ${name}(int c)`,
             guestEntry(/** @type {Function} */ (inGuest[/** @type {'isalpha'} */ (name)]),
                 COMPILED[/** @type {'isalpha'} */ (name)], host))])),
+        /** C99's blanks: the space, _BLANK its class, and the tab, which that class leaves out. */
+        isblank: { sig: 'int isblank(int c)', convention: 'cdecl',
+            /** @param {number[]} args */
+            handler: ([code])=>((code | 0) === 0x20 || (code | 0) === 9 ? 0x40 : 0) },
 
         /**
          * The case moved by the distance from 'A' to 'a' whatever `c` is:

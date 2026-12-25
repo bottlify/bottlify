@@ -552,3 +552,50 @@ test('at 64 bits past 4 GiB: every spelling of a conversion takes and answers it
     assert.equal(Number(guest.i64(base + 0x600)), Math.floor(WALL / 1000));
     assert.ok(inWindow(await longCall(table._Getmonths, [])), 'a block of its own, whole');
 });
+
+/** @param {{ bytes: Uint8Array }} memory @param {number} at */
+const u16 = (memory, at)=>new DataView(memory.bytes.buffer).getUint16(at, true);
+/** @param {{ bytes: Uint8Array }} memory @param {number} at */
+const u32 = (memory, at)=>new DataView(memory.bytes.buffer).getUint32(at, true);
+
+test('asctime, ctime and the stamps have a wide and a secure form of one text', ()=>{
+    const { memory, table } = build();
+    const [tm, when, buffer] = [memory.allocate(36), memory.allocate(8), memory.allocate(64)];
+    // Thursday 1 January 1970, 00:00:00.
+    [0, 0, 0, 1, 0, 70, 4, 0, 0].forEach((value, index)=>
+        new DataView(memory.bytes.buffer).setInt32(tm + index * 4, value, true));
+    const wide = (/** @type {number} */ at)=>{
+        let text = '';
+        for (let index = 0; u16(memory, at + index * 2) !== 0; index++)
+        {
+            text += String.fromCharCode(u16(memory, at + index * 2));
+        }
+        return text;
+    };
+    const narrow = (/** @type {number} */ at)=>memory.guest.cstr(at, 64);
+    const EPOCH = 'Thu Jan 01 00:00:00 1970\n';
+    assert.equal(narrow(table.asctime.handler([tm])), EPOCH);
+    assert.equal(wide(table._wasctime.handler([tm])), EPOCH);
+    assert.equal(table.asctime_s.handler([buffer, 26, tm]), 0);
+    assert.equal(narrow(buffer), EPOCH);
+    assert.equal(table._wasctime_s.handler([buffer, 26, tm]), 0);
+    assert.equal(wide(buffer), EPOCH);
+    assert.equal(table._wasctime_s.handler([buffer, 25, tm]), 34, 'ERANGE');
+    assert.equal(u16(memory, buffer), 0);
+    for (const bits of [32, 64])
+    {
+        assert.equal(table[`_wctime${bits}_s`].handler([buffer, 26, when]), 0);
+        assert.equal(wide(buffer), narrow(table[`_ctime${bits}`].handler([when])));
+    }
+    for (const name of ['date', 'time'])
+    {
+        assert.equal(table[`_wstr${name}_s`].handler([buffer, 9]), 0);
+        const text = wide(buffer);
+        table[`_str${name}`].handler([buffer]);
+        assert.equal(text, narrow(buffer));
+        assert.equal(table[`_wstr${name}_s`].handler([buffer, 8]), 34);
+    }
+    assert.deepEqual([table._ftime32_s.handler([0]), table._ftime64_s.handler([0])], [22, 22]);
+    assert.equal(table._ftime64_s.handler([buffer]), 0);
+    assert.equal(u32(memory, buffer), Math.floor(WALL / 1000));
+});

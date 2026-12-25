@@ -597,6 +597,10 @@ export function createTimeFunctions(host){
         time64At: pointer=>Number(guest.i64(wholeAddress(pointer))),
     };
     const { time32At, time64At } = times;
+    /** The local time a __time32_t or a __time64_t at a pointer names. @param {number} pointer */
+    const local32 = pointer=>localtimeOf(time32At(pointer));
+    /** @param {number} pointer */
+    const local64 = pointer=>localtimeOf(time64At(pointer));
 
     /**
      * Text where it lies, in the ANSI page a format is read in or in UTF-16,
@@ -1001,19 +1005,20 @@ export function createTimeFunctions(host){
     };
 
     /**
-     * ctime's text for a time read through a pointer, into the buffer it
-     * shares with asctime; null for a time localtime refuses. `wide`: _wctime's,
+     * ctime's or asctime's text for a time a pointer names, into the buffer the
+     * two share; null for a time localtime refuses. `wide`: _wctime's,
      * UTF-16 into the buffer it shares with _wasctime.
      *
-     * @param {string} sig @param {(pointer: number) => number} read
+     * @param {string} sig
+     * @param {(pointer: number) => ReturnType<typeof localtimeOf>} timeAt
      * @param {boolean} [wide]
      */
-    const ctime = (sig, read, wide = false)=>({
+    const textOf = (sig, timeAt, wide = false)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
-            const tm = wholeAddress(pointer) === 0 ? null : localtimeOf(read(pointer));
+            const tm = wholeAddress(pointer) === 0 ? null : timeAt(pointer);
             const text = tm ? asctime(tm) : null;
             if (text === null)
             {
@@ -1027,11 +1032,13 @@ export function createTimeFunctions(host){
     });
 
     /**
-     * The secure ctime: into a buffer of at least 26 bytes.
+     * The secure ctime and asctime: into a buffer of at least 26 characters.
      *
-     * @param {string} sig @param {(pointer: number) => number} read
+     * @param {string} sig
+     * @param {(pointer: number) => ReturnType<typeof localtimeOf>} timeAt  the time it names
+     * @param {boolean} [wide]
      */
-    const ctimeInto = (sig, read)=>({
+    const textInto = (sig, timeAt, wide = false)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
@@ -1040,12 +1047,12 @@ export function createTimeFunctions(host){
             {
                 return fail(EINVAL);
             }
-            guest.set8(wholeAddress(buffer), 0);
+            guest.fill(wholeAddress(buffer), 0, wide ? 2 : 1);
             if (wholeAddress(pointer) === 0)
             {
                 return fail(EINVAL);
             }
-            const tm = localtimeOf(read(pointer));
+            const tm = timeAt(pointer);
             const text = tm ? asctime(tm) : null;
             if (text === null)
             {
@@ -1055,7 +1062,7 @@ export function createTimeFunctions(host){
             {
                 return fail(ERANGE);
             }
-            put.ansi(buffer, text);
+            (wide ? put.utf16 : put.ansi)(buffer, text);
             return 0;
         },
     });
@@ -1064,9 +1071,9 @@ export function createTimeFunctions(host){
      * _strdate_s and _strtime_s: nine bytes at least, the buffer emptied and
      * ERANGE where fewer are given.
      *
-     * @param {string} sig @param {string} format
+     * @param {string} sig @param {string} format @param {boolean} [wide]
      */
-    const stampInto = (sig, format)=>({
+    const stampInto = (sig, format, wide = false)=>({
         sig,
         convention: 'cdecl',
         /** @param {number[]} args */
@@ -1077,10 +1084,10 @@ export function createTimeFunctions(host){
             }
             if ((size >>> 0) < 9)
             {
-                guest.set8(wholeAddress(buffer), 0);
+                guest.fill(wholeAddress(buffer), 0, wide ? 2 : 1);
                 return fail(ERANGE);
             }
-            put.ansi(buffer, stampOf(format));
+            (wide ? put.utf16 : put.ansi)(buffer, stampOf(format));
             return 0;
         },
     });
@@ -1166,16 +1173,20 @@ export function createTimeFunctions(host){
         : null;
 
     /**
-     * `_ftime` for a 32- or 64-bit time_t.
+     * `_ftime` for a 32- or 64-bit time_t; `secure`, no block is EINVAL.
      *
-     * @param {string} sig @param {boolean} wide
+     * @param {string} sig @param {boolean} wide @param {boolean} [secure]
      */
-    function timeb(sig, wide){
+    function timeb(sig, wide, secure = false){
         return {
             sig,
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [result])=>{
+                if (secure && wholeAddress(result) === 0)
+                {
+                    return fail(EINVAL);
+                }
                 const milliseconds = host.systemTimeMs();
                 const now = Math.floor(milliseconds / 1000);
                 const local = toLocal(now);
@@ -1306,37 +1317,34 @@ export function createTimeFunctions(host){
             handler: (/** @type {number[]} */ [block])=>mkgmtime32(block) | 0,
         },
 
-        ctime: ctime('char *ctime(const time_t *sourceTime)', time32At),
-        _ctime32: ctime('char *_ctime32(const __time32_t *sourceTime)', time32At),
-        _ctime64: ctime('char *_ctime64(const __time64_t *sourceTime)', time64At),
-        _wctime: ctime('wchar_t *_wctime(const time_t *sourceTime)', time32At, true),
-        _wctime32: ctime('wchar_t *_wctime32(const __time32_t *sourceTime)', time32At, true),
-        _wctime64: ctime('wchar_t *_wctime64(const __time64_t *sourceTime)', time64At, true),
-        _ctime32_s: ctimeInto(
+        ctime: textOf('char *ctime(const time_t *sourceTime)', local32),
+        _ctime32: textOf('char *_ctime32(const __time32_t *sourceTime)', local32),
+        _ctime64: textOf('char *_ctime64(const __time64_t *sourceTime)', local64),
+        _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local32, true),
+        _wctime32: textOf('wchar_t *_wctime32(const __time32_t *sourceTime)', local32, true),
+        _wctime64: textOf('wchar_t *_wctime64(const __time64_t *sourceTime)', local64, true),
+        _ctime32_s: textInto(
             'errno_t _ctime32_s(char *buffer, size_t numberOfElements, '
-                + 'const __time32_t *sourceTime)', time32At),
-        _ctime64_s: ctimeInto(
+                + 'const __time32_t *sourceTime)', local32),
+        _ctime64_s: textInto(
             'errno_t _ctime64_s(char *buffer, size_t numberOfElements, '
                 + 'const __time64_t *sourceTime)',
-            time64At),
+            local64),
+        _wctime32_s: textInto(
+            'errno_t _wctime32_s(wchar_t *buffer, size_t numberOfElements, '
+                + 'const __time32_t *sourceTime)', local32, true),
+        _wctime64_s: textInto(
+            'errno_t _wctime64_s(wchar_t *buffer, size_t numberOfElements, '
+                + 'const __time64_t *sourceTime)', local64, true),
 
         /** Null and EINVAL for a struct it refuses */
-        asctime: {
-            sig: 'char *asctime(const struct tm *)',
-            convention: 'cdecl',
-            /** @param {number[]} args */
-            handler: ([block])=>{
-                const text = wholeAddress(block) === 0 ? null : asctime(readTm(block));
-                if (text === null)
-                {
-                    fail(EINVAL);
-                    return 0;
-                }
-                const buffer = staticText();
-                put.ansi(buffer, text);
-                return buffer;
-            },
-        },
+        asctime: textOf('char *asctime(const struct tm *)', readTm),
+        _wasctime: textOf('wchar_t *_wasctime(const struct tm *)', readTm, true),
+        asctime_s: textInto(
+            'errno_t asctime_s(char *buffer, size_t numberOfElements, const struct tm *)', readTm),
+        _wasctime_s: textInto(
+            'errno_t _wasctime_s(wchar_t *buffer, size_t numberOfElements, const struct tm *)',
+            readTm, true),
 
         /**
          * A result that does not fit is not truncated: the buffer is left
@@ -1477,6 +1485,10 @@ export function createTimeFunctions(host){
         _strtime_s: stampInto(
             'errno_t _strtime_s(char *buffer, size_t numberOfElements)',
             '%H:%M:%S'),
+        _wstrdate_s: stampInto(
+            'errno_t _wstrdate_s(wchar_t *buffer, size_t numberOfElements)', '%m/%d/%y', true),
+        _wstrtime_s: stampInto(
+            'errno_t _wstrtime_s(wchar_t *buffer, size_t numberOfElements)', '%H:%M:%S', true),
 
         /**
          * struct _timeb is { time_t time; unsigned short millitm; short
@@ -1491,6 +1503,9 @@ export function createTimeFunctions(host){
          * the whole is padded to sixteen bytes.
          */
         _ftime64: timeb('void _ftime64(struct __timeb64 *result)', true),
+        _ftime32: timeb('void _ftime32(struct __timeb32 *result)', false),
+        _ftime32_s: timeb('errno_t _ftime32_s(struct __timeb32 *result)', false, true),
+        _ftime64_s: timeb('errno_t _ftime64_s(struct __timeb64 *result)', true, true),
 
         /** The zone from TZ, or the machine's. */
         _tzset: {
@@ -1540,8 +1555,8 @@ export function createTimeFunctions(host){
                 'struct tm *localtime(const time_t *sourceTime)',
                 time64At, localtimeOf),
             gmtime: intoStatic('struct tm *gmtime(const time_t *sourceTime)', time64At, gmtime64),
-            ctime: ctime('char *ctime(const time_t *sourceTime)', time64At),
-            _wctime: ctime('wchar_t *_wctime(const time_t *sourceTime)', time64At, true),
+            ctime: textOf('char *ctime(const time_t *sourceTime)', local64),
+            _wctime: textOf('wchar_t *_wctime(const time_t *sourceTime)', local64, true),
             _ftime: timeb('void _ftime(struct _timeb *result)', true),
             ...difftime64 ? { difftime: difftime64 } : {},
             ...host.setRegisters ? {

@@ -361,3 +361,22 @@ test('div and ldiv answer in EAX and EDX, and raise what idiv raises', ()=>{
     raises([5, 0], 0xc0000094);
     raises([-0x80000000, -1], 0xc0000095);
 });
+
+test('lldiv and imaxdiv answer sixteen bytes where the caller says, and trap as idiv does', ()=>{
+    // Wine's ucrtbase misc.c, test_lldiv.
+    const { memory, table } = build();
+    const view = new DataView(memory.bytes.buffer);
+    for (const name of ['lldiv', 'imaxdiv'])
+    {
+        for (const [n, d] of [[0x69cf00120033e78an, 0x30n], [-7n, 2n], [7n, -2n]])
+        {
+            const halves = [n, d].flatMap(value=>[Number(BigInt.asIntN(32, value)),
+                Number(BigInt.asIntN(32, value >> 32n))]);
+            assert.equal(table[name].handler([0x40, ...halves]), 0x40);
+            assert.deepEqual([view.getBigInt64(0x40, true), view.getBigInt64(0x48, true)],
+                [n / d, n % d]);
+        }
+        assert.throws(()=>table[name].handler([0x40, 1, 0, 0, 0]));
+        assert.throws(()=>table[name].handler([0x40, 0, -0x80000000, -1, -1]));
+    }
+});

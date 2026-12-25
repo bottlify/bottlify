@@ -82,6 +82,8 @@ function wideClassOf(unit){
         | when(/[\uff10-\uff19\uff21-\uff26\uff41-\uff46]/, CT_HEX);
 }
 
+/** What iswblank takes for a blank (Wine's ucrtbase misc.c, test_isblank). */
+const WIDE_BLANKS = new Set([0x09, 0x20, 0x3000, 0xfeff]);
 /** The classes each wide classifier asks for, in msvcrt's bits. */
 const WIDE_MASKS = Object.freeze({
     iswalpha: CT_ALPHA, iswdigit: CT_DIGIT, iswalnum: CT_ALPHA | CT_DIGIT, iswspace: CT_SPACE,
@@ -612,6 +614,15 @@ export function createWideFunctions(host){
     };
 
     return {
+        /** The class of a name, as iswctype takes it; 0 for none. */
+        wctype: {
+            sig: 'wctype_t wctype(const char *property)',
+            convention: 'cdecl',
+            /** @param {number[]} args */
+            handler: ([name])=>/** @type {Record<string, number>} */ (WIDE_MASKS)[`isw${
+                guest.cstr(name, MAX_STRING)}`] ?? 0,
+        },
+
         ...wide,
         // The collating forms: under the C locale the order is the units'
         // own, and each is its comparison.
@@ -656,6 +667,19 @@ export function createWideClassificationFunctions(){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([code, type])=>wideClassOf(code & 0xffff) & type & 0xffff,
+        },
+        is_wctype: {
+            sig: 'int is_wctype(wint_t c, wctype_t type)',
+            convention: 'cdecl',
+            /** @param {number[]} args */
+            handler: ([code, type])=>wideClassOf(code & 0xffff) & type & 0xffff,
+        },
+        /** C99's blanks, a tab among them, which the _BLANK bit leaves out. */
+        iswblank: {
+            sig: 'int iswblank(wint_t c)',
+            convention: 'cdecl',
+            /** @param {number[]} args */
+            handler: ([code])=>(WIDE_BLANKS.has(code & 0xffff) ? CT_BLANK : 0),
         },
     };
 }
