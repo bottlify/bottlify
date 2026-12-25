@@ -8,6 +8,8 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { besselJ, createMathFunctions } from './math.js';
+import { createUcrtMathFunctions } from './ucrt-math.js';
+import { longFloatResults } from './float.js';
 import { COMPILED } from './inguest.x86.js';
 import { COMPILED as MATH_CODE } from './inguest-math.x86.js';
 import { GUEST_EXCEPTION } from '../common/raise.js';
@@ -277,6 +279,49 @@ test('the maths keeps a NaN\'s bits, and a signalling one goes out quiet', ()=>{
     assert.deepEqual(fpu.words, QUIET, 'fmod, its second');
     table.pow.handler([...QUIET, ...doubleSlots(0)]);
     assert.equal(fpu.result, 1, 'a power of zero is 1 of anything');
+});
+
+test('what changes only a sign keeps a NaN\'s bits, two NaNs apart, at both widths', ()=>{
+    const [low, high] = [0x23456780, 0x7ff80001];
+    const other = [0x1111, 0x7ffc0000];
+    const minus = (/** @type {number[]} */ [l, h])=>[l, (h | 0x80000000) >>> 0];
+    const [x, y] = [[low, high], other];
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const memory = fakeMemory();
+        /** @type {number[]} */
+        let left = [];
+        const keep = (/** @type {number} */ l, /** @type {number} */ h)=>{
+            left = [l >>> 0, h >>> 0];
+        };
+        const fpu = width === 4 ? Object.assign(fakeFpu(), { setWords: keep })
+            : { ...fakeFpu(), ...longFloatResults((_index, words)=>keep(words[0], words[1])) };
+        const host = { fpu, guest: { ...memory.guest, pointerSize: width }, errno: ()=>{} };
+        const table = /** @type {Record<string, any>} */ ({ ...createMathFunctions(host),
+            ...createUcrtMathFunctions(/** @type {any} */ (host)) });
+        const answer = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>{
+            table[name].handler(args);
+            return left.slice(0, name === 'copysignf' && width === 8 ? 1 : 2);
+        };
+        for (const [name, args, wanted] of /** @type {[string, number[], number[]][]} */ ([
+            ['fabs', minus(x), x], ['_chgsign', x, minus(x)], ['_chgsign', minus(x), x],
+            ...['_copysign', 'copysign'].flatMap(form=>[
+                [form, [...x, ...doubleSlots(-1)], minus(x)], [form, [...minus(x), ...y], x],
+                [form, [...x, ...minus(y)], minus(x)],
+                [form, [...minus(x), ...minus(y)], minus(x)]])]))
+        {
+            assert.deepEqual(answer(name, ...args), wanted, `${name}(${args}) at ${width}`);
+        }
+        // A signalling one stays so but for the x87, which makes it quiet as it takes it.
+        const signalling = [low, 0xfff00001];
+        assert.deepEqual(answer('fabs', ...signalling), [low, width === 4 ? high : 0x7ff00001]);
+        // A float's payload is a double's top bits.
+        assert.deepEqual(answer('copysignf', 0x7fc12345, 0xffc00001),
+            width === 8 ? [0xffc12345] : [0xa0000000, 0xfff82468], `copysignf at ${width}`);
+        table._copysign.handler([...doubleSlots(2), ...minus(y)]);
+        assert.deepEqual(width === 8 ? left.slice(0, 2) : /** @type {any} */ (fpu).words,
+            doubleSlots(-2).map(word=>word >>> 0), 'a number takes a NaN\'s sign');
+    }
 });
 
 test('ldexp reaches what a double holds from a power of two a double does not', ()=>{

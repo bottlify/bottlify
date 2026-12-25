@@ -475,7 +475,8 @@ export function createMathFunctions(host){
             ?? /** @type {Record<string, any>} */ (FLOAT_CODE)[code];
         if (source && compiled)
         {
-            inTheGuest[name] = guestEntry(source, compiled, floatHost, handlers[name]);
+            inTheGuest[name] = guestEntry(source, compiled,
+                { ...floatHost, signs: name === '_CIfabs' }, handlers[name]);
         }
     }
 
@@ -534,7 +535,8 @@ export function createMathFunctions(host){
         ceil: signed('double ceil(double x)', guestEntry(inGuest.ceil, COMPILED.ceil, host)),
 
         /** In the guest */
-        fabs: signed('double fabs(double x)', guestEntry(inGuest.fabs, COMPILED.fabs, host)),
+        fabs: signed('double fabs(double x)', guestEntry(inGuest.fabs, COMPILED.fabs,
+            { ...host, signs: true })),
 
         _ftol: ftol,
         _ftol2: ftol,
@@ -548,11 +550,13 @@ export function createMathFunctions(host){
          * sign bit from its bits (`doubleHigh`); a 64-bit caller passes it in XMM1.
          */
         _copysign: { sig: 'double _copysign(double x, double y)',
-            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign, floatHost) },
+            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign,
+                { ...floatHost, signs: true }) },
 
         /** In the guest */
         _chgsign: signed(
             'double _chgsign(double x)',
-            guestEntry(inGuestFloat._chgsign, FLOAT_CODE._chgsign, floatHost)),
+            guestEntry(inGuestFloat._chgsign, FLOAT_CODE._chgsign,
+                { ...floatHost, signs: true })),
     };
 }

@@ -69,16 +69,44 @@ const QUIET = 0x80000;
 
 /** @typedef {[low: number, high: number]} Words  A double's. */
 
+/** @param {Words} words */
+export const isNaNWords = ([low, high])=>(high & INFINITY_HIGH) === INFINITY_HIGH
+    && ((high & 0xfffff) !== 0 || low !== 0);
+
 /** The words where they are a NaN's, quiet, else null. @param {Words} words @returns {Words | null} */
-export const nanOf = ([low, high])=>((high & INFINITY_HIGH) === INFINITY_HIGH
-    && ((high & 0xfffff) !== 0 || low !== 0) ? [low >>> 0, (high | QUIET) >>> 0] : null);
+export const nanOf = words=>(isNaNWords(words) ? [words[0] >>> 0, (words[1] | QUIET) >>> 0] : null);
 
 /** A float NaN's bits as a double's words. @param {number} bits @returns {Words} */
-const widened = bits=>[bits << 29 >>> 0, (bits & 0x80000000 | INFINITY_HIGH
+export const widened = bits=>[bits << 29 >>> 0, (bits & 0x80000000 | INFINITY_HIGH
     | (bits & 0x7fffff) >>> 3) >>> 0];
 
 /** A float argument's NaN, else null. @param {number} bits */
 export const singleNaN = bits=>((bits & 0x7fffffff) > 0x7f800000 ? nanOf(widened(bits)) : null);
+
+/**
+ * What a function that changes only a sign (`fabs`, `copysign`) leaves of the NaN it was given
+ * first: its bits, signalling or not, under the sign the function gives a number in its place.
+ * The x87 makes it quiet as it takes it; SSE changes the bit alone.
+ *
+ * @param {FloatHost} fpu @param {Words} words @param {boolean} negative
+ * @param {boolean} single
+ */
+export function leaveSigned(fpu, [low, high], negative, single){
+    const signed = (high & 0x7fffffff | (fpu.setSingleResult ? 0 : QUIET)
+        | (negative ? 0x80000000 : 0)) >>> 0;
+    if (single && fpu.setSingleResult)
+    {
+        fpu.setSingleWords?.(low, signed);
+    }
+    else if (fpu.setWords)
+    {
+        fpu.setWords(low, signed);
+    }
+    else
+    {
+        fpu.setResult(NaN);
+    }
+}
 
 /**
  * The first NaN among a call's floating-point arguments, by its words and quiet, as an

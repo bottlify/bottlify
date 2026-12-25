@@ -28,7 +28,7 @@
  */
 
 import { compiledAt } from '../../../system/guest-code.js';
-import { leaveResult, nanOf, singleNaN } from './float.js';
+import { isNaNWords, leaveResult, leaveSigned, nanOf, singleNaN, widened } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
 import { VARIADIC } from './cdecl.js';
 import { createGuest } from '../common/guest.js';
@@ -462,6 +462,7 @@ export function guestMemory(host){
  * @property {(fn: number, args: number[]) => number} [call]
  *     A guest function run to its return, synchronously; without it a
  *     function that calls one has no handler.
+ * @property {boolean} [signs]  The function changes only a sign, a NaN's too (`leaveSigned`).
  * @property {number} [pointerSize]  8 in a 64-bit process, the `pointerBytes`
  *     its handler runs the source with; absent, the view's, or 4.
  */
@@ -646,6 +647,15 @@ export function guestEntry(source, compiled, host, fallback){
         const values = [];
         /** The first NaN given, by its words. @type {import('./float.js').Words | null} */
         let nan = null;
+        /** Each NaN given, by its place in `values`. @type {Map<number, import('./float.js').Words>} */
+        const nans = new Map();
+        const seen = (/** @type {import('./float.js').Words} */ given)=>{
+            if (isNaNWords(given))
+            {
+                nans.set(values.length - 1, given);
+                nan ??= nanOf(given);
+            }
+        };
         let slot = 0;
         let x87 = onStack;
         for (const type of params)
@@ -654,21 +664,24 @@ export function guestEntry(source, compiled, host, fallback){
             {
                 const stack = /** @type {import('./float.js').FloatHost} */ (host.fpu);
                 values.push(stack.get(--x87));
-                nan ??= nanOf(stack.getWords?.(x87) ?? [0, 0]);
+                seen(stack.getWords?.(x87) ?? [0, 0]);
             }
             else if (type === 'f64')
             {
                 SCRATCH.setUint32(0, args[slot] >>> 0, true);
                 SCRATCH.setUint32(4, args[slot + 1] >>> 0, true);
                 values.push(SCRATCH.getFloat64(0, true));
-                nan ??= nanOf([args[slot] >>> 0, args[slot + 1] >>> 0]);
+                seen([args[slot] >>> 0, args[slot + 1] >>> 0]);
                 slot += 2;
             }
             else if (type === 'f32')
             {
                 SCRATCH.setUint32(0, args[slot] >>> 0, true);
                 values.push(SCRATCH.getFloat32(0, true));
-                nan ??= singleNaN(args[slot]);
+                if (singleNaN(args[slot]))
+                {
+                    seen(widened(args[slot]));
+                }
                 slot++;
             }
             else if (type === 'i64')
@@ -688,6 +701,12 @@ export function guestEntry(source, compiled, host, fallback){
                 values.push(type === 'i32' ? args[slot] | 0 : args[slot] >>> 0);
                 slot++;
             }
+        }
+        if (host.signs)
+        {
+            nans.forEach(([, high], index)=>{
+                values[index] = (high & 0x80000000) === 0 ? 1 : -1;
+            });
         }
         // A call handed over is the handler's whole, the x87 arguments and
         // the result among it: they are popped only for one answered here.
@@ -712,6 +731,13 @@ export function guestEntry(source, compiled, host, fallback){
         {
             case 'f64':
             case 'f32':
+                if (host.signs && nans.has(0))
+                {
+                    leaveSigned(/** @type {import('./float.js').FloatHost} */ (host.fpu),
+                        /** @type {import('./float.js').Words} */ (nans.get(0)), result < 0,
+                        returns === 'f32');
+                    return 0;
+                }
                 leaveResult(/** @type {import('./float.js').FloatHost} */ (host.fpu), result, nan,
                     returns === 'f32');
                 return 0;
