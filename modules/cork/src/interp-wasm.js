@@ -201,7 +201,7 @@ function wasmModule(key, shared, build){
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
  *     the x87 bookkeeping games do not read kept as the JavaScript interpreter keeps it;
- *     atomic: the engine's `atomic`, every locked instruction left to the JavaScript tier;
+ *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
  *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
  *     too; bring: brings back a frame another thread put out between an access's check and

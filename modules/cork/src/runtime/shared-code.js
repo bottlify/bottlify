@@ -80,15 +80,19 @@ const MODULE_TRIES = 1 << 16;
  * @param {number} executors */
 export const sharedCodeBytes = executors=>MARKS_AT + executors * OWN_BYTES;
 
-/** A store key's hash, as two words. @param {string} key @returns {[number, number]} */
-function hashOf(key){
+/** The two words of the hash `hashKey` took last: a pair made for each was garbage a second
+ * for each module held. */
+const keyHash = new Int32Array(2);
+/** Takes a store key's hash into `keyHash`. @param {string} key */
+function hashKey(key){
     let low = 0x811c9dc5, high = 0x9e3779b9;
     for (let i = 0; i < key.length; i++)
     {
         low = Math.imul(low ^ key.charCodeAt(i), 0x01000193);
         high = Math.imul(high ^ key.charCodeAt(i), 0x85ebca6b) ^ high >>> 13;
     }
-    return [low, high];
+    keyHash[0] = low;
+    keyHash[1] = high;
 }
 
 /** The lowest bit of a word that has one. @param {number} word */
@@ -188,7 +192,8 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     /** Where a key's place is, or a free one with `free`; -1 for none.
      * @param {string} key @param {boolean} [free] */
     const placeOf = (key, free = false)=>{
-        const [low, high] = hashOf(key);
+        hashKey(key);
+        const low = keyHash[0], high = keyHash[1];
         const group = (low >>> 0) % (MODULE_PLACES / MODULE_WAYS) * MODULE_WAYS * 4;
         let empty = -1;
         for (let place = group; place < group + MODULE_WAYS * 4; place += 4)

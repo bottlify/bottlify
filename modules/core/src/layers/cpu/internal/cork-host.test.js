@@ -3957,6 +3957,18 @@ test('a slice run inside a trap\'s handler leaves the one around it its own star
         parseInt(one, 16)), [0x12000, 0x11000]);
 });
 
+test('what the wasm interpreter left to the JavaScript one is counted, in a run with timings', ()=>{
+    // cpuid; jmp $+2; cpuid; inc eax; hlt
+    const code = [0x0f, 0xa2, 0xeb, 0, 0x0f, 0xa2, 0x40, 0xf4];
+    const counted = [true, false].map(timings=>{
+        const h = host({ cork: { timings, wasmInterpreter: true, wasmInterpreterAfter: 0 } });
+        load(h, 0x11000, code);
+        h.runSlice(100);
+        return h.leftInstructions();
+    });
+    assert.deepEqual(counted, [['0f a2: 2'], null]);
+});
+
 test('interpretedSteps counts what the interpreters retired, not zero', ()=>{
     const h = host();
     // mov eax, 0; inc eax; inc eax; inc eax; hlt -- five instructions, new code, interpreted.

@@ -1015,6 +1015,22 @@ test('an instruction the tier does not run is left at RIP, unexecuted', ()=>{
     }
 });
 
+test('a nop padded with prefixes past four runs as one instruction', ()=>{
+    for (const prefixes of [3, 4, 5, 6])
+    {
+        // 66 ... 66 cs nop word [rax+rax+0]; hlt
+        const code = [...Array(prefixes).fill(0x66), 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0];
+        const m = directed([...code, 0xf4]);
+        assert.equal(m.tier.run(100), WasmExit.HALT, `${prefixes}`);
+        assert.equal(m.tier.retired(), 2);
+        assert.equal(m.rip(), CODE + code.length + 1);
+    }
+    // Sixteen bytes are past what an instruction may have.
+    const long = directed([...Array(7).fill(0x66), 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0, 0xf4]);
+    assert.equal(long.tier.run(100), WasmExit.UNSUPPORTED);
+    assert.equal(long.rip(), CODE);
+});
+
 test('an access reaching 4 GiB faults before its effect, RIP at the instruction', ()=>{
     // push rax; mov rcx, [rax] with rax 4 GiB past readable data: its low half reads.
     const m = directed([0x50, 0x48, 0x8b, 0x08, 0xf4], { 0: (1n << 32n) + BigInt(DATA) });

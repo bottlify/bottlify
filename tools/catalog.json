@@ -1440,6 +1440,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-undefined-fill.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No list that is kept is emptied by `fill(undefined)`, which makes a new array each time in Chrome",
+   "command": "node tools/checks/check-undefined-fill.mjs",
+   "tests": [
+    "tools/checks/check-undefined-fill.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-region-makes.mjs",
    "category": "checks",
    "kind": "check",
