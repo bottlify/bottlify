@@ -81,6 +81,7 @@ export function createQueue(state){
         }
         const b = bucketOf(hotness);
         noteWay(eip, 'queued');
+        rt.madeLog?.asked(eip);
         queue.set(key, eip);
         buckets[b].set(key, eip);
         heatOf.set(key, b);
@@ -222,7 +223,7 @@ export function createQueue(state){
      * top (or a block with no entry of its own), per key(eip, top): the heat a
      * variant is noted with, so one the machine keeps arriving at climbs the
      * queue rather than waiting in its bottom bucket behind a loader's cold
-     * starts while its code runs interpreted. Cleared past a cap.
+     * starts while its code runs interpreted. Halved past a cap.
      * @type {Map<number, number>}
      */
     const variantHeat = new Map();
@@ -234,19 +235,21 @@ export function createQueue(state){
     // instead, and the counts halve every cap insertions so an address hit
     // once does not hold a slot against one hit often.
     const MISSES_CAP = 4096;
-    const decayMisses = ()=>{
-        for (const [key, count] of misses)
+    /** Every count halved, one of a single visit gone. @param {Map<number, number>} seen */
+    const decay = seen=>{
+        for (const [key, count] of seen)
         {
             if (count <= 1)
             {
-                misses.delete(key);
+                seen.delete(key);
             }
             else
             {
-                misses.set(key, count >> 1);
+                seen.set(key, count >> 1);
             }
         }
     };
+    const decayMisses = ()=>decay(misses);
     /** Candidates taken into a batch that has not published yet, by when: noted
      * again meanwhile they are not queued a second time (the interpreter keeps
      * meeting them while the batch is with the worker). A batch that never
@@ -314,6 +317,7 @@ export function createQueue(state){
         hotWaits,
         EXIT_TARGETS_CAP,
         variantHeat,
+        decay,
         MISSES_CAP,
         decayMisses,
         inFlight,

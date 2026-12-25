@@ -9,7 +9,7 @@
  * one module for the batch, leaving publication to the executor.
  */
 
-import { openDoorbell, openWords } from '@bottlify/cellar';
+import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
@@ -20,6 +20,7 @@ import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
 import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
+import { createScanJobs } from './scan-job.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -118,6 +119,9 @@ function connection(send, loan = null){
     let words = null;
     /** Where the batch under way makes its module and the functions it hands over. */
     let room = piecesOf(null);
+    /** Reads the images' maps in the run's cache, told of once: its memory comes as another
+     * object each time. @type {import('@bottlify/cellar').Reader | null} */
+    let maps = null;
     /** @param {number} length */
     const take = length=>room.take(length);
     /** @type {any} */
@@ -156,13 +160,18 @@ function connection(send, loan = null){
             doorbell.bell.ring();
         }
     };
+    /** The images scanned behind the batches. */
+    const scans = createScanJobs(answer=>{
+        send(answer, []);
+        ring();
+    }, ()=>loan === null || loan.load(STATE) === SERVING);
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
-     *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
-     *     storeVersion?: number, frames?: boolean,
-     *     room?: Uint8Array[] | null,
+     *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
+     *     first?: Omit<Parameters<typeof formBatch>[0], 'form' | 'maps'>, storeVersion?: number,
+     *     frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
@@ -185,6 +194,11 @@ function connection(send, loan = null){
             // Loaded: the runtime sends batches from here on.
             send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
             ring();
+            return;
+        }
+        if (data.scan !== undefined)
+        {
+            scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
             return;
         }
         const { id, storeVersion, frames } = data;
@@ -227,8 +241,11 @@ function connection(send, loan = null){
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             const asked = readRequest(words, data.record, setup.form);
+            maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
+                keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
+                    raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
-                : formBatch({ ...data.first, form: setup.form },
+                : formBatch({ ...data.first, form: setup.form, maps },
                     index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)

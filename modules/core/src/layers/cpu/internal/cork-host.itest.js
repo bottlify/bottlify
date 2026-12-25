@@ -260,6 +260,23 @@ function hex(text){
     return (text.match(/../g) ?? []).map(byte=>parseInt(byte, 16));
 }
 
+test('long mode: an instruction the wasm interpreter leaves takes none after it along', ()=>{
+    const h = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
+        trapPort: 0x1234, entryVector: ENTRY_VECTOR, initialStack: 0x300000, bits: 64,
+        cork: { sliceMs: Infinity, translate: false } });
+    // L: rdtsc; movups xmm0, [rbx], eight times; dec ecx; jnz L; hlt
+    load(h, 0x11000, hex(`0f31${'0f1003'.repeat(8)}ffc975e2f4`));
+    h.writeReg64('rbx', 0x20000n);
+    h.writeReg64('rcx', 1000n);
+    while (!h.halted())
+    {
+        h.runSlice(100_000);
+    }
+    assert.equal(h.readReg64('rcx'), 0n);
+    const script = h.corkDiagnostics().interpretedByScript;
+    assert.ok(script >= 1000 && script < 1100, `${script} by the JavaScript interpreter`);
+});
+
 /** A 64-bit space of 8 GiB over a run's memory of 64 MiB (Cellar's `createMemory`). */
 const space64 = async(/** @type {Record<string, any>} */ more = {})=>createCorkHost({
     memoryBudget: testAccount(), engine, memorySize: 64 << 20, space: 2 ** 33,
