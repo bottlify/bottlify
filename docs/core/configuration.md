@@ -121,10 +121,12 @@ Each turn of a thread is 100 000 guest instructions, or, among ready threads wit
 within a millisecond, as many as that thread retires in a quarter of a millisecond when that is
 more. One that calls the host ends after a quarter of a millisecond whatever it retired, where a
 ready thread of its priority or above waits. Among its equals a thread keeps its place until it has
-used 5 ms of the processor, waits, or gives its turn away (`Sleep(0)`, `SwitchToThread`); one back
-from a wait goes first. A thread with no other ready beside it and no timed wait due within 16 ms
-takes 1 000 000 instructions at a time. `quantum` (Debugging) fixes every turn at the number given,
-and each then puts the thread behind its equals.
+used 3 ms of the processor, waits, or gives its turn away (`Sleep(0)`, `SwitchToThread`); one back
+from a wait goes first, unless it has had 5 ms more than the one that had least. A thread with no
+other ready beside it runs on in one turn for up to 2 ms, in pieces of that length: a timed
+wait that comes due, a thread made ready or a host call still to answer ends it with its piece.
+`quantum` (Debugging) fixes every turn at the number given, and each then puts the thread behind its
+equals.
 
 ## win32
 
