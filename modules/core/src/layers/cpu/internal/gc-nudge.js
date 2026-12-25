@@ -23,8 +23,9 @@ export function runsJavaScriptCore(agent = globalThis.navigator?.userAgent ?? ''
 
 /**
  * Whether the engine pays for a WebAssembly memory's whole length, written or not: JavaScriptCore
- * makes every page a memory grew by resident (`tools/run/webkit-probe/memory-length.html`), V8
- * a page only as it is written. The one place that says so, for whoever chooses by it.
+ * makes every page a memory grew by resident, and beside one made long at once it keeps some 400
+ * MB more garbage (`roadmap/negative-results.md`, `wholeBottle`); V8 pays for a page as it is
+ * written. The one place that says so, for whoever chooses by it.
  *
  * @param {string} [agent]
  */

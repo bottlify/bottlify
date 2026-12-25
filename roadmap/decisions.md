@@ -3471,8 +3471,11 @@ Safari (26.6.2, M1, one executor, two runs each by turns): the tab 2,799 and 2,7
 against 2,415 and 2,462, its peaks 3,248 and 3,954 against 2,939 and 2,762. The price is speed where
 a page asks for 1 GiB or more (512 MiB is what it gets unasked): in node a program that does little
 but read ran 1.5 times slower by the table; in Safari it is not measured, as the frame rates of that
-evening were taken on a Mac deep in its swap. `flatSpace: true` asks for the run all the same.
-*2026-12-25.*
+evening were taken on a Mac deep in its swap. `flatSpace: true` asks for the run all the same. For
+as long as we make garbage: a memory made whole at once costs that engine nothing by itself (22 MB
+for 1 GiB, against 984 grown to it), but beside it the engine bears 400 MB more garbage; once the
+program's thread and the translators make next to none, the memory is made whole and the run is had
+there too. *2026-12-25.*
 
 **A341. In JavaScriptCore a bottle is 512 MiB unless the page asks for more; elsewhere 1 GiB.** Safari
 pays for a memory's length and not for what of it is written: with 1 GiB Doom 3's tab held 2,791 MB in
