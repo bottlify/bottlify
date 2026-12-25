@@ -1753,6 +1753,26 @@ test('a change of how code is made leaves its pages as ones no store wrote', asy
     assert.equal(h.corkDiagnostics().invalidations, 0, 'nothing was written');
 });
 
+for (const [how, shut] of /** @type {[string, (h: any, on: boolean) => void][]} */ ([
+    ['held for a reader', (h, on)=>assert.ok(h.holdPages(0x24000, 0x1000, on))],
+    ['closed by the program', (h, on)=>assert.ok(h.pageAccess(0x24000, 0x1000, !on))]]))
+{
+    test(`code asked for while its page was ${how} is translated once the page is open`, async()=>{
+        const { h } = await flatHost(READ);
+        // inc eax; hlt
+        h.writePhysical(0x24000, Uint8Array.of(0x40, 0xf4));
+        const cork = h.cork();
+        cork.noteHot(0x24000, 0);
+        shut(h, true);
+        await cork.translatePending();
+        assert.equal(cork.entryOf(0x24000, 0), -1);
+        shut(h, false);
+        cork.noteHot(0x24000, 0);
+        await cork.translatePending();
+        assert.ok(cork.entryOf(0x24000, 0) >= 0, h.corkDiagnostics().refused);
+    });
+}
+
 test('a read in a space of one run finds what was written, and faults at the null pointer\'s'
     + ' range and past the run\'s end, its last byte over it too', async()=>{
     const { h, from } = await flatHost(READ);
