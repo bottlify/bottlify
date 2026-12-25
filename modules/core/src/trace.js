@@ -296,13 +296,9 @@ function walkStack(sources, esp, ebp, top = Infinity){
 }
 
 /**
- * Captures everything worth knowing about a failure, as data.
- *
- * Never throws: a trace is taken when something has already gone wrong, and a
- * diagnostic that fails at that moment takes the diagnosis with it. Whatever
- * could not be read is simply absent.
- *
- * Nor does it wait: it reads what is in memory (the cpu layer's `look`), and says what is not.
+ * Captures everything worth knowing about a failure, as data. Never throws, as a diagnostic that
+ * fails then takes the diagnosis with it: what could not be read is absent. Nor does it wait: it
+ * reads what is in memory (the cpu layer's `look`), and says what is not.
  *
  * @param {TraceSources} sources
  * @returns {any}
