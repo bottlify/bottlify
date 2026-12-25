@@ -47,7 +47,10 @@ const MOMENTS = ['', ' in the next program'];
 /** @param {number} ms */
 const pause = ms=>new Promise(done=>setTimeout(done, ms));
 
-/** Run in a worker before its first line: what it asks of the browser's GPU is counted. */
+/**
+ * Run in a worker before its first line: what it asks of the browser's GPU is counted, and each
+ * device made or destroyed is told to the page that stays (`DEVICES`).
+ */
 const COUNTS = `(()=>{
     const gpu = navigator.gpu;
     const askAdapter = gpu?.requestAdapter;
@@ -64,12 +67,29 @@ const COUNTS = `(()=>{
         {
             adapter.requestDevice = function(...how){
                 asked.devices++;
-                return askDevice.apply(adapter, how);
+                return askDevice.apply(adapter, how).then(device=>{
+                    const told = new BroadcastChannel('gpu-devices');
+                    const id = Math.random();
+                    const { destroy } = device;
+                    told.postMessage({ id, made: true });
+                    device.destroy = function(){
+                        told.postMessage({ id, made: false });
+                        return destroy.apply(device);
+                    };
+                    return device;
+                });
             };
         }
         return adapter;
     };
 })()`;
+
+/** In the page that stays: the devices made by the others and not destroyed. */
+const DEVICES = `new BroadcastChannel('gpu-devices').onmessage = ({ data })=>{
+    globalThis.__gpuDevices ??= { made: 0, left: new Set() };
+    const { left } = globalThis.__gpuDevices;
+    data.made ? (globalThis.__gpuDevices.made++, left.add(data.id)) : left.delete(data.id);
+}; true`;
 
 const STATUS = 'document.getElementById(\'status\')?.textContent ?? \'\'';
 
@@ -274,6 +294,29 @@ async function picturesOf(cdp, url, ends, seconds, kept){
 }
 
 /**
+ * What is left on the GPU by the pages that are gone: null once every device they made was
+ * destroyed, which a browser's graphics process may otherwise keep.
+ *
+ * @param {CdpEndpoint} cdp @param {string} sessionId  the page that stays
+ */
+async function devicesLeft(cdp, sessionId){
+    let made = 0;
+    let left = 0;
+    for (let looks = 0; looks < 20; looks++)
+    {
+        [made, left] = await evaluate(cdp, sessionId,
+            '[globalThis.__gpuDevices?.made ?? 0, globalThis.__gpuDevices?.left.size ?? 0]');
+        if (made > 0 && left === 0)
+        {
+            return null;
+        }
+        await pause(100);
+    }
+    await evaluate(cdp, sessionId, 'globalThis.__gpuDevices?.left.clear()');
+    return `the page went and ${left} of the ${made} GPU devices made so far were not destroyed`;
+}
+
+/**
  * Two screenshots, looked at in a page: where they differ, and what the second has at each sample.
  *
  * @param {CdpEndpoint} cdp @param {string} sessionId @param {string[]} pictures
@@ -404,6 +447,7 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
             return { available: false, said, failed };
         }
         const { cdp, sessionId } = shows;
+        await evaluate(cdp, sessionId, DEVICES);
         for (const name of names)
         {
             const { samples, ends = false, ownDevice = false, concurrency = 1,
@@ -413,6 +457,8 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
             {
                 /** @type {Awaited<ReturnType<typeof picturesOf>>[]} */
                 const shown = [];
+                /** @type {string[]} */
+                const gone = [];
                 for (const way of WAYS)
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`
@@ -420,10 +466,13 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                     ends, seconds, way === 'canvas').catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
+                    const left = await devicesLeft(cdp, sessionId);
+                    left && gone.push(`${way}: ${left}`);
                 }
                 const faults = shown.flatMap(({ inWorker }, i)=>(
                     inWorker === (WAYS[i] === 'canvas') ? []
                         : [`${WAYS[i]}: the canvas was ${inWorker ? '' : 'not '}in the worker`]));
+                faults.push(...gone);
                 // The worker's draws and shows: the engine has one only for a program that draws
                 // on its thread, and where the frames come back to it.
                 for (const [i, { engineAsked: { adapters, devices } }] of shown.entries())
