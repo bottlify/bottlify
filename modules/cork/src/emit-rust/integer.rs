@@ -189,10 +189,13 @@ impl Emitter<'_> {
         if dst.kind == REL {
             return;
         }
-        self.cases_by_entry();
+        let by_entry = self.cases_by_entry();
         self.prepare(dst, THROUGH);
         self.read_op(dst);
         self.b.set(local::EIP);
+        if !by_entry {
+            self.switch_cases();
+        }
         self.exit_dynamic(exit::UNTRANSLATED);
         self.dead = true;
     }
@@ -714,11 +717,12 @@ impl Emitter<'_> {
         self.b.get(local::FLAGS).i32(!mask as i32).op(op::AND).set(local::FLAGS);
     }
 
-    /// A switch's cases the region holds, each tested by the table's own entry.
-    fn cases_by_entry(&mut self) {
+    /// A switch's cases the region holds, each by the table's own entry, read untested: whether
+    /// they went so.
+    fn cases_by_entry(&mut self) -> bool {
         let table = self.region.blocks[self.block_index].exit.table;
-        if table == 0 {
-            return;
+        if table == 0 || self.cfg.check_reads {
+            return false;
         }
         let held = self.region.tables[table - 1];
         let region = self.region;
@@ -728,8 +732,7 @@ impl Emitter<'_> {
         let arms = entries.iter().filter(|&&entry| here(entry)).count();
         let end = self.fixed_end();
         if arms == 0 || held.address as u64 + 4 * held.count as u64 > end {
-            self.nope(crate::Why::Shape, held.address);
-            return;
+            return false;
         }
         self.charge();
         self.open(name::SWITCH_OUT, EMPTY);
@@ -755,6 +758,49 @@ impl Emitter<'_> {
             self.b.i32(entry as i32).op(op::EQ);
             self.open_if(name::ANY, EMPTY);
             self.jump_to(entry as u64);
+            self.close();
+            let out = self.depth_of(name::SWITCH_OUT);
+            self.b.br(out);
+        }
+        self.close();
+        true
+    }
+
+    /// The same once the target is read: the index picks the case it is compared with.
+    fn switch_cases(&mut self) {
+        let table = self.region.blocks[self.block_index].exit.table;
+        if table == 0 {
+            return;
+        }
+        let region = self.region;
+        let entries = region.entries(table);
+        let mut cases = self.arena.list(entries.len());
+        for &entry in entries {
+            if self.layout.edges.get(entry as u64) >= 0 && !cases.items().contains(&entry) {
+                cases.push(entry);
+            }
+        }
+        if cases.n == 0 {
+            return;
+        }
+        self.charge();
+        self.open(name::SWITCH_OUT, EMPTY);
+        for k in (0..cases.n).rev() {
+            self.open(name::ENTRY + k as u32, EMPTY);
+        }
+        let mut depths = self.arena.room(entries.len());
+        for (i, &entry) in entries.iter().enumerate() {
+            let own = cases.items().iter().position(|&case| case == entry);
+            depths[i] = self.depth_of(own.map_or(name::SWITCH_OUT, |k| name::ENTRY + k as u32)) as i32;
+        }
+        let index = self.register(region.tables[table - 1].index as i8);
+        let out = self.depth_of(name::SWITCH_OUT);
+        self.b.get(index).br_table(depths.items(), out as i32);
+        for k in 0..cases.n {
+            self.close();
+            self.b.get(local::EIP).i32(cases[k] as i32).op(op::EQ);
+            self.open_if(name::ANY, EMPTY);
+            self.jump_to(cases[k] as u64);
             self.close();
             let out = self.depth_of(name::SWITCH_OUT);
             self.b.br(out);
