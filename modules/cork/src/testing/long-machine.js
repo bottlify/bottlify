@@ -16,7 +16,7 @@ import { CORPUS } from './x64-corpus.js';
 import { markFrameClosed, markSeams } from '@bottlify/cellar';
 import {
     PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
-    writeStackBounds,
+    inRun as runLayout, writeStackBounds,
 } from '../runtime/layout.js';
 import { knownOnly, looseAsked } from './asked.js';
 import { memory64 as memory64Of } from '../wasm/features.js';
@@ -57,6 +57,8 @@ export { CORPUS };
 export const STATUS = 0x8d5;
 /** The flags a case is compared on: the status flags and DF. */
 export const COMPARED = STATUS | 0x400;
+/** Where a space's one run lies in the memory (`inRun`). */
+const RUN_AT = 0x100000;
 /** Where in the data area the corpus's rsp points. */
 const STACK_AT = Number(BigInt(`0x${CORPUS.cases[0].regs[4]}`)) - CORPUS.dataAt;
 /** Where the runner's exit jump goes: a closed page, whose fetch ends the case. */
@@ -90,9 +92,12 @@ export function fill(seed, size){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean }}
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean,
+ *     inRun?: 'holed' | 'whole' }}
  *     [options]
- *     `stackRun`: a thread's stack is named, on unless a test asks for none;
+ *     `stackRun`: a thread's stack is named, on unless a test asks for none; `inRun`: the RAM's
+ *     frames in one run of a space, the regions flat over it as a 64-bit game's are: `holed`,
+ *     its reads and stacks tested, or `whole`, as the host says once no page of it is away;
  *     `framesClosed`: each area's frame with a page closed has CHECK and CLOSED, as a host
  *     keeps one (`closeFrames`);
  *     `memory64`: with `space`, the memory a memory64 (Cellar's `address` 'i64', 8-byte
@@ -119,7 +124,7 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     makeRunner = null, ramSize = CORPUS.codeAt + 0x100000, closed = [], space = undefined,
     high = 0, codeHigh = 0, processors = 1, lowBlock = false, tierHot = 1,
     features = undefined, apart = undefined, unmapped = false, memory64 = false,
-    framesClosed = false, stackRun = true, ...unknown } = {})
+    framesClosed = false, stackRun = true, inRun = undefined, ...unknown } = {})
 {
     knownOnly('long machine', unknown);
     looseAsked({ ...config, stackRun });
@@ -127,13 +132,15 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     const shift = memory64 ? PAST : 0;
     /** A memory64's layout fields (`ownLayout`). @type {{ address?: 'i64', entryBytes?: 8 }} */
     const wide = memory64 ? { address: 'i64', entryBytes: 8 } : {};
-    // A space's state and tables past the RAM, the process's own range.
-    const stateAt = Math.ceil(ramSize / PAGE) * PAGE + shift;
-    const layout = space === undefined
+    // A space's state and tables past the RAM, the process's own range, and its run.
+    const runBytes = Math.ceil(ramSize / PAGE) * PAGE;
+    const stateAt = runBytes + shift + (inRun === undefined ? 0 : RUN_AT);
+    const laid = space === undefined
         ? ownLayout({ ramSize, ramBase: 0, bits: 64, processors })
         : ownLayout({ ramSize, ramBase: 0, bits: 64, space, stateAt, processors, ...wide,
             // The code area's 4 GiB block, which its code is translated in.
             codeBase: Math.floor((CORPUS.codeAt + codeHigh) / 2 ** 32) * 2 ** 32 });
+    const layout = inRun === undefined ? laid : runLayout(laid, { at: RUN_AT, bytes: runBytes });
     const past = tablesSize(layout) + (tiered ? WASM_INTERPRETER_AREA : 0);
     // The block below 4 GiB's tables past everything of the code block's.
     const lowWanted = lowBlock && space !== undefined && layout.codeBase !== 0;
@@ -155,7 +162,7 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     // The runtime closed the pages past the RAM: these are opened after it.
     const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), (space ?? 2 ** 32) / 4096);
     flags.fill(PageFlag.INACCESSIBLE);
-    const pieces = dataPieces(high, space, apart ?? 0, shift);
+    const pieces = dataPieces(high, space, apart ?? 0, inRun === undefined ? shift : RUN_AT);
     const open = unmapped ? pieces.slice(0, 1) : pieces;
     for (const [, size, , at] of open)
     {
@@ -179,7 +186,16 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         // The runtime closed every frame past the RAM: each area's own mapped onto its place.
         const code = [0, CORPUS.codeSize, (CORPUS.codeAt + codeHigh) % 2 ** 32 + shift,
             CORPUS.codeAt + codeHigh];
-        mapPieces(memory, layout, [code, ...open]);
+        mapPieces(memory, layout, inRun === undefined ? [code, ...open]
+            : [[0, runBytes, RUN_AT, 0]]);
+    }
+    if (inRun !== undefined)
+    {
+        runner.runtime?.framesWritten?.();
+        if (inRun === 'whole')
+        {
+            runner.runtime?.runWhole?.();
+        }
     }
     // The data's frame rsp points into is a thread's stack, as the runtime names one: with none
     // named every region is compiled strict. By its low half, which is all a stack has: a data
@@ -209,7 +225,7 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         onCodeWrite: (at, size)=>runner.invalidate(at, size) });
     // Where the code area lies in the memory: its address's low half in a space.
     const codePlace = space === undefined ? CORPUS.codeAt + codeHigh
-        : (CORPUS.codeAt + codeHigh) % 2 ** 32 + shift;
+        : (CORPUS.codeAt + codeHigh) % 2 ** 32 + (inRun === undefined ? shift : RUN_AT);
     /** Where an address of the space lies in the memory, by its frame. @param {number} address */
     const place = address=>readableFrameOffset(new Uint8Array(memory.buffer), layout, address, 1);
     /** A byte of the space where its frame puts it. @param {number} address */
@@ -736,7 +752,8 @@ export function run(m, translated, budget = 7){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean }}
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean, stackRun?: boolean,
+ *     inRun?: 'holed' | 'whole' }}
  *     [options]
  *     `budget`: each translated run's; `closed` both machines'; the rest the translated
  *     machine's (`machine`)
@@ -797,6 +814,17 @@ export function compare(cases, { budget = 7, ...options } = {}){
                 failures.push(`${one.text}: r${i} ${value} vs ${interpreted.regs[i]}`);
             }
         });
+    }
+    if (options.inRun !== undefined)
+    {
+        // Mapped, or its stack tested, it would be another of these comparisons run again.
+        const { runtime } = translatedMachine.runner;
+        const loose = options.inRun === 'whole' && options.config?.precise === false;
+        if (runtime.diagnostics().framesMapped || runtime.stacksLoose() !== loose)
+        {
+            throw new Error(`long machine: not flat over the run, or its stack not ${loose
+                ? 'loose' : 'tested'}`);
+        }
     }
     return { failures, exits, stats: translatedMachine.runner.stats };
 }
