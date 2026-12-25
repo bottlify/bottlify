@@ -219,8 +219,9 @@ export const RECT_BYTES = 16;
  * @property {number} args  its arguments, `this` not counted
  * @property {number} [pointer]  the argument pointing at what the method reads
  * @property {number} [bytes]  how many bytes that is, or else
- * @property {{ arg: number, shift: number, most: number }} [count]  the argument
- *     counting its elements, `1 << shift` bytes each, at most `most` of them
+ * @property {{ arg: number, shift: number, most: number, times?: number }} [count]  the
+ *     argument counting its elements, `times << shift` bytes each (`times` one where none is
+ *     given), at most `most` of them
  * @property {{ type: number, fvf: number, count: number, most: number }} [fvfVertices]
  *     or the vertices a draw by pointer names -- `count` of them, a whole
  *     number of primitives of `type` -- each as wide as `fvf` is in
@@ -767,6 +768,7 @@ export function commandCode(at, trap, shape, width = I386){
             { jcc: 0x74, to: 'out' },                            // jz out
             [0x81, 0xfa, ...imm32(count.most)],                  // cmp edx, most
             { jcc: 0x77, to: 'out' },                            // ja out
+            ...((count.times ?? 1) > 1 ? [[0x6b, 0xd2, count.times ?? 1]] : []), // imul edx, times
             [0xc1, 0xe2, count.shift]);                          // shl edx, shift
     }
     else

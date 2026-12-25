@@ -132,7 +132,7 @@ export function commandRefusals(report){
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]
  * @property {number} [bytes]
- * @property {{ arg: number, shift: number, most: number }} [count]
+ * @property {{ arg: number, shift: number, most: number, times?: number }} [count]
  * @property {{ arg: number, cases: readonly [number, number][], otherwise: number }} [choose]
  *     or a size chosen by an argument's value: the bytes of the case it equals, or `otherwise`
  * @property {{ arg: number, ranges: readonly [number, number][] }[]} [within]
