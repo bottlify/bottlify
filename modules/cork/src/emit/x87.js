@@ -320,99 +320,162 @@ export function topAfterCall(block, top){
     return block.x87Reads ? (top - 1) & 7 : top;
 }
 
+/** No words, for a table of a region none is planned for. */
+const NO_WORDS = new Int32Array(0);
+
 /**
- * The tracker follows targets in exit order. A return visits its callers
- * in emitting order, which can differ from the loop planner's order.
- * @param {import('../region.js').Region} region
- * @param {Pick<Map<number, number>, 'get' | 'has'>} index
+ * Where a region's blocks go on to inside it, by block: from `first[i]` up to `first[i + 1]`
+ * in `to`. Its tables are the scope's of the region it was last filled for.
  */
-function successorTable(region, index){
-    const { blocks } = region;
-    const returns = inlineReturns(region, index);
-    const first = wordTable(blocks.length + 1);
-    let bound = 0;
-    for (let i = 0; i < blocks.length; i++)
-    {
-        bound += blocks[i].exit.targets.length + 1 + (returns.get(blocks[i].start)?.length ?? 0);
-    }
-    const to = wordTable(bound);
-    let count = 0;
-    for (let i = 0; i < blocks.length; i++)
-    {
-        const block = blocks[i];
-        const { kind, targets, next } = block.exit;
-        first[i] = count;
-        const back = kind === 'ret' ? returns.get(block.start) : undefined;
-        const named = targets.length
-            + (kind === 'fallthrough' || kind === 'jcc' || kind === 'loop' ? 1 : back?.length ?? 0);
-        for (let t = 0; t < named; t++)
+class Paths {
+    /** @type {Words} */
+    first = NO_WORDS;
+    /** @type {Words} */
+    to = NO_WORDS;
+    /** @type {Pick<Map<number, number>, 'get' | 'has'>} */
+    index = NO_INDEX;
+
+    /**
+     * The tracker follows targets in exit order. A return visits its callers
+     * in emitting order, which can differ from the loop planner's order.
+     * @param {import('../region.js').Region} region
+     * @param {Pick<Map<number, number>, 'get' | 'has'>} index
+     */
+    over(region, index){
+        const { blocks } = region;
+        const returns = inlineReturns(region, index);
+        const first = wordTable(blocks.length + 1);
+        let bound = 0;
+        for (let i = 0; i < blocks.length; i++)
         {
-            const target = t < targets.length ? targets[t]
-                : back === undefined ? next : back[t - targets.length];
-            const j = index.get(target);
-            let known = j === undefined;
-            for (let at = first[i]; !known && at < count; at++)
+            bound += blocks[i].exit.targets.length + 1
+                + (returns.get(blocks[i].start)?.length ?? 0);
+        }
+        const to = wordTable(bound);
+        let count = 0;
+        for (let i = 0; i < blocks.length; i++)
+        {
+            const block = blocks[i];
+            const { kind, targets, next } = block.exit;
+            first[i] = count;
+            const back = kind === 'ret' ? returns.get(block.start) : undefined;
+            const named = targets.length + (kind === 'fallthrough' || kind === 'jcc'
+                || kind === 'loop' ? 1 : back?.length ?? 0);
+            for (let t = 0; t < named; t++)
             {
-                known = to[at] === j;
-            }
-            if (!known)
-            {
-                to[count++] = /** @type {number} */ (j);
+                const target = t < targets.length ? targets[t]
+                    : back === undefined ? next : back[t - targets.length];
+                const j = index.get(target);
+                let known = j === undefined;
+                for (let at = first[i]; !known && at < count; at++)
+                {
+                    known = to[at] === j;
+                }
+                if (!known)
+                {
+                    to[count++] = /** @type {number} */ (j);
+                }
             }
         }
+        first[blocks.length] = count;
+        this.first = first;
+        this.to = to;
+        this.index = index;
     }
-    first[blocks.length] = count;
-    return { first, to, index };
+
+    clear(){
+        this.first = this.to = NO_WORDS;
+        this.index = NO_INDEX;
+    }
+}
+/** @type {Pick<Map<number, number>, 'get' | 'has'>} */
+const NO_INDEX = new Map();
+
+/**
+ * What the tracker found of a region, by block, written over by the next region tracked into
+ * it: longer than that one's blocks, its lists hold an earlier region's past them.
+ */
+export class Tracked {
+    /** The state each block starts in, null where none is known.
+     * @type {(StackState | null)[]} */
+    states = [];
+    /** The state at each block's end, null where tracking stops in it.
+     * @type {(StackState | null)[]} */
+    ends = [];
+    /** The top a block is compiled for where the tracker guessed it, else -1.
+     * @type {number[]} */
+    guarded = [];
+    paths = new Paths();
 }
 
 /**
  * A block keeps the first top it propagated. A conflicting edge exits
- * at that block. An unknown top needs a guard or, without guessing, a cut.
+ * at that block. An unknown top needs a guard.
  * @param {import('../region.js').Region} region
  * @param {number} entryTop
  * @param {boolean} [callReturn]
- * @param {boolean} [guess]
- * @param {ReturnType<typeof successorTable>} [paths]
- * @returns {{ states: (StackState | null)[], cut: Set<number>, ends: (StackState | null)[],
- *     guarded: Map<number, number> }}
- *     `ends`: the state at each block's end (null when the block is cut or tracking stops in
- *     it); `guarded`: the blocks compiled for a guessed top, by index, with that top
+ * @param {Tracked} [into]
  */
-export function trackRegion(region, entryTop, callReturn = false, guess = true, paths){
+export function trackRegion(region, entryTop, callReturn = false, into = new Tracked()){
     // Its tables are its own: what it answers is decoded out of them, so the runtime's
     // summaries and stops (`summary.js`, `translated-once.js`) take none outside a region.
     openTables();
     try
     {
-        return trackTables(region, entryTop, callReturn, guess,
-            paths ?? successorTable(region, blockIndex(region.blocks)));
+        into.paths.over(region, blockIndex(region.blocks));
+        trackTables(region, entryTop, callReturn, into);
     }
     finally
     {
+        into.paths.clear();
         closeTables();
     }
+    return into;
 }
 
+/** The tables of the tracking being done, none past it. */
+const TRACKING = {
+    /** By block, its packed state, -2 not reached. @type {Words} */
+    pending: NO_WORDS,
+    /** By block, the packed state it ends in, or -1. @type {Words} */
+    ends: NO_WORDS,
+    /** By call block, its return address's block when the call is a wasm call, or -1.
+     * @type {Words} */
+    returnOf: NO_WORDS,
+    /**
+     * The blocks the propagation starts from, each with its state, in the order they
+     * became seeds: the entry, and every block guarded. An edge that arrives at one with
+     * another top changes nothing of it.
+     * @type {Words}
+     */
+    seed: NO_WORDS,
+    /** @type {Words} */
+    seeds: NO_WORDS,
+    seedCount: 0,
+    /** @type {Uint8Array} */
+    seen: new Uint8Array(0),
+    /** @type {Words} */
+    work: NO_WORDS,
+};
+const NOT_SEEN = TRACKING.seen;
+
 /**
- * `trackRegion` inside its scope of tables.
+ * `trackRegion` inside a scope of tables, along `into`'s paths.
  *
  * @param {import('../region.js').Region} region @param {number} entryTop
- * @param {boolean} callReturn @param {boolean} guess
- * @param {ReturnType<typeof successorTable>} paths
- * @returns {ReturnType<typeof trackRegion>}
+ * @param {boolean} callReturn @param {Tracked} into
  */
-function trackTables(region, entryTop, callReturn, guess, paths){
+function trackTables(region, entryTop, callReturn, into){
     const blocks = region.blocks;
     const count = blocks.length;
-    const { index, first, to } = paths;
+    const { index } = into.paths;
     // The entry's block by its address, not by its place: the blocks are in
     // address order, and a region formed at a return address has the call
     // site's block below it -- seeding the first block left the entry's own
     // x87 with no state and every form in it refused.
     const entry = index.get(region.entry) ?? 0;
-    // By call block, its return address's block when the call is a wasm call, or -1; by
-    // block, the call block whose return address it is, or -1.
-    const returnOf = wordTable(count, -1);
+    const returnOf = TRACKING.returnOf = wordTable(count, -1);
+    // By block, the call block whose return address it is, or -1.
     const callerOf = wordTable(count, -1);
     for (let i = 0; i < count; i++)
     {
@@ -427,43 +490,32 @@ function trackTables(region, entryTop, callReturn, guess, paths){
         {
             callerOf[j] = i;
         }
+        into.guarded[i] = -1;
     }
-    /**
-     * The blocks the propagation starts from, each with its state, in the order they
-     * became seeds: the entry, and every block guarded. None of them is cut by an edge
-     * that arrives with another top.
-     */
-    const seed = wordTable(count, -1);
-    const seeds = wordTable(count);
+    const seed = TRACKING.seed = wordTable(count, -1);
+    const seeds = TRACKING.seeds = wordTable(count);
     seed[entry] = withTop(IDENTITY, entryTop);
     seeds[0] = entry;
-    /** @type {Map<number, number>} */
-    const guarded = new Map();
-    // Where tops are guessed no block is ever cut.
-    /** @type {Set<number>} */
-    const cut = guess ? UNCUT : new Set();
-    const tables = { blocks, first, to, returnOf, seed, seeds, seedCount: 1, cut, guarded,
-        pending: wordTable(count), ends: wordTable(count), seen: u8Table(count),
-        work: wordTable(2 * count) };
+    TRACKING.seedCount = 1;
+    const pending = TRACKING.pending = wordTable(count);
+    const ends = TRACKING.ends = wordTable(count);
+    TRACKING.seen = u8Table(count);
+    TRACKING.work = wordTable(2 * count);
     // A block met with two tops is guarded as the propagation meets it. What
     // no tracked edge reaches is guessed after, and the propagation run again
     // from it: a pass for each such block in a chain of them, at most.
     for (let pass = 0; pass <= count; pass++)
     {
-        propagate(tables, guess);
-        if (!guess)
-        {
-            break;
-        }
+        propagate(blocks, into);
         let added = false;
         for (let j = 0; j < count; j++)
         {
-            if (stateAt(tables, j) >= 0 || seed[j] >= 0 || instructionCount(blocks[j]) === 0)
+            if (pending[j] >= 0 || seed[j] >= 0 || instructionCount(blocks[j]) === 0)
             {
                 continue;
             }
             const caller = callerOf[j];
-            if (caller >= 0 && stateAt(tables, caller) < 0
+            if (caller >= 0 && pending[caller] < 0
                 && instructionCount(blocks[caller]) > 0)
             {
                 // Its call's block has no state yet and is guessed in this pass or
@@ -474,12 +526,12 @@ function trackTables(region, entryTop, callReturn, guess, paths){
                 // return left for the host.
                 continue;
             }
-            const end = caller < 0 ? -1 : tables.ends[caller];
+            const end = caller < 0 ? -1 : ends[caller];
             const top = caller < 0 ? entryTop
                 : topAfterCall(blocks[j], end < 0 ? entryTop : end & 7);
-            guarded.set(j, top);
+            into.guarded[j] = top;
             seed[j] = withTop(IDENTITY, top);
-            seeds[tables.seedCount++] = j;
+            seeds[TRACKING.seedCount++] = j;
             added = true;
         }
         if (!added)
@@ -487,131 +539,77 @@ function trackTables(region, entryTop, callReturn, guess, paths){
             break;
         }
     }
-    /** @type {(StackState | null)[]} */
-    const states = new Array(count);
-    /** @type {(StackState | null)[]} */
-    const ends = new Array(count);
     for (let i = 0; i < count; i++)
     {
-        const state = stateAt(tables, i);
-        states[i] = state < 0 ? null : unpackState(state);
-        ends[i] = tables.ends[i] < 0 ? null : unpackState(tables.ends[i]);
+        into.states[i] = pending[i] < 0 ? null : unpackState(pending[i]);
+        into.ends[i] = ends[i] < 0 ? null : unpackState(ends[i]);
     }
-    return { states, cut, ends, guarded };
+    TRACKING.pending = TRACKING.ends = TRACKING.returnOf = TRACKING.seed = TRACKING.seeds
+        = TRACKING.work = NO_WORDS;
+    TRACKING.seen = NOT_SEEN;
 }
 
-/** No block, for every region whose tops are guessed: nothing writes it. @type {Set<number>} */
-const UNCUT = new Set();
-
 /**
- * @typedef {{ blocks: import('../region.js').Region['blocks'], first: Words,
- *     to: Words, returnOf: Words, seed: Words, seeds: Words,
- *     seedCount: number, cut: Set<number>, guarded: Map<number, number>,
- *     pending: Words, ends: Words, seen: Uint8Array, work: Words }} Tracking
- *     `pending`: by block, its packed state, -1 for none (a cut block), -2 not reached
- */
-
-/**
- * The state a block starts in after `propagate`, packed, or -1.
+ * Every state the seeds reach, into `pending` and `ends`. A block two tops meet at joins the
+ * seeds with the first.
  *
- * @param {Tracking} t @param {number} i
+ * @param {import('../region.js').Region['blocks']} blocks @param {Tracked} into
  */
-const stateAt = (t, i)=>(t.cut.has(i) || t.pending[i] < 0 ? -1 : t.pending[i]);
-
-/**
- * Every state the seeds reach, as a fixed point, into `pending` and `ends`. With
- * `guess`, a block two tops meet at joins the seeds with the first.
- *
- * @param {Tracking} t @param {boolean} guess
- */
-function propagate(t, guess){
-    const { blocks, first, to, returnOf, seed, seeds, cut, guarded, pending, ends, seen,
-        work } = t;
+function propagate(blocks, into){
+    const { first, to } = into.paths;
+    const { returnOf, seed, seeds, pending, ends, seen, work } = TRACKING;
     const count = blocks.length;
-    // A fixed point rather than one forward sweep. A block met with two
-    // different tops is cut, and a cut block seeds nothing -- so the sweep is
-    // repeated whenever a cut is found, this time not letting the cut block
-    // hand its state to a successor that another, agreeing predecessor should
-    // decide. Without the repetition the first predecessor to arrive poisoned
-    // the join: a block was cut after it had already propagated, and the join
-    // kept a state the region could no longer justify. At most one round per
-    // block, since every round that does not stop the loop adds a cut.
-    for (let round = 0; round <= count; round++)
+    fillWords(pending, -2, 0, count);
+    seen.fill(0);
+    fillWords(ends, -1, 0, count);
+    let head = 0;
+    let tail = 0;
+    for (let s = 0; s < TRACKING.seedCount; s++)
     {
-        fillWords(pending, -2, 0, count);
-        seen.fill(0);
-        fillWords(ends, -1, 0, count);
-        let head = 0;
-        let tail = 0;
-        for (let s = 0; s < t.seedCount; s++)
+        pending[seeds[s]] = seed[seeds[s]];
+        work[tail++] = seeds[s];
+    }
+    while (head < tail)
+    {
+        const i = work[head++];
+        if (seen[i] !== 0)
         {
-            pending[seeds[s]] = seed[seeds[s]];
-            work[tail++] = seeds[s];
+            continue;
         }
-        let addedCut = false;
-        while (head < tail)
+        seen[i] = 1;
+        // By the transition forming folded of the block: no record of it is read.
+        const state = afterBlock(blocks[i], pending[i]);
+        ends[i] = state;
+        if (state < 0)
         {
-            const i = work[head++];
-            if (seen[i] !== 0 || cut.has(i) || pending[i] === -2)
-            {
-                continue;
-            }
-            seen[i] = 1;
-            // By the transition forming folded of the block: no record of it is read.
-            const state = afterBlock(blocks[i], pending[i]);
-            ends[i] = state;
-            if (state < 0)
-            {
-                // Tracking stopped inside the block: its successors are not
-                // reached from here with a known state; whatever else reaches
-                // them decides. (The block itself exits before the instruction.)
-                continue;
-            }
-            const after = returnOf[i];
-            for (let e = first[i], last = first[i + 1] + (after >= 0 ? 1 : 0); e < last; e++)
-            {
-                const j = e < first[i + 1] ? to[e] : after;
-                const known = pending[j];
-                if (known === -2)
-                {
-                    pending[j] = j === after
-                        ? withTop(IDENTITY, topAfterCall(blocks[j], state & 7)) : state;
-                    work[tail++] = j;
-                }
-                else if (known !== -1 && (known & 7) !== (state & 7))
-                {
-                    if (seed[j] >= 0)
-                    {
-                        // The region's own entry block is compiled for the
-                        // top the region was formed at, whatever other path
-                        // reaches it: the edge that arrives with a different
-                        // top leaves at the entry (see `x87Edge`), and the
-                        // runtime forms a region there for the top it has.
-                        // Cutting the entry instead would publish no entry at
-                        // all and the miss would repeat forever. A guarded
-                        // block keeps its top the same way.
-                        continue;
-                    }
-                    if (guess)
-                    {
-                        // The state that came first is the block's, and was
-                        // handed on already: the block tests the top instead.
-                        seed[j] = known;
-                        seeds[t.seedCount++] = j;
-                        guarded.set(j, known & 7);
-                        continue;
-                    }
-                    // Two tops meet: the block cannot be compiled for both.
-                    cut.add(j);
-                    pending[j] = -1;
-                    addedCut = true;
-                }
-                // A different permutation with the same top is fixed on the edge.
-            }
+            // Tracking stopped inside the block: its successors are not
+            // reached from here with a known state; whatever else reaches
+            // them decides. (The block itself exits before the instruction.)
+            continue;
         }
-        if (!addedCut)
+        const after = returnOf[i];
+        for (let e = first[i], last = first[i + 1] + (after >= 0 ? 1 : 0); e < last; e++)
         {
-            break;
+            const j = e < first[i + 1] ? to[e] : after;
+            const known = pending[j];
+            if (known === -2)
+            {
+                pending[j] = j === after
+                    ? withTop(IDENTITY, topAfterCall(blocks[j], state & 7)) : state;
+                work[tail++] = j;
+            }
+            else if ((known & 7) !== (state & 7) && seed[j] < 0)
+            {
+                // The state that came first is the block's, and was
+                // handed on already: the block tests the top instead. A seed keeps its top
+                // whatever other path reaches it: the edge that arrives with a different
+                // one leaves at the block (see `x87Edge`), and the
+                // runtime forms a region there for the top it has.
+                seed[j] = known;
+                seeds[TRACKING.seedCount++] = j;
+                into.guarded[j] = known & 7;
+            }
+            // A different permutation with the same top is fixed on the edge.
         }
     }
 }
@@ -698,18 +696,15 @@ const movesMask = instruction=>instruction.op === 'emms' || hasMm(instruction.op
  * Only stack facts shared by every predecessor survive at a join.
  * External entries and wasm returns know only what their entry tests prove.
  * @param {import('../region.js').Region} region
- * @param {(StackState | null)[]} states  the tracker's, a cut block's null
- * @param {Set<number>} cut
+ * @param {X87Analysis} plan  tracked already: takes its `shapes` and `needs`
  * @param {boolean} speculate
- * @param {ReturnType<typeof successorTable>} paths
- * @param {boolean} [callReturn]
- * @returns {{ known: Shape[], needs: (Shape | null)[] }}  `known`: at each block's start;
- *     `needs`: what each block the region can be entered at tests, null where it tests nothing
+ * @param {boolean} callReturn
  */
-function planStack(region, states, cut, speculate, paths, callReturn = false){
+function planStack(region, plan, speculate, callReturn){
     const blocks = region.blocks;
     const count = blocks.length;
-    const { index, first, to } = paths;
+    const { states, shapes, needs } = plan;
+    const { index, first, to } = plan.paths;
     // The tracker's states packed, -1 for none.
     const packed = wordTable(count);
     for (let i = 0; i < count; i++)
@@ -781,11 +776,9 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
     const entries = u8Table(count);
     for (let i = 0; i < count; i++)
     {
-        entries[i] = packed[i] >= 0 && !cut.has(i) && entryState >= 0
-            && packed[i] === entryState ? 1 : 0;
+        entries[i] = packed[i] >= 0 && packed[i] === entryState ? 1 : 0;
+        needs[i] = null;
     }
-    /** @type {(Shape | null)[]} */
-    const needs = new Array(count).fill(null);
     if (speculate)
     {
         // What an entry tests: what a path from the block needs before the
@@ -894,15 +887,12 @@ function planStack(region, states, cut, speculate, paths, callReturn = false){
         }
     }
     // A block no run reaches may be left knowing a register both ways.
-    /** @type {Shape[]} */
-    const sure = new Array(count);
     for (let i = 0; i < count; i++)
     {
         const held = known[i] & 0xff;
         const empty = known[i] >> 8 & 0xff;
-        sure[i] = unpackShape(held & ~empty | (empty & ~held) << 8 | known[i] & 1 << 16);
+        shapes[i] = unpackShape(held & ~empty | (empty & ~held) << 8 | known[i] & 1 << 16);
     }
-    return { known: sure, needs };
 }
 
 /**
@@ -1027,13 +1017,12 @@ function walkAfter(instructions, state, known){
  * Test precision only on paths reaching a rounding operation before
  * the next control write. A self-loop has no edge code for the test.
  * @param {import('../region.js').Region} region
- * @param {(StackState | null)[]} states  the tracker's, a cut block's null
- * @param {Set<number>} cut
- * @param {ReturnType<typeof successorTable>} paths
- * @param {boolean} [callReturn]
- * @returns {boolean[]}  by block, whether its start knows the control word
+ * @param {X87Analysis} plan
+ * @param {boolean} callReturn
+ * @param {boolean[]} known  written over
+ * @returns {boolean[]}  `known`: by block, whether its start knows the control word
  */
-function planPrecision(region, states, cut, paths, callReturn = false){
+function planPrecision(region, { states, paths }, callReturn, known){
     const blocks = region.blocks;
     const count = blocks.length;
     const { index, first, to } = paths;
@@ -1063,7 +1052,7 @@ function planPrecision(region, states, cut, paths, callReturn = false){
             }
         }
         own[i] = rounds | writes | after;
-        ahead[i] = states[i] !== null && !cut.has(i) && rounds !== 0 ? 1 : 0;
+        ahead[i] = states[i] !== null && rounds !== 0 ? 1 : 0;
     }
     for (let changed = true; changed;)
     {
@@ -1071,7 +1060,7 @@ function planPrecision(region, states, cut, paths, callReturn = false){
         for (let i = count - 1; i >= 0; i--)
         {
             // The return of a wasm call tests its own control word.
-            if (ahead[i] !== 0 || states[i] === null || cut.has(i) || (own[i] & 2) !== 0
+            if (ahead[i] !== 0 || states[i] === null || (own[i] & 2) !== 0
                 || callReturn && callsOut(blocks[i], index))
             {
                 continue;
@@ -1087,8 +1076,6 @@ function planPrecision(region, states, cut, paths, callReturn = false){
             }
         }
     }
-    /** @type {boolean[]} */
-    const known = new Array(count);
     for (let i = 0; i < count; i++)
     {
         let loops = false;
@@ -1104,25 +1091,23 @@ function planPrecision(region, states, cut, paths, callReturn = false){
 
 /**
  * A block may leave a stack bit stale only if every successor knows it.
- * A cut or guessed top needs the actual state on every incoming edge.
+ * A guessed top needs the actual state on every incoming edge.
  * @param {import('../region.js').Region} region
- * @param {(StackState | null)[]} states @param {Set<number>} cut
- * @param {Map<number, number>} guarded @param {Shape[]} shapes
- * @param {ReturnType<typeof successorTable>} paths
+ * @param {X87Analysis} plan
  * @param {Carried} into  the emitter's own, written over: longer than the region's blocks,
  *     it holds an earlier region's past them
  * @returns {Carried}  takes: by block,
  *     the empty-mask bits it takes on stale, or -1 where it takes nothing, not the top
  *     either; keeps: by block, what its end may leave stale for every block it goes on to
  */
-function planCarried(region, states, cut, guarded, shapes, paths, into){
+function planCarried(region, { states, guarded, shapes, paths }, into){
     const blocks = region.blocks;
     const count = blocks.length;
     const { first, to } = paths;
     const { takes, keeps } = into;
     for (let i = 0; i < count; i++)
     {
-        takes[i] = states[i] === null || cut.has(i) || guarded.has(i)
+        takes[i] = states[i] === null || guarded[i] >= 0
             ? -1 : (shapes[i].held | shapes[i].empty) & 0xff;
     }
     // A way out of the region writes everything itself: only the edges into it count.
@@ -1165,9 +1150,8 @@ const keepOf = at=>({ mask: at & 0xff, top: at > 0xff });
  * @property {number} temp3
  * @property {(StackState | null)[]} states
  * @property {(StackState | null)[]} ends   the state at each block's end, for a loop onto itself
- * @property {Set<number>} cut
- * @property {Map<number, number>} guarded  the blocks compiled for a top the tracker guessed,
- *     with that top: each tests the machine's at its start (`x87BlockStart`)
+ * @property {number[]} guarded  the top a block is compiled for where the tracker guessed it,
+ *     else -1: each tests the machine's at its start (`x87BlockStart`)
  * @property {StackState | null} current   the state at the current point of emission
  * @property {StackState | null} landed   where the registers are after the last `x87Edge`
  *     moved them: `current` describes them only until then
@@ -1203,7 +1187,7 @@ const keepOf = at=>({ mask: at & 0xff, top: at > 0xff });
  *     instruction as `exact` is, and left there at every exit; -1 elsewhere
  * @property {Singles} singles  what the current block holds in f32 locals (`floats`)
  * @property {number[]} single  the f32 local beside each x87 local, -1 until one is needed
- * @property {number[]} floatTemps  f32 scratch locals of the float path, made as needed
+ * @property {KeptList<number>} floatTemps  f32 scratch locals of the float path, made as needed
  * @property {{ held: number, numeric: number }[] | null} floatsIn  what each block starts
  *     with in floats (`planFloats`), or null where the float path is not taken
  */
@@ -1319,7 +1303,7 @@ function floatTempOf(e, n){
         x.floatTemps.push(e.localTypes.length + STATE_PARAMS);
         e.localTypes.push(ValType.f32);
     }
-    return x.floatTemps[n];
+    return x.floatTemps.items[n];
 }
 
 /**
@@ -1424,8 +1408,6 @@ export class RegionFacts {
         this.hasMmx = this.active = this.exact = false;
     }
 }
-/** What `analyseX87` looks over for who has no facts of its own. */
-const ASKED = new RegionFacts();
 
 /** @param {Instruction} instruction */
 const quadwordLoad = ({ op, operands })=>op === 'fild' && operands[1].size === 8;
@@ -1433,38 +1415,49 @@ const quadwordLoad = ({ op, operands })=>op === 'fild' && operands[1].size === 8
 const quadwordStore = ({ op, operands })=>(op === 'fistp' || op === 'fisttp')
     && operands[0].size === 8;
 
-/**
- * The plan borrows its successor table for the lifetime of both functions.
- * @typedef {{ hasMmx: boolean, tracksExact: boolean, states: (StackState | null)[],
- *     ends: (StackState | null)[], cut: Set<number>, guarded: Map<number, number>,
- *     paths: ReturnType<typeof successorTable>, controlWritten: boolean,
- *     shapes: Shape[], needs: (Shape | null)[] } | null} X87Analysis
- */
+/** The plan of a region's x87, borrowed by the function of its copies and written over by the
+ * next region's. */
+export class X87Analysis extends Tracked {
+    hasMmx = false;
+    tracksExact = false;
+    controlWritten = false;
+    /** What is known of the stack words at each block's start. @type {Shape[]} */
+    shapes = [];
+    /** What each block the region can be entered at tests of them, null where it tests nothing.
+     * @type {(Shape | null)[]} */
+    needs = [];
+}
 
 /**
  * @param {import('../region.js').Region} region
- * @param {Set<string>} leaveOut @param {number} entryTop @param {boolean} checked
- * @param {boolean} [callReturn]  a call that leaves the region is a wasm call (`trackRegion`)
- * @param {RegionFacts} [use]
- * @param {Pick<Map<number, number>, 'get' | 'has'>} [index]
- * @returns {X87Analysis}
+ * @param {number} entryTop @param {boolean} checked
+ * @param {boolean} callReturn  a call that leaves the region is a wasm call (`trackRegion`)
+ * @param {RegionFacts} use
+ * @param {Pick<Map<number, number>, 'get' | 'has'>} index
+ * @param {X87Analysis} into
+ * @returns {X87Analysis | null}  `into`, or null where there is no x87 to emit
  */
-export function analyseX87(region, leaveOut, entryTop, checked, callReturn = false,
-    use = ASKED.over(region, leaveOut), index = blockIndex(region.blocks))
-{
+export function analyseX87(region, entryTop, checked, callReturn, use, index, into){
     if (!use.active)
     {
         return null;
     }
-    const { hasMmx, controlWritten } = use;
-    const paths = successorTable(region, index);
-    const tracksExact = !hasMmx && use.exact;
-    const { states, cut, ends, guarded } = trackRegion(region, entryTop, callReturn, true, paths);
-    const { known: shapes, needs } = hasMmx
-        ? { known: region.blocks.map(()=>NOTHING), needs: [] }
-        : planStack(region, states, cut, !checked, paths, callReturn);
-    return { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs, paths,
-        controlWritten };
+    into.hasMmx = use.hasMmx;
+    into.controlWritten = use.controlWritten;
+    into.tracksExact = !use.hasMmx && use.exact;
+    into.paths.over(region, index);
+    trackTables(region, entryTop, callReturn, into);
+    if (!use.hasMmx)
+    {
+        planStack(region, into, !checked, callReturn);
+        return into;
+    }
+    for (let i = 0; i < region.blocks.length; i++)
+    {
+        into.shapes[i] = NOTHING;
+        into.needs[i] = null;
+    }
+    return into;
 }
 
 /**
@@ -1477,19 +1470,19 @@ export function analyseX87(region, leaveOut, entryTop, checked, callReturn = fal
  * the stack's plan knows held at the block's start is one. An edge that moves
  * the registers between locals moves the floats with them (`x87MoveTo`); one
  * after a call (the callee may have written the stack), out of an indirect
- * jump or call, or onto another top hands on nothing; a block cut, entered at
- * a guessed top, or with no edge into it from the region starts with nothing.
+ * jump or call, or onto another top hands on nothing; a block entered at
+ * a guessed top or with no edge into it from the region starts with nothing.
  * An entry from outside the region fills the floats from the doubles it
  * loaded and tests them (`x87EntryCheck`). Settled from all floats down, a
  * pass at a time.
  *
  * @param {import('../region.js').Region} region  in its emitting order
- * @param {NonNullable<X87Analysis>} analysis
+ * @param {X87Analysis} analysis
  * @param {Map<number, number[]>} returns  by `ret` block, the return addresses it jumps to
- * @returns {{ held: number, numeric: number }[]}
+ * @param {{ held: number, numeric: number }[]} start  written over, and answered
  */
-function planFloats(region, analysis, returns){
-    const { states, shapes, cut, guarded } = analysis;
+function planFloats(region, analysis, returns, start){
+    const { states, shapes, guarded } = analysis;
     const { blocks } = region;
     const count = blocks.length;
     const indexOf = analysis.paths.index;
@@ -1513,44 +1506,28 @@ function planFloats(region, analysis, returns){
     // Whether any edge of the region comes into the block.
     const entered = u8Table(count);
     let edges = 0;
-    /** @param {number} target @param {boolean} goes */
-    const edge = (target, goes)=>{
-        const to = indexOf.get(target);
-        if (to !== undefined)
-        {
-            edgeTo[edges] = to;
-            carries[edges++] = goes ? 1 : 0;
-            entered[to] = 1;
-        }
-    };
     for (let from = 0; from < count; from++)
     {
         const block = blocks[from];
         const { exit } = block;
         const last = block.instructions[block.instructions.length - 1];
         first[from] = edges;
-        const back = exit.kind === 'ret' ? returns.get(block.start) ?? [] : exit.targets;
-        if (exit.kind === 'fallthrough' || exit.kind === 'jump' || exit.kind === 'jcc'
-            || exit.kind === 'loop' || exit.kind === 'ret')
+        const back = exit.kind === 'ret' ? returns.get(block.start) ?? NO_TARGETS : exit.targets;
+        const jumps = exit.kind === 'fallthrough' || exit.kind === 'jump' || exit.kind === 'jcc'
+            || exit.kind === 'loop' || exit.kind === 'ret';
+        // A callee formed in is jumped to; any other call is made and returned from.
+        const formedIn = exit.kind === 'call' && !exit.predicted && last?.op === 'call'
+            && last.operands[0]?.kind === 'rel' && indexOf.has(exit.targets[0]);
+        const named = jumps ? back.length : formedIn ? 1 : back.length + 1;
+        for (let t = 0; t < named; t++)
         {
-            for (let t = 0; t < back.length; t++)
+            const to = indexOf.get(t < back.length ? back[t] : exit.next);
+            if (to !== undefined)
             {
-                edge(back[t], true);
+                edgeTo[edges] = to;
+                carries[edges++] = jumps || formedIn ? 1 : 0;
+                entered[to] = 1;
             }
-        }
-        else if (exit.kind === 'call' && !exit.predicted && last?.op === 'call'
-            && last.operands[0]?.kind === 'rel' && indexOf.has(exit.targets[0]))
-        {
-            // A callee formed in is jumped to; any other call is made and returned from.
-            edge(exit.targets[0], true);
-        }
-        else
-        {
-            for (let t = 0; t < exit.targets.length; t++)
-            {
-                edge(exit.targets[t], false);
-            }
-            edge(exit.next, false);
         }
     }
     first[count] = edges;
@@ -1569,8 +1546,7 @@ function planFloats(region, analysis, returns){
                 holds[index] |= 1 << slotOf(packed[index], physical);
             }
         }
-        if (entered[index] !== 0 && !guarded.has(index) && !cut.has(index)
-            && packed[index] >= 0)
+        if (entered[index] !== 0 && guarded[index] < 0 && packed[index] >= 0)
         {
             held[index] = holds[index];
             numeric[index] = holds[index];
@@ -1588,7 +1564,7 @@ function planFloats(region, analysis, returns){
         for (let index = 0; index < count; index++)
         {
             endState[index] = -1;
-            if (packed[index] >= 0 && !cut.has(index))
+            if (packed[index] >= 0)
             {
                 floatsAcross(blocks[index].instructions, packed[index], held[index],
                     numeric[index], packShape(shapes[index] ?? NOTHING));
@@ -1629,8 +1605,6 @@ function planFloats(region, analysis, returns){
             }
         }
     }
-    /** @type {{ held: number, numeric: number }[]} */
-    const start = new Array(count);
     for (let index = 0; index < count; index++)
     {
         start[index] = interned(FLOATS, held[index] | numeric[index] << 8,
@@ -1657,6 +1631,8 @@ function movedLocals(mask, end, to){
     return there;
 }
 
+/** @type {readonly number[]} */
+const NO_TARGETS = Object.freeze([]);
 /** @type {Map<number, { held: number, numeric: number }>} */
 const FLOATS = new Map();
 /** @param {number} at */
@@ -1746,9 +1722,8 @@ function floatsAcross(instructions, state, held, numeric, stack){
 }
 
 /** What a region with no x87 code holds of the plan: one for them all, which nothing writes.
- * @type {{ list: any[], cut: Set<number>, guarded: Map<number, number> }} */
-const UNUSED = { list: /** @type {any} */ (Object.freeze([])), cut: new Set(),
-    guarded: new Map() };
+ * @type {any[]} */
+const UNUSED = /** @type {any} */ (Object.freeze([]));
 
 /**
  * Sets up the region's x87 emission: decides whether the region uses x87,
@@ -1761,14 +1736,12 @@ const UNUSED = { list: /** @type {any} */ (Object.freeze([])), cut: new Set(),
  * instructions (every register's two views meet there), and a `checked` one
  * tests nothing at its entries.
  *
- * @param {E} e @param {number} entryTop @param {boolean} [checked]
- * @param {X87Analysis} [analysis]  the region's planning, when made already
- *     (`analyseX87`): nothing of it is written while emitting
+ * @param {E} e
+ * @param {X87Analysis | null} analysis  the region's planning (`analyseX87`): nothing of it is
+ *     written while emitting
  * @returns {X87Emit}
  */
-export function prepareX87(e, entryTop, checked = false,
-    analysis = analyseX87(e.region, e.context.leaveOut, entryTop, checked))
-{
+export function prepareX87(e, analysis){
     const x = X87_OWN[e.copyFunction ? 1 : 0] ??= ownX87();
     x.active = analysis !== null;
     x.current = x.landed = null;
@@ -1781,12 +1754,10 @@ export function prepareX87(e, entryTop, checked = false,
     {
         x.hasMmx = x.controlWritten = x.tracksExact = x.compared = false;
         x.base = x.temp = x.temp2 = x.temp3 = 0;
-        x.states = x.ends = x.shapes = x.needs = UNUSED.list;
-        x.cut = UNUSED.cut;
-        x.guarded = UNUSED.guarded;
+        x.states = x.ends = x.shapes = x.needs = x.guarded = UNUSED;
         return x;
     }
-    const { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs, paths } = analysis;
+    const { hasMmx, tracksExact } = analysis;
     const base = e.localTypes.length + STATE_PARAMS;
     // The eight registers, three scratch locals, and a fused compare's operands.
     for (let k = 0; k < 13; k++)
@@ -1819,43 +1790,43 @@ export function prepareX87(e, entryTop, checked = false,
     x.temp = base + 8;
     x.temp2 = base + 9;
     x.temp3 = base + 10;
-    x.states = states;
-    x.ends = ends;
-    x.cut = cut;
-    x.guarded = guarded;
-    x.shapes = shapes;
-    x.needs = needs;
+    x.states = analysis.states;
+    x.ends = analysis.ends;
+    x.guarded = analysis.guarded;
+    x.shapes = analysis.shapes;
+    x.needs = analysis.needs;
     knowNothing(x.known, -1, 0);
     holdSingles(x.singles, -1, 0, 0);
     x.single.fill(-1);
-    x.floatTemps.length = 0;
+    x.floatTemps.clear();
     // The function of a region's copies tests in each block, as it is entered
     // otherwise than the region's own blocks are.
     if ((e.wide || e.narrow) && !e.copyFunction)
     {
-        x.precisionIn = planPrecision(e.region, states, cut, paths, e.callReturn);
+        x.precisionIn = planPrecision(e.region, analysis, e.callReturn, x.precisionOwn);
     }
     if (!hasMmx && !e.copyFunction)
     {
-        x.carried = planCarried(e.region, states, cut, guarded, shapes, paths, x.carriedOwn);
+        x.carried = planCarried(e.region, analysis, x.carriedOwn);
     }
     if (e.floats === true && !hasMmx && e.context.precise !== true)
     {
-        x.floatsIn = planFloats(e.region, analysis, e.returns);
+        x.floatsIn = planFloats(e.region, analysis, e.returns, x.floatsOwn);
     }
     return x;
 }
 
-/** @returns {X87Emit & { carriedOwn: Carried }} */
+/** @returns {X87Emit & { carriedOwn: Carried, precisionOwn: boolean[],
+ *     floatsOwn: { held: number, numeric: number }[] }} */
 const ownX87 = ()=>({
     active: false, hasMmx: false, base: 0, form: -1, temp: 0, temp2: 0, temp3: 0,
-    states: UNUSED.list, ends: UNUSED.list, cut: UNUSED.cut, guarded: UNUSED.guarded,
+    states: UNUSED, ends: UNUSED, guarded: UNUSED,
     current: null, landed: null, controlWritten: false, checkedPrecision: -1,
-    precisionIn: null, known: unknown(), shapes: UNUSED.list, needs: UNUSED.list,
+    precisionIn: null, known: unknown(), shapes: UNUSED, needs: UNUSED,
     stack: NOTHING, guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0,
     shadow: new Array(8).fill(-1), dyn: -1, compared: false, carried: null,
-    singles: noSingles(), single: new Array(8).fill(-1), floatTemps: [], floatsIn: null,
-    carriedOwn: { takes: [], keeps: [] },
+    singles: noSingles(), single: new Array(8).fill(-1), floatTemps: new KeptList(),
+    floatsIn: null, carriedOwn: { takes: [], keeps: [] }, precisionOwn: [], floatsOwn: [],
 });
 /** The records `prepareX87` sets anew for each region: its own function's and its copies',
  * which is emitted while the first is not done (`emitCopies`). No two regions are emitted at
@@ -2259,17 +2230,14 @@ export function x87DropExact(e, marked, mmx){
 
 /**
  * At a block's start: the tracked state becomes current, and the top local
- * is set. A cut block answers false: the caller leaves before it.
+ * is set.
  *
  * @param {E} e @param {number} index
  */
 export function x87BlockStart(e, index){
     const x = e.x87;
     // Whatever a block before it left stale was written on its every way out;
-    // what is known of the stack words there is the plan's. A cut block too:
-    // the exit it is compiled as is reached from other blocks than the one
-    // emitted before it, and that one -- a block that ended in a `ret` or a
-    // `hlt`, whose own exits wrote its stale words -- left them uncommitted.
+    // what is known of the stack words there is the plan's.
     knowNothing(x.known, -1, 0);
     // What every edge into it from the region left in floats, or an entry filled
     // and tested (`planFloats`); the f64 locals hold the same, written at the
@@ -2285,14 +2253,8 @@ export function x87BlockStart(e, index){
     }
     x.exact = 0;
     x.exactNaN = 0;
-    if (x.cut.has(index))
-    {
-        x.current = null;
-        x.stack = NOTHING;
-        return false;
-    }
-    const top = x.guarded.get(index);
-    if (top !== undefined)
+    const top = x.guarded[index];
+    if (top >= 0)
     {
         // Compiled for a top no path of the region settles (`trackRegion`).
         // An edge from tracked code with another top leaves before it jumps
@@ -2324,7 +2286,6 @@ export function x87BlockStart(e, index){
     {
         e.b.i32const(x.current.top).localSet(Local.x87Top);
     }
-    return true;
 }
 
 /**
@@ -2352,9 +2313,9 @@ export function x87Edge(e, targetIndex){
     const takes = x.carried?.takes[targetIndex] ?? -1;
     x87Flush(e, false, Math.max(takes, 0), takes >= 0);
     const to = x.states[targetIndex];
-    if (!to || x.cut.has(targetIndex))
+    if (!to)
     {
-        // A block with no tracked state -- cut, or reached with none -- reads
+        // A block with no tracked state reads
         // register k from local k, on the machine's own top: the registers go
         // back to their own locals first, or a permutation this block made
         // (an fxch) is read there as the wrong registers. A call into a
@@ -2715,7 +2676,7 @@ export function emitX87(e, instruction, flagsLive){
     {
         if (x.active)
         {
-            e.x87RefusalReason = x.cut.has(e.blockIndex) ? 'cut-second-top' : 'no-known-state';
+            e.x87RefusalReason = 'no-known-state';
         }
         return false;
     }
@@ -4786,9 +4747,20 @@ function hostNaN(cx, a, c, invalid = false, memory = null){
  * @param {Instruction} instruction
  */
 function keepsCompare(instruction){
-    return (instruction.op === 'fstp' || instruction.op === 'fst' || instruction.op === 'fxch'
-        || instruction.op === 'fld' || instruction.op === 'ffreep' || instruction.op === 'fnop')
-        && instruction.operands.every(operand=>operand.kind === 'x87');
+    const { op, operands } = instruction;
+    if (op !== 'fstp' && op !== 'fst' && op !== 'fxch' && op !== 'fld' && op !== 'ffreep'
+        && op !== 'fnop')
+    {
+        return false;
+    }
+    for (let k = 0; k < operands.length; k++)
+    {
+        if (operands[k].kind !== 'x87')
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**

@@ -123,8 +123,7 @@ test('the code after a call through a register or a slot is compiled for the flo
     assert.equal(from5.states[after]?.top, 4, 'from the top the region was entered with');
 });
 
-test('the tracker compiles a block met with two tops for one of them, and cuts it only when'
-    + ' told not to guess', ()=>{
+test('the tracker compiles a block met with two tops for one of them', ()=>{
     // 1000: fld1            top 7
     // 1002: jz 1006         taken: 1006 with top 7
     // 1004: fld1            top 6, falling into 1006
@@ -134,17 +133,13 @@ test('the tracker compiles a block met with two tops for one of them, and cuts i
     const region = formRegion(a=>new Uint8Array(m.memory.buffer)[m.layout.ramBase + a], CODE);
     const at = region.blocks.findIndex(block=>block.start === 0x1006);
     assert.ok(at >= 0);
-    const { states, cut, guarded } = trackRegion(region, 0);
+    const { states, guarded } = trackRegion(region, 0);
     assert.equal(states[0]?.top, 0);
-    assert.ok(!cut.has(at), 'the join block is not cut');
-    assert.equal(guarded.get(at), 7, 'compiled for the first predecessor\'s top, of a tie');
+    assert.equal(guarded[at], 7, 'compiled for the first predecessor\'s top, of a tie');
     assert.deepEqual(states[at], { top: 7, slot: [0, 1, 2, 3, 4, 5, 6, 7] });
     const other = region.blocks.findIndex(block=>block.start === 0x1004);
     assert.equal(states[other]?.top, 7,
         'the fall-through block is entered with the first push done');
-    const strict = trackRegion(region, 0, false, false);
-    assert.ok(strict.cut.has(at), 'without guessing the join block is cut');
-    assert.equal(strict.guarded.size, 0);
     // Run it both ways: with the branch taken the join is reached with its
     // own top and the region halts; falling through it is reached with the
     // other, leaves at its test, and a second region compiled for that top

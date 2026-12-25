@@ -20,8 +20,8 @@ import { blockState, interpret } from '../interp.js';
 import { createCorkRuntime } from '../runtime/runtime.js';
 import { ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 import { Exit } from './region.js';
-import { SHAPE, analyseX87 } from './x87.js';
-import { formRegion } from '../region.js';
+import { RegionFacts, SHAPE, X87Analysis, analyseX87 } from './x87.js';
+import { blockIndex, formRegion } from '../region.js';
 import { closeTables, openTables } from './workspace.js';
 
 const CODE = 0x1000;
@@ -282,8 +282,9 @@ test('code a call returns to tests the stack it needs, whatever top its region w
     // The analysis's tables live in a scope, as a region's emitting opens one.
     openTables();
     t.after(closeTables);
-    const analysis = /** @type {NonNullable<ReturnType<typeof analyseX87>>} */ (
-        analyseX87(region, new Set(), 6, false, true));
+    const analysis = new X87Analysis();
+    analyseX87(region, 6, false, true, new RegionFacts().over(region, new Set()),
+        blockIndex(region.blocks), analysis);
     const index = (/** @type {number} */ address)=>region.blocks.findIndex(block=>
         block.start === address);
     assert.deepEqual(analysis.needs[index(CODE + 0x19)], { held: 0, empty: 0xe0, c1: false },

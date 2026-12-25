@@ -102,7 +102,7 @@ export function trackedAt(region, entryTop){
     if (region !== tracked.region || region.forming !== tracked.forming
         || entryTop !== tracked.entryTop)
     {
-        tracked.result = trackRegion(region, entryTop);
+        tracked.result = trackRegion(region, entryTop, false, tracked.result ?? undefined);
         tracked.region = region;
         tracked.forming = region.forming;
         tracked.entryTop = entryTop;

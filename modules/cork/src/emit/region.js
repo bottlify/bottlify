@@ -104,9 +104,8 @@ import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../re
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
-    x87Prologue, x87StoreRegisters, x87DropExact, RegionFacts,
+    x87Prologue, x87StoreRegisters, x87DropExact, RegionFacts, X87Analysis,
 } from './x87.js';
-import { isX87 } from './x87-stack.js';
 import { atan2 } from '../host-math.js';
 
 /** @typedef {import('./workspace.js').Words} Words */
@@ -513,21 +512,16 @@ class FrameAccess {
     }
 }
 
-/** The blocks whose windows start anew: loops' heads and the x87's cuts.
- * @param {Map<number, number>} loops @param {Set<number> | undefined} cut
- * @param {Set<number>} into */
-function headsOf(loops, cut, into){
-    if (loops.size === 0 && (cut === undefined || cut.size === 0))
+/** The blocks whose windows start anew: loops' heads.
+ * @param {Map<number, number>} loops @param {Set<number>} into */
+function headsOf(loops, into){
+    if (loops.size === 0)
     {
         return undefined;
     }
     for (const head of loops.keys())
     {
         into.add(head);
-    }
-    for (const at of cut ?? NO_BLOCKS)
-    {
-        into.add(at);
     }
     return into;
 }
@@ -1539,7 +1533,7 @@ export function emitRegion(context, region, options = {}){
  * @property {ReturnType<typeof layoutBlocks>} structure
  * @property {import('../region.js').Region} sited  the region with its callees' copies (`sited`)
  * @property {import('../region.js').Region} region  the same in its emitting order
- * @property {import('./x87.js').X87Analysis} x87
+ * @property {X87Analysis | null} x87
  * @property {ReturnType<typeof planFlags>} flags
  * @property {RegionFacts} use
  * @property {typeof RECORD_FIELDS} recordFields
@@ -2092,6 +2086,7 @@ class KeptLists {
     pendingLows = new RegisterTable();
     layout = new Layout();
     use = new RegionFacts();
+    x87 = new X87Analysis();
     /** @type {FrameAccess | null} */
     frames = null;
     options = { entryTop: 0, checked: false, precision: /** @type {X87Precision} */ ('mixed'),
@@ -2110,6 +2105,7 @@ class KeptLists {
 
     clear(){
         this.layout.clear();
+        this.x87.paths.clear();
         this.planning.sources = this.planning.edges = this.planning.returns = undefined;
         this.heads.size > 0 && this.heads.clear();
         this.walk.clear();
@@ -2338,8 +2334,8 @@ export class RegionEmitter extends Reused {
             ? region : inOrder(region, this.structure.order));
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
-            : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
-                this.use, this.structure.edges);
+            : analyseX87(this.region, entryTop, checked, this.callReturn, this.use,
+                this.structure.edges, this.kept.x87);
         // Both functions borrow the same access slots and entry windows.
         this.labels = this.structure.edges;
         this.sources = planned?.sources
@@ -2791,7 +2787,7 @@ export class RegionEmitter extends Reused {
             }
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
-        this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
+        this.x87 = prepareX87(this, this.x87Plan);
         this.exits = this.kept.exits;
         this.exitWords = 0;
         this.inlineExits = false;
@@ -2814,7 +2810,7 @@ export class RegionEmitter extends Reused {
         planning.edges = this.labels;
         planning.returns = this.returns;
         planning.masked = readsWrapped(context);
-        planning.heads = headsOf(this.structure.loops, this.x87Plan?.cut, this.kept.heads);
+        planning.heads = headsOf(this.structure.loops, this.kept.heads);
         planning.long = this.width.bits === 64;
         planning.readsTested = context.flat !== true || this.layout.runBase !== undefined;
         planning.codeBase = this.layout.codeBase ?? 0;
@@ -3238,7 +3234,6 @@ export class RegionEmitter extends Reused {
         let cut = this.labelsOf(this.unknownBlocks(), null);
         cut = this.labelsOf(this.shapedBlocks(), cut);
         cut = this.labelsOf(this.closed, cut);
-        cut = this.x87.cut.size > 0 ? this.labelsOf([...this.x87.cut], cut) : cut;
         cut = this.leaving.size > 0 ? this.labelsOf([...this.leaving], cut) : cut;
         /** @type {Set<number> | null} */
         let closed = null;
@@ -5272,8 +5267,7 @@ export class RegionEmitter extends Reused {
      * @returns {Set<number>}
      */
     shapeCut(){
-        this.shapeCutBlocks ??= new Set([...this.x87.cut, ...this.unknownBlocks(),
-            ...this.shapedBlocks()]);
+        this.shapeCutBlocks ??= new Set([...this.unknownBlocks(), ...this.shapedBlocks()]);
         return this.shapeCutBlocks;
     }
 
@@ -6930,17 +6924,9 @@ export class RegionEmitter extends Reused {
         {
             this.leaving.add(index);
         }
-        if (this.x87.active && !x87BlockStart(this, index))
+        if (this.x87.active)
         {
-            // Reached with two different x87 tops: the other executor runs it.
-            const first = block.instructions.find(isX87)
-                ?? block.instructions[0];
-            if (first)
-            {
-                this.noteRefusal(first, 'cut-second-top', index);
-            }
-            this.exitAt(block.start, Exit.UNTRANSLATED);
-            return;
+            x87BlockStart(this, index);
         }
         // A block whose conditional branch comes back to its own start -- the
         // shape of most inner loops -- is a wasm loop with a direct branch
