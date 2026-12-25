@@ -738,18 +738,29 @@ export function createRelink(state){
      * Keep the last full sweep interval as well as the current one so a
      * relink just after a sweep still sees what ran. Older load traffic
      * would keep a region hot until its first relink.
-     * @param {Iterable<RegionRecord>} records @param {boolean} sweep
+     * @param {RegionRecord[] | Set<RegionRecord>} records @param {boolean} sweep
      */
     const foldHeat = (records, sweep)=>{
-        for (const record of records)
+        records.forEach(sweep ? heatAnew : heatMore);
+    };
+    /** @param {RegionRecord} record */
+    const freshHeat = record=>{
+        const fresh = (record.crossed ?? 0) + entries.takeHeat(record.slots);
+        record.crossed = 0;
+        return fresh;
+    };
+    /** @param {RegionRecord} record */
+    const heatAnew = record=>{
+        if (!record.linked)
         {
-            if (record.linked)
-            {
-                continue;
-            }
-            const fresh = (record.crossed ?? 0) + entries.takeHeat(record.slots);
-            record.crossed = 0;
-            record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;
+            record.heat = freshHeat(record);
+        }
+    };
+    /** @param {RegionRecord} record */
+    const heatMore = record=>{
+        if (!record.linked)
+        {
+            record.heat = (record.heat ?? 0) + freshHeat(record);
         }
     };
 

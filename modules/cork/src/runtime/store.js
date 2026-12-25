@@ -732,6 +732,16 @@ export function createStore(state){
     })();
     /** The blocks of a send, as they are gathered. */
     const blockRows = new WordPage();
+    const NOTHING_SENT = Promise.resolve();
+    /** The regions of a send, as they are gathered. @type {import('./state.js').RegionRecord[]} */
+    const unsent = [];
+    /** @param {import('./state.js').RegionRecord} record */
+    const noteUnsent = record=>{
+        if (!record.blocksSent)
+        {
+            unsent.push(record);
+        }
+    };
     /**
      * Appends to the store's map the blocks of the regions published since the last call,
      * those it does not name with the same region already (a region the store gave this
@@ -740,16 +750,17 @@ export function createStore(state){
      * @param {any} store
      */
     const sendBlocks = store=>{
+        unsent.length = 0;
+        regions.forEach(noteUnsent);
+        // Every few seconds for as long as a program runs, and most often there are none.
+        return unsent.length === 0 ? NOTHING_SENT : sendUnsent(store);
+    };
+    /** @param {any} store */
+    const sendUnsent = store=>{
         blockRows.next = 0;
-        /** @type {import('./state.js').RegionRecord[]} */
-        const sent = [];
-        for (const record of regions)
+        const sent = unsent.splice(0);
+        for (const record of sent)
         {
-            if (record.blocksSent)
-            {
-                continue;
-            }
-            sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
             for (let i = 0; i < record.slots.length; i++)
             {
