@@ -1488,6 +1488,23 @@ From `node tools/bench/heap-frames.mjs on core 63f3a738a with the heap's kept fr
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,callTargets=off (no predicted callees), compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)` and put what it prints here.
 
+### How long does one write to the GPU stand while hundreds of pipelines are made, and which way of asking for them, or of writing, ends it?
+
+[`bench/writes-behind-pipelines.mjs`](bench/writes-behind-pipelines.mjs): `node tools/bench/writes-behind-pipelines.mjs [pipelines=300] [writes=300] [kb=1024] [pause=10] [rounds=3] [arms=engine,dose4]; on a real card open tools/bench/writes-behind-pipelines.html, which needs nothing beside it`
+
+```
+engine: longest write 1.6 (1.5 to 2.3), over 16 ms 0, all pipelines there 7847.3
+together: longest write 540.4 (437.3 to 578), over 16 ms 1, all pipelines there 8504.3
+dose2: longest write 1.9 (1.3 to 2.4), over 16 ms 0, all pipelines there 8464.8
+dose4: longest write 2.5 (1.4 to 3.8), over 16 ms 0, all pipelines there 8345.6
+dose16: longest write 1.6 (1.5 to 3.4), over 16 ms 0, all pipelines there 7933.7
+pipelinesOnly: longest write 1.8 (1.6 to 2.2), over 16 ms 0, all pipelines there 7981.5
+mapped: longest write 2.9 (2.1 to 3.8), over 16 ms 0, all pipelines there 7870.8
+none: longest write 1.4 (1.3 to 1.7), over 16 ms 0, all pipelines there 0.6
+```
+
+From `node tools/bench/writes-behind-pipelines.mjs pipelines=100 writes=300 pause=10 rounds=3 arms=engine,together,dose2,dose4,dose16,pipelinesOnly,mapped,none, headless Chromium 159 on SwiftShader, a 4-core VM in the cloud, 2026-12-25`. Milliseconds, the median of the rounds with the least and the most. Every arm makes the same pipelines, no two shaders alike, and writes the same bytes; `engine` is how the engine asks, `together` everything at once, `none` the writes alone. A longest write far over `none`'s is a stall a frame would show; `all pipelines there` is its price, for a dose that makes a load longer cures nothing. Here a write stands behind shader modules asked for at once and behind nothing else. SwiftShader builds on the processor: it says nothing of a card's driver.
+
 ### What does a title import, or look up by name, that this build does not export?
 
 [`bundles/import-audit.mjs`](bundles/import-audit.mjs): `node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR] [--windows NAME]`
