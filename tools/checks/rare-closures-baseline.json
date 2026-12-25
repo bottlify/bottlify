@@ -1947,7 +1947,6 @@
   "nanFirst"
  ],
  "modules/cork/src/runtime/first-asked.js": [
-  "(anonymous)",
   "bytesOf"
  ],
  "modules/cork/src/runtime/first-batch.js": [
@@ -2018,8 +2017,7 @@
  "modules/cork/src/runtime/translators.js": [
   "(anonymous)",
   "(anonymous)",
-  "attachTranslator",
-  "coverKeys"
+  "attachTranslator"
  ],
  "modules/cork/src/runtime/write-trace.js": [
   "(anonymous)",
