@@ -47,6 +47,11 @@ const STACKS = [
     ['JavaScript: FTL, a compile\'s own', ['JSC::B3::Air::Code::addBlock(double) (AirCode.cpp:1)',
         'JSC::B3::generateToAir(JSC::B3::Procedure&) (B3Generate.cpp:1)',
         'JSC::FTL::compile(JSC::FTL::State&) (F.cpp:1)', 'JSC::DFG::Plan::compileInThread()']],
+    // What it leaves is told from what it works with.
+    ['wasm: BBQ, machine code', ['JSC::LinkBuffer::allocate(JSC::MacroAssembler&) (L.cpp:1)',
+        'JSC::Wasm::BBQPlan::work() (B.cpp:1)']],
+    ['JavaScript: baseline, machine code', ['JSC::LinkBuffer::linkCode(JSC::JIT&) (L.cpp:1)',
+        'JSC::JIT::link(JSC::LinkBuffer&) (J.cpp:1)']],
     ['wasm: thunks in and out', ['JSC::LinkBuffer::linkCode(JSC::MacroAssembler&) (L.cpp:1)',
         'JSC::Wasm::wasmToJS(unsigned int) (W.cpp:1)',
         'JSC::Wasm::EntryPlan::generateWasmToJSStubs() (E.cpp:1)'].slice(1)],

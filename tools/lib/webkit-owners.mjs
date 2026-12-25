@@ -48,6 +48,9 @@ const NOBODY = new RegExp([
     '^JSC::(ExecutableAllocator|ExecutableMemoryHandle|AssemblerBuffer|AssemblerDataImpl)::',
 ].join('|'));
 
+const IN_FLIGHT = 'a compile\'s own';
+const CODE = 'machine code';
+
 /** The plan a frame far out belongs to: whom a compiler works for. */
 const PLANS = /** @type {[RegExp, string][]} */ ([
     [/^JSC::Wasm::(OMGPlan|OSREntryPlan|parseAndCompileOMG)/, 'wasm: OMG'],
@@ -63,17 +66,17 @@ const PLANS = /** @type {[RegExp, string][]} */ ([
 ]);
 
 /**
- * The owners by the nearest frame that means something, the first rule that knows it. `true`: the
- * compiler's work, named by the plan it is for; `null`: this frame says nothing, the next one is
- * asked.
+ * The owners by the nearest frame that means something, the first rule that knows it. `IN_FLIGHT`
+ * and `CODE`: what a compiler asks for as it works, which goes with the compile, and the machine
+ * code it leaves, which stays; each named by the plan it is for.
  *
- * @type {[RegExp, string | true | null][]}
+ * @type {[RegExp, string][]}
  */
 const OWNERS = [
-    // Made machine code, whoever it is for, is told by its plan.
-    [/^JSC::(LinkBuffer|AssemblyHelpers|CCallHelpers|MacroAssembler|AbstractMacroAssembler)/, true],
+    [/^JSC::LinkBuffer/, CODE],
+    [/^JSC::(AssemblyHelpers|CCallHelpers|MacroAssembler|AbstractMacroAssembler)/, IN_FLIGHT],
     [/^WTF::MetaAllocator/, 'the pool of machine code: its accounts'],
-    [/^JSC::(B3|ScratchRegisterAllocator|RegisterAtOffsetList|PCToCodeOriginMap)/, true],
+    [/^JSC::(B3|ScratchRegisterAllocator|RegisterAtOffsetList|PCToCodeOriginMap)/, IN_FLIGHT],
     // Wasm: what stays, by what it is of.
     [/^JSC::Wasm::(FunctionIPIntMetadataGenerator|IPIntGenerator|IPIntCallee|IPIntControlType)/,
         'wasm: interpreter, a function\'s metadata'],
@@ -81,9 +84,9 @@ const OWNERS = [
         'wasm: BBQ, kept of a function'],
     [/^JSC::Wasm::(OptimizingJITCallee|OMGCallee|OMGOSREntryCallee)/,
         'wasm: OMG, kept of a function'],
-    [/^JSC::Wasm::(BBQJITImpl|BBQDisassembler|OMGIRGenerator)/, true],
+    [/^JSC::Wasm::(BBQJITImpl|BBQDisassembler|OMGIRGenerator)/, IN_FLIGHT],
     [/^JSC::Wasm::(FunctionParser|ParserBase|CompilationContext|InliningDecision|InliningNode)/,
-        true],
+        IN_FLIGHT],
     [/^JSC::Wasm::(JSToWasm|WasmToJS|wasmToJS|createJSToWasm|wasmToWasm|Thunks|CallInformation)/,
         'wasm: thunks in and out'],
     [/^JSC::Wasm::EntryPlan::generate/, 'wasm: thunks in and out'],
@@ -99,8 +102,8 @@ const OWNERS = [
     [/^JSC::(Wasm::Memory|Wasm::MemoryHandle|BufferMemoryHandle|BufferMemoryManager)/,
         'wasm: memory'],
     [/^JSC::(JSWebAssembly|WebAssembly)/, 'wasm: instances and their JavaScript objects'],
-    [/^JSC::Wasm::(BBQPlan|OMGPlan|OSREntryPlan|IPIntPlan|Plan|Worklist|Callee|JITCallee)/, true],
-    [/^JSC::Wasm::/, true],
+    [/^JSC::Wasm::(BBQPlan|OMGPlan|OSREntryPlan|IPIntPlan|Plan|Worklist|Callee|JITCallee)/, IN_FLIGHT],
+    [/^JSC::Wasm::/, IN_FLIGHT],
     // JavaScript.
     [/^JSC::(InlineCache|PolymorphicAccess|PolymorphicCall|StructureStubInfo|AccessCase)/,
         'JavaScript: inline caches'],
@@ -121,7 +124,7 @@ const OWNERS = [
         'JavaScript: a function\'s bytecode and profile'],
     [/^JSC::(Parser|ASTBuilder|Lexer|ParserArena|SourceProvider|VariableEnvironment)/,
         'JavaScript: source and its parse'],
-    [/^JSC::(DFG|FTL|JIT|BaselineJITPlan|Yarr)(::|$)/, true],
+    [/^JSC::(DFG|FTL|JIT|BaselineJITPlan|Yarr)(::|$)/, IN_FLIGHT],
     [/^JSC::(Structure|PropertyTable|StructureTransitionTable|WatchpointSet|InlineWatchpoint)/,
         'JavaScript: shapes of objects'],
     [/^JSC::/, 'JavaScript: other'],
@@ -134,9 +137,6 @@ const OWNERS = [
     [/^(gst_|Gst|g_|gdk_|gtk_|cairo_|sk[A-Z]|Sk[A-Z]|hb_|Fc[A-Z]|icu)/, 'the page\'s libraries'],
 ];
 
-/** What a frame's owner is where the table has none for its work. */
-const inFlight = (/** @type {string} */ plan)=>`${plan}, a compile's own`;
-
 /**
  * The owner of memory a stack asked for.
  *
@@ -148,18 +148,18 @@ export function ownerOf(frames){
     for (let at = 0; at < names.length; at++)
     {
         const found = OWNERS.find(([rule])=>rule.test(names[at]))?.[1];
-        if (found === true)
+        if (found === IN_FLIGHT || found === CODE)
         {
             for (const name of names.slice(at))
             {
                 const plan = PLANS.find(([rule])=>rule.test(name));
                 if (plan)
                 {
-                    return inFlight(plan[1]);
+                    return `${plan[1]}, ${found}`;
                 }
             }
-            return inFlight(names[at].startsWith('JSC::Wasm::')
-                ? 'wasm: a compiler' : 'a compiler');
+            return `${names[at].startsWith('JSC::Wasm::') ? 'wasm: a compiler' : 'a compiler'}, ${
+                found}`;
         }
         if (found)
         {
