@@ -327,6 +327,8 @@ const EMITTED = {
     276: '77859eddab2783c2',
     // Flat code holds esp to its thread's stack where it moves it, not to the run.
     277: '176ceb2f97bee55d',
+    // A `ret` past the code's 4 GiB is the instruction's rare case, not one that leaves first.
+    278: '1435940af8cae515',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
