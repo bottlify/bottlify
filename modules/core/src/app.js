@@ -101,7 +101,7 @@ import { processMemories } from './process/memories.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
-import { IDLE_LOOK_MS, runDeadlines } from './process/run-waits.js';
+import { IDLE_LOOK_MS, parkedCallers, runDeadlines } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
@@ -2043,9 +2043,7 @@ async function buildApp(options){
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
-    // `asking`: how many there were as this turn let them look, at `looked` in guest time.
-    /** @type {{ value: (() => void)[], asking: number, looked: Float64Array }} */
-    const idlers = { value: [], asking: 0, looked: new Float64Array([-Infinity]) };
+    const idlers = parkedCallers();
 
     /**
      * What the program is told its display is. Mutable: a program that creates
@@ -2293,7 +2291,7 @@ async function buildApp(options){
         cpu: ()=>cpu,
         exportOf: ()=>exportOf,
         filesystem: ()=>filesystem,
-        idlers: ()=>idlers.value,
+        idlers,
         imageInformation: ()=>imageInformation,
         journal: ()=>journal,
         kernel: ()=>kernel,
@@ -3505,7 +3503,7 @@ async function buildApp(options){
     kernel.othersRunningWith?.(()=>options.othersRunning?.() ?? false);
     // Callers parked on the guest's own queue are suspended calls too, answered
     // at the look each turn gives them.
-    kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.value.length);
+    kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.parked);
 
     /** The run's turn of this thread's event loop (`createApp`). */
     const breathe = /** @type {() => Promise<void>} */ (options.turn);

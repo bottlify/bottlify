@@ -1249,7 +1249,7 @@ export async function layerConfig(deps){
                     locals: threadLocals(),
                 }));
             },
-            idle: ()=>new Promise(resolve=>idlers().push(()=>resolve(undefined))),
+            idle: ()=>idlers.park(),
             fetchBlocks: fetchBundleBlocks,
             /** @param {number} hwnd */
             created: hwnd=>{

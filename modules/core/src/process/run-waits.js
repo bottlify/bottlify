@@ -52,6 +52,75 @@ export function lookingForAnswer(bridge){
 }
 
 /**
+ * A slice that ended on a host call waits here for its answer, as long as `lookingForAnswer`
+ * says: how many microtasks it took. One promise is awaited and the ticks are microtasks of one
+ * function: an await is 199 bytes of garbage and such a microtask 31 (node 24), and a thread
+ * parked for long is looked for so at every round.
+ *
+ * @param {Parameters<typeof lookingForAnswer>[0]} bridge
+ * @returns {(thread: { awaitingHost?: boolean }) => Promise<number>}
+ */
+export function answerSoon(bridge){
+    const looking = lookingForAnswer(bridge);
+    /** @type {{ awaitingHost?: boolean }} */
+    let thread;
+    /** @type {(ticks: number) => void} */
+    let settle;
+    let ticks = 0;
+    const look = ()=>{
+        if (looking(thread, ticks))
+        {
+            ticks++;
+            queueMicrotask(look);
+            return;
+        }
+        settle(ticks);
+    };
+    const begin = (/** @type {typeof settle} */ resolve)=>{
+        settle = resolve;
+        look();
+    };
+    return ran=>{
+        thread = ran;
+        ticks = 0;
+        return new Promise(begin);
+    };
+}
+
+/**
+ * The callers parked on an empty message queue, let look once a turn of the run loop, and what
+ * a turn knew of them. Those of one turn wait on one promise, made with the first: a promise
+ * and a function each, and a list a turn, were made anew at every look.
+ */
+export function parkedCallers(){
+    /** @type {Promise<void> | null} */
+    let turn = null;
+    /** @type {() => void} */
+    let release = ()=>{};
+    const keep = (/** @type {() => void} */ resolve)=>{
+        release = resolve;
+    };
+    return {
+        /** How many are parked now. */
+        parked: 0,
+        /** How many there were as this turn let them look, and when, in guest time. */
+        asking: 0,
+        looked: Float64Array.of(-Infinity),
+        /** Settles at the next turn's look. @returns {Promise<void>} */
+        park(){
+            this.parked++;
+            return turn ??= new Promise(keep);
+        },
+        /** Lets all of them look: one that parks again waits for the next turn's. */
+        look(){
+            this.parked = 0;
+            turn = null;
+            release();
+        },
+    };
+}
+
+/**
  * The other executors answered while the run loop yields to the event loop,
  * each time their bell rings meanwhile. A trap of theirs is otherwise
  * answered when the next turn begins, and a yield the browser stretched - to

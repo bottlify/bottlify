@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, dueEvery, idleWait, lookingForAnswer,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, dueEvery, idleWait,
 } from './run-waits.js';
 import { ROUND, idleRounds, reasonOf } from './idle-rounds.js';
 
@@ -257,7 +257,7 @@ export function processController(deps){
             /** What the wait under way was handed to end it, by its reason (`idle-rounds.js`).
              * @type {number} */
             let wake;
-            const looking = lookingForAnswer(bridge);
+            const answered = answerSoon(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -315,10 +315,11 @@ export function processController(deps){
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
                     // 270 bytes a turn, and what else waits on a promise has the next
-                    // yield, a few milliseconds off. A phase of its own, as what the
-                    // resumed call does is this turn's cost.
+                    // yield, a few milliseconds off; those parked on an empty queue are
+                    // let look below. A phase of its own, as what the resumed call does
+                    // is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    if (bridge.suspended() > idlers.parked)
                     {
                         await SETTLED;
                     }
@@ -326,7 +327,7 @@ export function processController(deps){
 
                     // A suspended call waiting on the guest can resume below. Only
                     // one waiting on the host needs a trip to the event loop.
-                    const queued = idlers.value.length;
+                    const queued = idlers.parked;
                     idlers.asking = queued;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
@@ -412,16 +413,11 @@ export function processController(deps){
                     // arrive -- a message loop with an empty queue -- gets to look
                     // again. Taken as a batch: a waiter that goes back to waiting
                     // must not be released twice by its own turn.
-                    if (idlers.value.length > 0)
+                    if (idlers.parked > 0)
                     {
                         journal.begin('idlers', journal.PhaseKind.HOST);
                         noteLook();
-                        const waiting = idlers.value;
-                        idlers.value = [];
-                        for (const release of waiting)
-                        {
-                            release();
-                        }
+                        idlers.look();
                         await SETTLED;
                         journal.end('idlers');
                     }
@@ -621,12 +617,7 @@ export function processController(deps){
                     if (step.ran?.awaitingHost)
                     {
                         const { ran } = step;
-                        let ticks = 0;
-                        while (looking(ran, ticks))
-                        {
-                            await SETTLED;
-                            ticks++;
-                        }
+                        const ticks = await answered(ran);
                         kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
@@ -671,7 +662,7 @@ export function processController(deps){
                         // where only such threads exist means the machine is
                         // waiting on us, and the wait above is where that is
                         // paid for.
-                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.value.length > 0)
+                        if (bridge.waitingOnHost() > 0 || fetching() > 0 || idlers.parked > 0)
                         {
                             continue;
                         }
