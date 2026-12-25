@@ -444,7 +444,6 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     tellCode = ()=>{
         words.store(Word.NEW_CODE, Math.round(host.newCodeBytes() / 1024));
-        words.store(Word.READY_CODE, Math.round(host.readyCodeBytes() / 1024));
     };
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.tell('executor', 'built', []);

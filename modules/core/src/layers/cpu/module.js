@@ -2029,9 +2029,6 @@ export function createCpuModule(){
                 releaseExecutor: (/** @type {number} */ index)=>releaseExecutor(index),
                 /** Whether they open as they are needed, not all at the start. */
                 executorsByNeed: ()=>config?.eagerExecutors !== true,
-                /** The bytes of code the open executors' translators made, relinks left out. */
-                newCodeBytes: ()=>state.ready.reduce((/** @type {number} */ sum, remote)=>
-                    sum + remote.newCodeBytes(), state.host?.newCodeBytes?.() ?? 0),
                 /** What each open executor ran so far, by its index: instructions, those of them
                  * interpreted, and the regions it holds. @param {Float64Array} out */
                 accountsInto(out){
@@ -2043,9 +2040,6 @@ export function createCpuModule(){
                         remote.accountInto?.(out, remote.index * 3);
                     }
                 },
-                /** And those they took ready. */
-                readyCodeBytes: ()=>state.ready.reduce((/** @type {number} */ sum, remote)=>
-                    sum + remote.readyCodeBytes(), state.host?.readyCodeBytes?.() ?? 0),
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for

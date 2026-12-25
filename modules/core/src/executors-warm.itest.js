@@ -51,7 +51,7 @@ test('an executor opened while a program runs keeps the code it took as a thread
     { timeout: 120_000 }, async t=>{
         const app = await createApp({ executable: program, cpu: { cores: 2, eager: false,
             // Late enough for both threads to have run all of it, translated, more than once.
-            executorNeed: { opening: 3000, newCodeWait: 0 } } });
+            executorNeed: { opening: 3000 } } });
         t.after(()=>app.dispose());
         app.run({ timeoutMs: 100_000 }).catch(()=>{});
         /** @type {any} */

@@ -21,12 +21,12 @@
  * (`write-clock.js`). `RETIRED` is what the slice out has retired so far. `PLAYS` is the processor
  * it plays, one more than its number, while not its own (the kernel trades them), else zero, set
  * between slices. `EMITTED` is the ms its translator emitted on its own thread, a pool's want.
- * `GIVEN` is when it was given the slice (`clockUs`). `NEW_CODE` and `READY_CODE` are the KiB of
- * code made and taken ready, `RAN` and `INTERPRETED` thousands of instructions, `REGIONS` held.
+ * `GIVEN` is when it was given the slice (`clockUs`). `NEW_CODE` is the KiB of
+ * code made, `RAN` and `INTERPRETED` thousands of instructions, `REGIONS` held.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3, STOPPED: 4,
-    GIVEN: 5, NEW_CODE: 6, READY_CODE: 7, RAN: 8, INTERPRETED: 9, REGIONS: 10 });
-export const STATE_WORDS = 11;
+    GIVEN: 5, NEW_CODE: 6, RAN: 7, INTERPRETED: 8, REGIONS: 9 });
+export const STATE_WORDS = 10;
 
 /** Microseconds on the clock every thread shares, in 31 bits: a difference of two is whole for
  * half an hour. */
