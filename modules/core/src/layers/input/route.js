@@ -70,7 +70,12 @@ export function createInputRoute(send){
             steps.push([{ kind: 'key', code, down: false }]);
         },
         tick(){
-            for (const event of steps.shift() ?? [])
+            // Asked at every frame, and nearly always of nothing.
+            if (steps.length === 0)
+            {
+                return 0;
+            }
+            for (const event of /** @type {HostInputEvent[]} */ (steps.shift()))
             {
                 send(event);
             }

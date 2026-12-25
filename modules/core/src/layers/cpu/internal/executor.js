@@ -382,7 +382,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
      * Runs `handler` as if on this host, over the executor's block; answers the
      * reply's flags, what the handler did to the turn.
      *
-     * @param {() => number} handler  answers flags of its own to add
+     * @param {() => number | void} handler  answers flags of its own to add, if it has any
      */
     const answer = handler=>{
         swap();
@@ -393,7 +393,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         let flags = 0;
         try
         {
-            flags = handler();
+            flags = handler() ?? 0;
         }
         finally
         {
@@ -786,10 +786,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @param {() => void} work
          */
         onBlock(work){
-            answer(()=>{
-                work();
-                return 0;
-            });
+            answer(work);
         },
         /** The executor's block: the state of the thread it runs. */
         block: ()=>theirBlock,

@@ -189,12 +189,12 @@ function fixups(entry, rva, base, long, layout, view){
     }
     for (const { at, to, offset = 0, image = false } of entry.pointers)
     {
-        const target = layout.table.get(to);
-        if (!target)
+        const target = layout.table.at(to);
+        if (target < 0)
         {
             throw new Error(`export "${entry.name}" points at "${to}", which is not one`);
         }
-        const address = target.address + offset;
+        const address = layout.table.addresses[target] + offset;
         if (image)
         {
             checkField(rva + at, 4, layout.summary.size);
@@ -229,9 +229,9 @@ function layoutOf({ name, base, exports, entryPoint }){
     {
         throw new Error(`entry point "${entryPoint}" is not among the exports`);
     }
-    /** @type {Map<string, { address: number, ordinal: number }>} */
-    const table = new Map();
-    const { ordinalBase, functionCount } = assignOrdinals(exports, table);
+    const table = tableOf(exports);
+    const { addresses } = table;
+    const { ordinalBase, functionCount } = assignOrdinals(exports, table.ordinals);
 
     // Trampolines come first, before the export directory: a function RVA that
     // fell inside the directory's own address range would be read as a forwarder
@@ -256,9 +256,8 @@ function layoutOf({ name, base, exports, entryPoint }){
     // The functions that are code of their own, after the directory -- outside
     // its range, so none is taken for a forwarder string -- each aligned like
     // a slot.
-    let index = 0;
     let hasData = false;
-    for (const record of table.values())
+    for (let index = 0; index < exports.length; index++)
     {
         const entry = exports[index];
         if (entry.code)
@@ -268,7 +267,7 @@ function layoutOf({ name, base, exports, entryPoint }){
                 throw new Error(`export "${entry.name}" is both code and a variable`);
             }
             cursor = align(cursor, TRAMPOLINE_STRIDE);
-            record.address = base + cursor;
+            addresses[index] = base + cursor;
             cursor += entry.code.length;
         }
         else if (entry.data)
@@ -277,9 +276,8 @@ function layoutOf({ name, base, exports, entryPoint }){
         }
         else
         {
-            record.address = base + trampolinesRva + index * TRAMPOLINE_STRIDE;
+            addresses[index] = base + trampolinesRva + index * TRAMPOLINE_STRIDE;
         }
-        index++;
     }
     const sectionSize = cursor - SECTION_RVA;
 
@@ -290,14 +288,13 @@ function layoutOf({ name, base, exports, entryPoint }){
     let dataCursor = dataRva;
     if (hasData)
     {
-        index = 0;
-        for (const record of table.values())
+        for (let index = 0; index < exports.length; index++)
         {
-            const entry = exports[index++];
+            const entry = exports[index];
             if (entry.data)
             {
                 dataCursor = align(dataCursor, TRAMPOLINE_STRIDE);
-                record.address = base + dataCursor + (entry.entry ?? 0);
+                addresses[index] = base + dataCursor + (entry.entry ?? 0);
                 dataCursor += entry.data.length;
             }
         }
@@ -337,8 +334,7 @@ function materialise({ name, base, exports, long = false }, layout){
     exports.forEach((entry, index)=>{
         const slot = trampolinesRva + index * TRAMPOLINE_STRIDE;
         bytes.fill(INT3, slot, slot + TRAMPOLINE_STRIDE);
-        const record = /** @type {{ address: number, ordinal: number }} */ (table.get(entry.name));
-        const exported = record.address - base;
+        const exported = table.addresses[index] - base;
         const rva = entry.data ? exported - (entry.entry ?? 0) : exported;
         const source = entry.data ?? entry.code;
         if (source)
@@ -355,7 +351,7 @@ function materialise({ name, base, exports, long = false }, layout){
             // so any pair of guest addresses is reachable regardless of sign.
             view.setUint32(jump + 1, ((entry.target ?? 0) - (base + jump + 5)) >>> 0, true);
         }
-        view.setUint32(functionsRva + (record.ordinal - ordinalBase) * 4,
+        view.setUint32(functionsRva + (table.ordinals[index] - ordinalBase) * 4,
             entry.unlisted ? 0 : exported, true);
     });
 
@@ -389,9 +385,8 @@ function materialise({ name, base, exports, long = false }, layout){
         .sort((a, b)=>exports[a].name < exports[b].name ? -1 : 1);
     view.setUint32(exportDirectoryRva + 24, sorted.length, true); // NumberOfNames
     sorted.forEach((index, slot)=>{
-        const record = /** @type {{ ordinal: number }} */ (table.get(exports[index].name));
         view.setUint32(namesRva + slot * 4, stringRvas[index], true);
-        view.setUint16(nameOrdinalsRva + slot * 2, record.ordinal - ordinalBase, true);
+        view.setUint16(nameOrdinalsRva + slot * 2, table.ordinals[index] - ordinalBase, true);
     });
 
     return { bytes, ...summary };
@@ -403,12 +398,15 @@ function materialise({ name, base, exports, long = false }, layout){
  * function, the image's bytes among them, for as long as the module lives -
  * every engine library's bytes a second time in each process's heap.
  *
- * @param {Map<string, { address: number, ordinal: number }>} table
+ * @param {ReturnType<typeof tableOf>} table
  * @param {ReadonlySet<string>} unlisted  The names a program's lookups do not find.
  */
 function lookupsOf(table, unlisted){
     /** @param {string} exported */
-    const ownAddressOf = exported=>table.get(exported)?.address ?? null;
+    const ownAddressOf = exported=>{
+        const index = table.at(exported);
+        return index < 0 ? null : table.addresses[index];
+    };
     /** @type {Map<number, number> | null} */
     let byOrdinal = null;
     return {
@@ -416,17 +414,20 @@ function lookupsOf(table, unlisted){
         addressOf: exported=>(unlisted.has(exported) ? null : ownAddressOf(exported)),
         ownAddressOf,
         /** @param {string} exported */
-        ordinalOf: exported=>table.get(exported)?.ordinal ?? null,
+        ordinalOf: exported=>{
+            const index = table.at(exported);
+            return index < 0 ? null : table.ordinals[index];
+        },
         /** An export's address by its number, indexed at the first ask. @param {number} ordinal */
         addressOfOrdinal: ordinal=>{
             if (!byOrdinal)
             {
                 byOrdinal = new Map();
-                for (const [exported, entry] of table)
+                for (const [exported, index] of table.names)
                 {
                     if (!unlisted.has(exported))
                     {
-                        byOrdinal.set(entry.ordinal, entry.address);
+                        byOrdinal.set(table.ordinals[index], table.addresses[index]);
                     }
                 }
             }
@@ -434,7 +435,7 @@ function lookupsOf(table, unlisted){
         },
         /** Every export's name and address. */
         /** @returns {[string, number][]} */
-        entries: ()=>Array.from(table, ([name, entry])=>[name, entry.address]),
+        entries: ()=>Array.from(table.names, ([name, index])=>[name, table.addresses[index]]),
     };
 }
 
@@ -553,21 +554,40 @@ export function synthesiseProgram({ library, routine, long = false }){
 const le32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
 
 /**
+ * A module's exports by name, each its number in the list: where each lies and its ordinal are
+ * two columns, not an object an export, of which a process's libraries have thousands.
+ *
  * @param {SynthExport[]} exports
- * @param {Map<string, { address: number, ordinal: number }>} names
+ */
+function tableOf(exports){
+    /** @type {Map<string, number>} */
+    const names = new Map();
+    for (let index = 0; index < exports.length; index++)
+    {
+        const { name } = exports[index];
+        requireAscii(name, 'export name');
+        if (names.has(name))
+        {
+            throw new Error(`duplicate export "${name}"`);
+        }
+        names.set(name, index);
+    }
+    return {
+        names,
+        /** An address is whole in a 64-bit process: past 32 bits. */
+        addresses: new Float64Array(exports.length),
+        ordinals: new Uint32Array(exports.length),
+        /** An export's number in the list, -1 for no such name. @param {string} name */
+        at: name=>names.get(name) ?? -1,
+    };
+}
+
+/**
+ * @param {SynthExport[]} exports
+ * @param {Uint32Array} ordinals  written: each export's own
  * @returns {{ ordinalBase: number, functionCount: number }}
  */
-function assignOrdinals(exports, names){
-    for (const entry of exports)
-    {
-        requireAscii(entry.name, 'export name');
-        if (names.has(entry.name))
-        {
-            throw new Error(`duplicate export "${entry.name}"`);
-        }
-        names.set(entry.name, { address: 0, ordinal: entry.ordinal ?? 0 });
-    }
-
+function assignOrdinals(exports, ordinals){
     // A declared ordinal is a fact about what a program compiled against and is
     // honoured exactly; the rest are ours to hand out. A mixed set is the
     // ordinary case, not an error: a real library pins the numbers its callers
@@ -576,37 +596,38 @@ function assignOrdinals(exports, names){
     const taken = new Set();
     let highest = DEFAULT_ORDINAL_BASE - 1;
     let lowest = Infinity;
-    for (const entry of exports)
+    for (let index = 0; index < exports.length; index++)
     {
-        if (entry.ordinal === undefined)
+        const { name, ordinal } = exports[index];
+        if (ordinal === undefined)
         {
             continue;
         }
-        const ordinal = entry.ordinal;
         if (!Number.isInteger(ordinal) || ordinal < 1)
         {
-            throw new Error(`export "${entry.name}" has an invalid ordinal ${ordinal}`);
+            throw new Error(`export "${name}" has an invalid ordinal ${ordinal}`);
         }
         if (taken.has(ordinal))
         {
             throw new Error(`two exports claim ordinal ${ordinal}`);
         }
         taken.add(ordinal);
+        ordinals[index] = ordinal;
         highest = Math.max(highest, ordinal);
         lowest = Math.min(lowest, ordinal);
     }
 
     // Above everything claimed, so an assigned number can never collide with a
     // declared one and the two sets stay legible when something goes wrong.
-    for (const record of names.values())
+    for (let index = 0; index < ordinals.length; index++)
     {
-        if (record.ordinal === 0)
+        if (ordinals[index] === 0)
         {
-            record.ordinal = ++highest;
+            ordinals[index] = ++highest;
             lowest = Math.min(lowest, highest);
         }
     }
-    const ordinalBase = names.size ? lowest : DEFAULT_ORDINAL_BASE;
+    const ordinalBase = exports.length > 0 ? lowest : DEFAULT_ORDINAL_BASE;
     return { ordinalBase, functionCount: highest - ordinalBase + 1 };
 }
 
