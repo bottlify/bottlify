@@ -887,6 +887,18 @@ export function createRecording(options){
     /** The buffers moved since a call last read or sent them. @type {WeakSet<object>} */
     const moved = new WeakSet();
     /**
+     * Its base is put where a null was: past 2^30 it is an object in V8, and a field that held
+     * numbers alone makes another at every draw that hands it on.
+     *
+     * @param {number} base @param {number} length @param {any} watch @returns {Sent}
+     */
+    const sentFrom = (base, length, watch)=>{
+        const sent = { base: /** @type {any} */ (null), length, watch,
+            dirty: pageMarksOf(base, length) };
+        sent.base = base;
+        return sent;
+    };
+    /**
      * What was sent of the storage a buffer is on, if anything is known of it. The played
      * side has one copy on the GPU of all a buffer's storages: after a move it holds none of
      * this one's, and the draws after bring all they reach of it again.
@@ -1625,8 +1637,7 @@ export function createRecording(options){
             const watch = watchWrites(base, length);
             if (watch)
             {
-                sentOf.set(storageOf(target), { base, length, watch,
-                    dirty: pageMarksOf(base, length) });
+                sentOf.set(storageOf(target), sentFrom(base, length, watch));
             }
         }
     };
@@ -3092,8 +3103,7 @@ export function createRecording(options){
                 const length = whole ? buffer.length : Math.min(to, buffer.length) - from;
                 if (watch)
                 {
-                    sentOf.set(storageOf(buffer), { base, length: buffer.length, watch,
-                        dirty: pageMarksOf(base, buffer.length) });
+                    sentOf.set(storageOf(buffer), sentFrom(base, buffer.length, watch));
                 }
                 drawn.push(address);
                 drawn.push(length);

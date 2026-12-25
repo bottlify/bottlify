@@ -213,6 +213,13 @@ export function createCaptureBorrower(stamps, lost, checked = false){
             } };
         },
         stamps, placed, lost,
+        /** @param {number} address @param {number} along @param {number} size
+         * @param {Uint8Array} out @param {number} into */
+        copy(address, along, size, out, into){
+            const at = placed(address + along, size);
+            at >= 0 && out.set(memory.subarray(at, at + size), into);
+            return at >= 0;
+        },
         memory: ()=>memory,
         from: 0,
         past: ()=>memory,
@@ -230,10 +237,14 @@ export function createCaptureBorrower(stamps, lost, checked = false){
             release: (/** @type {number} */ lend)=>coming.delete(lend),
             done: (/** @type {number} */ lend)=>coming.delete(lend),
             figures: ()=>({ given: given.size, told: coming.size }),
-            /** @param {number} at @param {number} length @param {Uint8Array} out
-             * @param {number} offset */
-            readInto: (at, length, out, offset)=>out.set(memory.subarray(at, at + length),
-                offset),
+            /** @param {number} lend @param {number} at @param {number} length
+             * @param {Uint8Array} out @param {number} into */
+            readBegun(lend, at, length, out, into){
+                const from = given.get(lend);
+                from !== undefined
+                    && out.set(memory.subarray(from + at, from + at + length), into);
+                return from !== undefined;
+            },
         },
         close: ()=>stamps.close(),
     };

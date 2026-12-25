@@ -851,11 +851,12 @@ test('a mapped store reads only the gaps between the lends it was given', async 
     lender.claim(0x102, 8);
     ram.fill(9, 0x100, 0x110);
     memory.take(lender.lend(0x106, 6), 0x106, 6);
-    const reads = t.mock.method(borrower.lends, 'readInto');
+    const reads = t.mock.method(borrower, 'copy');
     const into = new Uint8Array(18).fill(1);
     memory.readInto(0x100, 16, into, 1);
     assert.deepEqual([...into], [1, 9, 9, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 1]);
-    assert.deepEqual(reads.mock.calls.map(call=>call.arguments[1]), [2, 4]);
+    // The gap before the copied lend, the one read in place, and the gap after it.
+    assert.deepEqual(reads.mock.calls.map(call=>call.arguments[2]), [2, 6, 4]);
     memory.unlend();
 });
 

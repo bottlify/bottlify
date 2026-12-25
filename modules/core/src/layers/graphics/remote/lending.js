@@ -23,6 +23,7 @@ import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTi
     bufferReaching, createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower,
     openLender, viewReaching,
 } from '@bottlify/cellar';
+import { putBytes } from '../../../system/byte-source.js';
 import { RESERVED_MOST, reservedOf } from '../../../system/reserved.js';
 import { WATCH_BYTES, watchWaits } from './worker-watch.js';
 import { createWriteStamps } from './write-stamps.js';
@@ -341,6 +342,15 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0,
         stashRoomless: 0, stashedAtOnce: 0 };
     let whyRefused = '';
+    /**
+     * The lends out as Cellar counted them at the last refusal, -1 once one was made or read since:
+     * its figures are an object of dozens, and where the stash is full every lend is refused.
+     */
+    let slotsOut = -1;
+    const everySlotOut = ()=>{
+        slotsOut = slotsOut < 0 ? lender.figures().outstanding : slotsOut;
+        return slotsOut >= LEND_SLOTS;
+    };
     /** @param {keyof typeof REFUSED} why */
     const refuse = why=>{
         refusals[why]++;
@@ -613,25 +623,27 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             // By the table a page may lie before the RAM's own first: away from its home, where the
             // run had one.
-            const at = table === null ? (address - base + length <= ramBytes ? address : -1)
-                : placeIn(table, 0, address, length);
+            const at = table === null
+                ? (address - base + length <= ramBytes ? ramAt - base + address : -1)
+                : placeIn(table, base - ramAt, address, length);
             if (at < 0)
             {
                 return refuse('unplaced');
             }
             // One the whole stash would not hold is never copied: it is read where it lies.
             const copied = length <= lending.stash;
-            const lend = lender.lend(ramAt - base + at, length, ahead && copied ? AHEAD
+            const lend = lender.lend(at, length, ahead && copied ? AHEAD
                 : stashed ? STASHED : WHOLE);
-            if (lend < 0 && (stashed || ahead) && lender.figures().outstanding < LEND_SLOTS)
+            if (lend < 0 && (stashed || ahead) && !everySlotOut())
             {
                 return refuse(stashed ? 'stashRoomless' : 'aheadRoomless');
             }
             if (lend < 0)
             {
                 // Cellar refuses for a slot or a pin only.
-                return refuse(lender.figures().outstanding >= LEND_SLOTS ? 'noSlot' : 'unpinned');
+                return refuse(everySlotOut() ? 'noSlot' : 'unpinned');
             }
+            slotsOut = -1;
             kinds[lend % LEND_SLOTS] = kind;
             lastLent[lend % LEND_SLOTS] = lend;
             lengths[lend % LEND_SLOTS] = length;
@@ -675,11 +687,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         readsInPlace: slot=>!closed && lender.readsInPlace(slot),
         unsent: ()=>unsent.length > 0,
         sent(){
+            slotsOut = -1;
             unsent.clear();
             reader.look?.();
             heard = true;
         },
         played(){
+            slotsOut = -1;
             reader.look?.();
             heard = true;
         },
@@ -744,6 +758,9 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
+ * @property {(address: number, along: number, size: number, out: Uint8Array, into: number) =>
+ *     boolean} copy  `size` bytes from `along` past `address`, as the memory lies, into `out` from
+ *     `into`: false, nothing copied, where they lie in no one place
  * @property {(end: number) => Uint8Array} memory  the lending's memory, as far as `end` at least
  * @property {number} from  where the program's memory begins in the lending's
  * @property {(end: number) => Uint8Array} past  the same from `from` on: a place a small number
@@ -810,6 +827,16 @@ export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
         lost,
         stamps,
         placed,
+        copy(address, along, size, out, into){
+            const at = placed(along === 0 ? address : address + along, size);
+            if (at < 0)
+            {
+                return false;
+            }
+            whole.view = viewReaching(whole.view, held, at + size);
+            putBytes(out, into, whole.view, at, size);
+            return true;
+        },
         memory: end=>(whole.view = viewReaching(whole.view, held, end)),
         close(){
             lends.close();

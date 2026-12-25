@@ -32,14 +32,22 @@ test('a number list holds what an array would, and filled again makes nothing', 
     assert.ok(list.includes(2 ** 40) && !list.includes(-1));
     list.clear();
     assert.ok(!list.includes(2 ** 40), 'what is past its length is not in it');
+    // Addresses past 2^31, objects of V8's: the list hands on the ones it was given.
+    const given = [null, ...Array.from({ length: 60 }, (_, n)=>0x9000_0000 + n * 4096)];
+    const other = new NumberList();
     const fill = ()=>{
         list.clear();
-        for (let n = 0; n < 60; n++)
+        other.clear();
+        for (let n = 1; n < given.length; n++)
         {
-            list.push(0x9000_0000 + n * 4096);
+            list.push(/** @type {number} */ (given[n]));
+        }
+        for (let n = 0; n < list.length; n++)
+        {
+            other.push(list.at(n));
         }
     };
     fill();
-    // Addresses past 2^31 in an array emptied by its length: 2 KB a fill.
-    assert.ok(await bytesPerCall(fill) < 256);
+    const made = await bytesPerCall(fill);
+    assert.ok(made < 64, `${made} bytes: each read of an array of numbers made another`);
 });

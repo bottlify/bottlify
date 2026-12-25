@@ -6,13 +6,15 @@
 
 /**
  * A list of numbers filled and emptied over and over - the ranges a call reads, the lends it
- * is given: its room is kept, where an array emptied by its length gives its room back and
- * one of addresses past 2^31 makes a number on the heap for each.
+ * is given: its room is kept, where an array emptied by its length gives its room back.
+ * An address past 2^30 is an object in V8, and the list holds the one it was given: out of an
+ * array of numbers each read handed on made another.
  */
 export class NumberList {
     constructor(){
-        /** The numbers, the first `length` of them the list's. */
-        this.numbers = new Float64Array(24);
+        /** The numbers, the first `length` of them the list's; made of nulls, which keeps V8 from
+         * making it an array of numbers. @type {any[]} */
+        this.numbers = new Array(24).fill(null);
         this.length = 0;
     }
 
@@ -20,17 +22,13 @@ export class NumberList {
     push(value){
         if (this.length === this.numbers.length)
         {
-            const grown = new Float64Array(this.length * 2);
-            for (let index = 0; index < this.length; index++)
-            {
-                grown[index] = this.numbers[index];
-            }
-            this.numbers = grown;
+            // Its room is not given back by a clear, so it grows as an array does.
+            this.numbers.push(null);
         }
         this.numbers[this.length++] = value;
     }
 
-    /** The number at `index`, below `length`. @param {number} index */
+    /** The number at `index`, below `length`. @param {number} index @returns {number} */
     at(index){
         return this.numbers[index];
     }
