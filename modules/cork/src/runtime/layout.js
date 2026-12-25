@@ -936,6 +936,42 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity, settled 
 }
 
 /**
+ * How many frames that lay off the run as last looked at do no more: come home, or unmapped.
+ * One paged out meanwhile is as it was.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
+ *     entryBytes?: number, runBase?: number, runSize?: number }} layout
+ * @param {Int32Array} off  a bit a frame of the table, kept from look to look
+ */
+export function framesHome(memory, layout, off){
+    const table = frameTableOf(memory, layout);
+    const nullFrame = nullFrameOf(layout);
+    const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
+    let home = 0;
+    for (let frame = 0; frame < table.length; frame++)
+    {
+        if ((frameBits(table, frame) & FRAME_OUT) !== 0 && !isUnmapped(table, frame, nullFrame))
+        {
+            continue;
+        }
+        const bit = 1 << (frame & 31);
+        const lies = (frame >= runFrames || entryDelta(table, frame) !== layout.runBase)
+            && !isUnmapped(table, frame, nullFrame);
+        if (lies)
+        {
+            off[frame >>> 5] |= bit;
+        }
+        else if ((off[frame >>> 5] & bit) !== 0)
+        {
+            off[frame >>> 5] &= ~bit;
+            home++;
+        }
+    }
+    return home;
+}
+
+/**
  * One delta addresses a run. Each kind counts [frames, runs], split on a kind change; null
  * counts holes whatever their delta. `home`: in one run, the frames where flat code finds them.
  *
