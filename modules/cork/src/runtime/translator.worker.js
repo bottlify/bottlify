@@ -13,6 +13,7 @@ import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { batchOf, sentAnswer } from './sent-places.js';
+import { emitFirstBy } from '../emit/region.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
@@ -145,6 +146,9 @@ function connection(send, loan = null){
             next = performance.now() + interval;
         }
     };
+    /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
+     * @type {ReturnType<typeof import('../emit-rust-regions.js').rustEmitter> | null} */
+    let rust = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
      * @type {{ memory: WebAssembly.Memory, at: number, bytes: number } | null} */
     let workspace = null;
@@ -169,14 +173,14 @@ function connection(send, loan = null){
         send(answer, []);
         ring();
     }, ()=>loan === null || loan.load(STATE) === SERVING);
-    /**
-     * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
+    /** @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     cache?: import('@bottlify/cellar').SharedIndex, scan?: number, from?: StoredWanted,
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
+     *     rust?: { at: number, bytes: number, counts: boolean },
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} told  as `batchOf` reads it
      */
     return told=>{
@@ -199,8 +203,20 @@ function connection(send, loan = null){
                 bell: openDoorbell(given.bell),
             } : null;
             // Loaded: the runtime sends batches from here on.
-            send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
-            ring();
+            const loaded = ()=>{
+                send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
+                ring();
+            };
+            const asked = data.rust;
+            if (asked === undefined || workspace === null)
+            {
+                loaded();
+                return;
+            }
+            const { memory } = workspace;
+            import('../emit-rust-regions.js').then(({ rustEmitter })=>{
+                rust = rustEmitter(memory, asked.at, { room: asked.bytes, counts: asked.counts });
+            }).catch(e=>console.error('cork: no emitter in Rust:', e)).then(loaded);
             return;
         }
         if (data.scan !== undefined)
@@ -247,6 +263,7 @@ function connection(send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
+            emitFirstBy(rust?.emitter ?? null);
             const asked = readRequest(words, data.record, setup.form);
             maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
                 keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
@@ -301,6 +318,7 @@ function connection(send, loan = null){
             send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
                 packMs, ...formed === null ? {}
                     : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
+                ...rust === null ? {} : { emitters: rust.take() },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {

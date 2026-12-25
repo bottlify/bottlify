@@ -16,7 +16,8 @@ import { describeBatchRooms, describeBuffers, describeCauses, describeFrames, de
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeRunPlaces, describeBottle, describeEntryHash,
     describePaging,
-    describeWatchedLeft, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
+    describeWatchedLeft, describeSpoiled, describeEmitters, describeStart,
+    describeStoreModules, describeStoresOnCode,
     describeStretches, describeTabMemory, describeTogether, describeWriteWatch, liveWriteWatch,
     describeOpenings, describeTakenOff, takenOff,
     parseWriteWatches } from './run-report.mjs';
@@ -518,6 +519,16 @@ test('the drops of code pages are one line, by who dropped them', ()=>{
         looked: by(9, 8, 40, 38), ms: 3.4 } } }), 'code drops: at its own stores 1 pages, 0 with no'
         + ' byte of a region changed; 2 regions, 1 unchanged; at a look 9 pages, 8 with no byte of'
         + ' a region changed; 40 regions, 38 unchanged; counted in 3 ms');
+});
+
+test('what each emitter took is three lines, and none where no worker was asked', ()=>{
+    assert.deepEqual(describeEmitters({}), []);
+    assert.deepEqual(describeEmitters({ emitters: { taken: { regions: 1, bytes: 30, ms: 0.5 },
+        left: { regions: 3, bytes: 70, ms: 4 }, why: { 'exit: trap': 1, 'operation: fld': 2 },
+        layers: { x87: 3 } } }),
+    ['emitted by the Rust: 1 of 4 regions (25.0 %), 30 of 100 bytes (30.0 %) in 0.5 ms; by the'
+        + ' JavaScript in 4.0 ms', 'left, by the layers a region needs: x87 3',
+    'left, by the first refusal: operation: fld 2, exit: trap 1']);
 });
 
 test('what an executor took of the stored translations is one line', ()=>{

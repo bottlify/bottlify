@@ -29,12 +29,15 @@ await placeTestWorkspace();
 /** With --rust the trial emitter in Rust is asked first: the same digest. */
 const told = process.argv.includes('--rust') ? await byRust() : null;
 async function byRust(){
-    const [{ emitByRust }, { PLACE_BYTES }] = await Promise.all([
+    const [{ rustEmitter }, { PLACE_BYTES }, { emitFirstBy }] = await Promise.all([
         import('../../modules/cork/src/emit-rust-regions.js'),
-        import('../../modules/cork/src/emit-rust.js')]);
+        import('../../modules/cork/src/emit-rust.js'),
+        import('../../modules/cork/src/emit/region.js')]);
     const pages = Math.ceil(PLACE_BYTES / 65536) + 1;
-    return emitByRust(new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }),
-        1024);
+    const { emitter, told: counts } = rustEmitter(new WebAssembly.Memory({ initial: pages,
+        maximum: pages, shared: true }), 1024);
+    emitFirstBy(emitter);
+    return counts;
 }
 
 const args = process.argv.slice(2);
@@ -87,7 +90,7 @@ if (listPath)
 const found = { digest: digest.digest('hex'), modules, bytes };
 if (told !== null)
 {
-    console.log(`by the Rust: ${told.taken} of ${modules}; left: ${[...told.left]
+    console.log(`by the Rust: ${told.taken.regions} of ${modules}; left: ${[...told.why]
         .sort((a, b)=>b[1] - a[1]).map(([why, times])=>`${why} ${times}`).join(', ')}`);
 }
 console.log(`emit digest ${found.digest} over ${modules} modules, ${bytes} bytes`);

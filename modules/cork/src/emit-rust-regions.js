@@ -12,8 +12,8 @@
  */
 
 import { Answer, WHY, createRustEmitter } from './emit-rust.js';
-import { OPERATIONS } from './emit-rust.bytes.js';
-import { FrameFallback, emitFirstBy } from './emit/region.js';
+import { OPERATIONS, OWN } from './emit-rust.bytes.js';
+import { FrameFallback } from './emit/region.js';
 import { NONE_WRITTEN } from './wasm/encoder.js';
 import { Tables, mmuAt, pageFlagsAt, usedAt } from './runtime/layout.js';
 import { shutTo } from './runtime/pages.js';
@@ -43,7 +43,7 @@ function leftFor(context){
     }
     if (layout.interrupt !== undefined || layout.wrap !== undefined
         || layout.staleSpan !== undefined || layout.stackSafe === undefined
-        || layout.ramFloor !== undefined || (layout.placed === true) !== (layout.shared === true)
+        || layout.ramFloor !== undefined || layout.shared === true && layout.placed !== true
         || layout.regs + 32 !== layout.eip || context.leaveOut.size > 0
         || given.runBase === undefined && context.flat === true)
     {
@@ -57,23 +57,39 @@ function leftFor(context){
     return LEFT.find(name=>context[name] !== undefined && context[name] !== false) ?? null;
 }
 
+/** A count of regions, the bytes of their code and the time emitting them took.
+ * @typedef {{ regions: number, bytes: number, ms: number }} Count */
+const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
+
+/** What a layer of the emitter is for, by an instruction: what the Rust lacks, in a word.
+ * @param {any} instruction */
+function layerOf({ op, operands, prefixes, helper, thunk }){
+    return helper !== undefined || thunk !== undefined ? 'routine'
+        : operands.some((/** @type {any} */ { kind })=>kind === 'xmm' || kind === 'mm') ? 'simd'
+            : /^f(?!s$)/.test(op) || op === 'wait' ? 'x87'
+                : /^(movs|stos|lods|scas|cmps|rep)/.test(op) && !/^movs[sdx]/.test(op) ? 'string'
+                    : prefixes.lock || /^(xchg|xadd|cmpxchg)/.test(op) ? 'locked'
+                        : MINE.has(op) || op.startsWith('j') ? '' : 'integer';
+}
+const MINE = new Set(OPERATIONS.slice(0, OWN));
+
 /**
- * Offers the regions emitted on this thread to the Rust.
+ * The Rust as the emitter a thread asks first (`emitFirstBy`), and what came of it.
  *
  * @param {WebAssembly.Memory} memory  a shared one @param {number} place  where it lies in it
+ * @param {{ room?: number, module?: WebAssembly.Module, counts?: boolean }} [options]
+ *     room: the bytes there, `PLACE_BYTES` by default; counts: takes nothing, the JavaScript's
+ *     time counted the same way
  */
-export function emitByRust(memory, place){
-    const rust = createRustEmitter(memory, place);
+export function rustEmitter(memory, place, { room, module, counts = false } = {}){
+    const rust = createRustEmitter(memory, place, module, room);
     const { exports, words, bytes } = rust;
-    const view = new Uint32Array(memory.buffer);
+    const view = new Uint32Array(bytes.buffer);
     const config = exports.config_at() >>> 2;
-    /** What it took and left, by why; and where the time went. */
-    const told = { taken: 0, bytes: 0, ms: 0, left: /** @type {Map<string, number>} */ (new Map()) };
-    /** @param {string} why */
-    const leave = why=>{
-        told.left.set(why, (told.left.get(why) ?? 0) + 1);
-        return null;
-    };
+    const told = { taken: none(), left: none(), why: /** @type {Map<string, number>} */ (new Map()),
+        layers: /** @type {Map<string, number>} */ (new Map()) };
+    /** @param {Map<string, number>} map @param {string} name */
+    const note = (map, name)=>map.set(name, (map.get(name) ?? 0) + 1);
 
     /** @param {any} context @param {EmitOptions} options */
     const configure = (context, options)=>{
@@ -87,9 +103,10 @@ export function emitByRust(memory, place){
         view.set([(flat ? 1 : 0) | (context.hash ? 2 : 0) | (context.looseStacks ? 4 : 0)
             | (!flat && context.given.runBase !== undefined ? 8 : 0) | (placed ? 16 : 0)
             | (frameFallback & FrameFallback.STACK ? 32 : 0)
-            | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (checked ? 128 : 0)
-            | (precision === 'wide' ? 256 : 0) | (precision === 'narrow' ? 512 : 0)
-            | (context.features.defaultNaNNegative ? 0 : 1024),
+            | (frameFallback & FrameFallback.FIXED ? 64 : 0) | (context.moved === true ? 128 : 0)
+            | (checked ? 256 : 0) | (precision === 'wide' ? 512 : 0)
+            | (precision === 'narrow' ? 1024 : 0)
+            | (context.features.defaultNaNNegative ? 0 : 2048),
         layout.ramBase, layout.ramSize, pageFlagsAt(layout), mmuAt(layout), usedAt(layout),
         layout.tables + Tables.STALE_LOW, layout.regs, (layout.runTop ?? 0) - layout.regs,
         context.stateBase ?? 0, context.tablesBase ?? 0, context.materialise, context.codeHit,
@@ -181,27 +198,41 @@ export function emitByRust(memory, place){
         return m.defined(regionType, declared, body, NONE_WRITTEN, at, undefined);
     };
 
-    emitFirstBy((context, region, options)=>{
+    /** Emits a region into the module, or says why not.
+     * @param {any} context @param {Region} region @param {EmitOptions} options */
+    const emit = (context, region, options)=>{
         const { entryTop = 0, copies = true, frameFallback = 0, ownWindows = false,
             floats = false } = options;
         const why = floats ? 'floats'
             : ownWindows || frameFallback & FrameFallback.CLOSED ? 'frames' : leftFor(context);
         if (why !== null)
         {
-            return leave(why);
+            return why;
         }
-        const began = performance.now();
         const { m } = context;
         configure(context, options);
-        const put_ = put(region);
-        if (typeof put_ === 'string')
+        const at = put(region);
+        if (typeof at === 'string')
         {
-            return leave(put_);
+            return at;
         }
-        if (exports.emit_formed(put_.from, put_.count, put_.length, copies ? 1 : 0) !== 0)
+        words[0] = 0;
+        try
         {
-            return leave(words[0] === 1 || words[0] === 5
-                ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]]);
+            exports.emit_formed(at.from, at.count, at.length, copies ? 1 : 0);
+        }
+        catch (e){
+            if (!(e instanceof WebAssembly.RuntimeError))
+            {
+                throw e;
+            }
+            rust.again();
+            return words[0] === 0 ? `trap: ${e.message}` : WHY[words[0]];
+        }
+        if (words[0] !== 0)
+        {
+            return words[0] === 1 || words[0] === 5
+                ? `${WHY[words[0]]}: ${OPERATIONS[words[1]]}` : WHY[words[0]];
         }
         const inHash = context.hash === true;
         const two = words[14] === 2;
@@ -216,16 +247,13 @@ export function emitByRust(memory, place){
         const closed = words[33] === 0 ? NO_LABELS : new Set();
         for (let k = 0; k < words[33]; k += 2)
         {
-            const at = (words[32] >>> 2) + k;
-            cut.add(view[at]);
-            if (view[at + 1] !== 0xffffffff)
+            const pair = (words[32] >>> 2) + k;
+            cut.add(view[pair]);
+            if (view[pair + 1] !== 0xffffffff)
             {
-                closed.add(view[at + 1]);
+                closed.add(view[pair + 1]);
             }
         }
-        told.taken++;
-        told.bytes += put_.length;
-        told.ms += performance.now() - began;
         return { functionIndex: own, copiesIndex, labels, unsupported: NO_COUNTS,
             refusals: NO_COUNTS, relaxedReads: words[13] === 0 ? NO_COUNTS
                 : new Map(Array.from({ length: words[13] }, (_, k)=>[
@@ -234,8 +262,44 @@ export function emitByRust(memory, place){
             loops: words[Answer.LOOPS], x87Guards: words[36],
             x87RelaxedReads: words[37], fusedCompares: words[38],
             folds: words[Answer.FOLDS], stackProofs: words[Answer.STACK_PROOFS] | 0 };
-    });
-    return told;
+    };
+
+    /** @type {import('./emit/region.js').Emitter} */
+    const emitter = {
+        ask(context, region, options){
+            const began = performance.now();
+            const made = counts ? 'counted' : emit(context, region, options);
+            if (typeof made === 'string')
+            {
+                note(told.why, made);
+                return null;
+            }
+            told.taken.regions++;
+            told.taken.bytes += region.bytes;
+            told.taken.ms += performance.now() - began;
+            return made;
+        },
+        left(region, ms){
+            told.left.regions++;
+            told.left.bytes += region.bytes;
+            told.left.ms += ms;
+            const lacks = new Set(region.blocks.flatMap(block=>block.instructions.map(layerOf)));
+            lacks.delete('');
+            note(told.layers, [...lacks].sort().join(' + ') || 'none');
+        },
+    };
+    return { emitter, told,
+        /** What was told since it was last asked, as a message carries it. */
+        take(){
+            const { taken, left, why, layers } = told;
+            const out = { taken: { ...taken }, left: { ...left }, why: [...why],
+                layers: [...layers] };
+            Object.assign(taken, none());
+            Object.assign(left, none());
+            why.clear();
+            layers.clear();
+            return out;
+        } };
 }
 
 /** @param {number} byte */

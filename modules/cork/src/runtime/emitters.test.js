@@ -1,0 +1,84 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
+import { formRegion } from '../region.js';
+import { batchWords, readAnswer, writeRequest } from './batch-record.js';
+import { RUST_BYTES, addEmitters, noEmitters } from './emitters.js';
+import { ownLayout } from './layout.js';
+import { translatorWorkerUrl } from './runtime.js';
+import { placeTestWorkspace } from '../testing/workspace.fixture.js';
+
+before(placeTestWorkspace);
+
+/** Regions the Rust takes, `inc eax; ret` and a loop, and one it leaves, `pxor; ret`. */
+const CODE = [[0x40, 0xc3], [0x49, 0x75, 0xfd, 0xc3], [0x66, 0x0f, 0xef, 0xc0, 0xc3]];
+
+test('a worker given the emitter in Rust answers the same module, and what each emitted',
+    { timeout: 20000 }, async()=>{
+        const run = workspaceRun();
+        assert.ok(run);
+        const page = new Uint8Array(4096).fill(0xf4);
+        CODE.forEach((code, k)=>page.set(code, 64 * k));
+        const read = (/** @type {number} */ address)=>page[address & 0xfff];
+        const form = { maxBlocks: 128 };
+        const jobs = CODE.map((_, k)=>({ entry: 0x1000 + 64 * k, entryTop: 0,
+            hash: formRegion(read, 0x1000 + 64 * k, form).hash }));
+        /** @param {{ counts: boolean } | null} asked */
+        const answerOf = async asked=>{
+            const at = run.place(WORKER_WORKSPACE_BYTES);
+            const rust = asked === null ? undefined
+                : { at: run.place(RUST_BYTES), bytes: RUST_BYTES, ...asked };
+            if (rust !== undefined)
+            {
+                // The room may hold what another left there.
+                new Uint8Array(run.memory.buffer, rust.at, 1 << 20).fill(0xa5);
+            }
+            const workspace = { memory: run.memory, at, bytes: WORKER_WORKSPACE_BYTES };
+            const worker = new Worker(new URL(/** @type {string} */ (translatorWorkerUrl())));
+            try
+            {
+                worker.postMessage({ ready: true, workspace, rust, setup: { form, options: {},
+                    layout: ownLayout({ ramSize: 4 << 20 }),
+                    features: { simd: true, tailCalls: true } } });
+                await once(worker, 'message');
+                const words = batchWords(workspace);
+                worker.postMessage({ id: 1, options: {}, record: writeRequest(words,
+                    { jobs, form, pages: [[1, page]] }) });
+                let [reply] = await once(worker, 'message');
+                while (reply.alive !== undefined)
+                {
+                    [reply] = await once(worker, 'message');
+                }
+                assert.ok(reply.record, reply.message);
+                return { module: Buffer.from(readAnswer(words, reply.record).module),
+                    emitters: reply.emitters };
+            }
+            finally
+            {
+                await worker.terminate();
+                run.give(at);
+                rust && run.give(rust.at);
+            }
+        };
+        const [plain, counted, asked] = [await answerOf(null), await answerOf({ counts: true }),
+            await answerOf({ counts: false })];
+        assert.equal(plain.emitters, undefined);
+        assert.ok(plain.module.equals(counted.module) && plain.module.equals(asked.module));
+        assert.deepEqual([counted.emitters.taken.regions, counted.emitters.left.regions], [0, 3]);
+        assert.deepEqual([asked.emitters.taken.regions, asked.emitters.left.regions], [2, 1]);
+        assert.deepEqual(asked.emitters.why, [['operation: pxor', 1]]);
+        assert.deepEqual(asked.emitters.layers, [['simd', 1]]);
+        const sum = noEmitters();
+        addEmitters(sum, counted.emitters);
+        addEmitters(sum, asked.emitters);
+        assert.deepEqual([sum.taken.regions, sum.left.regions, sum.left.bytes, sum.layers.simd],
+            [2, 4, counted.emitters.left.bytes + asked.emitters.left.bytes, 2]);
+    });

@@ -26,6 +26,8 @@ pub struct Config {
     /// The state and the tables lie where the instance is told, the pages' flags in a range
     /// a parameter places.
     pub placed: bool,
+    /// So for a process of one executor: the state and the tables lie in that range.
+    pub moved: bool,
     /// The stack's frame, and the fixed ones, are not assumed.
     pub stack_rebased: bool,
     pub fixed_loose: bool,
@@ -82,7 +84,7 @@ impl Config {
         let tables = TABLES + ram_size;
         let mmu = tables + (3 << 20) + (1 << 18);
         Config {
-            flat: false, hash: false, loose: false, by_table: false, placed: false,
+            flat: false, hash: false, loose: false, by_table: false, placed: false, moved: false,
             stack_rebased: false, fixed_loose: false, ram_base: TABLES, ram_size,
             page_flags: tables, mmu, used: tables + (3 << 20), stale: mmu + (3 << 17), state: 0,
             run_top: 0, state_global: 0, tables_global: 0, shut: 1, entered: 0,
@@ -98,6 +100,7 @@ impl Config {
         let flag = |bit: u32| words[0] >> bit & 1 != 0;
         Config {
             flat: flag(0), hash: flag(1), loose: flag(2), by_table: flag(3), placed: flag(4),
+            moved: flag(7),
             stack_rebased: flag(5), fixed_loose: flag(6),
             ram_base: words[1], ram_size: words[2], page_flags: words[3], mmu: words[4],
             used: words[5], stale: words[6], state: words[7], run_top: words[8],
@@ -105,8 +108,8 @@ impl Config {
             code_hit: words[12], span_hit: words[13], window_hit: words[14],
             transfer: words[15], guest_call: words[16], first: words[17],
             shut: words[18] as i32, entered: words[19], sampled_call: words[20],
-            profile: words[21], entry_top: words[22], checked: flag(7), wide: flag(8),
-            narrow: flag(9), signs_nan: flag(10), f80_to_f64: words[23], f64_to_f80: words[24],
+            profile: words[21], entry_top: words[22], checked: flag(8), wide: flag(9),
+            narrow: flag(10), signs_nan: flag(11), f80_to_f64: words[23], f64_to_f80: words[24],
             f64_to_bcd: words[25], x87_round: words[26], remainder: words[27],
             math: core::array::from_fn(|k| words[28 + k]),
         }

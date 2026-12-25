@@ -35,7 +35,9 @@ impl Arena {
         let align = align_of::<E>();
         let at = (self.used + align - 1) & !(align - 1);
         let end = at + count * size_of::<E>();
-        assert!(end <= self.bytes);
+        if end > self.bytes {
+            crate::out_of_room();
+        }
         self.used = end;
         self.most = self.most.max(end);
         T { p: unsafe { self.at.add(at) as *mut E }, n: count as u32 }
