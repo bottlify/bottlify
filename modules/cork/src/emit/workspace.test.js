@@ -317,13 +317,12 @@ test('a word table is its own words alone, however far its view runs on', ()=>{
             assert.deepEqual(listOf(table, count), new Array(count).fill(-1));
             fillWords(table, 3, 0, count);
             assert.deepEqual([...after], new Array(8).fill(5), 'the next table is not touched');
-            assert.equal(table[count], count < 64 ? 7 : undefined, 'nor what lies between');
+            assert.equal(table[count], count < 64 ? 7 : 5, 'nor what lies between');
             views.add(table);
             closeTables();
         }
-        assert.equal(views.size, 1, 'tables of near lengths share one view');
+        assert.equal(views.size, 1, 'tables that start at one place share one view');
         openTables();
-        // 96 words are left: a table of 65 whose view would span 128.
         i32Table(bytes / 4 - 96);
         const last = /** @type {Int32Array} */ (wordTable(65));
         assert.ok(last.byteOffset + last.byteLength <= bytes, 'none runs past the range');
