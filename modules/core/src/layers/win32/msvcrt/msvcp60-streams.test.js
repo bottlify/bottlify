@@ -8,8 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMsvcp60Functions } from './msvcp60.js';
 import { guestWindow } from './guest-window.fixture.js';
-import { LAYOUT } from './msvcp60-streams.js';
-import * as OPENMODE from './openmode.js';
+import { LAYOUT, OPENMODE } from './msvcp60-streams.js';
 
 const T = (/** @type {'D' | 'G'} */ E)=>`${E}U?$char_traits@${E}@std@@`;
 const STRING = (/** @type {'D' | 'G'} */ E)=>

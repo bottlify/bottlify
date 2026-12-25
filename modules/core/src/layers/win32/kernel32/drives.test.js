@@ -288,30 +288,6 @@ test('a directory written in the file or device namespace names its drive', ()=>
         'a drive the machine has not got, in either spelling');
 });
 
-test('GetDiskFreeSpaceEx takes any folder there is, by any name of it', ()=>{
-    const there = new Map([['C:\\GAMES', true], ['GAMES', true], ['\\GAMES', true],
-        ['C:\\GAMES\\', true], ['C:\\A.TXT', false], ['A.TXT', false]]);
-    const { fns, bytes, errors } = setup(['C'], {}, { currentDirectory: ()=>'C:\\',
-        stat: (/** @type {string} */ path)=>{
-            const isDirectory = there.get(path.toUpperCase());
-            return { exists: isDirectory !== undefined, isDirectory: isDirectory === true };
-        } });
-    const answer = (/** @type {string} */ path)=>{
-        plant(bytes, 0x200, path);
-        errors.length = 0;
-        return fns.GetDiskFreeSpaceExA.handler([0x200, 0, 0x118, 0]) || errors.at(-1);
-    };
-    for (const path of ['C:\\Games', 'Games', '\\Games', 'C:\\Games\\', '\\\\?\\C:\\Games', 'C:'])
-    {
-        assert.equal(answer(path), 1, path);
-    }
-    for (const path of ['C:\\none', 'none', ''])
-    {
-        assert.equal(answer(path), 3, `${path}: ERROR_PATH_NOT_FOUND`);
-    }
-    assert.equal(answer('a.txt'), 267, 'ERROR_DIRECTORY');
-});
-
 test('the wide free-space calls answer what the A calls answer', ()=>{
     const { fns, bytes } = setup(['C']);
     plant(bytes, 0x200, 'C:' + String.fromCharCode(92));

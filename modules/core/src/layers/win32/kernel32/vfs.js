@@ -666,27 +666,12 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             return operation();
         }
         catch (e){
-            return refusedAs(e, fallback);
-        }
-    };
-    /** What stands for a refusal of the volume's; any other error is thrown on.
-     * @template T @param {any} error @param {T} fallback */
-    const refusedAs = (error, fallback)=>{
-        if (!error?.code || !(error.code in ErrorCode))
-        {
-            throw error;
-        }
-        return fallback;
-    };
-    /** `fs.stat`, null where it refuses: with no function made for a look at a name.
-     * @param {string} path */
-    const statAt = path=>{
-        try
-        {
-            return fs.stat(path);
-        }
-        catch (e){
-            return refusedAs(e, null);
+            const error = /** @type {any} */ (e);
+            if (!error?.code || !(error.code in ErrorCode))
+            {
+                throw error;
+            }
+            return fallback;
         }
     };
 
@@ -1077,7 +1062,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          *             junction?: string, reparseTag?: number } | null}
          */
         stat(path){
-            const entry = statAt(path);
+            const entry = attempt(()=>fs.stat(path), null);
             return entry ? tell(entry, { exists: true }) : null;
         },
 
@@ -1096,20 +1081,16 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean} whether the name is there to carry them
          */
         setAttributes(path, attributes){
-            if (!statAt(path))
+            if (!attempt(()=>fs.stat(path), null))
             {
                 return false;
             }
             changed(path, CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
             // The attributes are the file's: every name it has shows them.
-            try
-            {
+            return attempt(()=>{
                 fs.setAttributes(path, attributes === null ? null : attributes >>> 0);
                 return true;
-            }
-            catch (e){
-                return refusedAs(e, false);
-            }
+            }, false);
         },
 
         /**
@@ -1264,7 +1245,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         open(path, mode){
             const existed = watches.size > 0 && (mode.create || mode.truncate)
-                ? statAt(path) !== null : null;
+                ? attempt(()=>fs.stat(path), null) !== null : null;
             refused = null;
             const node = attempt(()=>refusing(()=>fs.open(path, {
                 read: mode.read !== false,
@@ -1621,13 +1602,12 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          * @returns {boolean}
          */
         remove(path){
-            const entry = statAt(path);
+            const entry = attempt(()=>fs.stat(path), null);
             if (!entry)
             {
                 return false;
             }
-            try
-            {
+            return attempt(()=>{
                 if (entry.directory)
                 {
                     fs.removeDirectory(path);
@@ -1639,10 +1619,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                 changed(path, entry.directory ? CHANGE_DIR_NAME : CHANGE_FILE_NAME,
                     FILE_ACTION_REMOVED);
                 return true;
-            }
-            catch (e){
-                return refusedAs(e, false);
-            }
+            }, false);
         },
 
         /**

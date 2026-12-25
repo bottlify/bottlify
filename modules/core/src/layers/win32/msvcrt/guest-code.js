@@ -27,8 +27,7 @@
  * bytes -- the export is its handler's trap there.
  */
 
-import { compiledAt } from '../../../system/guest-code.js';
-import { isNaNWords, leaveResult, leaveSigned, nanOf, singleNaN, widened } from './float.js';
+import { setSingle } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
 import { VARIADIC } from './cdecl.js';
 import { createGuest } from '../common/guest.js';
@@ -71,30 +70,6 @@ const FLOAT_BIT_HELPERS = {
     int64: (low, high)=>BigInt.asIntN(64, BigInt(high >>> 0) << 32n | BigInt(low >>> 0)),
 };
 
-/**
- * The bits a function asks of a NaN it was given, by the argument's words: as a number it has
- * none left in JavaScriptCore. Of two NaNs given, the first's.
- *
- * @param {number[]} args @param {readonly string[]} params
- */
-function nanBits(args, params){
-    let slot = 0;
-    for (const type of params)
-    {
-        const [low, high] = [args[slot] >>> 0, args[slot + 1] >>> 0];
-        if (type === 'f64' ? nanOf([low, high]) : type === 'f32' && singleNaN(low))
-        {
-            const of = (/** @type {'doubleLow' | 'doubleHigh' | 'floatBits'} */ name,
-                /** @type {number} */ bits)=>(/** @type {number} */ value)=>
-                (Number.isNaN(value) ? bits : FLOAT_BIT_HELPERS[name](value));
-            return type === 'f32' ? { floatBits: of('floatBits', low) }
-                : { doubleLow: of('doubleLow', low), doubleHigh: of('doubleHigh', high) };
-        }
-        slot += type === 'f64' || type === 'i64' ? 2 : type === 'x87' ? 0 : 1;
-    }
-    return {};
-}
-
 /** @typedef {number} i32  A signed 32-bit stack slot, or EAX. */
 /** @typedef {number} u32  An unsigned 32-bit stack slot, or EAX (zero-extended into RAX at 64 bits). */
 /** @typedef {number} ptr  A pointer: a u32 in the i386, the whole of RAX at 64 bits. */
@@ -121,22 +96,22 @@ function nanBits(args, params){
  *
  * @typedef {Object} CodeBuilder
  * @property {(trap: { convention: string, argBytes?: number, sig?: string, handler: Function,
- *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] },
- *     label?: string) => number} register
- *     Answers the trap's address; `label` is what the journal calls it, the export unless given.
+ *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] })
+ *     => number} register
+ *     Answers the trap's address.
  * @property {(at: number, target: number) => void} jump
  *     The four bytes at `at` in the code are a jump's displacement to `target`.
  */
 
 /**
- * The host's handler of a function the guest's code hands a call to.
+ * The host's handler of a function the guest's code hands a call to: the
+ * function as it was before it was code.
  *
  * @typedef {Object} HostFallback
  * @property {number} [argBytes]
  * @property {string} [sig]
  * @property {(args: number[]) => number} handler
  * @property {number} [noRoom]  The answer where there is no memory for the call.
- * @property {() => Record<string, number>} [tables]  The address each table named holds.
  */
 
 /**
@@ -462,22 +437,9 @@ export function guestMemory(host){
  * @property {(fn: number, args: number[]) => number} [call]
  *     A guest function run to its return, synchronously; without it a
  *     function that calls one has no handler.
- * @property {boolean} [signs]  The function changes only a sign, a NaN's too (`leaveSigned`).
  * @property {number} [pointerSize]  8 in a 64-bit process, the `pointerBytes`
  *     its handler runs the source with; absent, the view's, or 4.
  */
-
-/**
- * A function's code at a width, the tables it reads filled from `addresses`.
- *
- * @param {import('../../../system/guest-code.js').GuestFunction} fn @param {4 | 8} pointer
- * @param {Record<string, number>} addresses
- */
-export const codeWith = (fn, pointer, addresses)=>{
-    const compiled = fn.at(pointer === 8 ? 64 : 32);
-    return compiledAt(compiled, 0, 0, Object.fromEntries(
-        Object.keys(compiled?.tables ?? {}).map(table=>[table, addresses[table]])));
-};
 
 /**
  * An export that is the compiled x86, with no handler: what a
@@ -581,11 +543,12 @@ export function guestExport(compiled, fallback){
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
-            return fallback.tables ? compiledAt({ ...record, host: undefined }, 0, 0,
-                fallback.tables()) : record.code;
+            return record.code;
         }
         // The address itself, which no placement moves: the trap's stub is the bridge's.
-        return compiledAt(record, 0, trap, fallback.tables?.());
+        const bytes = record.code.slice();
+        new DataView(bytes.buffer).setUint32(host, trap >>> 0, true);
+        return bytes;
     };
     return {
         convention, ...declared,
@@ -645,43 +608,25 @@ export function guestEntry(source, compiled, host, fallback){
     const handler = args=>{
         /** @type {(number | bigint)[]} */
         const values = [];
-        /** The first NaN given, by its words. @type {import('./float.js').Words | null} */
-        let nan = null;
-        /** Each NaN given, by its place in `values`. @type {Map<number, import('./float.js').Words>} */
-        const nans = new Map();
-        const seen = (/** @type {import('./float.js').Words} */ given)=>{
-            if (isNaNWords(given))
-            {
-                nans.set(values.length - 1, given);
-                nan ??= nanOf(given);
-            }
-        };
         let slot = 0;
         let x87 = onStack;
         for (const type of params)
         {
             if (type === 'x87')
             {
-                const stack = /** @type {import('./float.js').FloatHost} */ (host.fpu);
-                values.push(stack.get(--x87));
-                seen(stack.getWords?.(x87) ?? [0, 0]);
+                values.push(/** @type {import('./float.js').FloatHost} */ (host.fpu).get(--x87));
             }
             else if (type === 'f64')
             {
                 SCRATCH.setUint32(0, args[slot] >>> 0, true);
                 SCRATCH.setUint32(4, args[slot + 1] >>> 0, true);
                 values.push(SCRATCH.getFloat64(0, true));
-                seen([args[slot] >>> 0, args[slot + 1] >>> 0]);
                 slot += 2;
             }
             else if (type === 'f32')
             {
                 SCRATCH.setUint32(0, args[slot] >>> 0, true);
                 values.push(SCRATCH.getFloat32(0, true));
-                if (singleNaN(args[slot]))
-                {
-                    seen(widened(args[slot]));
-                }
                 slot++;
             }
             else if (type === 'i64')
@@ -702,22 +647,15 @@ export function guestEntry(source, compiled, host, fallback){
                 slot++;
             }
         }
-        if (host.signs)
-        {
-            nans.forEach(([, high], index)=>{
-                values[index] = (high & 0x80000000) === 0 ? 1 : -1;
-            });
-        }
         // A call handed over is the handler's whole, the x87 arguments and
         // the result among it: they are popped only for one answered here.
         let handed = false;
         /** @type {Guest | null} */
-        const own = nan && guest ? { ...guest, ...nanBits(args, params) } : guest;
-        const helpers = handsOver && own && fallback
-            ? { ...own, host: ()=>{
+        const helpers = handsOver && guest && fallback
+            ? { ...guest, host: ()=>{
                 handed = true;
                 return fallback.handler(args);
-            } } : own;
+            } } : guest;
         const result = helpers === null ? source(...values) : source(helpers, ...values);
         if (handed)
         {
@@ -730,16 +668,10 @@ export function guestEntry(source, compiled, host, fallback){
         switch (returns)
         {
             case 'f64':
+                /** @type {import('./float.js').FloatHost} */ (host.fpu).setResult(result);
+                return 0;
             case 'f32':
-                if (host.signs && nans.has(0))
-                {
-                    leaveSigned(/** @type {import('./float.js').FloatHost} */ (host.fpu),
-                        /** @type {import('./float.js').Words} */ (nans.get(0)), result < 0,
-                        returns === 'f32');
-                    return 0;
-                }
-                leaveResult(/** @type {import('./float.js').FloatHost} */ (host.fpu), result, nan,
-                    returns === 'f32');
+                setSingle(/** @type {import('./float.js').FloatHost} */ (host.fpu), result);
                 return 0;
             case 'i64':
             {

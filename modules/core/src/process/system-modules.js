@@ -79,8 +79,8 @@ export function createSystemModules(host){
         /** @type {{ at: number, target: number }[]} */
         const jumps = [];
         const code = fn.code({
-            /** @param {any} trap @param {string} [label]  Its name in the journal. */
-            register: (trap, label = exported)=>bridge.register(label, trap, library),
+            /** @param {any} trap */
+            register: trap=>bridge.register(exported, trap, library),
             /** @param {number} at @param {number} target */
             jump: (at, target)=>void jumps.push({ at, target }),
         });

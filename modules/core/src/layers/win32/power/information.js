@@ -18,7 +18,6 @@ const PROCESSOR_INFORMATION = 11;
 const PROCESSOR_POWER_INFORMATION_SIZE = 24;
 const STATUS_SUCCESS = 0;
 const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
-const STATUS_INVALID_PARAMETER = 0xc000000d;
 const STATUS_NOT_IMPLEMENTED = 0xc0000002;
 
 /**
@@ -41,13 +40,9 @@ export function powerInformation(host){
                 return STATUS_NOT_IMPLEMENTED;
             }
             const size = host.processors * PROCESSOR_POWER_INFORMATION_SIZE;
-            if ((outputLength >>> 0) < size)
+            if (!output || (outputLength >>> 0) < size)
             {
                 return STATUS_BUFFER_TOO_SMALL;
-            }
-            if (!output)
-            {
-                return STATUS_INVALID_PARAMETER;
             }
             const bytes = new Uint8Array(size);
             const view = new DataView(bytes.buffer);

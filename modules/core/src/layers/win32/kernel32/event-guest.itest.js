@@ -20,10 +20,11 @@ const u32 = value=>[
 ];
 
 /**
- * Seeded random programs over four event slots, polling and waiting through
- * WaitForSingleObject or WaitForSingleObjectEx(..., FALSE). Every answer and the
- * last error after it fold into the exit code, so a run with the guest's own
- * answers and one with every call in the host must end alike.
+ * Seeded random programs over four event slots, built twice: polling and
+ * waiting through WaitForSingleObject, whose polls of an unsignalled event the
+ * guest answers, and through WaitForSingleObjectEx(..., FALSE), which only the
+ * host does. Every answer and the last error after it fold into the exit code,
+ * so the two must end alike.
  */
 
 /** @param {number} seed */
@@ -178,13 +179,12 @@ test('seeded event programs answer alike with sets and resets in the guest and w
 test('seeded event programs answer alike with polls in the guest and with every wait in the'
     + ' host', async()=>{
     const { buildExe } = await import('../../../../../../tools/fixtures/make-pe.mjs');
-    /** @param {Uint8Array} executable @param {Record<string, any>} [options] */
-    const run = (executable, options = {})=>runEvents(executable, /WaitForSingleObject/, options);
+    /** @param {Uint8Array} executable */
+    const run = executable=>runEvents(executable, /WaitForSingleObject/);
     for (const seed of [1, 2, 3, 4, 5, 6])
     {
-        const executable = eventProgram(seed, 300, seed % 2 === 0, buildExe);
-        const inGuest = await run(executable);
-        const inHost = await run(executable, { win32: { handleWords: false } });
+        const inGuest = await run(eventProgram(seed, 300, true, buildExe));
+        const inHost = await run(eventProgram(seed, 300, false, buildExe));
         assert.equal(inGuest.code, inHost.code, `seed ${seed}: the answers differ`);
         assert.ok(inGuest.calls < inHost.calls, `seed ${seed}: ${inGuest.calls} waits crossed`
             + ` with polls in the guest, ${inHost.calls} without`);

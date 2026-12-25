@@ -17,8 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMPILED } from './inguest-scan.calls.js';
 import * as sources from './inguest-scan.js';
-import { createScanFunctions, createScanStore } from './scan.js';
-import { createTextForms } from './text-forms.js';
+import { createScanFunctions, listScanHandler } from './scan.js';
 import { guestThrough } from './guest-window.fixture.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { caseOf, pick } from './scan-cases.fixture.js';
@@ -115,9 +114,7 @@ function hostOf(bytes, slotBytes){
                 bytes.set(written, address - DATA);
             }
         }, /** @type {4 | 8} */ (slotBytes)) };
-    const { vsscanf } = createTextForms({ ...host, errno: ()=>{}, text: ()=>'', values: ()=>[],
-        store: createScanStore(host), toConsole: ()=>{}, streams: ()=>null })(['vsscanf']);
-    return { sscanf: createScanFunctions(host).sscanf.handler, listed: vsscanf.handler };
+    return { sscanf: createScanFunctions(host).sscanf.handler, listed: listScanHandler(host) };
 }
 
 /**

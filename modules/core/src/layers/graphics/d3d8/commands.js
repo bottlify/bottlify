@@ -168,6 +168,8 @@ export function commandRefusals(report){
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
+ * @property {import('../seam/routines/repeat.js').Repeat} [repeats]  the parameter it writes, for a
+ *     routine that leaves out what it holds already
  * @property {'twin' | 'block' | 'next'} [knownFrom]  where the side that records knows the
  *     call's effect from when it does not make it (`leftOut`); none: it makes the call
  * @property {string} [binds]  the kind of object it binds @property {string} [writes]  or the
@@ -175,7 +177,6 @@ export function commandRefusals(report){
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
- * @property {number} [second]  another pointer, as many bytes from it copied after the first's
  * @property {(device: any, call: CommandArgs) => number | void} [make]
  * @property {(device: any, words: Int32Array, at: number) => number | void} [play]  in its
  *     place, a call made of the record's words as they lie, its arguments from `at` and what
@@ -232,6 +233,11 @@ export function commandWord(all, index){
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
+/** The view a span of records lies in on whole words, null for others.
+ * @param {ByteSource} records */
+const withinOf = records=>(records instanceof GuestSpan && records.within !== null
+    && (records.within.byteOffset + records.place) % 4 === 0 ? records.within : null);
+
 /**
  * The words a run's records are read from: their buffer's one view where they lie
  * aligned in it, from `wordBase`; otherwise their own, from 0. A view made per run was
@@ -240,6 +246,11 @@ export function commandWord(all, index){
  * @param {ByteSource} records @returns {CommandWords}
  */
 export function recordWords(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return wordsOf(within.buffer);
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? wordsOf(records.buffer) : commandWords(records);
 }
@@ -250,8 +261,8 @@ export function recordWords(records){
  *
  * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
  */
-export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
-    : recordWords(records));
+export const walkWords = (records, near)=>(records instanceof GuestSpan
+    && withinOf(records) === null ? near.of(records) : recordWords(records));
 
 /**
  * Whether the records' first `length` bytes lie together, `into` then told where: as signed
@@ -261,6 +272,13 @@ export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.o
  * @param {{ words: Int32Array, at: number }} into
  */
 export const placedRecords = (records, length, into)=>{
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        into.words = intsOf(within.buffer);
+        into.at = wordBase(records);
+        return true;
+    }
     if (records instanceof GuestSpan)
     {
         return records.guest.placedWords(records.address, Math.floor(length / 4), into);
@@ -276,6 +294,11 @@ export const placedRecords = (records, length, into)=>{
 
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
+    const within = withinOf(records);
+    if (within !== null)
+    {
+        return (within.byteOffset + /** @type {GuestSpan} */ (records).place) / 4;
+    }
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? records.byteOffset >>> 2 : 0;
 }

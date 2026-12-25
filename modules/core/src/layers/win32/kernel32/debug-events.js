@@ -25,8 +25,7 @@
  * needs no answer.
  */
 
-import { bufferPort, verifyGuestRange } from '../../../system/port.js';
-import { read, struct, union, write as writeField } from '../../../system/layout.js';
+import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, askChild, childThread } from './cross-process.js';
 import { untagged } from './handle-tags.js';
 import { dueInMs } from './due-time.js';
@@ -51,46 +50,18 @@ const DBG_REPLY_LATER = 0x40010001;
 const CONTINUE_STATUSES = new Set([DBG_CONTINUE, 0x00010001, DBG_EXCEPTION_NOT_HANDLED,
     0x40010003, 0x40010004]);
 
+/** A 32-bit DEBUG_EVENT: code, process and thread ids, then the union. */
+const DEBUG_EVENT_SIZE = 96;
+const UNION = 12;
+/** EXCEPTION_RECORD's size, after which EXCEPTION_DEBUG_INFO keeps dwFirstChance. */
+const EXCEPTION_RECORD_SIZE = 80;
 const EXCEPTION_MAXIMUM_PARAMETERS = 15;
-/** EXCEPTION_RECORD (winnt.h). */
-const EXCEPTION_RECORD = struct([['exceptionCode', 'u32'], ['exceptionFlags', 'u32'],
-    ['exceptionRecord', 'ptr'], ['exceptionAddress', 'ptr'], ['numberParameters', 'u32'],
-    ['parameters', 'ptr', EXCEPTION_MAXIMUM_PARAMETERS]]);
 
 /**
- * DEBUG_EVENT (minwinbase.h) and DBGUI_WAIT_STATE_CHANGE (ntdbg.h), a field
- * that says the same in both under one name: the conversion between them is
- * the names they share.
+ * A 32-bit DBGUI_WAIT_STATE_CHANGE: its state, the client id, then the union,
+ * of which DBGKM_EXCEPTION (the record and FirstChance) is the largest.
  */
-const DEBUG_EVENT_LAYOUT = struct([['code', 'u32'], ['processId', 'u32'], ['threadId', 'u32'],
-    [null, union([
-        [[null, EXCEPTION_RECORD], ['firstChance', 'u32']],
-        [['threadHandle', 'handle'], ['threadLocalBase', 'ptr'], ['threadStart', 'ptr']],
-        [['imageFile', 'handle'], ['processHandle', 'handle'], ['mainHandle', 'handle'],
-            ['imageBase', 'ptr'], ['imageDebugOffset', 'u32'], ['imageDebugSize', 'u32'],
-            ['mainLocalBase', 'ptr'], ['mainStart', 'ptr'], ['imageName', 'ptr'],
-            ['imageUnicode', 'u16']],
-        [['exitCode', 'u32']],
-        [['libraryFile', 'handle'], ['libraryBase', 'ptr'], ['libraryDebugOffset', 'u32'],
-            ['libraryDebugSize', 'u32'], ['libraryName', 'ptr'], ['libraryUnicode', 'u16']],
-        [['unloaded', 'ptr']],
-        [['string', 'ptr'], ['stringUnicode', 'u16'], ['stringLength', 'u16']],
-    ])]]);
-const STATE_CHANGE_LAYOUT = struct([['code', 'u32'], ['processId', 'ptr'], ['threadId', 'ptr'],
-    [null, union([
-        [[null, EXCEPTION_RECORD], ['firstChance', 'u32']],
-        [['threadHandle', 'handle'], ['threadKey', 'u32'], ['threadStart', 'ptr']],
-        [['processHandle', 'handle'], ['mainHandle', 'handle'], ['imageKey', 'u32'],
-            ['imageFile', 'handle'], ['imageBase', 'ptr'], ['imageDebugOffset', 'u32'],
-            ['imageDebugSize', 'u32'], ['mainKey', 'u32'], ['mainStart', 'ptr']],
-        [['exitCode', 'u32']],
-        [['libraryFile', 'handle'], ['libraryBase', 'ptr'], ['libraryDebugOffset', 'u32'],
-            ['libraryDebugSize', 'u32'], ['libraryName', 'ptr']],
-        [['unloaded', 'ptr']],
-    ])]]);
-/** CLIENT_ID (ntdef.h). */
-const CLIENT_ID = struct([['process', 'ptr'], ['thread', 'ptr']]);
-
+const STATE_CHANGE_SIZE = 96;
 /** DBG_STATE (ntdbg.h). */
 const DBG_STATE = /** @type {const} */ ({
     CREATE_THREAD: 2,
@@ -140,8 +111,7 @@ const STATUS_DEBUGGER_INACTIVE = 0xc0000354;
  * whether it is UTF-16), `exitCode` for EXIT_THREAD.
  *
  * @typedef {{ code: number, threadId: number,
- *     exception?: { code: number, flags: number, address: number,
- *         parameters: (number | bigint)[],
+ *     exception?: { code: number, flags: number, address: number, parameters: number[],
  *         firstChance: boolean },
  *     base?: number, start?: number, exitCode?: number,
  *     string?: { address: number, length: number, unicode: boolean } }} DebugReport
@@ -210,52 +180,39 @@ export function attachEvents({ mainThreadId, image, ntdll, libraries, threads })
 }
 
 /**
- * A CONTEXT's groups by flag at each width, as the byte ranges each fills, by
- * address: `flags` where its ContextFlags lie. Copying a group is copying its
- * ranges: what a debugger's SetThreadContext on a thread stopped at an
- * exception does to the context the thread goes on from. The 64-bit ones are
- * what an exception's context holds (`seh64.js`).
+ * The 32-bit CONTEXT's groups by flag, as the byte ranges each fills.
+ * Copying a group is copying its range: what a debugger's SetThreadContext
+ * on a thread stopped at an exception does to the context the thread goes on
+ * from.
  */
-const CONTEXT_GROUPS = /** @type {const} */ ({
-    4: { flags: 0, ranges: [
-        [0x10010, 0x04, 0x1c], // CONTEXT_DEBUG_REGISTERS
-        [0x10008, 0x1c, 0x8c], // CONTEXT_FLOATING_POINT
-        [0x10004, 0x8c, 0x9c], // CONTEXT_SEGMENTS
-        [0x10002, 0x9c, 0xb4], // CONTEXT_INTEGER
-        [0x10001, 0xb4, 0xcc], // CONTEXT_CONTROL
-        [0x10020, 0xcc, 0x2cc], // CONTEXT_EXTENDED_REGISTERS
-    ] },
-    8: { flags: 0x30, ranges: [
-        [0x100008, 0x34, 0x38], // CONTEXT_FLOATING_POINT: MxCsr
-        [0x100001, 0x44, 0x48], // CONTEXT_CONTROL: EFlags
-        [0x100002, 0x78, 0x98], // CONTEXT_INTEGER: Rax to Rbx
-        [0x100001, 0x98, 0xa0], // CONTEXT_CONTROL: Rsp
-        [0x100002, 0xa0, 0xf8], // CONTEXT_INTEGER: Rbp to R15
-        [0x100001, 0xf8, 0x100], // CONTEXT_CONTROL: Rip
-        [0x100008, 0x1a0, 0x2a0], // CONTEXT_FLOATING_POINT: Xmm0 to Xmm15
-    ] },
-});
+const CONTEXT_GROUPS = /** @type {const} */ ([
+    [0x10010, 0x04, 0x1c], // CONTEXT_DEBUG_REGISTERS
+    [0x10008, 0x1c, 0x8c], // CONTEXT_FLOATING_POINT
+    [0x10004, 0x8c, 0x9c], // CONTEXT_SEGMENTS
+    [0x10002, 0x9c, 0xb4], // CONTEXT_INTEGER
+    [0x10001, 0xb4, 0xcc], // CONTEXT_CONTROL
+    [0x10020, 0xcc, 0x2cc], // CONTEXT_EXTENDED_REGISTERS
+]);
 
 /**
- * Copies the groups `given`'s flags name from one CONTEXT of the process's
- * width to another, the rest of `into` left as it was.
+ * Copies the groups `given`'s flags name from one 32-bit CONTEXT to another,
+ * the rest of `into` left as it was.
  *
  * @param {import('../common/guest.js').Guest} guest
  * @param {number} into @param {number} given
  * @param {number} [request]  Get takes the flags from the caller's destination.
  */
 export function mergeContextGroups(guest, into, given, request = given){
-    const { flags: flagsAt, ranges } = CONTEXT_GROUPS[guest.pointerSize === 8 ? 8 : 4];
-    const count = ranges.length;
-    const size = ranges[count - 1][2];
+    const count = CONTEXT_GROUPS.length;
+    const size = CONTEXT_GROUPS[count - 1][2];
     verifyGuestRange(guest, given, size);
     verifyGuestRange(guest, into, size);
     verifyGuestRange(guest, into, size, 'write');
-    const flags = guest.u32(request + flagsAt);
+    const flags = guest.u32(request);
     // Move in address order for overlap, including overlap between different groups.
     for (let index = 0; index < count; index++)
     {
-        const [group, from, to] = ranges[into > given ? count - 1 - index : index];
+        const [group, from, to] = CONTEXT_GROUPS[into > given ? count - 1 - index : index];
         if ((flags & group) === group)
         {
             guest.copy(into + from, given + from, to - from, true);
@@ -263,74 +220,82 @@ export function mergeContextGroups(guest, into, given, request = given){
     }
 }
 
-/** The fields each state change's event has of it, by the state. */
-const CONVERTED = /** @type {Record<number, { code: number, fields: string[] }>} */ ({
-    [DBG_STATE.CREATE_THREAD]: { code: DEBUG_EVENT.CREATE_THREAD,
-        fields: ['threadHandle', 'threadStart'] },
-    [DBG_STATE.CREATE_PROCESS]: { code: DEBUG_EVENT.CREATE_PROCESS,
-        fields: ['imageFile', 'processHandle', 'mainHandle', 'imageBase', 'imageDebugOffset',
-            'imageDebugSize', 'mainStart'] },
-    [DBG_STATE.EXIT_THREAD]: { code: DEBUG_EVENT.EXIT_THREAD, fields: ['exitCode'] },
-    [DBG_STATE.EXIT_PROCESS]: { code: DEBUG_EVENT.EXIT_PROCESS, fields: ['exitCode'] },
-    [DBG_STATE.LOAD_DLL]: { code: DEBUG_EVENT.LOAD_DLL,
-        fields: ['libraryFile', 'libraryBase', 'libraryDebugOffset', 'libraryDebugSize',
-            'libraryName'] },
-    [DBG_STATE.UNLOAD_DLL]: { code: DEBUG_EVENT.UNLOAD_DLL, fields: ['unloaded'] },
-});
-const EXCEPTION_STATES = new Set(/** @type {number[]} */ ([DBG_STATE.EXCEPTION,
-    DBG_STATE.BREAKPOINT, DBG_STATE.SINGLE_STEP]));
-
 /**
- * The DBGUI_WAIT_STATE_CHANGE at `at` as the DEBUG_EVENT it stands for
- * (DbgUiConvertStateChangeStructure), null where it is none: the exception
- * OutputDebugString raises is its event, a breakpoint and a step exceptions.
+ * A 32-bit DBGUI_WAIT_STATE_CHANGE as the DEBUG_EVENT it stands for
+ * (DbgUiConvertStateChangeStructure): the exception OutputDebugString raises
+ * becomes OUTPUT_DEBUG_STRING_EVENT, a breakpoint and a single step are
+ * exceptions again; null for a state that is no event.
  *
- * @param {import('../../../system/port.js').Port} states
- * @param {number} at @param {number} width
+ * @param {Uint8Array | import('../../../system/port.js').GuestFields} state
  * @returns {Uint8Array | null}
  */
-function convertStateChange(states, at, width){
-    const from = STATE_CHANGE_LAYOUT.at(width);
-    const to = DEBUG_EVENT_LAYOUT.at(width);
-    const event = new Uint8Array(to.SIZE);
-    const events = bufferPort(event, width === 8 ? 8 : 4);
-    /** @param {string} name */
-    const got = name=>read(states, at, from, name);
-    /** @param {string} name @param {number | bigint} value */
-    const put = (name, value)=>writeField(events, 0, to, name, value);
-    put('processId', got('processId'));
-    put('threadId', got('threadId'));
-    const kind = Number(got('code'));
-    if (EXCEPTION_STATES.has(kind))
+function convertStateChange(state){
+    const from = state instanceof Uint8Array
+        ? new DataView(state.buffer, state.byteOffset, STATE_CHANGE_SIZE) : state;
+    const event = new Uint8Array(DEBUG_EVENT_SIZE);
+    const to = new DataView(event.buffer);
+    /** @param {number} at */
+    const read = at=>from.getUint32(UNION + at, true);
+    /** @param {number} at @param {number} value */
+    const put = (at, value)=>to.setUint32(UNION + at, value >>> 0, true);
+    to.setUint32(4, from.getUint32(4, true), true);
+    to.setUint32(8, from.getUint32(8, true), true);
+    switch (from.getUint32(0, true))
     {
-        const code = got('exceptionCode');
-        if (code === DBG_PRINTEXCEPTION_C || code === DBG_PRINTEXCEPTION_WIDE_C)
-        {
-            put('code', DEBUG_EVENT.OUTPUT_DEBUG_STRING);
-            const [length, string] = [0, 1].map(index=>
-                states.ptr(at + from.parameters + index * width));
-            put('string', string);
-            put('stringUnicode', code === DBG_PRINTEXCEPTION_WIDE_C ? 1 : 0);
-            put('stringLength', Math.min(length, 0xffff));
-            return event;
+        case DBG_STATE.CREATE_THREAD:
+            to.setUint32(0, DEBUG_EVENT.CREATE_THREAD, true);
+            put(0, read(0));
+            put(8, read(8));
+            break;
+        case DBG_STATE.CREATE_PROCESS:
+            to.setUint32(0, DEBUG_EVENT.CREATE_PROCESS, true);
+            put(0, read(12));
+            put(4, read(0));
+            put(8, read(4));
+            put(12, read(16));
+            put(16, read(20));
+            put(20, read(24));
+            put(28, read(32));
+            break;
+        case DBG_STATE.EXIT_THREAD:
+        case DBG_STATE.EXIT_PROCESS:
+            to.setUint32(0, from.getUint32(0, true) === DBG_STATE.EXIT_THREAD
+                ? DEBUG_EVENT.EXIT_THREAD : DEBUG_EVENT.EXIT_PROCESS, true);
+            put(0, read(0));
+            break;
+        case DBG_STATE.LOAD_DLL:
+            to.setUint32(0, DEBUG_EVENT.LOAD_DLL, true);
+            put(0, read(0));
+            put(4, read(4));
+            put(8, read(8));
+            put(12, read(12));
+            put(16, read(16));
+            break;
+        case DBG_STATE.UNLOAD_DLL:
+            to.setUint32(0, DEBUG_EVENT.UNLOAD_DLL, true);
+            put(0, read(0));
+            break;
+        case DBG_STATE.EXCEPTION:
+        case DBG_STATE.BREAKPOINT:
+        case DBG_STATE.SINGLE_STEP: {
+            const code = read(0);
+            if (code === DBG_PRINTEXCEPTION_C || code === DBG_PRINTEXCEPTION_WIDE_C)
+            {
+                to.setUint32(0, DEBUG_EVENT.OUTPUT_DEBUG_STRING, true);
+                put(0, read(24));
+                to.setUint16(UNION + 4, code === DBG_PRINTEXCEPTION_WIDE_C ? 1 : 0, true);
+                to.setUint16(UNION + 6, Math.min(read(20), 0xffff), true);
+                break;
+            }
+            to.setUint32(0, DEBUG_EVENT.EXCEPTION, true);
+            for (let at = 0; at < EXCEPTION_RECORD_SIZE + 4; at += 4)
+            {
+                put(at, read(at));
+            }
+            break;
         }
-        put('code', DEBUG_EVENT.EXCEPTION);
-        for (let offset = 0; offset < EXCEPTION_RECORD.sizeOf(width); offset += 4)
-        {
-            events.set32(to.exceptionCode + offset, states.u32(at + from.exceptionCode + offset));
-        }
-        put('firstChance', got('firstChance'));
-        return event;
-    }
-    const converted = CONVERTED[kind];
-    if (!converted)
-    {
-        return null;
-    }
-    put('code', converted.code);
-    for (const name of converted.fields)
-    {
-        put(name, got(name));
+        default:
+            return null;
     }
     return event;
 }
@@ -363,8 +328,6 @@ function convertStateChange(states, at, width){
 export function createDebuggerFunctions(host){
     const { guest } = host;
     const { kernel } = host;
-    const STATE_CHANGE = STATE_CHANGE_LAYOUT.at(guest.pointerSize);
-    const CLIENT = CLIENT_ID.at(guest.pointerSize);
     /**
      * The threads waiting on a debug object, in the order they came, each with
      * how its event is written and what it wakes with; `win32` for
@@ -524,77 +487,67 @@ export function createDebuggerFunctions(host){
      * @returns {Uint8Array}
      */
     const stateChangeOf = (child, report)=>{
-        const bytes = new Uint8Array(STATE_CHANGE.SIZE);
-        const port = bufferPort(bytes, guest.pointerSize);
-        /** @param {string} name @param {number | bigint} value */
-        const put = (name, value)=>writeField(port, 0, STATE_CHANGE, name, value);
-        /** @param {(number | bigint)[]} parameters */
-        const putParameters = parameters=>{
-            put('numberParameters', parameters.length);
-            parameters.forEach((value, index)=>{
-                const at = STATE_CHANGE.parameters + index * guest.pointerSize;
-                if (typeof value === 'bigint')
-                {
-                    port.set64(at, value);
-                }
-                else
-                {
-                    port.setPtr(at, value);
-                }
-            });
-        };
-        put('processId', child.id >>> 0);
-        put('threadId', report.threadId >>> 0);
+        const bytes = new Uint8Array(STATE_CHANGE_SIZE);
+        const view = new DataView(bytes.buffer);
+        /** @param {number} at @param {number} value */
+        const put = (at, value)=>view.setUint32(UNION + at, value >>> 0, true);
+        /** @param {number} value */
+        const state = value=>view.setUint32(0, value, true);
+        view.setUint32(4, child.id >>> 0, true);
+        view.setUint32(8, report.threadId >>> 0, true);
         switch (report.code)
         {
             case DEBUG_EVENT.EXCEPTION: {
                 const exception = /** @type {NonNullable<DebugReport['exception']>} */ (
                     report.exception);
+                const parameters = exception.parameters.slice(0, EXCEPTION_MAXIMUM_PARAMETERS);
                 const code = exception.code >>> 0;
-                put('code', code === STATUS_BREAKPOINT ? DBG_STATE.BREAKPOINT
+                state(code === STATUS_BREAKPOINT ? DBG_STATE.BREAKPOINT
                     : code === STATUS_SINGLE_STEP ? DBG_STATE.SINGLE_STEP : DBG_STATE.EXCEPTION);
-                put('exceptionCode', code);
-                put('exceptionFlags', exception.flags);
-                put('exceptionAddress', exception.address);
-                putParameters(exception.parameters.slice(0, EXCEPTION_MAXIMUM_PARAMETERS));
-                put('firstChance', exception.firstChance ? 1 : 0);
+                put(0, code);
+                put(4, exception.flags);
+                put(12, exception.address);
+                put(16, parameters.length);
+                parameters.forEach((value, index)=>put(20 + index * 4, value));
+                put(EXCEPTION_RECORD_SIZE, exception.firstChance ? 1 : 0);
                 break;
             }
             case DEBUG_EVENT.OUTPUT_DEBUG_STRING:
-                put('code', DBG_STATE.EXCEPTION);
-                put('exceptionCode', report.string?.unicode ? DBG_PRINTEXCEPTION_WIDE_C
-                    : DBG_PRINTEXCEPTION_C);
-                putParameters([report.string?.length ?? 0, report.string?.address ?? 0]);
-                put('firstChance', 1);
+                state(DBG_STATE.EXCEPTION);
+                put(0, report.string?.unicode ? DBG_PRINTEXCEPTION_WIDE_C : DBG_PRINTEXCEPTION_C);
+                put(16, 2);
+                put(20, report.string?.length ?? 0);
+                put(24, report.string?.address ?? 0);
+                put(EXCEPTION_RECORD_SIZE, 1);
                 break;
             case DEBUG_EVENT.CREATE_THREAD:
-                put('code', DBG_STATE.CREATE_THREAD);
-                put('threadHandle', threadHandle(child, report.threadId));
-                put('threadStart', report.start ?? 0);
+                state(DBG_STATE.CREATE_THREAD);
+                put(0, threadHandle(child, report.threadId));
+                put(8, report.start ?? 0);
                 break;
             case DEBUG_EVENT.CREATE_PROCESS:
                 // No file is handed over (FileHandle NULL, which the
                 // structure allows); the process and thread are handles of
                 // the debugger's own.
-                put('code', DBG_STATE.CREATE_PROCESS);
-                put('processHandle', kernel.handles.open('process', child));
-                put('mainHandle', threadHandle(child, report.threadId));
-                put('imageBase', report.base ?? 0);
-                put('mainStart', report.start ?? 0);
+                state(DBG_STATE.CREATE_PROCESS);
+                put(0, kernel.handles.open('process', child));
+                put(4, threadHandle(child, report.threadId));
+                put(16, report.base ?? 0);
+                put(32, report.start ?? 0);
                 break;
             case DEBUG_EVENT.EXIT_THREAD:
             case DEBUG_EVENT.EXIT_PROCESS:
-                put('code', report.code === DEBUG_EVENT.EXIT_THREAD ? DBG_STATE.EXIT_THREAD
+                state(report.code === DEBUG_EVENT.EXIT_THREAD ? DBG_STATE.EXIT_THREAD
                     : DBG_STATE.EXIT_PROCESS);
-                put('exitCode', report.exitCode ?? 0);
+                put(0, report.exitCode ?? 0);
                 break;
             case DEBUG_EVENT.LOAD_DLL:
-                put('code', DBG_STATE.LOAD_DLL);
-                put('libraryBase', report.base ?? 0);
+                state(DBG_STATE.LOAD_DLL);
+                put(4, report.base ?? 0);
                 break;
             case DEBUG_EVENT.UNLOAD_DLL:
-                put('code', DBG_STATE.UNLOAD_DLL);
-                put('unloaded', report.base ?? 0);
+                state(DBG_STATE.UNLOAD_DLL);
+                put(0, report.base ?? 0);
                 break;
             default:
                 break;
@@ -730,7 +683,7 @@ export function createDebuggerFunctions(host){
             return STATUS_INVALID_PARAMETER;
         }
         const at = wholeAddress(client);
-        return continueEvent(object, guest.u32(at + CLIENT.process), guest.u32(at + CLIENT.thread),
+        return continueEvent(object, guest.u32(at), guest.u32(at + 4),
             status >>> 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
     };
 
@@ -821,8 +774,7 @@ export function createDebuggerFunctions(host){
                         return 0;
                     }
                     return waitOn(object, timeout >>> 0, state=>guest.setBytes(wholeAddress(out),
-                        /** @type {Uint8Array} */ (convertStateChange(
-                            bufferPort(state, guest.pointerSize), 0, guest.pointerSize))),
+                        /** @type {Uint8Array} */ (convertStateChange(state))),
                     { woken: 1, expired: 0, win32: true });
                 },
             },
@@ -1158,8 +1110,8 @@ export function createDebuggerFunctions(host){
                             + 'PDBGUI_WAIT_STATE_CHANGE StateChange, LPDEBUG_EVENT DebugEvent)',
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
-                            const event = convertStateChange(guest, wholeAddress(state),
-                                guest.pointerSize);
+                            const event = convertStateChange(
+                                guestFields(guest, wholeAddress(state), STATE_CHANGE_SIZE));
                             if (!event)
                             {
                                 return STATUS_UNSUCCESSFUL;

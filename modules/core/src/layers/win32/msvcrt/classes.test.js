@@ -303,14 +303,6 @@ test('a 64-bit process imports the members under its compiler\'s names', ()=>{
         ['?before@type_info@@QBEHABV1@@Z', '?before@type_info@@QEBAHAEBV1@@Z'],
         ['??0bad_cast@@AAE@PBQBD@Z', '??0bad_cast@@AEAA@PEBQEBD@Z'],
         ['??0bad_typeid@@QAE@PBD@Z', '??0bad_typeid@@QEAA@PEBD@Z'],
-        ['?_Launch@_Pad@std@@QAEXPAU_Thrd_imp_t@@@Z',
-            '?_Launch@_Pad@std@@QEAAXPEAU_Thrd_imp_t@@@Z'],
-        // A function of no class, whose types' names and array bounds have the letters too.
-        ['?_Mtx_new@threads@stdext@@YAXAAPAX@Z', '?_Mtx_new@threads@stdext@@YAXAEAPEAX@Z'],
-        ['?_Fiopen@std@@YAPAU_iobuf@@PB_WHH@Z', '?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z'],
-        ['?_Open_dir@sys@tr2@std@@YAPAXAAY0BAE@DPBDAAHAAW4file_type@123@@Z',
-            '?_Open_dir@sys@tr2@std@@YAPEAXAEAY0BAE@DPEBDAEAHAEAW4file_type@123@@Z'],
-        ['?_Xbad_alloc@std@@YAXXZ', '?_Xbad_alloc@std@@YAXXZ'],
         ['__unDName', '__unDName'], ['??_7exception@@6B@', '??_7exception@@6B@'],
     ])
     {

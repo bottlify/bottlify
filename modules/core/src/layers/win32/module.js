@@ -8,7 +8,7 @@ import { openedRights } from './kernel32/access.js';
 import { compileSpace } from './d3dx9/compile-space.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
-import { WAIT_IN_GUEST, createThreadingFunctions, listProcesses } from './kernel32/threading.js';
+import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
 import { createNamedObjects, createRemoteNamedObjects } from './kernel32/named-objects.js';
@@ -21,7 +21,7 @@ import {
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
-import { SKIP_THREAD_ATTACH, blockLayouts } from './kernel32/teb.js';
+import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
     from './kernel32/files.js';
@@ -85,6 +85,7 @@ import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
 import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
+import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
 import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
@@ -105,7 +106,7 @@ import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
-import { folderByCsidl, shellFolderDirectories, shellFolders } from './common/known-folders.js';
+import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -296,7 +297,6 @@ const RUNTIME_PAIRS = Object.freeze([
     { c: 'MSVCR80.dll', cxx: 'MSVCP80.dll', kept: true, apart: true },
     { c: 'MSVCR90.dll', cxx: 'MSVCP90.dll', apart: true },
     { c: 'MSVCR120.dll', cxx: 'MSVCP120.dll' },
-    { c: 'VCRUNTIME140.dll', cxx: 'MSVCP140.dll', kept: true, apart: true },
 ]);
 
 const HANDLE_FLAG_INHERIT = 0x1;
@@ -634,8 +634,7 @@ export function createWin32Module(){
             // the kernel runs its threads on -- and its affinity: one record,
             // which every interface that counts or sets them asks at the call.
             const processors = createProcessors(
-                /** @type {import('./kernel32/processor.js').ProcessorKernel} */ (kernel),
-                ()=>bridge.park());
+                /** @type {import('./kernel32/processor.js').ProcessorKernel} */ (kernel));
             /**
              * A thread made here starts on its process's processors, and with a
              * block of its own, made by whoever owns the process's, which win32
@@ -652,19 +651,21 @@ export function createWin32Module(){
                 // waiting for the answer (`debug-events.js`).
                 debuggerNow()?.report({ code: DEBUG_EVENT.CREATE_THREAD,
                     threadId: thread?.id >>> 0,
-                    start: wholeAddress(thread?.start ?? thread?.entry ?? 0) });
+                    start: (thread?.start ?? thread?.entry ?? 0) >>> 0 });
             };
             /**
              * A debugger's break into this process: a thread of its own that
              * runs DbgUiRemoteBreakin, whose DbgBreakPoint the debugger hears
              * from it and whose frame ends the thread when the debugger
-             * declines it (DebugBreakProcess, and the last of an attach).
+             * declines it (DebugBreakProcess, and the last of an attach). A
+             * 64-bit process's thread runs DbgBreakPoint itself.
              *
              * @returns {number}
              */
             const breakIn = ()=>{
                 const kernel32 = libraries['KERNEL32.dll'];
-                const at = modules.find('ntdll.dll')?.addressOf?.('DbgUiRemoteBreakin') ?? 0;
+                const at = modules.find('ntdll.dll')?.addressOf?.(pointerSize === 8
+                    ? 'DbgBreakPoint' : 'DbgUiRemoteBreakin') ?? 0;
                 const made = at === 0 ? 0
                     : kernel32.CreateThread.handler([0, 0, at, 0, 0, 0]) >>> 0;
                 if (made === 0)
@@ -1173,8 +1174,7 @@ export function createWin32Module(){
             const floatResults = config?.fpu && pointerSize === 8 && cpuRegisters.writeXmm
                 ? { ...config.fpu, ...longFloatResults(cpuRegisters.writeXmm) }
                 : config?.fpu && { setResult: config.fpu.setResult, get: config.fpu.get,
-                    pop: config.fpu.pop, setWords: config.fpu.setWords,
-                    getWords: config.fpu.getWords };
+                    pop: config.fpu.pop };
 
             /**
              * Writes back a set of registers, for the entry points whose answer is
@@ -2715,10 +2715,6 @@ export function createWin32Module(){
                 commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
                     libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
             };
-            /** The debugger both dispatchers tell of an exception (`debug-stop.js`). */
-            const hearsDebugger = config?.debugger ? { debugged: ()=>debuggerNow() !== null,
-                debugReport: (/** @type {any} */ report)=>
-                    /** @type {any} */ (debuggerEar).report(report) } : {};
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2747,7 +2743,9 @@ export function createWin32Module(){
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
-                ...hearsDebugger,
+                ...config?.debugger ? { debugReport: (/** @type {any} */ report)=>
+                    /** @type {any} */ (debuggerEar).report(report), debugged: ()=>debuggerNow() !== null }
+                    : {},
                 // What Windows does once nothing handled an exception and the
                 // last-chance filter declined it: the process ends, with the
                 // exception's code as its exit code.
@@ -2799,7 +2797,6 @@ export function createWin32Module(){
                 ? createSeh64({
                     guest,
                     unwinder,
-                    ...hearsDebugger,
                     longState: ()=>cpuRegisters.long(),
                     drive: steps=>bridge.drive(steps),
                     vectored: seh.vectored,
@@ -3399,16 +3396,6 @@ export function createWin32Module(){
                 registerGameExplorerClass({ registry: com, guest, hive, imageAt,
                     divergence: config?.divergence }));
 
-            // The shell's folders, as a script or a setup asks Shell.Application for them.
-            lazyLibraries.serve('shell32 automation', ({ registerShellAutomation })=>
-                registerShellAutomation({ ...scriptHost,
-                    volume: Object.assign(Object.create(volume),
-                        { drives: ()=>filesystem.drives() }),
-                    folderOf: csidl=>folders[/** @type {keyof typeof folders} */ (
-                        folderByCsidl(csidl)?.name)] ?? null,
-                    execute: (args, thread)=>bridge.answering(thread, ()=>
-                        libraries['SHELL32.dll'].ShellExecuteW.handler(args)) }));
-
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A
             // program a self-extractor starts through ShellExecute has to be the one
@@ -3889,17 +3876,20 @@ export function createWin32Module(){
                 breakIn,
                 terminateChild: (/** @type {any} */ child, /** @type {number} */ code)=>
                     config?.terminate?.(child, code) === true,
-                // DbgSsReserved[1] of the calling thread's block.
+                // DbgSsReserved[1] of the calling thread's block; a 64-bit
+                // thread's has no slot here yet, and keeps none.
                 threadDebugObject: {
                     get: ()=>{
-                        const block = kernel.currentThread()?.tebAddress ?? 0;
-                        return block === 0 ? 0 : guest.u32(block + blocks.teb.DEBUG_OBJECT);
+                        const block = pointerSize === 8 ? 0
+                            : kernel.currentThread()?.tebAddress ?? 0;
+                        return block === 0 ? 0 : guest.u32(block + TEB.DEBUG_OBJECT);
                     },
                     set: (/** @type {number} */ handle)=>{
-                        const block = kernel.currentThread()?.tebAddress ?? 0;
+                        const block = pointerSize === 8 ? 0
+                            : kernel.currentThread()?.tebAddress ?? 0;
                         if (block !== 0)
                         {
-                            guest.setPtr(block + blocks.teb.DEBUG_OBJECT, handle);
+                            guest.set32(block + TEB.DEBUG_OBJECT, handle);
                         }
                     },
                 },
@@ -4009,8 +3999,6 @@ export function createWin32Module(){
                         setLastErrorFor: setErrorOn,
                         setLastError: setError,
                         namedObjects,
-                        processors,
-                        queuedWord: address=>apcs.mirror(address),
                         close: handle=>closeHandle(handle),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
@@ -4171,6 +4159,11 @@ export function createWin32Module(){
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
                         park: ()=>bridge.park(),
+                        // The caller gives up its turn and is woken at once with
+                        // `result`: the scheduler chooses its processor again.
+                        /** @param {string} reason @param {number} result */
+                        reschedule: (reason, result)=>kernel.block(kernel.currentThread(), reason,
+                            { deadline: kernel.clock.virtualTime(), result }),
                         // Sleep(0): the rest of the turn to another thread ready to
                         // run, one of lower priority too (decisions.md A314); false,
                         // and nothing given, when there is none. The caller sits out
@@ -7087,16 +7080,6 @@ export function createWin32Module(){
                 };
             }
 
-            // The waits whose exports are the alertable ones' or a set's: on one object they
-            // are answered where WaitForSingleObject is.
-            const waitInGuest = /** @type {any} */ (libraries['KERNEL32.dll'])[WAIT_IN_GUEST];
-            for (const name of ['WaitForSingleObjectEx', 'WaitForMultipleObjects',
-                'WaitForMultipleObjectsEx'])
-            {
-                const entry = libraries['KERNEL32.dll'][name];
-                libraries['KERNEL32.dll'][name] = { ...entry, ...waitInGuest(name, entry) };
-            }
-
             // The runtime before msvcrt, built from it: the same entries under the
             // same names, and its own few beside them.
             // As msvcrt stood before its second names: what crtdll is made from.
@@ -7132,7 +7115,7 @@ export function createWin32Module(){
                     files: volume }),
             }));
             lazyLibraries.define('MSVCR80.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
-                { guest, setRegisters,
+                { guest,
                     // What calls the program's invalid-parameter handler.
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
@@ -7187,7 +7170,7 @@ export function createWin32Module(){
             // no copy in the bottle finds them here, as on a Windows the
             // redistributable was installed on.
             lazyLibraries.define('MSVCR90.dll', ()=>createMsvcr80Functions(libraries['msvcrt.dll'],
-                { guest, setRegisters, library: 'MSVCR90.dll',
+                { guest, library: 'MSVCR90.dll',
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
@@ -7196,25 +7179,13 @@ export function createWin32Module(){
             // Visual C++ 2013's, which many programs of 2013 to 2016 ask for: the
             // C runtime, and of its C++ library what the headers do not hold.
             lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
-                libraries['msvcrt.dll'], { guest, setRegisters, ...maths,
+                libraries['msvcrt.dll'], { guest, ...maths,
                     kernel32: ()=>libraries['KERNEL32.dll'],
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread() }));
-            const cxxHost = (/** @type {string} */ library)=>({ guest,
-                addressOf: (/** @type {string} */ name)=>
-                    modules.find(library)?.addressOf?.(name) ?? 0,
-                kernel32: ()=>libraries['KERNEL32.dll'],
-                kernel32Address: (/** @type {string} */ name)=>
-                    modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
-                allocateCode: (/** @type {number} */ bytes)=>heap.allocateCode(bytes),
-                wallNow: ()=>kernel.wallNow(),
-                setRegisters, ...floatResults ? { fpu: floatResults } : {} });
-            lazyLibraries.define('MSVCP120.dll', ({ createMsvcp120Functions })=>
-                createMsvcp120Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP120.dll')));
-            // 2015's C++ library and those after it, over the same functions of the C
-            // runtime: a heap, threads and files the universal runtime has too.
-            lazyLibraries.define('MSVCP140.dll', ({ createMsvcp140Functions })=>
-                createMsvcp140Functions(libraries['MSVCR120.dll'], cxxHost('MSVCP140.dll')));
+            lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
+                libraries['MSVCR120.dll'], { guest,
+                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],
@@ -7243,7 +7214,6 @@ export function createWin32Module(){
                 dllNotifications: modules.dllNotifications,
                 processShutdown,
                 crt: libraries['msvcrt.dll'],
-                guardedCall: callGuarded,
                 exportAddress: (/** @type {string} */ library, /** @type {string} */ name)=>
                     /** @type {any} */ (modules.find(library))?.addressOf?.(name) ?? 0,
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,

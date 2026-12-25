@@ -21,7 +21,6 @@ export const kernelLayerAnswers = Object.freeze({
     threadCpuMs: (/** @type {any} */ thread)=>thread?.cpuMs ?? 0,
     flushProcessWrites: ()=>true,
     onTimeout: ()=>{},
-    onThreadEnd: ()=>{},
     settleThread: ()=>true,
     processes: Object.freeze({
         STILL_ACTIVE: 259,
@@ -39,8 +38,6 @@ export const kernelLayerAnswers = Object.freeze({
  * `kernelLayerAnswers` (one processor) or the kernel answers given: a fresh
  * set each call, its own affinity mask.
  *
- * @param {Record<string, any>} [kernel] @param {() => any} [park]
+ * @param {Record<string, any>} [kernel]
  */
-export const testProcessors = (kernel = {}, park)=>
-    createProcessors({ currentThread: ()=>null, block(){}, clock: { virtualTime: ()=>0 },
-        ...kernelLayerAnswers, ...kernel }, park);
+export const testProcessors = (kernel = {})=>createProcessors({ ...kernelLayerAnswers, ...kernel });

@@ -7,7 +7,7 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WAIT_IN_GUEST, createThreadingFunctions, listProcesses } from './threading.js';
+import { createThreadingFunctions, listProcesses } from './threading.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { LOOKS_BESIDE } from './sync-guest.js';
 import { COMPILED as SYNC_I386 } from './sync-guest.x86.js';
@@ -1925,15 +1925,11 @@ test('waits, sets and releases place the code of the process\'s width, their tab
         const memory = new Uint8Array(1 << 20);
         let free = 0x1000;
         let words = 0;
-        let queued = 0;
         const fns = /** @type {any} */ (createThreadingFunctions(/** @type {any} */ ({
             pointerSize, kernel: { processors: ()=>processors,
                 placeWords: (/** @type {number} */ at)=>{
                     words = at;
                 } }, namedObjects: createNamedObjects(),
-            queuedWord: (/** @type {number} */ at)=>{
-                queued = at;
-            },
             allocate: (/** @type {number} */ bytes)=>{
                 const at = free;
                 free += (bytes + 15) & -16;
@@ -1943,18 +1939,15 @@ test('waits, sets and releases place the code of the process\'s width, their tab
         })));
         // Sleep and SleepEx, which read another word, are the process functions'.
         for (const [name, record] of Object.entries(compiled)
-            .filter(([one, { tables }])=>'HANDLE_WORDS' in tables && one !== 'waitOne'))
+            .filter(([, { tables }])=>'HANDLE_WORDS' in tables))
         {
-            // The waits made elsewhere, the alertable ones and a set's, are placed by this too.
-            const entry = fns[name] ?? fns[WAIT_IN_GUEST](name, { handler: ()=>0 });
-            assert.equal(entry.guestLong, true, `${name}: placed in a 64-bit process too`);
-            const at = entry.guest({ register: ()=>0x7000_0000 });
-            const waits = name.startsWith('WaitFor');
+            assert.equal(fns[name].guestLong, true, `${name}: placed in a 64-bit process too`);
+            const at = fns[name].guest({ register: ()=>0x7000_0000 });
             assert.deepEqual([...memory.subarray(at, at + record.code.length)],
                 [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words,
                     // A mutex is looked at again only where its owner may run meanwhile.
-                    ...waits && processors > 1 ? { MUTEX_LOOKS: LOOKS_BESIDE } : {},
-                    ...waits && name.endsWith('Ex') ? { QUEUED_WORD: queued } : {} })],
+                    ...name === 'WaitForSingleObject' && processors > 1
+                        ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} })],
                 `${name}: the code ${pointerSize * 8} bits build on ${processors} processors`);
         }
     }

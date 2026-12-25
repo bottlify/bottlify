@@ -16,15 +16,6 @@ import { createParking } from './parking.js';
 import { createDispatcher } from './dispatch.js';
 import { shapeOf } from '../../../system/signature.js';
 
-/**
- * `readRegHalf` over registers read whole, for a stand-in of the machine's.
- *
- * @param {(name: string) => bigint} read
- * @returns {(name: string, high: boolean) => number}
- */
-export const halvesOf = read=>(name, high)=>
-    Number(BigInt.asIntN(32, high ? read(name) >> 32n : read(name)));
-
 /** Where the stack is: the return address at RSP, the fifth slot at RSP + 0x28. */
 export const LONG_RSP = 0x8000;
 
@@ -51,12 +42,8 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
         bits: ()=>64,
         /** @param {string} name */
         readReg64: name=>r.get(name) ?? 0n,
-        readRegHalf: halvesOf(name=>r.get(name) ?? 0n),
         /** @param {string} name @param {bigint} value */
         writeReg64: (name, value)=>r.set(name, value),
-        /** @param {string} name @param {number} low @param {number} high */
-        writeRegHalves: (name, low, high)=>
-            r.set(name, BigInt(high >>> 0) << 32n | BigInt(low >>> 0)),
         /** @param {string} name */
         readReg32: name=>Number((r.get(name === 'esp' ? 'rsp' : name) ?? 0n) & 0xffffffffn),
         writeReg32: ()=>{},

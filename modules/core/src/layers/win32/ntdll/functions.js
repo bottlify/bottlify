@@ -204,7 +204,6 @@ const NAMED_KINDS = new Set(['event', 'mutex', 'semaphore', 'timer', 'mapping', 
  * @property {import('./loader.js').LoaderHost['shutdown']} [processShutdown]  The
  *           process's shutdown: whether it began, and LdrShutdownProcess's beginning.
  * @property {Record<string, Entry>} crt       The assembled msvcrt.dll table.
- * @property {import('./debug.js').DebugHost['guardedCall']} [guardedCall]
  * @property {(library: string, name: string) => number} [exportAddress]  Where a
  *           system library's export was placed, 0 for none.
  * @property {() => number} teb  The running thread's block.
@@ -472,7 +471,7 @@ export function createNtdllFunctions(host){
         if (kernel32.GetSystemTimes)
         {
             const count = host.processors.count();
-            classes[SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION] = { each: 48, read: ()=>{
+            classes[SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION] = { read: ()=>{
                 const times = new DataView(scratch(24, at=>
                     kernel32.GetSystemTimes.handler([at, at + 8, at + 16])).buffer);
                 const out = new DataView(new ArrayBuffer(48 * count));
@@ -754,7 +753,6 @@ export function createNtdllFunctions(host){
             free,
             ...host.divergence ? { divergence: host.divergence } : {},
             breakPoint: ()=>host.exportAddress?.('ntdll.dll', 'DbgBreakPoint') ?? 0,
-            ...host.guardedCall ? { guardedCall: host.guardedCall } : {},
         }),
 
         ...(PROCESS_ENTRIES.every(name=>kernel32[name])

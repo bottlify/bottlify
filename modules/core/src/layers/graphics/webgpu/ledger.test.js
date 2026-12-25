@@ -210,3 +210,42 @@ test('the bytes held are kept as things come and go, the sums of the labels', ()
     assert.deepEqual([...ledger.held], [28, 0], 'once, though destroyed twice');
     same();
 });
+
+test('what has no destroy() is counted as made, and as alive until the collector takes it',
+    async()=>{
+        setFlagsFromString('--expose-gc');
+        const collect = runInNewContext('gc');
+        const device = Object.assign(bare(), {
+            createTexture: ()=>({ destroy(){}, createView: ()=>({}) }),
+            createBindGroup: ()=>({}),
+            createRenderPipelineAsync: async()=>({}),
+        });
+        const ledger = trackDevice(device);
+        /** @type {any[]} */
+        const kept = [];
+        const texture = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: 4 });
+        // Made apart, so that no frame of this function's still holds them.
+        (()=>{
+            for (let k = 0; k < 50; k++)
+            {
+                const made = [device.createBindGroup({ layout: {}, entries: [] }),
+                    texture.createView()];
+                if (k < 5)
+                {
+                    kept.push(made);
+                }
+            }
+        })();
+        await device.createRenderPipelineAsync({ layout: {}, vertex: { module: {}, buffers: [] } });
+        const now = ()=>ledger.diagnostics().byCollector;
+        assert.deepEqual([now()['bind group'].made, now().view.made, now().pipeline.made],
+            [50, 50, 1]);
+        for (let look = 0; look < 50 && now()['bind group'].alive > 5; look++)
+        {
+            collect();
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        assert.equal(now()['bind group'].alive, 5);
+        assert.equal(now().view.alive, 5);
+        assert.equal(kept.length, 5);
+    });

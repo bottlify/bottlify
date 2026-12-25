@@ -38,7 +38,7 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { DEBUG_SERVICE, createDebugStop, debugService } from './debug-stop.js';
+import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
 import { createRoutineFaults } from './routine-faults.js';
 import { callerFrameAt, registersAtEntry } from './routine-frames.js';
@@ -203,6 +203,11 @@ const VECTOR_TO_STATUS = Object.freeze({
     0x2d: STATUS.BREAKPOINT,
 });
 
+/** `int 0x2d`, the kernel debugger's service call: eax the service, ecx and edx its arguments. */
+const DEBUG_SERVICE = 0x2d;
+/** BREAKPOINT_PRINT, BREAKPOINT_LOAD_SYMBOLS, BREAKPOINT_UNLOAD_SYMBOLS: nothing to raise without a debugger. */
+const SILENT_SERVICES = new Set([1, 3, 4]);
+
 /**
  * How much stack a dispatch reserves below the fault.
  *
@@ -267,6 +272,11 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(text: string) => void} [trace]
  * @property {(what: { code: number, address: number }) => void} [terminate]
+ * @property {(report: import('./debug-events.js').DebugReport) => Promise<number>}
+ *     [debugReport]  This process's debugger, when its parent debugs it: told of an
+ *     exception first and again once nothing handled it, answering how to go on.
+ * @property {() => boolean} [debugged]  Whether a debugger hears this process now:
+ *     from its start, or since one attached; absent, whenever `debugReport` is given.
  *           Ends the process for an exception nothing handled, with the
  *           exception's code as its exit code -- what Windows does once the
  *           last-chance filter has had its say.
@@ -282,7 +292,7 @@ const GENERAL = Object.freeze(['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 
 const EXCEPTION_CONTINUE_EXECUTION = -1;
 
 /**
- * @param {SehHost & import('./debug-stop.js').DebugStopHost} host
+ * @param {SehHost} host
  */
 export function createSeh(host){
     const { guest } = host;
@@ -689,8 +699,60 @@ export function createSeh(host){
         };
     };
 
-    const { debugging, taken } = createDebugStop(host, (context, by)=>
-        guest.set32(context + CONTEXT.EIP, guest.u32(context + CONTEXT.EIP) + by));
+    /** Whether a debugger hears this process now. */
+    const debugging = ()=>Boolean(host.debugReport) && (host.debugged?.() ?? true);
+
+    /**
+     * Tells this process's debugger of an exception, the thread stopped until
+     * it answers: meanwhile the context the exception carries is the thread's
+     * (`debugStop`), which the debugger reads and may change. Null when no
+     * debugger debugs this process.
+     *
+     * A breakpoint the processor raised (`trap`, an int3's length) shows its
+     * debugger the thread past the instruction, as Windows' does - the
+     * address is the int3's, Eip the next - and goes on from there when
+     * continued; declined, the handlers see Eip at the int3 again.
+     *
+     * @param {{ code: number, flags?: number, address: number, parameters?: number[],
+     *     trap?: number }} what
+     * @param {any} thread @param {number} context @param {boolean} firstChance
+     * @returns {Promise<number | null>}
+     */
+    const toDebugger = async(what, thread, context, firstChance)=>{
+        const report = host.debugReport;
+        if (!report || !debugging())
+        {
+            return null;
+        }
+        if (thread)
+        {
+            thread.debugStop = context;
+        }
+        const past = what.trap ?? 0;
+        if (past !== 0)
+        {
+            guest.set32(context + CONTEXT.EIP, guest.u32(context + CONTEXT.EIP) + past);
+        }
+        try
+        {
+            const answer = await report({ code: DEBUG_EVENT.EXCEPTION,
+                threadId: (thread?.id ?? 0) >>> 0, exception: {
+                    code: what.code >>> 0, flags: what.flags ?? 0, address: what.address >>> 0,
+                    parameters: what.parameters ?? [], firstChance } });
+            if (past !== 0 && answer !== DBG_CONTINUE)
+            {
+                guest.set32(context + CONTEXT.EIP, guest.u32(context + CONTEXT.EIP) - past);
+            }
+            return answer;
+        }
+        finally
+        {
+            if (thread)
+            {
+                thread.debugStop = null;
+            }
+        }
+    };
 
     /**
      * Walks the chain, calling every handler in order until one takes the
@@ -699,7 +761,7 @@ export function createSeh(host){
      * @param {{ code: number, flags?: number, address: number, parameters?: number[],
      *     raisedFrom?: number, call?: string, trap?: number }} what  `raisedFrom` the
      *     return address of RaiseException's caller, `call` the host function it was
-     *     met in, `trap` an int3's length (`debug-stop.js`)
+     *     met in, `trap` an int3's length (`toDebugger`)
      * @param {Record<string, number>} [given]  The registers at the exception,
      *        when they are not the processor's right now -- a fault is
      *        reported from a stub that has already moved the stack and spent
@@ -744,7 +806,7 @@ export function createSeh(host){
         // A debuggee's debugger hears of it before any handler, and may
         // take it: continued with DBG_CONTINUE, the thread goes on from the
         // context as the debugger left it.
-        if (debugging() && (yield taken(what, asked, at.context, true)))
+        if (debugging() && (yield toDebugger(what, asked, at.context, true)) === DBG_CONTINUE)
         {
             return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
@@ -1039,7 +1101,7 @@ export function createSeh(host){
         // UnhandledExceptionFilter declines when a debugger is attached.
         if (laid && debugging())
         {
-            if (yield taken(what, at.asked, at.context, false))
+            if ((yield toDebugger(what, at.asked, at.context, false)) === DBG_CONTINUE)
             {
                 return { handled: true,
                     registers: continuation(at.context, at.flags, at.asked, at.images) };
@@ -1188,9 +1250,14 @@ export function createSeh(host){
             const privileged = (fault.vector === 6 || fault.vector === 13)
                 && host.isMapped(registers.eip >>> 0)
                 && privilegedAt(guest.snapshot, registers.eip >>> 0);
-            const service = fault.vector === DEBUG_SERVICE ? debugService(registers.eax >>> 0,
-                registers.ecx >>> 0, registers.edx >>> 0) : [];
-            if (service === null)
+            // The debug service with no debugger to serve it: the services
+            // that only tell a debugger something (a string, a module's
+            // symbols) go on one byte past the instruction - the system's
+            // return from the service skips it, which is why compilers put a
+            // breakpoint byte after `int 0x2d`; the rest are a breakpoint
+            // reported just after it, the service and its two arguments as
+            // parameters.
+            if (fault.vector === DEBUG_SERVICE && SILENT_SERVICES.has(registers.eax >>> 0))
             {
                 return { handled: true, registers: { ...registers, eip: registers.eip + 1 >>> 0 } };
             }
@@ -1224,8 +1291,9 @@ export function createSeh(host){
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     fault.vector === 13 ? 0xffffffff : (fault.address ?? 0) >>> 0,
                     ...code === STATUS.IN_PAGE_ERROR ? [fault.inPage ?? 0] : []]
-                : service;
-            // An int3 the debugger continues goes on past it (`debug-stop.js`).
+                : fault.vector === DEBUG_SERVICE
+                    ? [registers.eax >>> 0, registers.ecx >>> 0, registers.edx >>> 0] : [];
+            // An int3 the debugger continues goes on past it (`toDebugger`).
             const trap = fault.vector === 3 ? 1 : 0;
             const result = await dispatch({ code, address: registers.eip, parameters,
                 ...trap ? { trap } : {} }, registers);

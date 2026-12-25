@@ -26,9 +26,6 @@
  */
 
 import { lowDword } from '../common/pointers.js';
-import { STATUS } from '../ntdll/status.js';
-import { struct } from '../../../system/layout.js';
-import { verifyGuestRange } from '../../../system/port.js';
 
 /** CPUID leaf 1's EDX bits this record reads. */
 const EDX = Object.freeze({
@@ -153,25 +150,27 @@ export const processorCount = asked=>Math.min(MAXIMUM_PROCESSORS, Math.max(1, Ma
 export const processorMask = count=>(2 ** count - 1) >>> 0;
 
 /**
- * What of the kernel's API the processors are asked of: how many the machine has (the process's
- * executors), the one a thread runs on now (0 for none), and the caller, to give up its turn.
+ * What of the kernel's API the processors are asked of.
  *
- * @typedef {{ processors: () => number, processorOf: (thread: any) => number,
- *     threads: (mode: 'walk') => Iterable<any>, currentThread: () => any,
- *     block: (thread: any, call: string, timed: { deadline: number, result: number }) => void,
- *     clock: { virtualTime: () => number } }} ProcessorKernel
+ * @typedef {Object} ProcessorKernel
+ * @property {() => number} processors  How many the machine has: the
+ *           process's executors.
+ * @property {(thread: any) => number} processorOf  The one a thread runs
+ *           on now; 0 for one that runs nowhere.
+ * @property {(mode: 'walk') => Iterable<any>} threads  The process's threads.
  */
 
 /**
  * The processors one process is told of and may run on: as many as the
  * kernel says the machine has, and the masks SetProcessAffinityMask and
  * SetThreadAffinityMask narrow, which the scheduler honours as
- * `thread.affinityMask` (undefined is every processor). One a process.
+ * `thread.affinityMask` (undefined is every processor). One of these per
+ * process, handed to every interface that reports or sets either -- two would
+ * be two owners of the process's mask.
  *
  * @param {ProcessorKernel} kernel
- * @param {() => any} [park]  Stops the caller, blocked by now.
  */
-export function createProcessors(kernel, park = ()=>0){
+export function createProcessors(kernel){
     /**
      * The process's mask once a program has narrowed it; null while it is
      * the whole machine.
@@ -237,46 +236,6 @@ export function createProcessors(kernel, park = ()=>0){
         },
 
         /**
-         * SetThreadGroupAffinity: 0 is the process's own mask again, and one outside it takes the
-         * process's bound away (Wine's thread.c, test_thread_processor).
-         *
-         * @param {any} thread @param {number} mask
-         */
-        setGroupMask(thread, mask){
-            if (mask === 0)
-            {
-                thread.affinityMask = undefined;
-                this.adopt(thread);
-                return;
-            }
-            if ((mask & ~processMask()) !== 0)
-            {
-                narrowed = null;
-            }
-            thread.affinityMask = mask;
-        },
-
-        /**
-         * What a call that set a mask answers: `result`, at once or, where the caller may no
-         * longer run where it does, once the scheduler has given it another processor.
-         *
-         * @param {string} call @param {number} result
-         * @param {any} [thread]  whose mask it was; the process's, where not given
-         * @returns {any}
-         */
-        answer(call, result, thread = null){
-            const caller = kernel.currentThread();
-            const mask = caller?.affinityMask ?? processMask();
-            if (!caller || (thread ?? caller) !== caller
-                || (mask >>> kernel.processorOf(caller) & 1) === 1)
-            {
-                return result;
-            }
-            kernel.block(caller, call, { deadline: kernel.clock.virtualTime(), result });
-            return park();
-        },
-
-        /**
          * A thread just made starts on its process's processors, which is
          * every one until a program narrows them.
          *
@@ -292,30 +251,6 @@ export function createProcessors(kernel, park = ()=>0){
 }
 
 /** @typedef {ReturnType<typeof createProcessors>} Processors */
-
-/** GROUP_AFFINITY (winnt.h). */
-export const GROUP_AFFINITY = struct([['MASK', 'ptr'], ['GROUP', 'u16'], [null, 'u16', 3]]);
-
-/**
- * The mask the GROUP_AFFINITY at `at` asks for, or the status refusing it.
- *
- * @param {import('../common/guest.js').Guest} guest @param {Processors} processors @param {number} at
- * @returns {{ mask: number } | { status: number }}
- */
-export function groupMaskAt(guest, processors, at){
-    const GROUP = GROUP_AFFINITY.at(guest.pointerSize);
-    try
-    {
-        verifyGuestRange(guest, at, GROUP.SIZE);
-    }
-    catch {
-        return { status: STATUS.ACCESS_VIOLATION };
-    }
-    const mask = guest.ptr(at + GROUP.MASK);
-    const group = guest.u16(at + GROUP.GROUP);
-    return group !== 0 || mask > processors.systemMask() ? { status: STATUS.INVALID_PARAMETER }
-        : { mask };
-}
 
 /** @param {number} bit */
 const hasEdx = bit=>(CPUID.edx & bit) !== 0;

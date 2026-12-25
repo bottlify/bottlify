@@ -573,8 +573,8 @@ test('on the run\'s link the GPU lost with more made before it than the link gat
     }
 });
 
-test('on the run\'s link a lending root is told of the guest\'s memory grown as its place in the'
-    + ' run\'s memory, and nothing is posted', t=>{
+test('on the run\'s link a lending root is told of the guest\'s memory as its place in the run\'s'
+    + ' memory, and nothing is told or posted of its growth', t=>{
     const worker = fakeWorker();
     const linked = linkedWorker();
     /** @type {(() => void)[]} */
@@ -600,11 +600,7 @@ test('on the run\'s link a lending root is told of the guest\'s memory grown as 
     t.after(()=>testRun.run.give(root.lending.at));
     assert.deepEqual(root.memory, { at: testRun.ram.byteOffset, length: testRun.ram.length });
     assert.ok(!('memory' in root.lending));
-    const told = linked.said.filter(([what])=>what === 'memory');
-    assert.equal(told.length, 1);
-    assert.deepEqual(told, [['memory', root.id, testRun.ram.byteOffset, testRun.ram.length, 1]],
-        'the longer view, the first, as its place in the run\'s memory');
-    assert.deepEqual(worker.posted.filter(posted=>posted.type === 'memory'), [], 'none posted');
+    assert.deepEqual(linked.said.map(([what])=>what).sort(), ['root', 'showing']);
 });
 
 test('two processes on one graphics worker show its frame once, and say so once', async()=>{
@@ -1063,8 +1059,8 @@ test('the root of every API a worker plays is joined to the run\'s cache: it hol
     }
 });
 
-test('a lending root is told of the guest\'s memory grown by message and marked among its batches;'
-    + ' the process gone, every root\'s rings are closed', async t=>{
+test('a lending root is told of the guest\'s memory grown among its batches; the process gone,'
+    + ' every root\'s rings are closed', async t=>{
     const worker = fakeWorker();
     const over = await lendingOver(0x50000, 0x10000, 2);
     let ram = over.ram;
@@ -1089,23 +1085,22 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
     {
         grew();
     }
-    const told = worker.posted.filter(posted=>posted.type === 'memory');
-    const seen = told.map(({ root, at, length, number })=>({ root,
-        longer: at === ram.byteOffset && length === ram.length, number }));
-    assert.deepEqual(seen, roots.map(root=>({ root: root.id, longer: true, number: 1 })),
-        'every root lends: each told, the longer view');
-    /** @type {number[][]} */
-    const records = [];
-    const first = ringsAt(over.run.memory, roots[0].places);
-    const calls = openRingIn(first.calls, (kind, buffer, start, length, number)=>{
-        records.push([kind, number]);
+    const at = [ram.byteOffset, ram.length];
+    const heard = roots.map(({ places })=>{
+        /** @type {number[][]} */
+        const records = [];
+        const calls = openRingIn(ringsAt(over.run.memory, places).calls,
+            (kind, buffer, start, length)=>{
+                records.push([kind, ...kind === KIND.GREW
+                    ? new Float64Array(buffer.slice(start, start + length)) : []]);
+            });
+        calls.drain();
+        assert.deepEqual(records.at(-1), [KIND.GREW, ...at], 'after what was sent before');
+        return calls;
     });
-    calls.drain();
-    assert.deepEqual(records.at(-1), [KIND.MARK, 1], 'its mark after what was sent before');
     await end.dispose();
-    assert.ok(calls.closed(), 'gone, its rings are closed');
-    const other = openRingIn(ringsAt(over.run.memory, roots[1].places).calls, ()=>{});
-    assert.ok(other.closed());
+    assert.deepEqual(heard.map(calls=>calls.closed()), [true, true],
+        'gone, its rings are closed');
 });
 
 test('the backend joins the cache by place on the graphics link', async t=>{

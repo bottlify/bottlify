@@ -12,6 +12,8 @@
  * raises nothing: programs set their stencil and masks anew at every pass.
  */
 
+import { Mark } from '../internal/mark.js';
+
 /** @typedef {import('./state.js').StateRecord} StateRecord */
 
 /**
@@ -34,11 +36,10 @@ const sameList = (a, b)=>{
     return same;
 };
 
-/** A context's writer of its state's records. */
-export class StateValues {
+/** A context's writer of its state's records, and the mark a counted one's change raises. */
+export class StateValues extends Mark {
     constructor(){
-        /** Raised by every change of a counted record's value. */
-        this.version = 0;
+        super();
         /** The lists `one` and `four` made, which they alone write again in place. */
         this.lists = new WeakSet();
         /** The typed lists `floats` and `numbers` write again in place. */
@@ -46,21 +47,27 @@ export class StateValues {
     }
 
     /**
-     * A record whose changes raise the version from here on, for a reader that keeps what it
-     * reads of it while the version stands.
+     * A record whose changes raise a version from here on, this one's or the reader's own, for
+     * a reader that keeps what it reads of it while the version stands.
      *
-     * @param {StateRecord} entry @returns {StateRecord}
+     * @param {StateRecord} entry @param {Mark} [by] @returns {StateRecord}
      */
-    counted(entry){
-        entry.counted = true;
+    counted(entry, by = this){
+        if (entry.counted && entry.counted !== by)
+        {
+            throw new Error('a state is counted by one version already');
+        }
+        entry.counted = by;
         return entry;
     }
 
     /** @param {StateRecord} entry @param {number[]} values  the record's own from here on */
     list(entry, values){
-        const changed = entry.counted === true && !sameList(entry.values, values);
+        if (entry.counted && !sameList(entry.values, values))
+        {
+            entry.counted.raise();
+        }
         entry.values = values;
-        this.version += changed ? 1 : 0;
     }
 
     /**
@@ -73,9 +80,9 @@ export class StateValues {
     one(entry, value){
         const values = entry.values;
         const own = this.lists.has(values);
-        if (entry.counted === true && !(values.length === 1 && Object.is(values[0], value)))
+        if (entry.counted && !(values.length === 1 && Object.is(values[0], value)))
         {
-            this.version++;
+            entry.counted.raise();
         }
         if (own)
         {
@@ -96,10 +103,10 @@ export class StateValues {
      */
     four(entry, a, b, c, d){
         const values = entry.values;
-        if (entry.counted === true && !(values.length === 4 && Object.is(values[0], a)
+        if (entry.counted && !(values.length === 4 && Object.is(values[0], a)
             && Object.is(values[1], b) && Object.is(values[2], c) && Object.is(values[3], d)))
         {
-            this.version++;
+            entry.counted.raise();
         }
         const own = values.length === 4 && this.lists.has(values);
         const into = own ? values : ownList(4);
@@ -124,7 +131,10 @@ export class StateValues {
         const values = this.typed.has(entry.values) ? entry.values : this.typedOf(entry, 1);
         const same = Object.is(values[0], value);
         values[0] = value;
-        this.version += same || entry.counted !== true ? 0 : 1;
+        if (!same && entry.counted)
+        {
+            entry.counted.raise();
+        }
     }
 
     /**
@@ -146,9 +156,9 @@ export class StateValues {
             values[2] = c;
             values[3] = d;
         }
-        if (!same && entry.counted === true)
+        if (!same && entry.counted)
         {
-            this.version++;
+            entry.counted.raise();
         }
     }
 
@@ -160,7 +170,7 @@ export class StateValues {
      * @param {StateRecord} entry @param {number} length @returns {Float64Array}
      */
     numbers(entry, length){
-        if (entry.counted === true)
+        if (entry.counted)
         {
             throw new Error('a counted state\'s values are not lent: write them by floats()');
         }

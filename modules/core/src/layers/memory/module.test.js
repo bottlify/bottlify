@@ -1124,3 +1124,42 @@ test('engine words pin their frame before translation and refuse a failed pin', 
         await memoryModule.dispose();
     }
 });
+
+test('a run of frames is pinned before its place is told, and left unpinned where one is refused'
+    + ' or lies apart', async()=>{
+    const bytes = new Uint8Array(new SharedArrayBuffer(0x80000));
+    /** @type {string[]} */
+    const seen = [];
+    let refuses = false;
+    /** Each frame's place, moved as a pin brings it back. @type {Map<number, number>} */
+    const places = new Map([[1, 0x50000], [2, 0x20000], [3, 0x70000]]);
+    /** @param {string} what */
+    const noted = what=>(/** @type {number} */ low, /** @type {number} */ high)=>{
+        seen.push(`${what} ${low.toString(16)}-${high.toString(16)}`);
+        places.set(1, 0x10000);
+        return !refuses;
+    };
+    const memory = await open(await testLog(), {
+        pinRun: noted('pin'), unpinRun: noted('unpin'),
+        placed: (/** @type {number} */ at)=>(places.get(at >>> 16) ?? 0) + at % 0x10000,
+        ramView: ()=>bytes,
+    });
+    try
+    {
+        memory.register({ name: 'rings', base: 0x10000, size: 0x30000, kind: 'thunk-data',
+            access: 'rw' });
+        assert.equal(memory.pinnedRun(0x11000, 0x18000), 0x11000, 'where the pin left it');
+        assert.equal(memory.pinnedRun(0x21000, 0x18000), -1, 'two frames apart');
+        refuses = true;
+        assert.equal(memory.pinnedRun(0x11000, 0x18000), -1, 'no room to hold it');
+        assert.deepEqual(memory.pinnedRuns(), { held: 1, bytes: 0x18000, apart: 1, refused: 1 });
+        memory.unpinRun(0x11000, 0x18000);
+        assert.deepEqual(seen, ['pin 11000-29000', 'pin 21000-39000', 'unpin 21000-39000',
+            'pin 11000-29000', 'unpin 11000-29000']);
+        assert.deepEqual([memory.pinnedRuns().held, memory.pinnedRuns().bytes], [0, 0]);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});

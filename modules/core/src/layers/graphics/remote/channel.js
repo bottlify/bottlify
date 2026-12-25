@@ -20,9 +20,10 @@
  *
  * Sender to receiver:  a batch, as `wire.js` writes it (`KIND.BATCH`), with
  *                      the time it was sent on the clock both threads read;
- *                      a mark (`KIND.MARK`, `grew`): the guest's memory grew,
- *                      its longer view sent by message, which the receiver
- *                      waits for before it reads on
+ *                      the guest's memory grown (`KIND.GREW`, `grew`): where it
+ *                      lies in the run's and its length, for every batch after;
+ *                      and the two marks that keep the roots of a process in
+ *                      order (`order.js`)
  * Receiver to sender: a guest address and read-back bytes (`KIND.WRITE_BACK`),
  *                     a played frame (`KIND.PRESENT`), its clocks and optional device figures,
  *                     or a value (`KIND.VALUE`):
@@ -47,12 +48,16 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
-import { bufferReaching, deadlineOf } from '@bottlify/cellar';
+import { NoRoom, bufferReaching, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
-import { FRAME, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn, openRingOut } from './ring.js';
+import { FRAME, GATHER_LOOK_MS, GATHER_ROOM_MS, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn,
+    openRingOut } from './ring.js';
+import { refusedRoom } from '../internal/lost-rooms.js';
+
+/** @import { createOrder, createPassed } from './order.js' */
 
 /** What a value said back is written with: nothing in it is a device's object. */
 const NO_REF = ()=>undefined;
@@ -221,17 +226,16 @@ function ownViews(value){
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
  * @param {number} [options.leaveMs]  how long `finish` waits for the played side
+ * @param {ReturnType<typeof createOrder> | null} [options.order]  of the process's roots
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS, order = null })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
     const out = openRingOut(rings.calls, { identity: run?.identity, whileFull });
     const { writer } = out;
-    /** The growth `number` marked after what was sent. @param {number} number */
-    const mark = number=>out.mark(number);
     // A claim that would wait for a lend with no room sends the batch first, where no
     // record is open; inside one it waits for no lend not sent (`writing`).
     const lender = lending && createLender({ ...lending,
@@ -272,18 +276,19 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         waits.set(name, held);
     };
     let pending = false;
-    /** Records begun and not ended yet (`writing`), and the mark that waits for them. */
+    /** Records begun and not ended yet (`writing`), and the growth said in them. */
     let open = 0;
-    let markAfter = 0;
-    /** A record ended (`called`): the growth said in it is marked once none is open. */
+    let grownAt = 0;
+    let grownTo = 0;
+    /** A record ended (`called`): the growth said in it goes once none is open. */
     const recordEnded = ()=>{
         open = Math.max(0, open - 1);
-        if (open === 0 && markAfter > 0)
+        if (open === 0 && grownTo > 0)
         {
-            const number = markAfter;
-            markAfter = 0;
+            const length = grownTo;
+            grownTo = 0;
             flush();
-            mark(number);
+            out.grew(grownAt, length);
         }
         if (open === 0)
         {
@@ -727,7 +732,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         serving = back.serve().then(()=>{
             if (!ended && !failure)
             {
-                stop('the graphics worker closed its reply ring');
+                stop(back.otherGone() ? 'the graphics worker\'s thread is gone: it ended, or was'
+                    + ' ended' : 'the graphics worker closed its reply ring');
             }
         }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
@@ -820,7 +826,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }));
     };
 
-    return {
+    const sender = {
         writer,
         lender,
         get sample(){
@@ -993,27 +999,31 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         flush,
 
         /**
-         * The guest's memory grew and the played side was sent the longer
-         * view as a message, `number` the how-manieth: it reads nothing sent
-         * after this before that message has come (`KIND.MARK`).
+         * The guest's memory grew: `length` bytes at `at` of the run's memory, which what is
+         * sent after this is read in (`KIND.GREW`).
          *
-         * @param {number} number
+         * @param {number} at @param {number} length
          */
-        grew(number){
+        grew(at, length){
             // In the middle of a record (the memory grew under a call): after it ends
             // (`called`), so the batch never ends inside one. What the record itself
             // reads it read before.
             if (open > 0)
             {
-                markAfter = number;
+                grownAt = at;
+                grownTo = length;
                 return;
             }
             flush();
-            mark(number);
+            out.grew(at, length);
         },
 
-        /** A call's record is begun: a growth said before it ends is marked after it. */
+        /** A call's record is begun: a growth said before it ends goes after it. */
         writing(){
+            if (open === 0)
+            {
+                order?.next(sender);
+            }
             if (open === 0 && lender && lender.leaving() > 0)
             {
                 if (lender.unsent())
@@ -1023,6 +1033,29 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 lender.giveHeard();
             }
             open++;
+        },
+
+        /**
+         * The program goes to another root of its (`order.js`): what that one is told is played
+         * after all this one was.
+         *
+         * @param {number} number
+         * @returns {boolean} false where nothing can wait for this one
+         */
+        passes(number){
+            if (open > 0 || ended || failure || out.closed())
+            {
+                return false;
+            }
+            flush();
+            out.mark(number, KIND.PASSED);
+            return true;
+        },
+
+        /** What this root is told from now on is played after `number`. @param {number} number */
+        follows(number){
+            flush();
+            out.mark(number, KIND.FOLLOWS);
         },
 
         /** Takes what the played side has said and not been read yet. */
@@ -1082,6 +1115,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             // Before the rings: the played side gives its places back once they close.
             grants?.finish();
             ended = true;
+            order?.left(sender);
             letPass(Infinity);
             if (sampleAt >= 0)
             {
@@ -1260,6 +1294,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             backMs: Math.round(sum.backMs),
         }])),
     };
+    return sender;
 }
 
 /**
@@ -1285,8 +1320,8 @@ export { shared as sharedNow };
  *     `take`, for a caller that drives both sides itself
  * @param {(buffer: ArrayBufferLike, start: number, length: number) => void} [options.seen]
  *     told of each batch before it is played, where it lies (a capture's)
- * @param {(number: number) => boolean} [options.marked]  a mark the sender placed
- *     among its batches (`grew`): false holds the reading until `resume`
+ * @param {(at: number, length: number) => void} [options.grew]  told the guest's memory
+ *     grew (the sender's `grew`), before any batch sent after it is played
  * @param {() => FrameLatencyState} [options.latency]  the bound the played device's
  *     presents wait on, where it has one
  * @param {() => any} [options.gpuMemory]  what the worker's device holds (`ledger.js`)
@@ -1302,10 +1337,13 @@ export { shared as sharedNow };
  * @param {(name: string, kind?: string) => void} [options.did]  told of each call ended and of
  *     each batch come (`worker-watch.js`)
  * @param {{ name: string }} [options.doing]  where the call being played is named
+ * @param {ReturnType<typeof createPassed> | null} [options.order]  of the process's roots
+ * @param {() => Promise<void> | null} [options.room]  asked after each batch: what the next
+ *     waits for, where the device has too much under way
  */
-export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
+export function createReceiver({ played, rings, serve = true, seen = ()=>{}, grew = ()=>{},
     latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
-    did = ()=>{}, doing = { name: '' } })
+    did = ()=>{}, doing = { name: '' }, order = null, room = ()=>null })
 {
     let presented = 0;
     /** Whether the reading stopped for what the call played last still reads. */
@@ -1321,9 +1359,115 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return;
         }
         failed = true;
+        owed.length = 0;
         // Only the played side has the stack of the failing call.
         say.fail({ type: 'failed', message: error instanceof Error
             ? `${error.message}\n${error.stack ?? ''}` : String(error) }, shared());
+    };
+    /**
+     * What there was no memory of the run's to keep for a program that does not read, each written
+     * again in its order. What the ring holds whole waits for the program alone; a longer one for
+     * memory too, `since` when, and not for ever. `lose`: what it is, where the program can do
+     * without it.
+     *
+     * @type {{ write: (given: any) => void, given: any, lose: string, since: number,
+     *     why: unknown }[]}
+     */
+    const owed = [];
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let looking;
+    /**
+     * @param {typeof owed[number]} one
+     * @returns {boolean}  whether it is over: written, lost, or the root failed by it
+     */
+    const wrote = one=>{
+        try
+        {
+            one.write(one.given);
+            return true;
+        }
+        catch (e){
+            return refusedIt(one, e);
+        }
+    };
+    /** @param {typeof owed[number]} one @param {unknown} e  what its writing threw */
+    const refusedIt = (one, e)=>{
+        if (!refusedRoom(e))
+        {
+            fail(e);
+            return true;
+        }
+        if (!one.lose)
+        {
+            one.since = say.refusedLong() ? Math.min(one.since, shared()) : Infinity;
+            one.why = e;
+            return tooLate(one);
+        }
+        one.write = lossOf(`${one.lose} is lost: the bottle has no memory for it`);
+        one.lose = '';
+        return wrote(one);
+    };
+    /** The word of a loss, to be written in its answer's place. @param {string} detail */
+    const lossOf = detail=>()=>{
+        say.writer.value({ type: 'divergence', api: 'graphics', severity: 'loss', detail },
+            NO_REF);
+        say.publish(KIND.VALUE, shared());
+    };
+    /**
+     * Whether the root fails, `one` having waited for memory too long.
+     *
+     * @param {typeof owed[number]} one
+     */
+    const tooLate = one=>{
+        if (shared() - one.since < GATHER_ROOM_MS)
+        {
+            return false;
+        }
+        fail(one.why);
+        return true;
+    };
+    const payOwed = ()=>{
+        looking = undefined;
+        while (owed.length > 0 && !say.closed())
+        {
+            const over = owed[0].since === Infinity || say.roomAgain() ? wrote(owed[0])
+                : tooLate(owed[0]);
+            if (!over)
+            {
+                looking = setTimeout(payOwed, GATHER_LOOK_MS);
+                return;
+            }
+            owed.shift();
+        }
+        owed.length = 0;
+    };
+    /**
+     * Writes one reply, or owes it. Nothing is made for one that goes.
+     *
+     * @param {(given: any) => void} write  may run again, its record given up whole
+     * @param {any} given  what it is handed
+     * @param {string} [lose]  what it is, where the program can do without it
+     */
+    const tell = (write, given, lose = '')=>{
+        /** @type {unknown} */
+        let refused = null;
+        if (owed.length === 0)
+        {
+            try
+            {
+                write(given);
+                return;
+            }
+            catch (e){
+                refused = e;
+            }
+        }
+        const one = { write, given, lose, since: Infinity, why: null };
+        if (refused === null || !refusedIt(one, refused))
+        {
+            owed.push(one);
+            looking ??= setTimeout(payOwed, GATHER_LOOK_MS);
+        }
     };
     /**
      * Each kind of message's place on the wire: one with the keys it had the
@@ -1333,12 +1477,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
      */
     const sites = new Map();
     /** @param {any} message */
-    const post = message=>{
-        // The root ended: what it would say has no one to hear it.
-        if (failed || say.closed())
-        {
-            return;
-        }
+    const writeMessage = message=>{
         const kind = String(message?.type);
         let site = sites.get(kind);
         if (!site)
@@ -1346,15 +1485,18 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             site = createSite();
             sites.set(kind, site);
         }
-        try
+        say.writer.value(message, NO_REF, 0, site);
+        say.publish(KIND.VALUE, shared());
+    };
+    /** @param {any} message */
+    const post = message=>{
+        // The root ended: what it would say has no one to hear it.
+        if (failed || say.closed())
         {
-            say.writer.value(message, NO_REF, 0, site);
-        }
-        catch (e){
-            fail(e);
             return;
         }
-        say.publish(KIND.VALUE, shared());
+        tell(writeMessage, message, message?.type === 'diagnostics'
+            ? 'the graphics worker\'s part of a report' : '');
     };
     const direct = rings.write ? requestWrites(rings.write, (request, address, length)=>{
         post({ type: 'place', request, address, length, worker: run?.identity?.id ?? 0 });
@@ -1392,52 +1534,50 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     // Count and flags, then five phase words and three latency words where measured, and what
     // the device holds. It can append three totals and its last frame in the order of the log's
     // own columns.
+    /** @param {number} number  the present's */
+    const writePresent = number=>{
+        const { writer } = say;
+        writer.u32(number);
+        const held = holding();
+        writer.u32((measured ? times ? 3 : 1 : 0) | (held ? 4 : 0));
+        if (measured)
+        {
+            const read = phases['batch-read'];
+            const sweep = phases['batch-sweep'];
+            writer.f64(read.count);
+            writer.f64(read.ms);
+            writer.f64(read.selfMs);
+            writer.f64(sweep.count);
+            writer.f64(sweep.ms);
+            times?.(writer.f64);
+        }
+        if (held)
+        {
+            writer.f64(held[0]);
+            writer.f64(held[1]);
+        }
+        const figures = played.figures?.();
+        if (figures)
+        {
+            writer.f64(figures.draws);
+            writer.f64(figures.gpuFrames);
+            writer.f64(figures.gpuMs);
+            if (figures.last)
+            {
+                for (let i = 0; i < LAST_FRAME_COLUMNS.length; i++)
+                {
+                    writer.f64(figures.last[LAST_FRAME_COLUMNS[i]]);
+                }
+            }
+        }
+        say.publish(KIND.PRESENT, shared());
+    };
     const shown = ()=>{
         if (failed || say.closed())
         {
             return;
         }
-        const writer = say.writer;
-        try
-        {
-            writer.u32(++presented);
-            const held = holding();
-            writer.u32((measured ? times ? 3 : 1 : 0) | (held ? 4 : 0));
-            if (measured)
-            {
-                const read = phases['batch-read'];
-                const sweep = phases['batch-sweep'];
-                writer.f64(read.count);
-                writer.f64(read.ms);
-                writer.f64(read.selfMs);
-                writer.f64(sweep.count);
-                writer.f64(sweep.ms);
-                times?.(writer.f64);
-            }
-            if (held)
-            {
-                writer.f64(held[0]);
-                writer.f64(held[1]);
-            }
-            const figures = played.figures?.();
-            if (figures)
-            {
-                writer.f64(figures.draws);
-                writer.f64(figures.gpuFrames);
-                writer.f64(figures.gpuMs);
-                if (figures.last)
-                {
-                    for (let i = 0; i < LAST_FRAME_COLUMNS.length; i++)
-                    {
-                        writer.f64(figures.last[LAST_FRAME_COLUMNS[i]]);
-                    }
-                }
-            }
-            say.publish(KIND.PRESENT, shared());
-        }
-        catch (e){
-            fail(e);
-        }
+        tell(writePresent, ++presented);
     };
     const complete = ()=>{
         if (--outstanding === 0)
@@ -1497,12 +1637,21 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
         return !failed;
     };
-    const batchSpent = ()=>{
+    const batchGiven = ()=>{
         batch.given = true;
         if (!batch.taking)
         {
             calls.resume();
         }
+    };
+    const batchSpent = ()=>{
+        const full = room();
+        if (full)
+        {
+            full.then(batchGiven);
+            return;
+        }
+        batchGiven();
     };
 
     /**
@@ -1560,10 +1709,21 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     };
 
     /** The root's ring of calls, read as its records come. */
-    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, sentAt)=>{
-        if (kind === KIND.MARK)
+    const calls = openRingIn(rings.calls, (kind, buffer, start, length, number, sentAt, words)=>{
+        if (kind === KIND.GREW)
         {
-            return marked(number);
+            const at = start - words.byteOffset;
+            grew(words.getFloat64(at, true), words.getFloat64(at + 8, true));
+            return true;
+        }
+        if (kind === KIND.PASSED)
+        {
+            order?.passed(number);
+            return true;
+        }
+        if (kind === KIND.FOLLOWS)
+        {
+            return order?.follows(number, ()=>calls.resume()) ?? true;
         }
         if (kind !== KIND.BATCH)
         {
@@ -1615,15 +1775,26 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             {
                 return;
             }
-            if (!say.closed())
+            try
             {
+                if (owed.length > 0)
+                {
+                    throw new NoRoom('a read back', bytes.length, 'not-ready');
+                }
                 say.writer.writeBack(address, bytes);
                 say.publish(KIND.WRITE_BACK, shared());
             }
+            catch (e){
+                if (!refusedRoom(e))
+                {
+                    throw e;
+                }
+                // Its bytes are the GPU's, mapped for this call alone.
+                post({ type: 'divergence', api: 'graphics', severity: 'loss',
+                    detail: `${bytes.length} bytes read back are lost: the bottle has no memory`
+                        + ' to keep them until the program reads' });
+            }
         },
-
-        /** Reads on after a mark `marked` held the reading at. */
-        resume: ()=>calls.resume(),
 
         /** Takes what the sender has sent and not been read yet. */
         take: ()=>calls.drain(),
@@ -1657,6 +1828,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
 
         /** Ends both rings. @param {() => void} [returned] */
         close(returned){
+            clearTimeout(looking);
+            owed.length = 0;
             let sides = 2;
             const released = ()=>{
                 if (!--sides)

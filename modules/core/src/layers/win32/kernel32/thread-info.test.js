@@ -65,8 +65,7 @@ function setup({ processors: count = 4, onChildThread } = {}){
     };
     // The caller runs on processor 1.
     const processors = testProcessors({ processors: ()=>count, threads: ()=>threads,
-        currentThread: ()=>self,
-        processorOf: (/** @type {any} */ thread)=>(thread === self ? 1 : 0) }, ()=>'parked');
+        processorOf: (/** @type {any} */ thread)=>(thread === self ? 1 : 0) });
     const fns = /** @type {Record<string, any>} */ (createThreadInfoFunctions({
         kernel,
         processors,

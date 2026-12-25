@@ -157,7 +157,11 @@ flowchart TB
   with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
   go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
   resource, a view, another device's object of its share or its swap chain does, and are destroyed
-  once the frames that read them are submitted. The bytes of the worker's
+  once the frames that read them are submitted. What two roots share, of Direct3D 9Ex and of 10 or
+  11, is one texture of the thread's own backend, gone with the last renderer over it
+  (`internal/sharing.js`); each root has rings of its own, so from the first share on a mark is put
+  in them wherever the program goes from one root to another, and the second is read on only once
+  the first was played as far (`remote/order.js`). The bytes of the worker's
   buffers and textures also come with every frame it presents (`worker.deviceBytes`), so the memory
   zones have them in play, when nobody asks the worker.
 - **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
@@ -240,7 +244,10 @@ flowchart TB
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
-  function's, and one that holds the same is read again, laid in the uniform ring once.
+  function's, and one that holds the same is read again, laid in the uniform ring once. Direct3D 10 and 11 lay
+  a constant buffer there too, once after each write of it, and bind it at an offset: up to
+  16 KiB, as many a stage as half of what the GPU allows a pipeline, and none the GPU wrote;
+  the others are bound as themselves.
   A stage's integer and boolean registers are blocks of their own, bound only where its
   shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
@@ -326,6 +333,13 @@ flowchart TB
   texture, a level read back after every step, and the run's cache holding nothing of a
   texture once it is gone. Texels written into a level are its own, held in
   the run's cache and let go of with it (`opengl/objects.js` `ownRgba`).
+- **A load's uploads go by the piece** (`webgpu/internal/uploads.js`). A browser keeps an upload's bytes until
+  the GPU has done the submit they go with, and a program that loads shows no frame to submit. So
+  uploads between frames are submitted 8 MB at a time, and the graphics thread plays no further
+  batch while more than 24 MB is submitted and not done; one texture larger than that still goes
+  whole. Block-compressed levels share staging buffers of up to 1 MB and one encoder, submitted ahead
+  of the next frame, of a texture's destruction, and of a direct write that would overtake
+  them. `game.mjs` prints the most that was under way.
 - **The Direct3D 8 and 9 command ring.** A program sets states, transforms and textures hundreds
   of times a frame and locks a buffer around every draw. Those setters and draws, a buffer's
   `Lock` and `Unlock`, and the getters of render states, transforms, texture stage states and
@@ -348,6 +362,14 @@ flowchart TB
   A routine reads a byte of each page it is to copy before it takes the lock or room in the ring:
   a pointer that faults is the program's fault there, with nothing left half done. Every version's
   does so.
+- **Where a ring is read.** A device's ring and its block are read where they lie in the RAM, never
+  word by word through the guest's addresses (`createCommandReader`): their frames are pinned while
+  the device lives (`memory.pinnedRun`), so they neither move nor go to the page file. That is 64 KiB
+  for Direct3D 10 and 11 and some 1.1 MB a device or context for the others, let go of with it,
+  before its memory goes back to the heap; a process that ends lets go of all. A ring whose frames
+  lie apart, or for which a full bottle has no room, is read by address, slower, and looked for again
+  each time it starts over. The memory layer's report counts them (`pinnedRuns`: held, their bytes,
+  apart, refused).
 - **Direct3D 10's command ring.** This version's setters and draws are `void`, so the guest's
   routines (`graphics/seam/d3d10-inguest.js`, written as `@guestCode`) carry every call they
   can with no state to check: the shaders, layouts, buffers, views, samplers and states bound,
@@ -416,6 +438,10 @@ flowchart TB
   last read names them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the
   renderer keeps that range, so a graphics worker is sent the copy once and the address after,
   until the program writes the indices again.
+  A program parameter given the four words it holds makes no record: the routine keeps in the
+  block what its records gave each, the environment's and the bound program's own
+  (`seam/routines/repeat.js`), and a write by any other road makes all of it unknown
+  (`GL_REPEATS`); `openglRepeats` in the report counts both.
   A run of the ring goes to the worker as one `commands`
   call: its records in pieces, each draw by address a piece of its own, marked kept (its
   header and arguments only) or handed (the whole record). The pieces travel as one run of
@@ -590,7 +616,10 @@ flowchart TB
   process's frames come by its ring and its own surfaces by the link, so each picture says when
   its program presented it, on that program's thread, and one older than the newest is not shown;
   of two presents of one device that wait for their pipelines at once, a later one done first
-  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster.
+  counts as the earlier. A program is told nothing of this: its waits are on the GPU and the raster. A picture the graphics worker drew is
+  not copied to be kept: the surface it was drawn into is that picture until the backend says it is
+  about to be written, submitted over without a next present, or destroyed (`onScreen`), and only then
+  is a copy made (`kept` in the report's `screen`).
 - **When something breaks.** If the graphics thread does not open, Direct3D and OpenGL draw on the
   engine thread and a warning goes to the console. A lost WebGPU device is not recovered for the
   program's devices ([`core/limits.md`](../core/limits/graphics.md)); the screen takes another

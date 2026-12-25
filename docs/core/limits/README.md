@@ -185,10 +185,6 @@ event, an error. Neither stops the program.
   revocation, when asked, is unknown and offline (`CRYPT_E_REVOCATION_OFFLINE` under the SSL
   policy). Only RSA signatures are verified: a certificate signed with an ECDSA key fails as
   not signature valid.
-- WebKit seems to drop what came and was not read yet when a connection breaks, so a bundle's
-  request goes on from further back: a server on the same machine that broke at every megabyte of
-  16 MiB cost up to 393 KB a break, and sending as fast as it could it was given up on after 6
-  attempts (WebKitGTK 2.52.6, one run a speed; Chrome lost nothing).
 
 ## Files
 

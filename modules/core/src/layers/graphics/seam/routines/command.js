@@ -25,6 +25,7 @@ import {
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
 import { proofCode } from './proof.js';
+import { keepRepeatCode, repeatCode } from './repeat.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
 
@@ -220,8 +221,6 @@ export const RECT_BYTES = 16;
  * @property {number} [bytes]  how many bytes that is, or else
  * @property {{ arg: number, shift: number, most: number }} [count]  the argument
  *     counting its elements, `1 << shift` bytes each, at most `most` of them
- * @property {number} [second]  another pointer, of a function: as many bytes from it, copied
- *     after the first's. `count` counts both: an element's size is one of each
  * @property {{ type: number, fvf: number, count: number, most: number }} [fvfVertices]
  *     or the vertices a draw by pointer names -- `count` of them, a whole
  *     number of primitives of `type` -- each as wide as `fvf` is in
@@ -294,6 +293,8 @@ export const RECT_BYTES = 16;
  *     arguments recorded as the program passed them - with one bound, nothing copied
  * @property {boolean} [thread]  a function rather than a method: no `this`, and
  *     the block is the calling thread's (`threadPrologue`)
+ * @property {import('./repeat.js').Repeat} [repeats]  of such a one: the parameter it
+ *     writes, which makes no record where it holds the values already
  * @property {import('./proof.js').Proof} [proof]  of such a one: what an error of
  *     the call hangs on (`proof.js`)
  * @property {'rect' | 'box'} [dirty]  a texture's AddDirtyRect or AddDirtyBox, its
@@ -415,8 +416,7 @@ const touchPages = (tag, width)=>{
  * @returns {Part[]}
  */
 function touchedFirst(shape, sizes, argIndex, width){
-    const { pointer = -1, second = -1, count, elements, indexedVertices: indexed,
-        rects = [] } = shape;
+    const { pointer = -1, elements, indexedVertices: indexed, rects = [] } = shape;
     if (pointer < 0 && !elements && !indexed && rects.length === 0)
     {
         return [];
@@ -446,20 +446,6 @@ function touchedFirst(shape, sizes, argIndex, width){
             ...vertexBytesOf(indexed, EDX, argIndex, 0),         // edx = the vertices' bytes
             pointerAt(EAX, argIndex(indexed.data)),              // mov eax, [esp+data]
             ...touchPages('vertices', width));
-    }
-    else if (second >= 0 && count)
-    {
-        parts.push(...sizes);
-        for (const array of [pointer, second])
-        {
-            parts.push(
-                argAt([0x8b], EDX, argIndex(count.arg)),         // mov edx, [esp+count]
-                [0xc1, 0xe2, count.shift - 1],                   // shl edx, shift - 1
-                pointerAt(EAX, argIndex(array)),                 // mov eax, [esp+array]
-                testPointerOf(EAX),                              // test eax, eax
-                { jcc: 0x74, to: 'out' },                        // jz out
-                ...touchPages(`array${array}`, width));
-        }
     }
     else
     {
@@ -538,17 +524,13 @@ function touchedFirst(shape, sizes, argIndex, width){
  * @returns {Uint8Array}
  */
 export function commandCode(at, trap, shape, width = I386){
-    const { slot, args, pointer = -1, second = -1, bytes = 0, count, choose, vertices, mirror = [],
+    const { slot, args, pointer = -1, bytes = 0, count, choose, vertices, mirror = [],
         indexedVertices: indexed, elements, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
     if (rects.length > 0 && (pointer >= 0 || self || thread))
     {
         throw new Error('shadow: a record copies rectangles or what one pointer points at');
-    }
-    if (second >= 0 && (pointer < 0 || !count || !thread || nullable))
-    {
-        throw new Error('shadow: a second array is a function\'s, as long as its first');
     }
     if (nullable && !count)
     {
@@ -804,6 +786,7 @@ export function commandCode(at, trap, shape, width = I386){
         { label: 'early' },
         { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
         { label: 'body' },
+        ...(shape.repeats ? repeatCode(shape.repeats) : []),
         ...touchedFirst(shape, sizes, argIndex, width),
         // A device's; a thread's own context (OpenGL) is no other thread's.
         ...(thread ? [] : takeHeld(ECX, 'early')),
@@ -844,9 +827,9 @@ export function commandCode(at, trap, shape, width = I386){
             countLeft(ECX, SHADOW.LEFT_CHECKS)]),                // lock inc dword [ecx+LEFT_CHECKS]
         { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
         // A mirror that found the call changes nothing (`storeState`): no record.
-        ...(mirror.some(part=>'to' in part && part.to === 'same') ? [
+        ...(shape.repeats || mirror.some(part=>'to' in part && part.to === 'same') ? [
             { label: 'same' },
-            letHeldGo(ECX),                                      // lock and dword [ecx+HELD], 0
+            ...(thread ? [] : [letHeldGo(ECX)]),                 // lock and dword [ecx+HELD], 0
             [0x31, 0xc0],                                        // xor eax, eax
             retOf(first + popped),                               // ret 4*args (+4 for this)
         ] : []),
@@ -912,14 +895,8 @@ export function commandCode(at, trap, shape, width = I386){
             pointerAt(ESI, argIndex(pointer), 3),                // mov esi, [esp+pushed+4p]
             [0x8d, 0xbf, ...imm32(header)],                      // lea edi, [edi+header]
             [0x89, 0xd1],                                        // mov ecx, edx
-            [0xc1, 0xe9, second >= 0 ? 0x03 : 0x02],             // shr ecx, 2 or, of half, 3
+            [0xc1, 0xe9, 0x02],                                  // shr ecx, 2
             [0xf3, 0xa5],                                        // rep movsd
-            ...(second >= 0 ? [
-                pointerAt(ESI, argIndex(second), 3),             // mov esi, [esp+pushed+4s]
-                [0x89, 0xd1],                                    // mov ecx, edx
-                [0xc1, 0xe9, 0x03],                              // shr ecx, 3
-                [0xf3, 0xa5],                                    // rep movsd
-            ] : []),
             ...(ragged ? [
                 [0x89, 0xd1],                                    // mov ecx, edx
                 [0x83, 0xe1, 0x03],                              // and ecx, 3
@@ -977,6 +954,10 @@ export function commandCode(at, trap, shape, width = I386){
             ]),
             { label: `copied${rect}` });
     });
+    if (shape.repeats)
+    {
+        parts.push(...keepRepeatCode(shape.repeats, args));
+    }
     // The length last, with `xchg`: an atomic store on several executors, so a
     // host that reads it with an atomic load finds the record's words, and the
     // bytes the program wrote before the call, there with it.

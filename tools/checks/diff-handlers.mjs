@@ -166,9 +166,9 @@ async function sideOf(root, bits){
                 const view = new DataView(layer.window.buffer);
                 args.high = new Array(count).fill(0);
                 decode.readLongArguments(plan, {
-                    readRegHalf: (/** @type {string} */ reg, /** @type {boolean} */ upper)=>{
+                    readReg64: (/** @type {string} */ reg)=>{
                         const { low, high } = at(['rcx', 'r11', 'r8', 'r9'].indexOf(reg));
-                        return (upper ? high : low) | 0;
+                        return BigInt(high) << 32n | BigInt(low);
                     },
                     readXmm: (/** @type {number} */ slot)=>[at(slot).low | 0, at(slot).high | 0],
                 }, { readU32: (/** @type {number} */ address)=>(address < 0

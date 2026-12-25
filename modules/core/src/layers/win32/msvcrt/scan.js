@@ -23,8 +23,9 @@
 
 import { scanInteger, scanFloat, scanStandardDecimal } from './convert.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
-import { variadic } from './cdecl.js';
+import { VARIADIC_SLOTS, variadic } from './cdecl.js';
 
 const MAX_STRING = 1 << 20;
 
@@ -237,12 +238,12 @@ function scanset(body){
  *        conversion is actually going to store through it.
  * @param {ScanStore} store
  * @param {{ wide?: boolean, secure?: boolean, standard?: boolean, pointerBytes?: number,
- *     progress?: ScanProgress, floats?: boolean, tooLong?: () => void }} [options]
+ *     progress?: ScanProgress, floats?: boolean }} [options]
  *        `wide` for the wscanf family, where %s and %c are wide and %S and
  *        %C narrow; `secure` for the _s family, where each %c, %s and %[
  *        takes its buffer's size in characters after its pointer, and text
  *        that does not fit ends the scan with the buffer emptied and the
- *        assignments made so far answered, none of them EOF, `tooLong` told;
+ *        assignments made so far answered, none of them EOF;
  *        `standard` for the universal runtime's, which reads numbers as C99
  *        spells them (`scanStandardFloat`), takes `hh`, `I`, `z` and `t`, a
  *        pointer after `0x`, and stops at a conversion it does not know;
@@ -273,19 +274,6 @@ export function runScan(input, format, nextPointer, store, options = {}){
             options.progress.starved = starved;
         }
         return answer;
-    };
-
-    /**
-     * Text past its buffer: what fits is stored, the first character zeroed, and the scan
-     * ends there, nothing assigned by it.
-     *
-     * @param {number} pointer @param {string} kept @param {boolean} wide
-     */
-    const tooLong = (pointer, kept, wide)=>{
-        store.text(pointer, kept, false, wide);
-        store.text(pointer, '', true, wide);
-        options.tooLong?.();
-        return done(assigned);
     };
 
     /** Nothing converted yet and no input left: the caller's loop should stop. */
@@ -438,7 +426,11 @@ export function runScan(input, format, nextPointer, store, options = {}){
                 const room = options.secure ? nextPointer() >>> 0 : Infinity;
                 if (room < count)
                 {
-                    return tooLong(pointer, taken.slice(0, room), wide);
+                    // What fits is stored, and the first character zeroed:
+                    // the scan ends there, nothing assigned by it.
+                    store.text(pointer, taken.slice(0, room), false, wide);
+                    store.text(pointer, '', true, wide);
+                    return done(assigned);
                 }
                 // No terminator: %c reads characters, not a string, and the
                 // caller's buffer is exactly as long as it asked for.
@@ -476,11 +468,10 @@ export function runScan(input, format, nextPointer, store, options = {}){
             if (!suppress)
             {
                 const pointer = nextPointer();
-                const room = options.secure ? nextPointer() >>> 0 : Infinity;
-                if (room < at - start + 1)
+                if (options.secure && (nextPointer() >>> 0) < at - start + 1)
                 {
-                    return tooLong(pointer, input.slice(start, start + Math.max(room - 1, 0)),
-                        wide);
+                    store.text(pointer, '', true, wide);
+                    return done(assigned);
                 }
                 store.text(pointer, input.slice(start, at), true, wide);
                 assigned++;
@@ -643,45 +634,108 @@ export const STANDARD_SCAN = Symbol('standard scans');
 export const KERNEL_SCAN = Symbol('kernel scan');
 
 /**
+ * sscanf's handler over a `va_list`: what the code in the guest
+ * (`inguest-scan.js`) hands over, the places read from the list's slots as
+ * the conversions come to them and no more of them than sscanf's own handler
+ * reads.
+ *
+ * @param {ScanHost} host
+ * @returns {(args: number[]) => number}
+ */
+export function listScanHandler(host){
+    const { guest } = host;
+    const store = createScanStore(host);
+    const slotBytes = guest.pointerSize;
+    return ([input, format, list])=>{
+        let taken = 0;
+        return runScan(guest.cstr(input, MAX_STRING), guest.cstr(format, MAX_STRING),
+            // Each slot a pointer of the process's width, whole: a place past
+            // 4 GiB is stored through there.
+            ()=>(taken >= VARIADIC_SLOTS ? 0
+                : guest.ptr(wholeAddress(list) + slotBytes * taken++)),
+            store, { pointerBytes: slotBytes });
+    };
+}
+
+/**
  * @param {ScanHost} host
  */
 export function createScanFunctions(host){
     const { guest } = host;
+    /** @param {number} pointer */
+    const narrowAt = pointer=>guest.cstr(pointer, MAX_STRING);
+    /** @param {number} pointer */
+    const unitsAt = pointer=>guest.wstr(pointer, MAX_STRING);
+
     const store = createScanStore(host);
 
     /**
-     * @param {string} sig  Its count bounds the input, which need not be terminated then.
-     * @param {{ secure?: boolean, standard?: boolean, floats?: boolean }} [how]
+     * @param {string} sig @param {number} fixed  Slots before the variadic tail begins.
+     * @param {(args: number[]) => string} inputOf
+     * @param {(pointer: number) => string} [formatOf]
+     * @param {boolean} [wide]
+     * @param {boolean} [secure]
+     * @param {boolean} [standard]
+     * @param {boolean} [floats]
      */
-    const scanf = (sig, how = {})=>variadic(sig, (args, rest)=>{
-        const input = guest.cstr(args[0], MAX_STRING);
+    const scanf = (sig, fixed, inputOf, formatOf = narrowAt, wide = false, secure = false,
+        standard = false, floats = true)=>variadic(sig, (args, rest)=>{
         let taken = 0;
-        return runScan(args.length > 2 ? input.slice(0, args[1] >>> 0) : input,
-            guest.cstr(args[args.length - 1], MAX_STRING), ()=>rest.pointer(taken++), store,
-            { ...how, pointerBytes: guest.pointerSize });
+        const assigned = runScan(inputOf(args), formatOf(args[fixed - 1]),
+            ()=>rest.pointer(taken++), store,
+            { wide, secure, standard, floats, pointerBytes: guest.pointerSize });
+        // msvcrt's wide scan answers no input with nothing assigned, not
+        // with EOF, as the later runtimes do.
+        return wide && !standard && assigned === SCAN_EOF ? 0 : assigned;
     });
 
-    return {
-        // What the code in the guest (`inguest-scan.js`) answers as; the other forms of
-        // msvcrt's are `text-forms.js`'s.
-        sscanf: scanf('int sscanf(const char *buffer, const char *format, ...)'),
 
-        [KERNEL_SCAN]: scanf('int sscanf(const char *buffer, const char *format, ...)',
-            { floats: false }),
+    return {
+        sscanf: scanf(
+            'int sscanf(const char *buffer, const char *format, ...)',
+            2, args=>narrowAt(args[0])),
+
+        /**
+         * The count bounds the input rather than the output, so a buffer that
+         * is not terminated at all is still safe to read from.
+         */
+        _snscanf: scanf(
+            'int _snscanf(const char *buffer, size_t count, const char *format, ...)',
+            3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0)),
+
+        sscanf_s: scanf(
+            'int sscanf_s(const char *buffer, const char *format, ...)',
+            2, args=>narrowAt(args[0]), narrowAt, false, true),
+
+        [KERNEL_SCAN]: scanf(
+            'int sscanf(const char *buffer, const char *format, ...)',
+            2, args=>narrowAt(args[0]), narrowAt, false, false, false, false),
 
         // The universal runtime's string scans (`runScan`'s `standard`), the
         // count bounding the input or not, secure or not.
         [STANDARD_SCAN]: {
-            sscanf: scanf('int sscanf(const char *buffer, const char *format, ...)',
-                { standard: true }),
-            sscanf_s: scanf('int sscanf_s(const char *buffer, const char *format, ...)',
-                { secure: true, standard: true }),
+            sscanf: scanf(
+                'int sscanf(const char *buffer, const char *format, ...)',
+                2, args=>narrowAt(args[0]), narrowAt, false, false, true),
+            sscanf_s: scanf(
+                'int sscanf_s(const char *buffer, const char *format, ...)',
+                2, args=>narrowAt(args[0]), narrowAt, false, true, true),
             _snscanf: scanf(
                 'int _snscanf(const char *buffer, size_t count, const char *format, ...)',
-                { standard: true }),
+                3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt,
+                false, false, true),
             _snscanf_s: scanf(
                 'int _snscanf_s(const char *input, size_t length, const char *format, ...)',
-                { secure: true, standard: true }),
+                3, args=>narrowAt(args[0]).slice(0, args[1] >>> 0), narrowAt, false, true, true),
         },
+
+        /** %s and %c store wide text here, %S, %C and an h narrow. */
+        swscanf: scanf(
+            'int swscanf(const wchar_t *buffer, const wchar_t *format, ...)',
+            2, args=>unitsAt(args[0]), unitsAt, true),
+
+        swscanf_s: scanf(
+            'int swscanf_s(const wchar_t *buffer, const wchar_t *format, ...)',
+            2, args=>unitsAt(args[0]), unitsAt, true, true),
     };
 }

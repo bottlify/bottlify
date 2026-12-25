@@ -42,7 +42,6 @@ test('CallNtPowerInformation describes each processor and wants room for all', (
     assert.equal(m.power.CallNtPowerInformation.handler([11, 0, 0, 0x100, 48]), 0);
     assert.deepEqual([0, 1, 2, 3, 4, 5].map(i=>m.view.getUint32(0x118 + i * 4, true)),
         [1, 1000, 1000, 1000, 0, 0]);
-    assert.equal(m.power.CallNtPowerInformation.handler([11, 0, 0, 0, 48]), 0xc000000d);
     assert.equal(m.power.CallNtPowerInformation.handler([4, 0, 0, 0x100, 48]), 0xc0000002);
 });
 

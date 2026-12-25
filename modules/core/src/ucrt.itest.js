@@ -402,7 +402,6 @@ test('a 32-bit program of the universal runtime splits paths into bounded buffer
             'api-ms-win-crt-environment-l1-1-0.dll': ['_wgetcwd'],
             [STDIO]: ['_sopen_s', '__stdio_common_vswprintf_s'],
             [CONVERT]: ['_wtof'],
-            'api-ms-win-crt-runtime-l1-1-0.dll': ['_set_invalid_parameter_handler'],
             'api-ms-win-crt-conio-l1-1-0.dll': ['_cputs'],
             'KERNEL32.dll': ['ExitProcess'],
         },
@@ -428,9 +427,6 @@ test('a 32-bit program of the universal runtime splits paths into bounded buffer
             /** @param {number} bytes */
             const drop = bytes=>[0x83, 0xc4, bytes];
             return [
-                // A handler that does nothing, or the buffers too small end the process.
-                0xe8, ...u32(1), 0xc3, //               call past the ret, whose address it pushes
-                ...call('_set_invalid_parameter_handler'), ...drop(4),
                 // _splitpath_s(path, drive, 3, dir, 16, name, 16, ext, 8): fits
                 ...pushValue(8), ...push('ext'), ...pushValue(16), ...push('name'),
                 ...pushValue(16), ...push('dir'), ...pushValue(3), ...push('drive'),

@@ -269,7 +269,7 @@ import {
  *                                  before says (0xe9 or 0xb8).
  * @property {boolean} [leaf]       x86-64 code only: it moves no stack and changes
  *                                  no register its caller keeps.
- * @property {Record<string, number | number[]>} [tables]  Where in the code each table it
+ * @property {Record<string, number>} [tables]  Where in the code each table it
  *                                  reads is placed, by name: a binding that
  *                                  writes a table's word after placing the code
  *                                  (the address of something placed at run time)
@@ -776,27 +776,16 @@ function oneReturn(node){
 }
 
 /**
- * The module's tables a function's code holds and where, those of the functions
- * it calls among them, every place of one held twice; the constant pools left out
- * (their names are the compiler's own): `{ tables }` where there is one, else nothing.
+ * The module's tables a function's code holds and where, the constant pools
+ * left out (their names are the compiler's own): `{ tables }` where there is
+ * one, else nothing.
  *
  * @param {Map<string, number>} placed
- * @param {{ at: number, tables?: Record<string, number | number[]> }[]} callees
- * @returns {{ tables?: Record<string, number | number[]> }}
+ * @returns {{ tables?: Record<string, number> }}
  */
-function placedTables(placed, callees){
-    /** @type {Map<string, number[]>} */
-    const named = new Map([...placed].filter(([name])=>name !== POOL && name !== QUADS)
-        .map(([name, at])=>[name, [at]]));
-    for (const { at, tables = {} } of callees)
-    {
-        for (const [name, inside] of Object.entries(tables))
-        {
-            named.set(name, [...named.get(name) ?? [], ...[inside].flat().map(one=>at + one)]);
-        }
-    }
-    return named.size > 0 ? { tables: Object.fromEntries([...named].map(([name, places])=>
-        [name, places.length === 1 ? places[0] : places])) } : {};
+function placedTables(placed){
+    const named = [...placed].filter(([name])=>name !== POOL && name !== QUADS);
+    return named.length > 0 ? { tables: Object.fromEntries(named) } : {};
 }
 
 /**
@@ -1507,7 +1496,7 @@ class FunctionCompiler {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
             sig: prototypeOf(doc, { name, params: types, returns: this.declaredReturns }),
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
-            ...placedTables(out.placed, this.calledAt(out)),
+            ...placedTables(out.placed),
         };
     }
 
@@ -1704,7 +1693,7 @@ class FunctionCompiler {
         return {
             name, convention, params: types, returns: this.declaredReturns, uses, code,
             ...this.hostUsed ? { host: /** @type {number} */ (out.offsets.get('hostJump')) } : {},
-            ...placedTables(out.placed, this.calledAt(out)),
+            ...placedTables(out.placed),
             // No stack moved and nothing the caller keeps changed: what an
             // unwinder with no unwind data for the code takes it to be.
             leaf: saved.length === 0 && this.locals === 0 && !this.pushedAny && !this.calls,
@@ -4917,13 +4906,6 @@ class FunctionCompiler {
             return this.inline(node, inline);
         }
         this.fail(node, `${name} is not a helper, nor a module-level function of one return`);
-    }
-
-    /** Where each function called lies in `out`, and the tables it holds. @param {Assembler} out */
-    calledAt(out){
-        return [...this.callees].map(name=>({
-            at: /** @type {number} */ (out.offsets.get(`fn:${name}`)),
-            tables: this.scope.compiledOf(name, this.node).tables }));
     }
 
     /**

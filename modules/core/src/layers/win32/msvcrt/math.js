@@ -30,9 +30,7 @@
  */
 
 import { guestException } from '../common/raise.js';
-import {
-    doubleArg, leaveResult, nanOf, readSingle, returningDouble, returningSingle,
-} from './float.js';
+import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
 import { EDOM, ERANGE } from './globals.js';
 import { guestEntry, guestExport } from './guest-code.js';
 import * as inGuest from './inguest.js';
@@ -166,6 +164,19 @@ const NAN_IS_DOMAIN = new Set(['atan', 'tanh', 'exp']);
  */
 const SINGLE_FORMS = ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
     'exp', 'log', 'log10', 'sqrt', 'floor', 'ceil', 'pow', 'atan2', 'fmod'];
+const NAN_BITS = new DataView(new ArrayBuffer(8));
+
+/**
+ * A NaN as the x87 answers it for an operand NaN: the operand itself, its
+ * payload kept and its quiet bit set -- a signalling NaN goes out quiet.
+ *
+ * @param {number} nan
+ */
+function quieted(nan){
+    NAN_BITS.setFloat64(0, nan, true);
+    NAN_BITS.setUint8(6, NAN_BITS.getUint8(6) | 0x08);
+    return NAN_BITS.getFloat64(0, true);
+}
 
 /** @type {Record<string, (left: number, right: number) => number>} */
 const BINARY = {
@@ -258,8 +269,6 @@ export function besselJ(order, x){
  */
 export function createMathFunctions(host){
     const fpu = host.fpu;
-    /** The NaN on the FPU's stack, by its words. @param {number} index */
-    const stackNaN = index=>nanOf(fpu.getWords?.(index) ?? [0, 0]);
 
     /**
      * Raises in MXCSR what a 64-bit runtime's own arithmetic would have; the x87 a
@@ -311,7 +320,7 @@ export function createMathFunctions(host){
             {
                 host.errno?.(EDOM);
             }
-            return value;
+            return quieted(value);
         }
         return answer([value], compute(value));
     };
@@ -328,9 +337,8 @@ export function createMathFunctions(host){
             argBytes: 0,
             handler: ()=>{
                 const value = fpu.get(0);
-                const nan = stackNaN(0);
                 fpu.pop();
-                leaveResult(fpu, respond(value), nan);
+                fpu.setResult(respond(value));
                 return 0;
             },
         };
@@ -353,10 +361,9 @@ export function createMathFunctions(host){
             handler: ()=>{
                 const right = fpu.get(0);
                 const left = fpu.get(1);
-                const nan = stackNaN(1) ?? stackNaN(0);
                 fpu.pop();
                 fpu.pop();
-                leaveResult(fpu, answer([left, right], compute(left, right)), nan);
+                fpu.setResult(answer([left, right], compute(left, right)));
                 return 0;
             },
         };
@@ -475,8 +482,7 @@ export function createMathFunctions(host){
             ?? /** @type {Record<string, any>} */ (FLOAT_CODE)[code];
         if (source && compiled)
         {
-            inTheGuest[name] = guestEntry(source, compiled,
-                { ...floatHost, signs: name === '_CIfabs' }, handlers[name]);
+            inTheGuest[name] = guestEntry(source, compiled, floatHost, handlers[name]);
         }
     }
 
@@ -535,8 +541,7 @@ export function createMathFunctions(host){
         ceil: signed('double ceil(double x)', guestEntry(inGuest.ceil, COMPILED.ceil, host)),
 
         /** In the guest */
-        fabs: signed('double fabs(double x)', guestEntry(inGuest.fabs, COMPILED.fabs,
-            { ...host, signs: true })),
+        fabs: signed('double fabs(double x)', guestEntry(inGuest.fabs, COMPILED.fabs, host)),
 
         _ftol: ftol,
         _ftol2: ftol,
@@ -550,13 +555,11 @@ export function createMathFunctions(host){
          * sign bit from its bits (`doubleHigh`); a 64-bit caller passes it in XMM1.
          */
         _copysign: { sig: 'double _copysign(double x, double y)',
-            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign,
-                { ...floatHost, signs: true }) },
+            ...guestEntry(inGuestFloat._copysign, FLOAT_CODE._copysign, floatHost) },
 
         /** In the guest */
         _chgsign: signed(
             'double _chgsign(double x)',
-            guestEntry(inGuestFloat._chgsign, FLOAT_CODE._chgsign,
-                { ...floatHost, signs: true })),
+            guestEntry(inGuestFloat._chgsign, FLOAT_CODE._chgsign, floatHost)),
     };
 }

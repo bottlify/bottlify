@@ -1145,7 +1145,18 @@ export function createSyncFunctions(host){
                 }
                 const previous = processors.threadMask(thread);
                 thread.affinityMask = wanted;
-                return processors.answer('SetThreadAffinityMask', previous, thread);
+                const self = host.currentThread();
+                if (thread === self && (wanted >>> processors.processorOf(self) & 1) === 0)
+                {
+                    // Woken at once with the answer: the scheduler gives the
+                    // thread an allowed processor when it next chooses.
+                    kernel.block(self, 'SetThreadAffinityMask', {
+                        deadline: kernel.clock.virtualTime(),
+                        result: previous,
+                    });
+                    return host.park();
+                }
+                return previous;
             },
         },
 
@@ -1240,7 +1251,7 @@ export function createSyncFunctions(host){
                 const mine = thread === host.currentThread();
                 // A thread stopped at a debug event for an exception goes on
                 // from the context its exception carries: that is its context.
-                if (!mine && thread.debugStop)
+                if (!mine && handleSize === 4 && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(out), wholeAddress(thread.debugStop),
                         wholeAddress(out));
@@ -1328,7 +1339,7 @@ export function createSyncFunctions(host){
                 }
                 // Stopped at a debug event for an exception, it goes on from the
                 // exception's context once continued: that is what is replaced.
-                if (thread !== host.currentThread() && thread.debugStop)
+                if (thread !== host.currentThread() && handleSize === 4 && thread.debugStop)
                 {
                     mergeContextGroups(guest, wholeAddress(thread.debugStop),
                         wholeAddress(context));

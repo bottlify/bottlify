@@ -11,41 +11,10 @@
 import { declareGuestCode } from '../../../system/guest-code.js';
 
 const FUNCTIONS = /** @type {const} */ ({
-    waitOne: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'pointerBytes'],
-        wide: true,
-    },
     WaitForSingleObject: {
         convention: 'stdcall',
         sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
         params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
-        wide: true,
-    },
-    WaitForSingleObjectEx: {
-        convention: 'stdcall',
-        sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
-        params: ['u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
-        wide: true,
-    },
-    WaitForMultipleObjects: {
-        convention: 'stdcall',
-        sig: 'DWORD WaitForMultipleObjects(DWORD, const HANDLE *, BOOL bWaitAll, DWORD)',
-        params: ['u32', 'ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
-        wide: true,
-    },
-    WaitForMultipleObjectsEx: {
-        convention: 'stdcall',
-        sig: 'DWORD WaitForMultipleObjectsEx(DWORD, const HANDLE *, BOOL, DWORD, BOOL bAlertable)',
-        params: ['u32', 'ptr', 'u32', 'u32', 'u32'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
         wide: true,

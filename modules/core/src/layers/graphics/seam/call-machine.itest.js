@@ -186,8 +186,7 @@ export function callMachine({ bits = 32, space = null } = {}){
 
     /** The registers as a trap's stub leaves them: RDX kept in R11. */
     const atTrap = {
-        readRegHalf: (/** @type {string} */ name, /** @type {boolean} */ high)=>
-            host.readRegHalf(name === 'r11' ? 'rdx' : name, high),
+        readReg64: (/** @type {string} */ name)=>host.readReg64(name === 'r11' ? 'rdx' : name),
         readXmm: (/** @type {number} */ index)=>host.readXmm(index),
     };
     /** @param {any} fn @param {number} rsp @param {Argument[]} given */

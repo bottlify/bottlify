@@ -15,7 +15,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { createApp } from '../../../app.js';
 import { assemble, buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
@@ -303,25 +302,3 @@ test('a process its debugger attaches to stays stopped while what the attach rep
     { timeout: 120_000 }, async()=>{
         assert.equal(await run(holding, counting), 0, 'its count did not move');
     });
-
-for (const name of ['debugs', 'debugs64'])
-{
-    for (const concurrency of /** @type {const} */ ([1, 2]))
-    {
-        test(`a program debugs its child, each event as its compiler lays it out: ${name},`
-            + ` concurrency ${concurrency}`, { timeout: 120_000 }, async t=>{
-            const program = new Uint8Array(await readFile(
-                new URL(`../../../../test/fixtures/${name}.exe`, import.meta.url)));
-            const app = await createApp({ executable: program, imagePath: 'C:\\debugger.exe',
-                concurrency, exitNotice: false,
-                files: [{ path: 'C:\\child.exe', bytes: program }] });
-            t.after(()=>app.dispose());
-            let said = '';
-            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
-                said += text;
-            });
-            assert.equal(await app.run({ timeoutMs: 60_000 }), 0, said);
-            assert.equal(said.match(/ok {3}/g)?.length, 13, said);
-        });
-    }
-}

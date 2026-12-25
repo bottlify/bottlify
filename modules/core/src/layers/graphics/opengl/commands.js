@@ -52,7 +52,7 @@ import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
-import { PROOFS } from './proofs.js';
+import { PROOFS, REPEATS } from './proofs.js';
 
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
@@ -233,33 +233,6 @@ const programParameterVector = set=>({
             PARAMETER_WORDS[k] = w[at + 3 + k];
         }
         set(gl, w[at] >>> 0, w[at + 1] >>> 0, PARAMETER);
-    },
-});
-
-/** The most textures a record names with their priorities, as many words as a run's scratch has:
- * more are the host's to read. */
-const PRIORITIES = 512;
-/** @typedef {{ names: Uint32Array, priorities: Float32Array, words: Uint32Array }} Prioritized */
-/** What a record of so many is read into, by how many: most name one. @type {Prioritized[]} */
-const PRIORITIZED = [];
-/** @param {number} count @returns {Prioritized} */
-const prioritized = count=>{
-    const priorities = new Float32Array(count);
-    return { names: new Uint32Array(count), priorities, words: new Uint32Array(priorities.buffer) };
-};
-
-/** glPrioritizeTextures: the names, then as many priorities. */
-const PRIORITIZE = /** @type {import('../d3d8/commands.js').CommandEntry} */ ({
-    args: 3, pointer: 1, second: 2, count: { arg: 0, shift: 3, most: PRIORITIES },
-    play: (gl, w, at)=>{
-        const count = w[at];
-        const into = count <= 64 ? PRIORITIZED[count] ??= prioritized(count) : prioritized(count);
-        for (let k = 0; k < count; k++)
-        {
-            into.names[k] = w[at + 3 + k];
-            into.words[k] = w[at + 3 + count + k];
-        }
-        gl.glPrioritizeTextures(into.names, into.priorities);
     },
 });
 
@@ -486,7 +459,6 @@ const TABLE = {
     glOrtho: listedDoubles(6, 'glOrthov'),
     glFrustum: listedDoubles(6, 'glFrustumv'),
     // --- program parameters ---
-    glPrioritizeTextures: PRIORITIZE,
     glProgramEnvParameter4fvARB: programParameterVector((gl, target, index, values)=>
         gl.glProgramEnvParameter4fARB(target, index, values)),
     glProgramLocalParameter4fvARB: programParameterVector((gl, target, index, values)=>
@@ -591,13 +563,14 @@ function addUniforms(){
         {
             // The values as the vector form's are given: a view of that many, filled again.
             const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
+            // Filled by its words, of either kind: a NaN's bits do not outlive a number.
+            const words = new Int32Array(values.buffer);
             TABLE[`glUniform${n}${kind}`] = {
                 args: 1 + n,
                 make: (context, c)=>{
-                    const given = kind === 'f' ? c.argFloats : c.argInts;
                     for (let k = 0; k < n; k++)
                     {
-                        values[k] = given[1 + k];
+                        words[k] = c.argInts[1 + k];
                     }
                     return context.uniform(c.arg(0) | 0, 1, values, kind, n);
                 },
@@ -689,7 +662,7 @@ function addProofs(){
     for (const [name, entry] of Object.entries(TABLE))
     {
         // A name of its own though the entry is another's: the proofs are by name.
-        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name] },
+        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name], repeats: REPEATS[name] },
             ...KNOWN.filter(([names])=>names.test(name)).map(([, known])=>known));
     }
 }

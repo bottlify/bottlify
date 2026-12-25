@@ -47,7 +47,7 @@ import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, materialOf,
     putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
-import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
+import { andThen, clearRects, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
     from '../../win32/user32/display.js';
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
@@ -1734,10 +1734,7 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            rects === 0
-                ? null
-                : Array.from({ length: count >>> 0 }, (_, index)=>fields.readStruct(
-                    rects + index * 16, { x1: 0, y1: 4, x2: 8, y2: 12 })),
+            rects === 0 ? null : clearRects(fields, rects, count >>> 0),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */
@@ -3071,6 +3068,7 @@ export function createDirect3D8Seam(
                     free,
                     guest: memory.guest,
                     shared: memory.sharedMemory, placedRun: memory.placedRun,
+                    unpinRun: memory.unpinRun,
                     pumpMemory: memory.pumpMemory,
                     device: held.device,
                     divergence,

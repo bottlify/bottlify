@@ -6,13 +6,13 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { countLists, countedPlaces } from './jsc-places.mjs';
+import { countedPlaces } from './jsc-places.mjs';
 
 /** What a body's places made as it ran, by kind. @param {string} text */
 async function madeBy(text){
     let counters = 0;
     const { code, places } = countedPlaces(text, { counters: 'C', next: ()=>counters++ });
-    const C = countLists(new Float64Array(counters));
+    const C = new Float64Array(counters);
     const module = { exports: /** @type {any} */ ({}) };
     new Function('C', 'module', code.replace(/export const run/, 'module.exports.run'))(C, module);
     const answer = await module.exports.run();
@@ -47,8 +47,7 @@ test('arrays, objects, views and expression bodies are counted where they stand'
         const bytes = new Uint8Array(8);
         const twice = list=>list.map(one=>({ one }));
         for (const at of [1, 2]) { bytes.subarray(at); }
-        const text = 'a string has a slice too'.slice(2).concat('!');
-        return twice([3]).length + text.length - 23;
+        return twice([3]).length;
     };`);
     assert.equal(answer, 1);
     assert.deepEqual(made, { Uint8Array: 3, Array: 3, Object: 1, Function: 2 });
@@ -74,14 +73,4 @@ test('what is not reached is not counted: past a return, in a condition, after ?
     // The functions: tag, one, late, the chain's. The scopes: ten of `one`, and `run`'s for kept.
     assert.deepEqual(made, { Object: 2 + 1, Array: 3 + 2 * 9, Function: 4, string: 9,
         JSLexicalEnvironment: 11 });
-});
-
-test('a bigint is counted where the text says it is one', async()=>{
-    const { answer, made } = await madeBy(`export const run = ()=>{
-        const low = BigInt(7);
-        const both = (low & 0xffn) << 32n;
-        return Number(BigInt.asUintN(64, both)) + 1 * 2;
-    };`);
-    assert.equal(answer, 7 * 2 ** 32 + 2);
-    assert.deepEqual(made, { BigInt: 4 });
 });

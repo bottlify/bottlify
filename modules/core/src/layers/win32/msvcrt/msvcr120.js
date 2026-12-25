@@ -15,7 +15,6 @@ import { longLongReadings } from './convert.js';
 import { createMsvcr80Functions } from './msvcr80.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { cdecl } from './cdecl.js';
-import { PRINTERS_2013 } from './functions.js';
 
 /** x86-64's CONTEXT.Rip. */
 const CONTEXT_RIP = 0xf8;
@@ -67,7 +66,6 @@ export function createMsvcr120Functions(msvcrt, host){
                 fail(code);
             } }) : {},
             ...longLongReadings(crt),
-            .../** @type {any} */ (crt)[PRINTERS_2013] ?? {},
             __crtSetUnhandledExceptionFilter: cdecl(
                 'LPTOP_LEVEL_EXCEPTION_FILTER '
                     + '__crtSetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER filter)',

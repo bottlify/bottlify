@@ -38,7 +38,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int _vsnprintf(char *buffer, size_t count, const char *format, va_list args)',
         params: ['ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'teb', 'host', 'pointerBytes'],
+        uses: ['u8', 'u32', 'ptr', 'setU8', 'setU32', 'host', 'pointerBytes'],
         wide: true,
     },
     _vscprintf: {
@@ -103,7 +103,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'int _vsnwprintf(wchar_t *buffer, size_t count, const wchar_t *format, va_list args)',
         params: ['ptr', 'u32', 'ptr', 'ptr'],
         returns: 'i32',
-        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'teb', 'host', 'pointerBytes'],
+        uses: ['u16', 'u32', 'ptr', 'setU16', 'setU32', 'host', 'pointerBytes'],
         wide: true,
     },
     vswprintf: {

@@ -231,8 +231,7 @@ function fakeHost(base = 0, pointerSize = 4){
     const host = {
         // Made from the kernel as win32 makes them: a test that changes the
         // kernel's count is answered with it.
-        processors: createProcessors(/** @type {any} */ (Object.assign(kernel,
-            { currentThread: ()=>current })), ()=>PARKED),
+        processors: createProcessors(kernel),
         bytes,
         kernel,
         threads,

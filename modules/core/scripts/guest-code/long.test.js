@@ -407,12 +407,6 @@ const HELD_ELSEWHERE = Object.freeze({
     // A handle's word read through a table its binding places (HANDLE_WORDS).
     'layers/win32/kernel32/sync-guest.js': 'the handle table laid out: '
         + 'kernel32/sync-guest.test.js',
-    // A mutex's block, and kernel32's exports called through tables the binding places.
-    'layers/win32/msvcrt/inguest-threads.js': 'a mutex laid out: '
-        + 'msvcrt/inguest-threads.test.js',
-    // kernel32's exports called through a table, each with arguments of its own.
-    'layers/win32/msvcrt/inguest-files.js': 'the export and the last error stood in for: '
-        + 'msvcrt/inguest-files.test.js',
     // user32's words, read through a table its binding places (USER_WORDS).
     'layers/win32/user32/inguest.js': 'the words laid out: user32/inguest.test.js',
     'layers/win32/d3dx9/inguest-matrix.js': 'matrices without NaN: d3dx9/inguest-matrix.test.js',

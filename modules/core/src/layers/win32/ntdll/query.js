@@ -126,7 +126,6 @@ const STATUS_PORT_NOT_SET = 0xc0000353;
 /** The debug classes: answered from the debugger's record. */
 const DEBUG_CLASSES = new Set([PROCESS_DEBUG_PORT, PROCESS_DEBUG_OBJECT_HANDLE,
     PROCESS_DEBUG_FLAGS]);
-const PROCESS_AFFINITY_MASK = 21;
 const PROCESS_EXECUTE_FLAGS = 0x22;
 /** The image's path, a UNICODE_STRING and the characters after it: native, Win32. */
 const PROCESS_IMAGE_FILE_NAME = 27;
@@ -380,8 +379,7 @@ const NORMAL_BASE_PRIORITY = 8;
  * (`exact`) or given as much as fits (`partial`) - a structure Windows copies
  * a prefix of.
  *
- * @typedef {{ read: () => Uint8Array, exact?: boolean, partial?: boolean, head?: number,
- *     each?: number }}
+ * @typedef {{ read: () => Uint8Array, exact?: boolean, partial?: boolean, head?: number }}
  *     SystemClass  `head`: the bytes a buffer short of the whole is given, as Windows 7
  *     answers a short one (SYSTEM_CACHE_INFORMATION's three ULONGs); shorter than that,
  *     the head's length is the one told.
@@ -999,10 +997,7 @@ export function createQueryFunctions(host){
                     const whole = other.read();
                     const given = length >>> 0;
                     const short = other.head !== undefined && given < whole.length;
-                    // Records of `each` bytes: as many as there is room for.
-                    const room = other.each ? Math.max(1, Math.floor(given / other.each)) : 0;
-                    const bytes = short ? whole.subarray(0, other.head)
-                        : other.each ? whole.subarray(0, room * other.each) : whole;
+                    const bytes = short ? whole.subarray(0, other.head) : whole;
                     const fits = other.partial ? given <= bytes.length
                         : other.exact ? given === bytes.length : given >= bytes.length;
                     if (!fits)
@@ -1246,33 +1241,22 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * The affinity is SetProcessAffinityMask's. The execute flags are
-         * permanent, so changing them is refused as Windows refuses a permanent
-         * policy. Every other class is taken and kept nowhere, and says so.
+         * The execute flags are permanent, so changing them is refused as
+         * Windows refuses a permanent policy. Every other class is taken and
+         * kept nowhere, and says so.
          */
         NtSetInformationProcess: {
             sig: 'NTSTATUS NtSetInformationProcess(HANDLE ProcessHandle, '
                 + 'PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, '
                 + 'ULONG ProcessInformationLength)',
             /** @param {number[]} args */
-            handler: ([, infoClass, information, length])=>{
-                const wanted = wholeAddress(infoClass);
-                if (wanted === PROCESS_EXECUTE_FLAGS)
+            handler: ([, infoClass])=>{
+                if (wholeAddress(infoClass) === PROCESS_EXECUTE_FLAGS)
                 {
                     return STATUS.ACCESS_DENIED;
                 }
-                if (wanted === PROCESS_AFFINITY_MASK)
-                {
-                    if (length !== pointerBytes)
-                    {
-                        return STATUS.INFO_LENGTH_MISMATCH;
-                    }
-                    return processors.setProcessMask(guest.ptr(information))
-                        ? processors.answer('NtSetInformationProcess', STATUS.SUCCESS)
-                        : STATUS.INVALID_PARAMETER;
-                }
                 host.divergence?.('NtSetInformationProcess',
-                    `information class ${wanted} is taken and ignored`);
+                    `information class ${wholeAddress(infoClass)} is taken and ignored`);
                 return STATUS.SUCCESS;
             },
         },

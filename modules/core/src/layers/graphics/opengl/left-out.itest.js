@@ -29,7 +29,6 @@ const { play } = standOn(cork);
 /** The floats every pointer names, the program's memory being the same throughout. */
 const VALUES = Array.from({ length: 64 }, (unused, k)=>(k % 5 === 0 ? 1 : (k % 7) / 8));
 const AT = DATA[0] + 0x100;
-const NAMES = DATA[0] + 0x300;
 const TEXT = DATA[0] + 0x400;
 const UNIFORMS = `uniform float f1; uniform vec2 f2; uniform vec3 f3; uniform vec4 f4;
 uniform int i1; uniform ivec2 i2; uniform ivec3 i3; uniform ivec4 i4;
@@ -163,7 +162,6 @@ const WAYS = /** @type {Record<string, Call[][]>} */ ({
     glTexParameteri: each('glTexParameteri', [GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, GL.REPEAT],
         [GL.TEXTURE_CUBE_MAP, GL.TEXTURE_WRAP_T, GL.CLAMP],
         [GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, GL.CLAMP]),
-    glPrioritizeTextures: each('glPrioritizeTextures', [1, NAMES, AT + 4], [2, NAMES, AT + 8]),
     ...Object.fromEntries(['glBegin', 'glEnd'].map(name=>[name,
         [[['glBegin', GL.TRIANGLES], ['glEnd']], [['glBegin', GL.LINES], ['glEnd']]]])),
     ...Object.fromEntries(['glVertex2f', 'glVertex3f'].map(name=>[name, [1, 2].map(value=>
@@ -221,7 +219,6 @@ const text = [...new TextEncoder().encode(`${UNIFORMS}\0`)];
 /** The memory every pointer names, a program of uniforms in use and a level to copy into. */
 const SETUP = /** @type {Step[]} */ ([
     { on: 0, write: AT, data: new Uint8Array(new Float32Array(VALUES).buffer) },
-    { on: 0, write: NAMES, data: new Uint8Array(new Uint32Array([1, 2]).buffer) },
     { on: 0, write: TEXT, data: Uint8Array.from([...u32(TEXT + 4), ...text]) },
     { ...atHost('glCreateShader', GL.FRAGMENT_SHADER), keep: 'shader' },
     atHost('glShaderSource', 'shader', 1, TEXT, 0),

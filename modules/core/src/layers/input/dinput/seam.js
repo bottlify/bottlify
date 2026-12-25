@@ -1431,9 +1431,7 @@ export function createDirectInput(
          * it set: a program that set a mouse format and asks for 256 bytes has
          * a bug, and filling 256 bytes would hide it behind a smashed stack.
          */
-        GetDeviceState(device, args){
-            const size = args[0];
-            const data = args[1];
+        GetDeviceState(device, [size, data]){
             if (data === 0)
             {
                 return DIERR_INVALIDPARAM;

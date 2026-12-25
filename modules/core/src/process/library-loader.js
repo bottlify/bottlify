@@ -601,7 +601,6 @@ export function createLibraryLoader(deps){
         register: (name, spec)=>bridge.register(name, spec),
         events,
         journal,
-        loss: (api, detail)=>deps.reportDivergence(api, detail, 'loss'),
         classify: (dll, name)=>{
             const own = !systemLibraries.has(moduleKeyOf(dll)) && findModule(dll) !== null;
             // A name a library the program brought does not export is a

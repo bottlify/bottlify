@@ -47,9 +47,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
-import { GL } from './constants.js';
 import { GL_BLOCK, SHADOW } from '../seam/block.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { GL } from './constants.js';
 import * as cork from '../../../../../cork/src/index.js';
 import {
     DATA, ARRAYS, KEPT_INDICES, KEPT_COUNT, HDCS, SIDE, FORMAT, TEBS, WHOLE, u32, f, random, pair,
@@ -648,10 +648,7 @@ test('a routine that faults through a pointer has taken nothing of its ring', as
         ['glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM_ARB, 0, gone - 8]],
         ['glBufferDataARB', [GL.ARRAY_BUFFER, 9000, gone - 5000, GL.STATIC_DRAW]],
         ['glBufferDataARB', [GL.ARRAY_BUFFER, 9000, hole + 0x800, GL.STATIC_DRAW]],
-        ['glDrawElements', [GL.TRIANGLES, 3000, GL.UNSIGNED_SHORT, gone - 5000]],
-        // Two arrays, of 2 KiB each.
-        ...[[gone, DATA[0]], [DATA[0], gone], [gone - 1024, DATA[0]], [DATA[0], gone - 1024],
-            [DATA[0], hole + 0xc00]].map(arrays=>['glPrioritizeTextures', [512, ...arrays]])]))
+        ['glDrawElements', [GL.TRIANGLES, 3000, GL.UNSIGNED_SHORT, gone - 5000]]]))
     {
         const head = word(block + SHADOW.COMMAND_HEAD);
         const slice = processor.start(name, args, 0, 4000);
@@ -781,3 +778,43 @@ test(PAST, ()=>{
     }
     assert.deepEqual(answers, [0, 0, 0, 0]);
 });
+
+test('parameters written again are left out of the ring, and the worker that draws has them all',
+    async()=>{
+        let left = 0;
+        let turned = 0;
+        for (let seed = 0; seed < 12; seed++)
+        {
+            const next = random(seed);
+            const pick = (/** @type {any[]} */ of)=>of[next.below(of.length)];
+            const target = GL.VERTEX_PROGRAM_ARB;
+            /** @type {Step[]} */
+            const steps = [atHost('wglShareLists', 'A', 'B')];
+            for (let k = 0; k < 160; k++)
+            {
+                const on = next.below(5) === 0 ? 1 : 0;
+                const kind = pick(['Env', 'Local']);
+                const at = pick([0, 1]);
+                const values = pick([[1, 2, 3, 4], [1, 2, 3, 5]]);
+                steps.push(...pick([
+                    ...new Array(8).fill([{ on, ring: `glProgram${kind}Parameter4fvARB`,
+                        args: [target, at, DATA[on]], data: new Uint8Array(values.flatMap(
+                            (/** @type {number} */ value)=>u32(f(value)))) }]),
+                    [{ on, ring: 'glBindProgramARB', args: [target, pick([1, 2])] }],
+                    [{ on, host: `glProgram${kind}Parameter4dvARB`, args: [target, at, DATA[on]],
+                        data: new Uint8Array(new Float64Array(values).buffer) }],
+                    [{ on, host: `glGetProgram${kind}ParameterfvARB`, args: [target, at, 'out'],
+                        out: 16 }],
+                    [{ on, host: 'glFlush', args: [] }]]));
+            }
+            steps.push(...[0, 1].flatMap(on=>[0, 1].flatMap(at=>['Env', 'Local'].map(kind=>({
+                on, host: `glGetProgram${kind}ParameterfvARB`, args: [target, at, 'out'],
+                out: 16 })))));
+            const outcome = await play(steps, false, 'worker', ()=>(next.below(6) === 0 ? 1 : 0));
+            assert.deepEqual(outcome.wrong, [], `seed ${seed}`);
+            left += outcome.repeats.left;
+            turned += outcome.turned;
+        }
+        assert.ok(left > 100, `${left} writes left out`);
+        assert.ok(turned > 100, `${turned} runs played between turns`);
+    });
