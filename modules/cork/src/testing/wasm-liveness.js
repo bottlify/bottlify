@@ -197,7 +197,9 @@ function indexOf(ops, table){
 
 /**
  * Whether some way on from `from` reads `local` before it writes it, a `br_table` going by
- * its case where the local it goes by holds a constant all along that way.
+ * its case where the local it goes by holds a constant all along that way. Where that is the
+ * function's first parameter, a region's label, it is followed from the start for each label
+ * there is: a way from `from` on under a label no way to `from` has is no way.
  *
  * @param {Op[]} ops @param {Int32Array} elseOf @param {Int32Array} startOf  as
  *     `readAfterMarks` has them
@@ -222,76 +224,98 @@ function readOnAWay(ops, elseOf, startOf, from, local){
         open.push(now);
         now = ops[i].op >= 0x02 && ops[i].op <= 0x04 ? [...now, i] : now;
     }
-    /** Places to go on from, each with the constant in `by` or -1, and those been to. */
-    const work = [[from, -1]];
-    const been = new Set();
-    const go = (/** @type {number} */ at, /** @type {number} */ held)=>{
-        const key = at * 65536 + held + 1;
-        if (at < ops.length && !been.has(key))
-        {
-            been.add(key);
-            work.push([at, held]);
-        }
-    };
-    /** Where a branch at `i` of `depth` goes: past the function where no control is so deep. */
-    const past = (/** @type {number} */ i, /** @type {number} */ depth)=>{
-        const start = open[i][open[i].length - 1 - depth];
-        return start === undefined ? ops.length
-            : ops[start].op === 0x03 ? start + 1 : endOf.get(start) + 1;
-    };
-    while (work.length > 0)
-    {
-        const [i, held] = /** @type {number[]} */ (work.pop());
-        const { op, value = 0, targets = [] } = ops[i];
-        if (op === 0x20 && value === local)
-        {
-            return true;
-        }
-        const writes = op === 0x21 || op === 0x22;
-        if (writes && value === local || op === 0x00 || op === 0x0f || op === 0x12 || op === 0x13)
-        {
-            continue;
-        }
-        if (writes && value === by)
-        {
-            let source = i - 1;
-            while (ops[source].op === 0x22)
+    /** One past the last label a table of the region's knows. */
+    const labels = ops.reduce((most, { op, targets = [] }, i)=>{
+        const index = indexOf(ops, op === 0x0e ? i : -1);
+        return op === 0x0e && index.by === by ? Math.max(most, index.first + targets.length) : most;
+    }, 0);
+    const entered = by === 0
+        ? walk(Array.from({ length: labels }, (_, label)=>[0, label]), -1).at : [-1];
+    return walk(entered.map(held=>[from, held]), local).read;
+
+    /**
+     * The ways on from `work`, places each with the constant in `by` or -1, as far as a write of
+     * `watched`: whether one reads it, and the constants `from` is come to with.
+     * @param {number[][]} work @param {number} watched  none by -1
+     */
+    function walk(work, watched){
+        const been = new Set();
+        /** @type {Set<number>} */
+        const met = new Set();
+        const go = (/** @type {number} */ at, /** @type {number} */ held)=>{
+            const key = at * 65536 + held + 1;
+            if (at < ops.length && !been.has(key))
             {
-                source--;
+                been.add(key);
+                work.push([at, held]);
             }
-            const constant = ops[source].op === 0x41
-                ? /** @type {number} */ (ops[source].value) : -1;
-            go(i + 1, constant >= 0 && constant < 65535 ? constant : -1);
-        }
-        else if (op === 0x0e)
+        };
+        /** Where a branch at `i` of `depth` goes: past the function where no control is so deep. */
+        const past = (/** @type {number} */ i, /** @type {number} */ depth)=>{
+            const start = open[i][open[i].length - 1 - depth];
+            return start === undefined ? ops.length
+                : ops[start].op === 0x03 ? start + 1 : endOf.get(start) + 1;
+        };
+        while (work.length > 0)
         {
-            const index = indexOf(ops, i);
-            // Below the table's first as past its last: the fallback, the last of `targets`.
-            const at = held < index.first ? targets.length : held - index.first;
-            (index.by === by && held >= 0 ? [targets[Math.min(at, targets.length - 1)]] : targets)
-                .forEach(depth=>go(past(i, depth), held));
-        }
-        else if (op === 0x05)
-        {
-            go(endOf.get(open[i][open[i].length - 1]) + 1, held);
-        }
-        else
-        {
-            if (op === 0x0c || op === 0x0d)
+            const [i, held] = /** @type {number[]} */ (work.pop());
+            const { op, value = 0, targets = [] } = ops[i];
+            if (i === from)
             {
-                go(past(i, value), held);
+                met.add(held);
             }
-            else if (op === 0x04)
+            if (op === 0x20 && value === watched)
             {
-                go((elseOf[i] >= 0 ? elseOf[i] : endOf.get(i)) + 1, held);
+                return { read: true, at: [...met] };
             }
-            if (op !== 0x0c)
+            const writes = op === 0x21 || op === 0x22;
+            if (writes && value === watched || op === 0x00 || op === 0x0f || op === 0x12
+                || op === 0x13)
             {
-                go(i + 1, held);
+                continue;
+            }
+            if (writes && value === by)
+            {
+                let source = i - 1;
+                while (ops[source].op === 0x22)
+                {
+                    source--;
+                }
+                const constant = ops[source].op === 0x41
+                    ? /** @type {number} */ (ops[source].value) : -1;
+                go(i + 1, constant >= 0 && constant < 65535 ? constant : -1);
+            }
+            else if (op === 0x0e)
+            {
+                const index = indexOf(ops, i);
+                // Below the table's first as past its last: the fallback, the last of `targets`.
+                const at = held < index.first ? targets.length : held - index.first;
+                (index.by === by && held >= 0 ? [targets[Math.min(at, targets.length - 1)]]
+                    : targets)
+                    .forEach(depth=>go(past(i, depth), held));
+            }
+            else if (op === 0x05)
+            {
+                go(endOf.get(open[i][open[i].length - 1]) + 1, held);
+            }
+            else
+            {
+                if (op === 0x0c || op === 0x0d)
+                {
+                    go(past(i, value), held);
+                }
+                else if (op === 0x04)
+                {
+                    go((elseOf[i] >= 0 ? elseOf[i] : endOf.get(i)) + 1, held);
+                }
+                if (op !== 0x0c)
+                {
+                    go(i + 1, held);
+                }
             }
         }
+        return { read: false, at: [...met] };
     }
-    return false;
 }
 
 /**

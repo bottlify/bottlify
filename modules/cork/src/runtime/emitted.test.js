@@ -346,6 +346,8 @@ const EMITTED = {
     296: '7a90acd63f2a3118',
     // A way out in a loop within one instruction stores what the loop writes past it too.
     297: 'fc6898a9e7c6c654',
+    // Where the flags are known dead past a way out, the record is neither emptied nor stored.
+    298: '271783f0f36478a9',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

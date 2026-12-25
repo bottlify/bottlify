@@ -90,6 +90,16 @@ test('a branch to a dispatch goes on by the case its label names, by any where i
         assert.equal(dispatch(b=>b.localGet(0).localSet(0), before), 1, 'not known: any case');
     });
 
+test('a read under a label no way to the mark has is not found: the region entered elsewhere', ()=>{
+    /** Marked where the label is 0, read past a second dispatch where it is `reader`. */
+    const twice = (/** @type {number[]} */ reader)=>live(b=>{
+        mark(b.block().block().localGet(0).brTable([0, 1], 1).end()).end();
+        read(b.block().block().localGet(0).brTable(reader, 1).end()).end();
+    });
+    assert.equal(twice([1, 0]), 0, 'label 1 reads, and does not pass the mark');
+    assert.equal(twice([0, 1]), 1, 'label 0 reads');
+});
+
 test('a call comes back, a return and a trap do not', ()=>{
     assert.equal(live(b=>read(mark(b).localGet(0).call(0))), 1);
     assert.equal(live(b=>read(mark(b).return())), 0);
