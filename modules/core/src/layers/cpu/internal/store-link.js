@@ -95,6 +95,8 @@ export function storeHandlers(store){
             append: (key, bytes)=>store.append?.(key, writeInput(store, 'append', bytes)),
             /** @param {string} key */
             touch: key=>store.touch?.(key),
+            /** @param {string} key */
+            dropModule: key=>store.dropModule?.(key),
         },
     };
 }
@@ -295,6 +297,10 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
         /** @param {string} key */
         touch: key=>{
             link.tell('touch', [key]);
+        },
+        /** @param {string} key */
+        dropModule: key=>{
+            link.tell('dropModule', [key]);
         },
         // A retire goes the way its hold went, so it never overtakes it.
         ...post ? { hold: (/** @type {string} */ key, /** @type {WebAssembly.Module} */
