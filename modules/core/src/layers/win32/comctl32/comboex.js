@@ -44,7 +44,6 @@ import {
 import { userLayouts } from '../user32/structs.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText as readString, textPointer, writeText as writeString } from './strings.js';
-import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const COMBOBOXEX_CLASS = 'ComboBoxEx32';
@@ -698,13 +697,12 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         const thread = callerThread?.();
         const control = host.live(data);
         const on = ()=>call('DefSubclassProc', [hwnd, message, wParam, lParam]);
-        switch (message >>> 0){
+        switch (message){
             case WM_KEYDOWN: {
-                const key = wholeAddress(wParam);
-                if (control && (key === VK_RETURN || key === VK_ESCAPE))
+                if (control && (wParam === VK_RETURN || wParam === VK_ESCAPE))
                 {
-                    return after(endEdit(control, key === VK_RETURN ? CBENF_RETURN : CBENF_ESCAPE,
-                        thread), on);
+                    return after(endEdit(control,
+                        wParam === VK_RETURN ? CBENF_RETURN : CBENF_ESCAPE, thread), on);
                 }
                 return on();
             }
@@ -859,7 +857,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = messageAddress(message);
+        const lParam = message.lParam;
         switch (id){
             case WM_CREATE: {
                 const to = notifyWindow(record);

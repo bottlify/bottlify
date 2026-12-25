@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * Asynchronous procedure calls: routines queued to a thread, run by that thread
@@ -231,6 +231,18 @@ export function createApcs(host){
         return result;
     };
 
+    /**
+     * A wait that is another of kernel32's by its first arguments, with a flag after them:
+     * handed on as it came where the flag is clear, as most are, and no function made for it.
+     *
+     * @param {string} name @param {number[]} args  the plain wait's and more
+     * @param {number} alertable
+     */
+    const waitAs = (name, args, alertable)=>(alertable === 0 ? host.call(name)(args)
+        : waitAlertably(name, args.slice(0, -1)));
+    /** @param {string} name @param {number[]} args  this wait's own */
+    const waitAlertably = (name, args)=>waitWith(true, ()=>host.call(name)(args));
+
     /** @param {any} thread */
     const ended = thread=>thread.state === 'terminated';
 
@@ -258,7 +270,7 @@ export function createApcs(host){
     const queueUser = args=>{
         const [routine, handle] = args;
         const thread = threadOf(handle);
-        if (!thread || (routine >>> 0) === 0)
+        if (!thread || routine === 0)
         {
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
@@ -271,7 +283,7 @@ export function createApcs(host){
             return 0;
         }
         // The parameter is the program's alone: whole to its routine.
-        queue(thread, routine, [forwarded(args, 2)]);
+        queue(thread, routine, [args[2]]);
         return 1;
     };
 
@@ -293,7 +305,7 @@ export function createApcs(host){
         {
             return STATUS_UNSUCCESSFUL;
         }
-        if ((routine >>> 0) !== 0)
+        if (routine !== 0)
         {
             if (reserve)
             {
@@ -389,7 +401,7 @@ export function createApcs(host){
                             + 'ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
                         handler: args=>queueNative(args[0], args[1],
-                            [2, 3, 4].map(at=>forwarded(args, at))),
+                            [2, 3, 4].map(at=>args[at])),
                     },
 
                     /**
@@ -411,7 +423,7 @@ export function createApcs(host){
                                 : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
                                 : queueNative(handle, routine,
-                                    [3, 4, 5].map(at=>forwarded(args, at)), taken);
+                                    [3, 4, 5].map(at=>args[at]), taken);
                         },
                     },
 
@@ -431,11 +443,11 @@ export function createApcs(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (wholeAddress(out) === 0)
+                            if (out === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.setPtr(wholeAddress(out), kernel.handles.open('reserve',
+                            guest.setPtr(out, kernel.handles.open('reserve',
                                 { type: type >>> 0, busy: false }));
                             return STATUS_SUCCESS;
                         },
@@ -482,12 +494,12 @@ export function createApcs(host){
                     }
                     const thread = threadOf(args[1]);
                     if (thread !== null && thread === host.currentThread()
-                        && wholeAddress(args[0]) !== 0)
+                        && args[0] !== 0)
                     {
                         queued++;
                         delivered++;
                         return host.callGuest({ entry: args[0], thread,
-                            args: /** @type {number[]} */ ([forwarded(args, 2)]) }).then(()=>1);
+                            args: /** @type {number[]} */ ([args[2]]) }).then(()=>1);
                     }
                     const before = interrupted;
                     const answer = queueUser(args);
@@ -508,16 +520,14 @@ export function createApcs(host){
             SleepEx: {
                 sig: 'DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
-                handler: ([milliseconds, alertable])=>
-                    waitWith(alertable !== 0, ()=>host.call('Sleep')([milliseconds])),
+                handler: args=>waitAs('Sleep', args, args[1]),
             },
 
             WaitForSingleObjectEx: {
                 sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
                 noRoom: -1,
                 /** @param {number[]} args */
-                handler: ([handle, milliseconds, alertable])=>waitWith(alertable !== 0,
-                    ()=>host.call('WaitForSingleObject')([handle, milliseconds])),
+                handler: args=>waitAs('WaitForSingleObject', args, args[2]),
             },
 
             WaitForMultipleObjectsEx: {
@@ -525,9 +535,7 @@ export function createApcs(host){
                     + 'BOOL bWaitAll, DWORD dwMilliseconds, BOOL bAlertable)',
                 noRoom: -1,
                 /** @param {number[]} args */
-                handler: ([count, handles, waitAll, milliseconds, alertable])=>
-                    waitWith(alertable !== 0, ()=>host.call('WaitForMultipleObjects')(
-                        [count, handles, waitAll, milliseconds])),
+                handler: args=>waitAs('WaitForMultipleObjects', args, args[4]),
             },
 
             /**
@@ -541,7 +549,7 @@ export function createApcs(host){
                 noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
-                    const kind = kernel.handles.typeOf(signal >>> 0);
+                    const kind = kernel.handles.typeOf(signal);
                     const signalled = kind === 'event'
                         ? host.call('SetEvent')([signal])
                         : kind === 'mutex'

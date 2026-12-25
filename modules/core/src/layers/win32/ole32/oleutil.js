@@ -59,6 +59,9 @@ export const CF = Object.freeze({
     DSPBITMAP: 0x82, DSPMETAFILEPICT: 0x83, DSPENHMETAFILE: 0x8e,
 });
 
+/** OLEINPLACEFRAMEINFO as oleidl.h declares it. */
+export const OLEINPLACEFRAMEINFO = struct([['cb', 'u32'], ['fMDIApp', 'u32'],
+    ['hwndFrame', 'handle'], ['haccel', 'handle'], ['cAccelEntries', 'u32']]);
 /** METAFILEPICT as wingdi.h declares it: hMF a handle, 8 bytes on 8 at 64 bits. */
 export const METAFILEPICT = struct([['mm', 'i32'], ['xExt', 'i32'], ['yExt', 'i32'],
     ['hMF', 'handle']]);
@@ -164,16 +167,8 @@ export function createOleUtil(env){
      * @param {unknown} [thread]
      * @returns {Promise<number | null>}
      */
-    const system = async(library, name, args, thread)=>{
-        const answer = env.system?.(library, name, args, thread);
-        if (answer === null || answer === undefined)
-        {
-            return null;
-        }
-        // An address past 4 GiB (GlobalLock's) whole, a dword as the signed one it is.
-        const value = await answer;
-        return value >= 2 ** 32 ? value : value | 0;
-    };
+    const system = async(library, name, args, thread)=>
+        (await env.system?.(library, name, args, thread)) ?? null;
 
     /** The formats said once to be beyond copying. @type {Set<string>} */
     const said = new Set();

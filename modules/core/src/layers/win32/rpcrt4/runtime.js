@@ -44,7 +44,7 @@ import { createMessages } from './messages.js';
 import {
     factoryClass, readProxyFiles, registerProxyFiles, unregisterProxyFiles,
 } from './proxyfile.js';
-import { callArgument, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { partsOf, shapeOf } from '../../../system/signature.js';
 
 const S_OK = 0;
@@ -143,10 +143,10 @@ export function createRuntime(host){
      *
      * @param {number} entry @param {(number | bigint)[]} args @param {unknown} thread
      */
-    const call = (entry, args, thread)=>host.call(entry, args.map(callArgument), thread);
+    const call = (entry, args, thread)=>host.call(entry, args, thread);
     /** The same where an exception in it is answered. @type {typeof call} */
     const guardedCall = (entry, args, thread)=>(host.guardedCall ?? host.call)(entry,
-        args.map(callArgument), thread);
+        args, thread);
 
     /**
      * A routine that answers an address, whole.
@@ -899,7 +899,7 @@ export function createRuntime(host){
         NdrProxyErrorHandler: {
             sig: 'HRESULT NdrProxyErrorHandler(DWORD dwExceptionCode)',
             /** @param {number[]} args */
-            handler: ([code])=>resultOf(code >>> 0),
+            handler: ([code])=>resultOf(code),
         },
 
         NdrClearOutParameters: {
@@ -965,7 +965,7 @@ export function createRuntime(host){
         NdrOleAllocate: {
             sig: 'void *NdrOleAllocate(size_t Size)',
             /** @param {number[]} args */
-            handler: ([size])=>host.allocate(size >>> 0),
+            handler: ([size])=>host.allocate(size),
         },
         NdrOleFree: {
             sig: 'void NdrOleFree(void *NodeToFree)',

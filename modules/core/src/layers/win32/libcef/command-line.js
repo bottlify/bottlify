@@ -164,54 +164,69 @@ export const commandLineString = line=>argvOf(line).map(quote).join(' ');
  * @returns {import('./objects.js').CefMethod[]}
  */
 export function commandLineMethods(strings){
-    /** @param {string} name @param {number} argBytes @param {(line: CommandLine, args: number[]) => any} fn */
-    const method = (name, argBytes, fn)=>({ name, argBytes,
+    /** @param {string} sig @param {(line: CommandLine, args: number[]) => any} fn */
+    const method = (sig, fn)=>({ sig,
         handler: (/** @type {any} */ state, /** @type {number[]} */ args)=>fn(state.line, args) ?? 0 });
     /** @param {CommandLine} line @param {number} at */
     const valueOf = (line, at)=>line.switches.find(([key])=>key === strings.read(at).toLowerCase());
     return [
-        method('is_valid', 4, ()=>1),
-        method('is_read_only', 4, ()=>0),
-        method('copy', 4, line=>strings.copy(copyCommandLine(line))),
-        method('init_from_argv', 12, (line, [count, at])=>{
-            Object.assign(line, parseCommandLine(strings.argv(count | 0, at)));
-        }),
-        method('init_from_string', 8, (line, [at])=>{
-            Object.assign(line, parseCommandLine(splitCommandLine(strings.read(at))));
-        }),
-        method('reset', 4, line=>{
+        method('int is_valid(cef_command_line_t*)', ()=>1),
+        method('int is_read_only(cef_command_line_t*)', ()=>0),
+        method('cef_command_line_t *copy(cef_command_line_t*)',
+            line=>strings.copy(copyCommandLine(line))),
+        method('void init_from_argv(cef_command_line_t*, int argc, const char *const *argv)',
+            (line, [count, at])=>{
+                Object.assign(line, parseCommandLine(strings.argv(count, at)));
+            }),
+        method('void init_from_string(cef_command_line_t*, const cef_string_t *command_line)',
+            (line, [at])=>{
+                Object.assign(line, parseCommandLine(splitCommandLine(strings.read(at))));
+            }),
+        method('void reset(cef_command_line_t*)', line=>{
             Object.assign(line, emptyCommandLine(), { program: line.program });
         }),
-        method('get_argv', 8, (line, [handle])=>strings.fillList(handle, argvOf(line))),
-        method('get_command_line_string', 4, line=>strings.userfree(commandLineString(line))),
-        method('get_program', 4, line=>strings.userfree(line.program)),
-        method('set_program', 8, (line, [at])=>{
+        method('void get_argv(cef_command_line_t*, cef_string_list_t argv)',
+            (line, [handle])=>strings.fillList(handle, argvOf(line))),
+        method('cef_string_userfree_t get_command_line_string(cef_command_line_t*)',
+            line=>strings.userfree(commandLineString(line))),
+        method('cef_string_userfree_t get_program(cef_command_line_t*)',
+            line=>strings.userfree(line.program)),
+        method('void set_program(cef_command_line_t*, const cef_string_t *program)', (line, [at])=>{
             line.program = strings.read(at);
         }),
-        method('has_switches', 4, line=>(line.switches.length > 0 ? 1 : 0)),
-        method('has_switch', 8, (line, [at])=>(valueOf(line, at) ? 1 : 0)),
-        method('get_switch_value', 8, (line, [at])=>{
+        method('int has_switches(cef_command_line_t*)', line=>(line.switches.length > 0 ? 1 : 0)),
+        method('int has_switch(cef_command_line_t*, const cef_string_t *name)',
+            (line, [at])=>(valueOf(line, at) ? 1 : 0)),
+        method('cef_string_userfree_t get_switch_value(cef_command_line_t*, '
+            + 'const cef_string_t *name)',
+        (line, [at])=>{
             const found = valueOf(line, at);
             return found ? strings.userfree(found[1]) : 0;
         }),
-        method('get_switches', 8, (line, [handle])=>strings.fillMap(handle,
-            line.switches.map(([name, value])=>[name, value]))),
-        method('append_switch', 8, (line, [at])=>setSwitch(line,
-            strings.read(at).toLowerCase(), '')),
-        method('append_switch_with_value', 12, (line, [at, value])=>setSwitch(line,
+        method('void get_switches(cef_command_line_t*, cef_string_map_t switches)',
+            (line, [handle])=>strings.fillMap(handle,
+                line.switches.map(([name, value])=>[name, value]))),
+        method('void append_switch(cef_command_line_t*, const cef_string_t *name)',
+            (line, [at])=>setSwitch(line,
+                strings.read(at).toLowerCase(), '')),
+        method('void append_switch_with_value(cef_command_line_t*, const cef_string_t *name, '
+            + 'const cef_string_t *value)', (line, [at, value])=>setSwitch(line,
             strings.read(at).toLowerCase(), strings.read(value))),
-        method('has_arguments', 4, line=>(line.args.length > 0 ? 1 : 0)),
-        method('get_arguments', 8, (line, [handle])=>strings.fillList(handle, line.args)),
-        method('append_argument', 8, (line, [at])=>void line.args.push(strings.read(at))),
-        method('prepend_wrapper', 8, (line, [at])=>{
+        method('int has_arguments(cef_command_line_t*)', line=>(line.args.length > 0 ? 1 : 0)),
+        method('void get_arguments(cef_command_line_t*, cef_string_list_t arguments)',
+            (line, [handle])=>strings.fillList(handle, line.args)),
+        method('void append_argument(cef_command_line_t*, const cef_string_t *argument)',
+            (line, [at])=>void line.args.push(strings.read(at))),
+        method('void prepend_wrapper(cef_command_line_t*, const cef_string_t *wrapper)',
+            (line, [at])=>{
             // ponytail: the wrapper's own switches land among the arguments,
             // after the program they wrap; Chromium keeps them before it.
-            const wrapper = splitCommandLine(strings.read(at));
-            if (wrapper.length > 0)
-            {
-                line.args = [...wrapper.slice(1), line.program, ...line.args];
-                line.program = wrapper[0];
-            }
-        }),
+                const wrapper = splitCommandLine(strings.read(at));
+                if (wrapper.length > 0)
+                {
+                    line.args = [...wrapper.slice(1), line.program, ...line.args];
+                    line.program = wrapper[0];
+                }
+            }),
     ];
 }

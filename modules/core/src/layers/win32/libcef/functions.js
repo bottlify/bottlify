@@ -253,7 +253,7 @@ export function createLibcefFunctions(host){
         returns?: string }>} */
     const answered = {
         cef_api_hash: { sig: 'const char* cef_api_hash(int entry)',
-            convention: 'cdecl', handler: (/** @type {number[]} */ [entry])=>hashAt(entry | 0) },
+            convention: 'cdecl', handler: (/** @type {number[]} */ [entry])=>hashAt(entry) },
 
         /**
          * -1: this is the browser process. Here every process is: a
@@ -296,7 +296,7 @@ export function createLibcefFunctions(host){
                        + 'const char* message)',
         convention: 'cdecl', handler: (/** @type {number[]} */ [file, line, severity, message])=>{
             const text = (/** @type {number} */ at)=>strings.utf8At(at, -1);
-            host.log?.(`[${severity | 0}] ${text(file)}(${line | 0}): ${text(message)}`);
+            host.log?.(`[${severity}] ${text(file)}(${line}): ${text(message)}`);
             return 0;
         } },
 
@@ -339,7 +339,7 @@ export function createLibcefFunctions(host){
 
         /** Only the UI thread is one of CEF's. */
         cef_currently_on: { sig: 'int cef_currently_on(cef_thread_id_t)',
-            convention: 'cdecl', handler: (/** @type {number[]} */ [id])=>((id | 0) === TID_UI
+            convention: 'cdecl', handler: (/** @type {number[]} */ [id])=>(id === TID_UI
                 && host.currentThread() === uiThread ? 1 : 0) },
 
         /** Every thread's work on the UI thread. */

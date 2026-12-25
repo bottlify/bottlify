@@ -1877,7 +1877,7 @@
    "guest -> host (readMemory)": 4,
    "guest -> host, string": 1,
    "guest read use": 4,
-   "host -> guest (writeMemory)": 22
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/setupapi/properties.js": {
    "block copied (.slice)": 1
@@ -1940,9 +1940,9 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/shlwapi/ordinals.js": {
-   "block into block (.set)": 3,
+   "block into block (.set)": 1,
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 15
+   "host -> guest (writeMemory)": 14
   },
   "src/layers/win32/shlwapi/path.js": {
    "host -> guest (writeMemory)": 15
@@ -2118,7 +2118,7 @@
    "block into block (.set)": 5,
    "guest -> host, string": 9,
    "guest -> unverified destination": 2,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/wsock32/sockaddr.js": {
    "host -> guest (writeMemory)": 1

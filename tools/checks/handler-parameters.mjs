@@ -9,12 +9,14 @@
  * alone, for the check that counts the patches of width (check-signatures.mjs) and for the
  * rewrite that takes them out. And the traps that hand on to a handler without its declaration.
  *
- * A handler is the function a spec holds under `handler`, `invoke` or `long`; its parameters
+ * A handler is the function a spec holds under `handler`, `invoke` or `long`, or one handed to a
+ * call after the signature it answers (`cdecl('int f(void *out)', ([out])=>...)`); its parameters
  * are the names its list of dwords is taken apart into (`([hwnd, message])=>`), or the places
  * read of a list it keeps whole (`args[1]`). A name declared again inside is another value.
  */
 
 import ts from 'typescript';
+import { parametersOf, partsOf } from '../../modules/core/src/system/signature.js';
 
 /** The keys a spec holds its host function under; `invoke` is given its object first. */
 const HANDLERS = new Map([['handler', 0], ['long', 0], ['invoke', 1]]);
@@ -27,9 +29,84 @@ const CALLS = new Set(['wholeAddress', 'lowDword', 'pointerArg', 'forwarded']);
  *     } Patch
  * @typedef {{ patch: Patch, place: number, node: ts.Node, value: ts.Node }} Site
  *     `place`: the parameter's dword; `node`: the whole patch; `value`: the parameter in it
- * @typedef {{ key: string, fn: ts.FunctionLikeDeclaration, spec: ts.ObjectLiteralExpression,
- *     sites: Site[] }} Handler
+ * @typedef {{ key: string, fn: ts.FunctionLikeDeclaration, spec: ts.Expression,
+ *     sites: Site[] }} Handler  `spec`: the object that holds it, or the signature it follows
  */
+
+/** The kinds the bridge hands unsigned, and those it hands by their sign. */
+const UNSIGNED = new Set(['ptr', 'u32', 'handle', 'u16', 'u8']);
+const SIGNED = new Set(['i32', 'i16', 'i8']);
+/** A size that is a count of bytes, never `(SIZE_T)-1` or a pointer-sized integer. */
+const COUNT = /^(?:const )?(?:size_t|SIZE_T)\b/;
+
+/** The text of a literal, or a sum of them. @param {ts.Node | undefined} node @returns {string | undefined} */
+const textOf = node=>{
+    if (node && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    {
+        const [left, right] = [textOf(node.left), textOf(node.right)];
+        return left === undefined || right === undefined ? undefined : left + right;
+    }
+    return node && ts.isStringLiteralLike(node) ? node.text
+        : node && ts.isTemplateExpression(node)
+            // A result a template puts in stands for a type and its space.
+            ? (node.head.text || 'X ')
+                + node.templateSpans.map(span=>`X${span.literal.text}`).join('')
+            : undefined;
+};
+
+/**
+ * The prototype a text states, its result put in where a helper adds it; undefined of any other.
+ *
+ * @param {ts.Node | undefined} node
+ */
+const prototypeIn = node=>{
+    const text = textOf(node)?.trim();
+    return text && /^[\w\s*]*\w\s*\(.*\)$/s.test(text)
+        ? /^\w+\s*\(/.test(text) ? `X ${text}` : text : undefined;
+};
+
+/**
+ * A spec's declared parameters by the dword each starts at; undefined where its signature is
+ * not written in it.
+ *
+ * @param {ts.Expression} spec  the object that holds the signature, or its own text
+ * @returns {Map<number, { kind: string | null, written: string }> | undefined}
+ */
+export function declaredOf(spec){
+    const sig = ts.isObjectLiteralExpression(spec) ? spec.properties.find(one=>
+        ts.isPropertyAssignment(one) && ts.isIdentifier(one.name) && one.name.text === 'sig')
+        : spec;
+    const text = prototypeIn(sig && ts.isPropertyAssignment(sig) ? sig.initializer : sig);
+    // One whose parameters a template puts in is not written here either.
+    if (text === undefined)
+    {
+        return undefined;
+    }
+    let word = 0;
+    return new Map(parametersOf(partsOf(text).params).map(({ kind, words, written })=>{
+        word += words;
+        return [word - words, { kind, written }];
+    }));
+}
+
+/**
+ * Whether a patch does over what the parameter's type did at the boundary, or - a comparison
+ * of an unsigned one with -1 - can never be so.
+ *
+ * @param {Patch} patch @param {{ kind: string | null, written: string } | undefined} declared
+ */
+export function settled(patch, declared){
+    const kind = declared?.kind ?? '';
+    switch (patch)
+    {
+        case '| 0': return SIGNED.has(kind);
+        case '=== -1': return UNSIGNED.has(kind);
+        case 'pointerArg': return kind === 'ptr';
+        case 'forwarded': return kind === 'ptr' || kind === 'iptr' || kind === 'size';
+        default: return UNSIGNED.has(kind) || (kind === 'uptr' && patch === 'wholeAddress')
+            || (kind === 'size' && COUNT.test(declared?.written ?? ''));
+    }
+}
 
 /** @param {ts.Node} node @returns {ts.Node} what parentheses and casts hold */
 export const bare = node=>(ts.isParenthesizedExpression(node) || ts.isAsExpression(node)
@@ -187,6 +264,18 @@ export function handlersOf(source){
                 {
                     found.push({ key, fn, spec: node, sites: sitesOf(fn, at) });
                 }
+            }
+        }
+        if (ts.isCallExpression(node) && prototypeIn(node.arguments[0]) !== undefined)
+        {
+            const [spec, ...rest] = node.arguments;
+            const fn = rest.map(bare).find(one=>ts.isArrowFunction(one)
+                || ts.isFunctionExpression(one));
+            if (fn)
+            {
+                found.push({ key: 'handler', spec, sites: sitesOf(
+                    /** @type {ts.FunctionLikeDeclaration} */ (fn), 0),
+                fn: /** @type {ts.FunctionLikeDeclaration} */ (fn) });
             }
         }
         ts.forEachChild(node, walk);

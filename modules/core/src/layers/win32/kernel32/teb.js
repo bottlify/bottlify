@@ -249,7 +249,10 @@ export const TEB64 = Object.freeze({
     LAST_ERROR: 0x68,
     USER_RESERVED: 0xe8,
     ACTIVATION_STACK: 0x2c8,
+    REAL_CLIENT_ID: 0x7d8,
     WIN32_CLIENT_INFO: 0x800,
+    STATIC_UNICODE_STRING: 0x1258,
+    STATIC_UNICODE_BUFFER: 0x1268,
     DEALLOCATION_STACK: 0x1478,
     TLS_SLOTS: 0x1480,
     DEBUG_OBJECT: 0x16a8,
@@ -271,6 +274,7 @@ export const PEB64 = Object.freeze({
     PROCESS_PARAMETERS: 0x20,
     PROCESS_HEAP: 0x30,
     NUMBER_OF_PROCESSORS: 0xb8,
+    CRITICAL_SECTION_TIMEOUT: 0xc0,
     LOADER_LOCK: 0x110,
     OS_MAJOR_VERSION: 0x118,
     OS_MINOR_VERSION: 0x11c,
@@ -467,13 +471,9 @@ export function createProcessBlocks(options){
         guest.setPtr(peb + pebFields.LOADER_LOCK, options.loaderLock);
     }
     // Thirty days in 100-nanosecond units, relative (negative), as the
-    // session manager's default sets it; the i386 block only, the x64 one
-    // keeping its field zero.
-    if (pointer === 4)
-    {
-        const timeout = -CRITICAL_SECTION_DAYS * 24n * 3600n * 10_000_000n;
-        guest.set64(peb + PEB.CRITICAL_SECTION_TIMEOUT, timeout);
-    }
+    // session manager's default sets it.
+    guest.set64(peb + pebFields.CRITICAL_SECTION_TIMEOUT,
+        -CRITICAL_SECTION_DAYS * 24n * 3600n * 10_000_000n);
 
     // Strings are laid out after the parameter block, in the same allocation.
     let strings = params + paramsFields.SIZE;
@@ -613,7 +613,7 @@ export function createProcessBlocks(options){
         insertTail(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         insertTail(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);
         insertTail(initHead, entry + entryFields.IN_INITIALIZATION_ORDER_LINKS);
-        entries.set(module.base >>> 0, entry);
+        entries.set(module.base, entry);
         return entry;
     };
 
@@ -624,7 +624,7 @@ export function createProcessBlocks(options){
      * @param {number} base
      */
     const removeModule = base=>{
-        const entry = entries.get(base >>> 0);
+        const entry = entries.get(base);
         if (entry === undefined)
         {
             return;
@@ -632,7 +632,7 @@ export function createProcessBlocks(options){
         remove(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         remove(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);
         remove(initHead, entry + entryFields.IN_INITIALIZATION_ORDER_LINKS);
-        entries.delete(base >>> 0);
+        entries.delete(base);
         if (freeable.delete(entry))
         {
             options.threadMemory?.free(entry);
@@ -682,7 +682,7 @@ export function createProcessBlocks(options){
          *
          * @param {number} base
          */
-        entryOf: base=>entries.get(base >>> 0) ?? 0,
+        entryOf: base=>entries.get(base) ?? 0,
         /**
          * A module with thread-local storage the loader set up: its entry's
          * TlsIndex reads -1, as Windows (since Vista, which allocates static
@@ -692,7 +692,7 @@ export function createProcessBlocks(options){
          * @param {number} base
          */
         hasThreadLocals: base=>{
-            const entry = entries.get(base >>> 0);
+            const entry = entries.get(base);
             // The i386 entry's field; the x86-64 entry is laid out without it yet.
             if (entry !== undefined && 'TLS_INDEX' in entryFields)
             {
@@ -788,15 +788,12 @@ export function createProcessBlocks(options){
             guest.setPtr(teb + tebFields.THREAD_ID, id);
             guest.setPtr(teb + tebFields.TLS_POINTER, tls);
             guest.setPtr(teb + tebFields.PEB, peb);
-            // The i386 block's names as Windows makes them before the thread
-            // runs; the x64 block keeps these fields zero.
-            if (pointer === 4)
-            {
-                guest.set32(teb + TEB.REAL_CLIENT_ID, processId);
-                guest.set32(teb + TEB.REAL_CLIENT_ID + 4, id);
-                guest.set32(teb + TEB.STATIC_UNICODE_STRING, STATIC_UNICODE_BYTES << 16);
-                guest.set32(teb + TEB.STATIC_UNICODE_STRING + 4, teb + TEB.STATIC_UNICODE_BUFFER);
-            }
+            // The block's names as Windows makes them before the thread runs.
+            guest.setPtr(teb + tebFields.REAL_CLIENT_ID, processId);
+            guest.setPtr(teb + tebFields.REAL_CLIENT_ID + pointer, id);
+            guest.set32(teb + tebFields.STATIC_UNICODE_STRING, STATIC_UNICODE_BYTES << 16);
+            guest.setPtr(teb + tebFields.STATIC_UNICODE_STRING + pointer,
+                teb + tebFields.STATIC_UNICODE_BUFFER);
 
             threadHeld.set(teb, { tls, blocks: [teb, tls], locals: copies });
             return { teb, tls };

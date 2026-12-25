@@ -71,9 +71,10 @@ export default [
             'no-proto': 'error',
             'no-label-var': 'error',
             'no-template-curly-in-string': 'error',
-            // `event` as an implicit global is a browser-era footgun, and part of
-            // this tree does run in a page and a worker.
-            'no-restricted-globals': ['error', 'event'],
+            // Implicit globals of a page or of Node that a local of ours is often named as: with
+            // the local renamed, the name left behind still means something, and typechecks.
+            'no-restricted-globals': ['error', 'event', 'length', 'module', 'name', 'parent',
+                'require', 'status', 'top'],
 
             // --- consistency ---
             semi: ['error', 'always'],
@@ -119,6 +120,16 @@ export default [
             'style/bracket-placement': 'warn',
             'style/oneline-ifs': 'warn',
             'style/error-names': 'warn',
+        },
+    },
+    {
+        // A host's call of an export goes through its signature (`invoke`), as a program's does.
+        files: ['modules/core/src/layers/win32/module.js'],
+        rules: {
+            'no-restricted-syntax': ['error', {
+                selector: 'CallExpression[callee.property.name="handler"]',
+                message: 'Call an export with invoke(spec, args).',
+            }],
         },
     },
 ];

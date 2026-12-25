@@ -14,12 +14,14 @@
  *     nothing of their arguments but the bytes, so a 64-bit caller's pointer past 4 GiB arrives
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
- *   - `variadics`: exports whose signature ends in `...` that `msvcrt/cdecl.js`'s `variadic` did
- *     not make: one that slices its arguments by hand has half of a 64-bit caller's double.
- *     Those left take none of what is passed there.
+ *   - `variadics`: exports whose signature ends in `...` that name the bytes they read of the
+ *     stack themselves: the bridge hands such a function where its arguments lie, and one that
+ *     slices dwords of its own has half of a 64-bit caller's double.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
- *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
- *     the boundary.
+ *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
+ *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
+ *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none. A
+ *     routine of the program's called at its low dword is one wherever it is.
  *   - `traps`: traps that hand on to an export's handler and do not say its declaration
  *     (`bareTrapsOf`), by file: an argument that crosses there is not made by its type. None is
  *     allowed.
@@ -33,9 +35,12 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import { bareTrapsOf, handlersOf, sourceOf } from './handler-parameters.mjs';
-import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
-import { VARIADIC } from '../../modules/core/src/layers/win32/msvcrt/cdecl.js';
+import {
+    bareTrapsOf, declaredOf, handlersOf, settled, sourceOf,
+} from './handler-parameters.mjs';
+import {
+    argBytesOf, parametersOf, partsOf, resultKindOf, signatureIn,
+} from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
 const LAYERS = join(REPO_ROOT, 'modules/core/src/layers');
@@ -80,13 +85,28 @@ export function exportsOf(libraries){
             {
                 (found.untyped[library] ??= []).push(`${name} (${untypedOf(sig).join('; ')})`);
             }
-            if (/\.\.\.\s*\)\s*$/.test(sig ?? '') && !spec[VARIADIC])
+            if (/\.\.\.\s*\)\s*$/.test(sig ?? '')
+                && (spec.argBytes ?? argBytesOf({ sig })) !== argBytesOf({ sig }))
             {
                 (found.variadics[library] ??= []).push(name);
             }
         }
     }
     return found;
+}
+
+/**
+ * Where a routine of the program's is called at its low dword (`call(proc >>> 0, ...)`,
+ * `callGuest({ entry: proc >>> 0 })`): one in an image kept past 4 GiB lies elsewhere, and
+ * the program ran zeros there. It is passed on as it came: the bridge makes it whole, once.
+ *
+ * @param {string} text  a source file's
+ * @returns {{ line: number, call: string }[]}
+ */
+export function routineCuts(text){
+    const cut = /\b(?:call|callGuest)\(\s*(?:\{[^}]*?\bentry:\s*)?[\w$.[\]]+\s*(?:>>>|\|)\s*0\b/g;
+    return [...text.matchAll(cut)].map(one=>({
+        line: text.slice(0, one.index).split('\n').length, call: one[0].replace(/\s+/g, ' ') }));
 }
 
 /**
@@ -107,11 +127,22 @@ export function sitesOfLayers(){
             continue;
         }
         const path = join(entry.parentPath, entry.name);
-        const source = sourceOf(path, readFileSync(path, 'utf8'));
-        for (const { sites } of handlersOf(source))
+        const text = readFileSync(path, 'utf8');
+        for (const { line, call } of routineCuts(text))
         {
-            for (const { patch, node } of sites)
+            (found['a routine at its dword'] ??= []).push(
+                `${path.slice(REPO_ROOT.length + 1)}:${line} ${call}`);
+        }
+        const source = sourceOf(path, text);
+        for (const { sites, spec } of handlersOf(source))
+        {
+            const declared = declaredOf(spec);
+            for (const { patch, place, node } of sites)
             {
+                if (declared ? !settled(patch, declared.get(place)) : patch === '=== -1')
+                {
+                    continue;
+                }
                 const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
                 (found[patch] ??= []).push(`${path.slice(REPO_ROOT.length + 1)}:${line + 1} ${
                     node.getText(source).slice(0, 60)}`);

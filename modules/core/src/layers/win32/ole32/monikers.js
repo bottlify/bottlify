@@ -3393,7 +3393,7 @@ export function createMonikerFunctions(env){
                         const thread = env.callerThread();
                         guest.setPtr(array, 0);
                         let given = 0;
-                        while (given < (count >>> 0) && state.position < state.items.length)
+                        while (given < count && state.position < state.items.length)
                         {
                             const item = state.items[state.position++];
                             await addRef(item, thread);
@@ -3404,19 +3404,19 @@ export function createMonikerFunctions(env){
                         {
                             guest.set32(fetched, given);
                         }
-                        return given === (count >>> 0) ? S_OK : S_FALSE;
+                        return given === count ? S_OK : S_FALSE;
                     } },
                 { sig: 'HRESULT Skip(ULONG celt)',
                     name: 'Skip', invoke: (_object, [count])=>{
-                        if ((count >>> 0) === 0)
+                        if (count === 0)
                         {
                             return S_OK;
                         }
-                        if (state.position + (count >>> 0) >= state.items.length)
+                        if (state.position + count >= state.items.length)
                         {
                             return S_FALSE;
                         }
-                        state.position += count >>> 0;
+                        state.position += count;
                         return S_OK;
                     } },
                 { sig: 'HRESULT Reset(void)',

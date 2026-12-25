@@ -76,7 +76,8 @@ const DEBUG_EVENT_LAYOUT = struct([['code', 'u32'], ['processId', 'u32'], ['thre
         [['unloaded', 'ptr']],
         [['string', 'ptr'], ['stringUnicode', 'u16'], ['stringLength', 'u16']],
     ])]]);
-const STATE_CHANGE_LAYOUT = struct([['code', 'u32'], ['processId', 'ptr'], ['threadId', 'ptr'],
+const STATE_CHANGE_LAYOUT = struct([['code', 'u32'],
+    ['processId', 'handle'], ['threadId', 'handle'],
     [null, union([
         [[null, EXCEPTION_RECORD], ['firstChance', 'u32']],
         [['threadHandle', 'handle'], ['threadKey', 'u32'], ['threadStart', 'ptr']],
@@ -89,7 +90,7 @@ const STATE_CHANGE_LAYOUT = struct([['code', 'u32'], ['processId', 'ptr'], ['thr
         [['unloaded', 'ptr']],
     ])]]);
 /** CLIENT_ID (ntdef.h). */
-const CLIENT_ID = struct([['process', 'ptr'], ['thread', 'ptr']]);
+const CLIENT_ID = struct([['process', 'handle'], ['thread', 'handle']]);
 
 /** DBG_STATE (ntdbg.h). */
 const DBG_STATE = /** @type {const} */ ({
@@ -388,7 +389,7 @@ export function createDebuggerFunctions(host){
 
     /** @param {number} id @returns {any} the child of that id the kernel knows */
     const processOf = id=>kernel.processes.all().find(
-        (/** @type {any} */ made)=>(made.id >>> 0) === (id >>> 0)) ?? null;
+        (/** @type {any} */ made)=>(made.id >>> 0) === id) ?? null;
 
     /**
      * A call made in a child, answered on the calling thread; null where the
@@ -503,7 +504,7 @@ export function createDebuggerFunctions(host){
 
     /** @param {number} handle @returns {any} the process a handle names, or null */
     const processHandle = handle=>{
-        const plain = untagged(handle >>> 0);
+        const plain = untagged(handle);
         return kernel.handles.typeOf(plain) === 'process' ? kernel.handles.resolve(plain) : null;
     };
 
@@ -679,8 +680,8 @@ export function createDebuggerFunctions(host){
      */
     const continueEvent = (object, processId, threadId, status)=>{
         const child = debuggees().find(each=>each.debugged.object === object
-            && (each.id >>> 0) === (processId >>> 0)
-            && each.debugged.current?.report.threadId === (threadId >>> 0));
+            && (each.id >>> 0) === processId
+            && each.debugged.current?.report.threadId === threadId);
         if (!child)
         {
             return false;
@@ -697,8 +698,8 @@ export function createDebuggerFunctions(host){
      *
      * @param {number} pointer
      */
-    const timeoutAt = pointer=>((pointer >>> 0) === 0 ? INFINITE
-        : Math.min(Math.ceil(dueInMs(guest.i64(wholeAddress(pointer)),
+    const timeoutAt = pointer=>(pointer === 0 ? INFINITE
+        : Math.min(Math.ceil(dueInMs(guest.i64(pointer),
             kernel.clock.wallClock())), INFINITE - 1));
 
     /**
@@ -714,7 +715,7 @@ export function createDebuggerFunctions(host){
         {
             host.divergence?.('NtWaitForDebugEvent', 'an alertable wait is not ended by an APC');
         }
-        return waitOn(object, timeoutAt(timeout), state=>guest.setBytes(wholeAddress(out), state),
+        return waitOn(object, timeoutAt(timeout), state=>guest.setBytes(out, state),
             { woken: STATUS_SUCCESS, expired: STATUS_TIMEOUT, win32: false });
     };
 
@@ -725,12 +726,12 @@ export function createDebuggerFunctions(host){
      * @param {DebugObject} object @param {number} client @param {number} status
      */
     const nativeContinue = (object, client, status)=>{
-        if (!CONTINUE_STATUSES.has(status >>> 0) || (client >>> 0) === 0)
+        if (!CONTINUE_STATUSES.has(status >>> 0) || client === 0)
         {
             return STATUS_INVALID_PARAMETER;
         }
-        const at = wholeAddress(client);
-        return continueEvent(object, guest.u32(at + CLIENT.process), guest.u32(at + CLIENT.thread),
+        return continueEvent(object, guest.u32(client + CLIENT.process),
+            guest.u32(client + CLIENT.thread),
             status >>> 0) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
     };
 
@@ -815,12 +816,12 @@ export function createDebuggerFunctions(host){
                         host.setLastError?.(ERROR_INVALID_HANDLE);
                         return 0;
                     }
-                    if (wholeAddress(out) === 0)
+                    if (out === 0)
                     {
                         host.setLastError?.(ERROR_SEM_TIMEOUT);
                         return 0;
                     }
-                    return waitOn(object, timeout >>> 0, state=>guest.setBytes(wholeAddress(out),
+                    return waitOn(object, timeout, state=>guest.setBytes(out,
                         /** @type {Uint8Array} */ (convertStateChange(
                             bufferPort(state, guest.pointerSize), 0, guest.pointerSize))),
                     { woken: 1, expired: 0, win32: true });
@@ -842,7 +843,7 @@ export function createDebuggerFunctions(host){
                     + 'DWORD dwContinueStatus)',
                 /** @param {number[]} args */
                 handler: ([processId, threadId, status])=>{
-                    let value = wholeAddress(status);
+                    let value = status;
                     if (value === DBG_REPLY_LATER
                         && (host.windows?.major ?? 0) >= 10 && (host.windows?.build ?? 0) >= 16299)
                     {
@@ -882,12 +883,12 @@ export function createDebuggerFunctions(host){
                 sig: 'BOOL DebugActiveProcess(DWORD dwProcessId)',
                 /** @param {number[]} args */
                 handler: ([id])=>{
-                    if ((id >>> 0) !== 0 && (id >>> 0) === (host.processId ?? 0) >>> 0)
+                    if (id !== 0 && id === (host.processId ?? 0) >>> 0)
                     {
                         host.setLastError?.(ERROR_ACCESS_DENIED);
                         return 0;
                     }
-                    const child = (id >>> 0) === 0 ? null : processOf(id);
+                    const child = id === 0 ? null : processOf(id);
                     if (!child)
                     {
                         host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -907,11 +908,11 @@ export function createDebuggerFunctions(host){
                 sig: 'BOOL DebugBreakProcess(HANDLE Process)',
                 /** @param {number[]} args */
                 handler: ([handle])=>{
-                    if ((handle >>> 0) === OWN_PROCESS)
+                    if (handle === OWN_PROCESS)
                     {
                         return host.debugged?.() ? host.breakIn?.() ?? 1 : 1;
                     }
-                    const plain = untagged(handle >>> 0);
+                    const plain = untagged(handle);
                     const child = kernel.handles.typeOf(plain) === 'process'
                         ? kernel.handles.resolve(plain) : null;
                     if (!child)
@@ -939,7 +940,7 @@ export function createDebuggerFunctions(host){
                 /** @param {number[]} args */
                 handler: ([id])=>{
                     const child = kernel.processes.all().find(
-                        (/** @type {any} */ made)=>(made.id >>> 0) === (id >>> 0));
+                        (/** @type {any} */ made)=>(made.id >>> 0) === id);
                     if (!child)
                     {
                         host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -982,16 +983,16 @@ export function createDebuggerFunctions(host){
                             + 'ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Flags)',
                         /** @param {number[]} args */
                         handler: ([out, , , flags])=>{
-                            if (((flags >>> 0) & ~DEBUG_KILL_ON_CLOSE) !== 0)
+                            if ((flags & ~DEBUG_KILL_ON_CLOSE) !== 0)
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (wholeAddress(out) === 0)
+                            if (out === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
                             guest.setPtr(out, kernel.handles.open('debug-object',
-                                { killOnClose: ((flags >>> 0) & DEBUG_KILL_ON_CLOSE) !== 0 }));
+                                { killOnClose: (flags & DEBUG_KILL_ON_CLOSE) !== 0 }));
                             return STATUS_SUCCESS;
                         },
                     },
@@ -1009,9 +1010,9 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if ((length >>> 0) !== 4)
+                            if (length !== 4)
                             {
-                                if (wholeAddress(returned) !== 0)
+                                if (returned !== 0)
                                 {
                                     guest.set32(returned, 4);
                                 }
@@ -1022,7 +1023,7 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_INVALID_HANDLE;
                             }
-                            const value = guest.u32(wholeAddress(info));
+                            const value = guest.u32(info);
                             if ((value & ~DEBUG_KILL_ON_CLOSE) !== 0)
                             {
                                 return STATUS_INVALID_PARAMETER;
@@ -1054,7 +1055,7 @@ export function createDebuggerFunctions(host){
                             }
                             if (!child)
                             {
-                                return (process >>> 0) === OWN_PROCESS ? STATUS_ACCESS_DENIED
+                                return process === OWN_PROCESS ? STATUS_ACCESS_DENIED
                                     : STATUS_INVALID_HANDLE;
                             }
                             return attachStatus(attach(child, object));
@@ -1151,21 +1152,26 @@ export function createDebuggerFunctions(host){
                     /**
                      * The state change as the DEBUG_EVENT WaitForDebugEvent
                      * answers (`convertStateChange`); a state that is no event
-                     * is unsuccessful.
+                     * is unsuccessful, and whose it is is written all the same.
                      */
                     DbgUiConvertStateChangeStructure: {
                         sig: 'NTSTATUS DbgUiConvertStateChangeStructure( '
                             + 'PDBGUI_WAIT_STATE_CHANGE StateChange, LPDEBUG_EVENT DebugEvent)',
                         /** @param {number[]} args */
                         handler: ([state, out])=>{
-                            const event = convertStateChange(guest, wholeAddress(state),
-                                guest.pointerSize);
-                            if (!event)
+                            const event = convertStateChange(guest, state, guest.pointerSize);
+                            if (event)
                             {
-                                return STATUS_UNSUCCESSFUL;
+                                guest.setBytes(out, event);
+                                return STATUS_SUCCESS;
                             }
-                            guest.setBytes(wholeAddress(out), event);
-                            return STATUS_SUCCESS;
+                            for (const name of ['processId', 'threadId'])
+                            {
+                                writeField(guest, out, DEBUG_EVENT_LAYOUT.at(guest.pointerSize),
+                                    name, read(guest, state,
+                                        STATE_CHANGE_LAYOUT.at(guest.pointerSize), name));
+                            }
+                            return STATUS_UNSUCCESSFUL;
                         },
                     },
                 },

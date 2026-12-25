@@ -19,7 +19,6 @@
  * -- FAudio's xWMA playing silence, FNA's video not starting -- is its own.
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 const E_NOTIMPL = 0x80004001 | 0;
 const E_POINTER = 0x80004003 | 0;
@@ -82,7 +81,7 @@ export function createMfReadWriteFunctions(host){
      * @returns {number | Promise<number>}
      */
     const readerFromUrl = (api, url, out)=>{
-        if ((out >>> 0) === 0 || (url >>> 0) === 0)
+        if (out === 0 || url === 0)
         {
             return E_POINTER;
         }
@@ -116,7 +115,7 @@ export function createMfReadWriteFunctions(host){
      * @param {string} api @param {number} out
      */
     const readerFromObject = (api, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }
@@ -157,8 +156,8 @@ export function createMfReadWriteFunctions(host){
         ],
     };
     /** @param {number} clsid */
-    const isReader = clsid=>(clsid >>> 0) !== 0
-        && guest.guid(wholeAddress(clsid)) === CLSID_MF_SOURCE_READER;
+    const isReader = clsid=>clsid !== 0
+        && guest.guid(clsid) === CLSID_MF_SOURCE_READER;
 
     const table = {
         MFCreateSourceReaderFromURL: { sig: 'HRESULT MFCreateSourceReaderFromURL(LPCWSTR url, '

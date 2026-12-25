@@ -15,7 +15,11 @@ import { guestThrough, guestWindow } from './guest-window.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { declaredTable, longCall } from '../common/long-call.fixture.js';
 import { COMPILED } from './inguest.x86.js';
-import { argBytesOf, declarationOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf, declarationOf } from '../../../system/signature.js';
+import { spreadLists } from './variadic.fixture.js';
+
+/** Where a variadic call's arguments are put. */
+const LIST = 0xe00;
 
 /**
  * A stand-in for guest memory, with the same contract as the real one.
@@ -105,7 +109,7 @@ function fakeHost(size = 0x1000){
 
 function setup(){
     const host = fakeHost();
-    const fns = createMsvcrtFunctions(host);
+    const fns = spreadLists(createMsvcrtFunctions(host), host.guest, LIST);
 
     /**
      * Places a NUL-terminated string and answers with its address.
@@ -277,7 +281,7 @@ test('strchr finds a byte, the terminator, or nothing at all', ()=>{
 
 test('strchr reads the chunk its answer is in, not the megabyte behind it', ()=>{
     const host = fakeHost(0x120000);
-    const fns = createMsvcrtFunctions(host);
+    const fns = spreadLists(createMsvcrtFunctions(host), host.guest, LIST);
     // A byte under the scan limit, or the terminator is outside what a string
     // of this runtime may reach and the walk is right to refuse it.
     const size = (1 << 20) - 1;
@@ -780,11 +784,10 @@ test('every function is cdecl and declares the stack its arguments occupy', ()=>
     assert.equal(argBytesOf(fns.itoa), 12);
     assert.equal(argBytesOf(fns.puts), 4);
 
-    // Variadic: the bridge reads exactly argBytes off the stack, so the tail
-    // has to be declared, and under cdecl declaring it pops nothing.
-    assert.ok(argBytesOf(fns.printf) >= 4 + 4 * 4, 'printf reads a tail');
-    assert.ok(argBytesOf(fns.sprintf) >= 8 + 4 * 4, 'sprintf reads a tail');
-    assert.ok(argBytesOf(fns._snprintf) >= 12 + 4 * 4, '_snprintf reads a tail');
+    for (const name of ['printf', 'sprintf', '_snprintf'])
+    {
+        assert.equal(shapeOf(fns[name]).list, true, `${name} takes a tail`);
+    }
 });
 
 test('qsort is code in the guest\'s msvcrt, which calls the comparator itself', ()=>{
@@ -910,7 +913,7 @@ function wholeRuntime(files, currentThread, more = {}){
     };
     /** @param {number} address */
     const u32 = address=>new DataView(host.bytes.buffer).getUint32(address, true);
-    return { host, fns, put, u32 };
+    return { host, fns: spreadLists(fns, host.guest, LIST), put, u32 };
 }
 
 /** The whole runtime, its standard streams placed and stdout on the console. */
@@ -1098,7 +1101,7 @@ test('sprintf_s and vsprintf_s write what fits with its terminator, and refuse t
     assert.equal(fns.vsprintf_s.handler([0x400, 0, format, 0x140]), -1);
     assert.equal(u32(errno), EINVAL);
     assert.deepEqual([fns.sprintf_s.convention, argBytesOf(fns.vsprintf_s)], ['cdecl', 16]);
-    assert.ok(argBytesOf(fns.sprintf_s) >= 12 + 4 * 4, 'sprintf_s reads a tail');
+    assert.equal(shapeOf(fns.sprintf_s).list, true, 'sprintf_s takes a tail');
 });
 
 test('bytes in the upper half of the ANSI page are copied and printed as themselves', ()=>{
@@ -1219,9 +1222,9 @@ test('at 64 bits past 4 GiB: a printer\'s buffer whose low dword is zero is a bu
     guest.writeWide(base + 0x200, 'wide');
     assert.equal(fns._snprintf.handler([base, 16, base + 0x100]), 6);
     assert.equal(guest.cstr(base, 16), 'narrow', 'into the block at its very start');
-    assert.equal(fns.sprintf_s.handler([base, 4, base + 0x100]), -1, 'too long for four');
+    assert.equal(fns.sprintf_s.handler([base, 4, base + 0x100, 0]), -1, 'too long for four');
     assert.equal(guest.u8(base), 0, 'the buffer emptied');
-    assert.equal(fns.sprintf_s.handler([base, 16, base + 0x100]), 6);
+    assert.equal(fns.sprintf_s.handler([base, 16, base + 0x100, 0]), 6);
     assert.equal(guest.cstr(base, 16), 'narrow');
     assert.equal(fns._snwprintf.handler([base, 16, base + 0x200]), 4);
     assert.equal(guest.wstr(base, 16), 'wide');
@@ -1287,9 +1290,9 @@ test('at 64 bits past 4 GiB: what a helper makes or an alias names takes its poi
 
 test('the 2005 runtime\'s printers: each `...` form writes and answers as its va_list form', ()=>{
     const { fns, host } = setup();
-    const later = /** @type {any} */ (fns)[LATER_PRINTERS];
+    const later = spreadLists(/** @type {any} */ (fns)[LATER_PRINTERS], host.guest, 0x300);
     const view = new DataView(host.bytes.buffer);
-    const [FORMAT, WIDE, LIST, OUT] = [0x100, 0x120, 0x180, 0x200];
+    const [FORMAT, WIDE, OUT] = [0x100, 0x120, 0x200];
     [...'<%d>\0'].forEach((c, at)=>{
         view.setUint8(FORMAT + at, c.charCodeAt(0));
         view.setUint16(WIDE + at * 2, c.charCodeAt(0), true);

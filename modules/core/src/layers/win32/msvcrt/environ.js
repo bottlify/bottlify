@@ -25,7 +25,7 @@
 
 import { EINVAL, ERANGE } from './globals.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /** A string is read no further than this many bytes. */
@@ -221,13 +221,13 @@ export function createEnvironment(host){
      * @param {string | null} name @param {number} unit
      */
     const getenvInto = (length, buffer, size, name, unit)=>{
-        if (wholeAddress(length) === 0 || (wholeAddress(buffer) === 0 && (size >>> 0) !== 0))
+        if (length === 0 || (buffer === 0 && size !== 0))
         {
             host.errno(EINVAL);
             return EINVAL;
         }
         const index = name === null ? -1 : find(name);
-        if (wholeAddress(buffer) !== 0 && (size >>> 0) !== 0)
+        if (buffer !== 0 && size !== 0)
         {
             guest.fill(buffer, 0, unit);
         }
@@ -239,7 +239,7 @@ export function createEnvironment(host){
         const value = start()[index].value;
         const bytes = unit === 1 ? encodeAnsi(`${value}\0`) : utf16z(value);
         guest.setPtr(length, bytes.length / unit);
-        if (bytes.length / unit > (size >>> 0))
+        if (bytes.length / unit > size)
         {
             host.errno(ERANGE);
             return ERANGE;
@@ -260,7 +260,7 @@ export function createEnvironment(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, length, name])=>{
-            if (wholeAddress(buffer) === 0 || wholeAddress(name) === 0)
+            if (buffer === 0 || name === 0)
             {
                 host.errno(EINVAL);
                 return EINVAL;
@@ -272,7 +272,7 @@ export function createEnvironment(host){
                 : unit === 1 ? encodeAnsi(`${value}\0`) : utf16z(value);
             const copy = bytes ? place(bytes) : 0;
             guest.setPtr(buffer, copy);
-            if (wholeAddress(length) !== 0)
+            if (length !== 0)
             {
                 guest.setPtr(length,
                     copy === 0 ? 0 : /** @type {Uint8Array} */ (bytes).length / unit);
@@ -323,7 +323,7 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([name])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     return 0;
                 }
@@ -337,7 +337,7 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([name])=>{
-                if (wholeAddress(name) === 0)
+                if (name === 0)
                 {
                     return 0;
                 }
@@ -356,7 +356,7 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([text])=>{
-                const pair = wholeAddress(text) === 0 ? null : parse(guest.cstr(text, MAX_STRING));
+                const pair = text === 0 ? null : parse(guest.cstr(text, MAX_STRING));
                 if (!pair)
                 {
                     host.errno(EINVAL);
@@ -373,7 +373,7 @@ export function createEnvironment(host){
             /** @param {number[]} args */
             handler: ([text])=>{
                 startWide();
-                const pair = wholeAddress(text) === 0 ? null : parse(guest.wstr(text, MAX_STRING));
+                const pair = text === 0 ? null : parse(guest.wstr(text, MAX_STRING));
                 if (!pair)
                 {
                     host.errno(EINVAL);
@@ -389,8 +389,8 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([name, value])=>putenvPair(
-                wholeAddress(name) === 0 ? null : guest.cstr(name, MAX_STRING),
-                wholeAddress(value) === 0 ? null : guest.cstr(value, MAX_STRING), false),
+                name === 0 ? null : guest.cstr(name, MAX_STRING),
+                value === 0 ? null : guest.cstr(value, MAX_STRING), false),
         },
 
         _wputenv_s: {
@@ -399,8 +399,8 @@ export function createEnvironment(host){
             /** @param {number[]} args */
             handler: ([name, value])=>{
                 startWide();
-                return putenvPair(wholeAddress(name) === 0 ? null : guest.wstr(name, MAX_STRING),
-                    wholeAddress(value) === 0 ? null : guest.wstr(value, MAX_STRING), true);
+                return putenvPair(name === 0 ? null : guest.wstr(name, MAX_STRING),
+                    value === 0 ? null : guest.wstr(value, MAX_STRING), true);
             },
         },
 
@@ -409,7 +409,7 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([length, buffer, size, name])=>getenvInto(length, buffer, size,
-                wholeAddress(name) === 0 ? null : guest.cstr(name, MAX_STRING), 1),
+                name === 0 ? null : guest.cstr(name, MAX_STRING), 1),
         },
 
         _wgetenv_s: {
@@ -418,7 +418,7 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([length, buffer, size, name])=>getenvInto(length, buffer, size,
-                wholeAddress(name) === 0 ? null : guest.wstr(name, MAX_STRING), 2),
+                name === 0 ? null : guest.wstr(name, MAX_STRING), 2),
         },
 
         /**
@@ -446,7 +446,7 @@ export function createEnvironment(host){
             /** @param {number[]} args */
             handler: ([out])=>{
                 start();
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, environ);
                 }
@@ -460,7 +460,7 @@ export function createEnvironment(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, wenviron);
                 }

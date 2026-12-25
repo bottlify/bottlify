@@ -448,7 +448,7 @@ export function createLines(host){
         methods: [
             { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
                 name: 'GetDevice', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -472,24 +472,24 @@ export function createLines(host){
             { sig: 'HRESULT Draw(CONST D3DXVECTOR2 *pVertexList, DWORD dwVertexListCount, '
                   + 'D3DCOLOR)',
             name: 'Draw', invoke: (object, [list, count, color])=>{
-                if ((list >>> 0) === 0)
+                if (list === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return draw(object.state, list, count >>> 0, color, host.currentThread?.());
+                return draw(object.state, list, count, color, host.currentThread?.());
             } },
             { sig: 'HRESULT DrawTransform(CONST D3DXVECTOR3 *pVertexList, '
                   + 'DWORD dwVertexListCount, CONST D3DXMATRIX *pTransform, D3DCOLOR Color)',
             name: 'DrawTransform', invoke: (object, [list, count, at, color])=>{
-                if ((list >>> 0) === 0 || (at >>> 0) === 0)
+                if (list === 0 || at === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return draw(object.state, list, count >>> 0, color, host.currentThread?.(), at);
+                return draw(object.state, list, count, color, host.currentThread?.(), at);
             } },
             { sig: 'HRESULT SetPattern(DWORD dwPattern)',
                 name: 'SetPattern', invoke: (object, [pattern])=>{
-                    object.state.pattern = pattern >>> 0;
+                    object.state.pattern = pattern;
                     return D3D_OK;
                 } },
             { sig: 'DWORD GetPattern()', name: 'GetPattern', invoke: object=>object.state.pattern },
@@ -551,11 +551,11 @@ export function createLines(host){
      * @returns {number}
      */
     const create = ([device, out])=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             guest.set32s(out, [0]);
         }
-        if ((device >>> 0) === 0 || (out >>> 0) === 0 || !host.vtables)
+        if (device === 0 || out === 0 || !host.vtables)
         {
             return D3DERR_INVALIDCALL;
         }
@@ -577,7 +577,7 @@ export function createLines(host){
 
     return { create, line,
         /** @param {number} pointer */
-        objectAt: pointer=>byPointer.get(pointer >>> 0) ?? null,
+        objectAt: pointer=>byPointer.get(pointer) ?? null,
         /** @param {string} name  Where that FLOAT slot's code is, once a table is built. */
         floatSlot: name=>floatSlots.get(name) ?? 0 };
 }

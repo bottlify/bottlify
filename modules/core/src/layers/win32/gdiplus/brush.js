@@ -266,7 +266,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
     const functions = {
         GdipCreateSolidFill: fn('Status GdipCreateSolidFill(ARGB color, GpSolidFill **brush)',
             ([color, out])=>
-                make({ type: BrushTypeSolidColor, color: color >>> 0 }, out)),
+                make({ type: BrushTypeSolidColor, color }, out)),
         GdipGetSolidFillColor: fn('Status GdipGetSolidFillColor(GpSolidFill *brush, ARGB *color)',
             onBrush([BrushTypeSolidColor], (brush, [out])=>{
                 if (!out)
@@ -287,8 +287,8 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             {
                 return InvalidParameter;
             }
-            return make({ type: BrushTypeHatchFill, hatch: style >>> 0, fore: fore >>> 0,
-                back: back >>> 0 }, out);
+            return make({ type: BrushTypeHatchFill, hatch: style >>> 0, fore,
+                back: back }, out);
         }),
         GdipGetHatchStyle: fn('Status GdipGetHatchStyle(GpHatch *brush, GpHatchStyle *style)',
             onBrush([BrushTypeHatchFill], (brush, [out])=>{
@@ -664,11 +664,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             {
                 return InvalidParameter;
             }
-            if ((count | 0) < 2)
+            if (count < 2)
             {
                 return OutOfMemory;
             }
-            return pathGradient(kit.points(points, count | 0), wrap >>> 0, out);
+            return pathGradient(kit.points(points, count), wrap >>> 0, out);
         }),
         GdipCreatePathGradientI: fn('Status GdipCreatePathGradientI(const GpPoint *points, '
             + 'INT count, GpWrapMode wrap, GpPathGradient **brush)',
@@ -677,11 +677,11 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             {
                 return InvalidParameter;
             }
-            if ((count | 0) < 2)
+            if (count < 2)
             {
                 return OutOfMemory;
             }
-            return pathGradient(kit.points(points, count | 0, true), wrap >>> 0, out);
+            return pathGradient(kit.points(points, count, true), wrap >>> 0, out);
         }),
         GdipCreatePathGradientFromPath: fn('Status GdipCreatePathGradientFromPath('
             + 'const GpPath *path, GpPathGradient **brush)', ([at, out])=>{

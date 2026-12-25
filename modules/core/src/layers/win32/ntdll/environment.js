@@ -16,8 +16,8 @@
  * them with CaseInSensitive set.
  */
 
-import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
+import { STATUS } from './status.js';
 import { foldName } from '../../../system/text.js';
 
 const STATUS_VARIABLE_NOT_FOUND = 0xc0000100;
@@ -77,7 +77,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
     };
     /** The process's block, kernel32's, read and given back. */
     const processEntries = ()=>{
-        const block = kernel32.GetEnvironmentStringsW.handler([]) >>> 0;
+        const block = wholeAddress(kernel32.GetEnvironmentStringsW.handler([]));
         try
         {
             return entries(block);
@@ -208,14 +208,14 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 + 'PUNICODE_STRING Name, PUNICODE_STRING Value)',
             /** @param {number[]} args */
             handler: ([block, name, value])=>{
-                const found = lookup(wholeAddress(block), counted(wholeAddress(name)));
+                const found = lookup(block, counted(name));
                 if (found === undefined)
                 {
                     return STATUS_VARIABLE_NOT_FOUND;
                 }
-                const room = guest.u16(wholeAddress(value) + 2);
-                guest.set16(wholeAddress(value), found.length * 2);
-                return put(found, bufferOf(wholeAddress(value)), room);
+                const room = guest.u16(value + 2);
+                guest.set16(value, found.length * 2);
+                return put(found, bufferOf(value), room);
             },
         },
 
@@ -225,8 +225,8 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 + 'SIZE_T NameLength, PWSTR Value, SIZE_T ValueLength, PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([block, name, nameLength, value, valueLength, returned])=>{
-                const found = lookup(wholeAddress(block), readUnits(wholeAddress(name),
-                    nameLength >>> 0));
+                const found = lookup(block, readUnits(name,
+                    nameLength));
                 if (found === undefined)
                 {
                     return STATUS_VARIABLE_NOT_FOUND;
@@ -234,13 +234,13 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 // A buffer that holds the value and its terminator gets both and
                 // the value's length; a smaller one, nothing and the length the
                 // terminator needs too.
-                if (found.length + 1 > (valueLength >>> 0))
+                if (found.length + 1 > valueLength)
                 {
-                    guest.setPtr(wholeAddress(returned), found.length + 1);
+                    guest.setPtr(returned, found.length + 1);
                     return STATUS.BUFFER_TOO_SMALL;
                 }
-                guest.setPtr(wholeAddress(returned), found.length);
-                return put(found, wholeAddress(value), (valueLength >>> 0) * 2);
+                guest.setPtr(returned, found.length);
+                return put(found, value, valueLength * 2);
             },
         },
 
@@ -253,19 +253,19 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 + 'PUNICODE_STRING Source, PUNICODE_STRING Destination, PULONG ReturnLength)',
             /** @param {number[]} args */
             handler: ([block, source, destination, returned])=>{
-                const pieces = expand(wholeAddress(block), counted(wholeAddress(source)));
-                const room = guest.u16(wholeAddress(destination) + 2) >>> 1;
-                const total = writeExpanded(pieces, bufferOf(wholeAddress(destination)),
+                const pieces = expand(block, counted(source));
+                const room = guest.u16(destination + 2) >>> 1;
+                const total = writeExpanded(pieces, bufferOf(destination),
                     room);
-                if (wholeAddress(returned) !== 0)
+                if (returned !== 0)
                 {
-                    guest.set32(wholeAddress(returned), total * 2);
+                    guest.set32(returned, total * 2);
                 }
                 if (total > room)
                 {
                     return STATUS.BUFFER_TOO_SMALL;
                 }
-                guest.set16(wholeAddress(destination), total * 2 - 2);
+                guest.set16(destination, total * 2 - 2);
                 return STATUS.SUCCESS;
             },
         },
@@ -280,15 +280,15 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 + 'PSIZE_T ReturnLength)',
             /** @param {number[]} args */
             handler: ([block, source, sourceLength, destination, destinationLength, returned])=>{
-                const pieces = expand(wholeAddress(block), readUnits(wholeAddress(source),
-                    sourceLength >>> 0));
-                const total = writeExpanded(pieces, wholeAddress(destination),
-                    destinationLength >>> 0);
-                if (wholeAddress(returned) !== 0)
+                const pieces = expand(block, readUnits(source,
+                    sourceLength));
+                const total = writeExpanded(pieces, destination,
+                    destinationLength);
+                if (returned !== 0)
                 {
-                    guest.setPtr(wholeAddress(returned), total);
+                    guest.setPtr(returned, total);
                 }
-                return total > (destinationLength >>> 0) ? STATUS.BUFFER_TOO_SMALL
+                return total > destinationLength ? STATUS.BUFFER_TOO_SMALL
                     : STATUS.SUCCESS;
             },
         },
@@ -304,18 +304,18 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 + 'PUNICODE_STRING Value)',
             /** @param {number[]} args */
             handler: ([where, name, value])=>{
-                const key = counted(wholeAddress(name));
+                const key = counted(name);
                 if (key === '' || key.indexOf('=', 1) >= 0)
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const text = wholeAddress(value) === 0 ? null : counted(wholeAddress(value));
-                if (wholeAddress(where) === 0)
+                const text = value === 0 ? null : counted(value);
+                if (where === 0)
                 {
                     set(key, text);
                     return STATUS.SUCCESS;
                 }
-                const old = guest.ptr(wholeAddress(where));
+                const old = guest.ptr(where);
                 const list = (old === 0 ? [] : entries(old))
                     .filter(([entry])=>foldName(entry) !== foldName(key));
                 if (text !== null)
@@ -327,7 +327,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.setPtr(wholeAddress(where), fresh);
+                guest.setPtr(where, fresh);
                 if (old !== 0)
                 {
                     free(old);
@@ -346,7 +346,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.setPtr(wholeAddress(out), fresh);
+                guest.setPtr(out, fresh);
                 return STATUS.SUCCESS;
             },
         },
@@ -355,7 +355,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             sig: 'NTSTATUS RtlDestroyEnvironment(PWSTR Environment)',
             /** @param {number[]} args */
             handler: ([block])=>{
-                free(wholeAddress(block));
+                free(block);
                 return STATUS.SUCCESS;
             },
         },
@@ -370,12 +370,12 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             /** @param {number[]} args */
             handler: ([block, old])=>{
                 const before = processEntries();
-                if (wholeAddress(old) !== 0)
+                if (old !== 0)
                 {
-                    guest.setPtr(wholeAddress(old), blockOf(before));
+                    guest.setPtr(old, blockOf(before));
                 }
                 // No block is no variables at all.
-                const after = wholeAddress(block) === 0 ? [] : entries(wholeAddress(block));
+                const after = block === 0 ? [] : entries(block);
                 const kept = new Set(after.map(([key])=>foldName(key)));
                 for (const [key] of before)
                 {

@@ -48,6 +48,8 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
     const byName = new Map();
     /** Every module, in the order it came. @type {Map<number, M>} */
     const byBase = new Map();
+    /** Those the process has loaded, in the order it loaded them. @type {Set<M>} */
+    const inOrder = new Set();
     /** @type {M | null} */
     let main = null;
 
@@ -109,6 +111,10 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
                 byName.set(key, module);
             }
             byBase.set(module.base, module);
+            if (module.loaded !== false)
+            {
+                inOrder.add(module);
+            }
         },
         /**
          * The program's own image: what a null name finds, and known by its
@@ -123,6 +129,7 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
         /** Takes a module out, its name passing to the next of that name. @param {M} module */
         remove(module){
             byBase.delete(module.base);
+            inOrder.delete(module);
             forgetName(module);
         },
         /** @param {string} key */
@@ -135,8 +142,16 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
         all: ()=>byBase.values(),
         /** Every module a bare name finds, each once. */
         nameHolders: ()=>new Set(byName.values()),
-        /** Every module the process has loaded, in the order it came. */
-        loaded: ()=>[...byBase.values()].filter(module=>module.loaded !== false),
+        /**
+         * Every module the process has loaded, in the order it loaded them, the program first:
+         * PEB->Ldr's, by which a program takes the first of EnumProcessModules for itself.
+         *
+         * @returns {M[]}
+         */
+        loaded(){
+            const loaded = [...inOrder].filter(module=>module.loaded !== false && module !== main);
+            return main ? [main, ...loaded] : loaded;
+        },
         /**
          * The module an address lies in, or null.
          *
@@ -225,6 +240,9 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
             }
             module.place?.();
             module.loaded = true;
+            // At the tail, though it was loaded before and let go.
+            inOrder.delete(module);
+            inOrder.add(module);
             onLoaded?.(module);
             for (const imported of importsOf?.(module) ?? [])
             {

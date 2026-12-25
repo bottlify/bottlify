@@ -12,18 +12,19 @@
  * import of one is missing, and said.
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { borrowingFrom } from './borrowing.js';
 import { cdecl } from './cdecl.js';
 import { CPP_ERRORS, createCxxErrors, WINDOWS_ERRORS } from './cxx-errors.js';
 import { createCxxFileFunctions } from './cxx-files.js';
+import { struct } from '../../../system/layout.js';
 import { createCxxMathFunctions } from './cxx-math.js';
 import { createCxxThreadFunctions } from './cxx-threads.js';
 
 /** What `_Throw_C_error`, by `_Thrd_result`; one that is none of these throws nothing. */
 const C_ERRORS = new Map([[1, 11], [2, 11], [3, 16], [4, 22]]);
-/** A _Cvtvec: three words and a bit a byte. */
-const CVTVEC_SIZE = 44;
+/** A _Cvtvec: its lead bytes a bit a byte. */
+const CVTVEC = struct([['page', 'u32'], ['longest', 'u32'], ['isC', 'u32'], ['leads', 'u8', 32]])
+    .at(4);
 
 /**
  * @param {Record<string, any>} crt  MSVCR120's table: malloc, operator new and
@@ -46,7 +47,7 @@ export function createMsvcp120Functions(crt, host){
     const windows = new Map(WINDOWS_ERRORS.flatMap(([errno, codes])=>
         codes.map(code=>/** @type {[number, number]} */ ([code, errno]))));
     table[named('?_Winerror_map@std@@YAPBDH@Z')] = cdecl(
-        'const char *_Winerror_map(int errorCode)', ([code])=>nameOf(windows.get(code | 0)));
+        'const char *_Winerror_map(int errorCode)', ([code])=>nameOf(windows.get(code)));
     const throwCppError = (/** @type {number[]} */ [code])=>
         raiseSystem(CPP_ERRORS[code] ?? CPP_ERRORS[1]);
     table['?_Throw_Cpp_error@std@@YAXH@Z'] = cdecl('void _Throw_Cpp_error(int code)',
@@ -58,12 +59,11 @@ export function createMsvcp120Functions(crt, host){
         });
     /** The locale's code page, its longest character, that it is "C", and its lead bytes. */
     table._Getcvt = { ...cdecl('void *_Getcvt(void *out)', ([out])=>{
-        const at = wholeAddress(out);
-        guest.fill(at, 0, CVTVEC_SIZE);
-        guest.set32(at, crt.___lc_codepage_func.handler([]));
-        guest.set32(at + 4, crt.___mb_cur_max_func.handler([]));
-        guest.set32(at + 8, 1);
-        return at;
+        guest.fill(out, 0, CVTVEC.SIZE);
+        guest.set32(out + CVTVEC.page, crt.___lc_codepage_func.handler([]));
+        guest.set32(out + CVTVEC.longest, crt.___mb_cur_max_func.handler([]));
+        guest.set32(out + CVTVEC.isC, 1);
+        return out;
     }), noRoom: 0 };
     /** std::random_device's number: the system's, as rand_s gives it. */
     table['?_Random_device@std@@YAIXZ'] = { ...cdecl('unsigned int _Random_device(void)',

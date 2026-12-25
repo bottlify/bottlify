@@ -21,7 +21,6 @@
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
-import { wholeAddress } from '../common/pointers.js';
 import { writeStreamStat } from '../common/statstg.js';
 import { signed } from '../../../system/signature.js';
 
@@ -102,6 +101,8 @@ const STREAM_PAGE = 0x1000;
  *
  * @typedef {Object} StreamHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {(spec: any, args: number[]) => any} [callExport]  An export called as a program
+ *           calls it, its answer read by its signature (the bridge's); given with `library`.
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }>
  *     | undefined} [library]
  * @property {(object: any, iid: string) => number} [publish]
@@ -156,7 +157,7 @@ export function createStreams(host){
     };
     /** A QWORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOutQuad = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set64(address, value);
         }
@@ -171,7 +172,7 @@ export function createStreams(host){
         {
             throw new Error(`shlwapi: ${library}!${name} is not there to build on`);
         }
-        return /** @type {number} */ (await target.handler(args)) | 0;
+        return await /** @type {any} */ (host).callExport(target, args);
     };
     /** @param {string} name @param {number[]} args */
     const kernel32 = (name, args)=>call('KERNEL32.dll', name, args);
@@ -361,7 +362,7 @@ export function createStreams(host){
             name: 'Read', invoke: async(object, [buffer, wanted, countOut])=>{
                 const state = stateOf(object);
                 answerOut(countOut, 0);
-                if (buffer === 0 && (wanted >>> 0) !== 0)
+                if (buffer === 0 && wanted !== 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
@@ -369,13 +370,13 @@ export function createStreams(host){
                 let count = 0;
                 if (backing.kind === 'memory')
                 {
-                    count = backing.available(position, wanted >>> 0);
+                    count = backing.available(position, wanted);
                     backing.read(position, buffer, count);
                 }
-                else if (wanted >>> 0)
+                else if (wanted)
                 {
-                    count = await scratch((wanted >>> 0) + 4, async block=>{
-                        const got = await backing.read(position, block, wanted >>> 0);
+                    count = await scratch(wanted + 4, async block=>{
+                        const got = await backing.read(position, block, wanted);
                         // Preserve the caller's bytes if ReadFile reports failure.
                         if (got)
                         {
@@ -386,7 +387,7 @@ export function createStreams(host){
                 }
                 state.position += count;
                 answerOut(countOut, count);
-                return count < (wanted >>> 0) ? S_FALSE : S_OK;
+                return count < wanted ? S_FALSE : S_OK;
             } },
         /** A stream opened to read refuses with the count untouched. */
         { sig: 'HRESULT Write(const void *pv, ULONG cb, ULONG *pcbWritten)',
@@ -396,7 +397,7 @@ export function createStreams(host){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                if ((count >>> 0) === 0)
+                if (count === 0)
                 {
                     answerOut(countOut, 0);
                     return S_OK;
@@ -406,27 +407,26 @@ export function createStreams(host){
                     return STG_E_INVALIDPOINTER;
                 }
                 const { backing, position } = state;
-                const length = count >>> 0;
                 const ok = backing.kind === 'memory'
-                    ? backing.write(position, buffer, length)
-                    : await scratch(length + 4, async block=>{
+                    ? backing.write(position, buffer, count)
+                    : await scratch(count + 4, async block=>{
                         // Take ownership before the seek can suspend this call.
-                        guest.copy(block + 4, buffer, length);
-                        return backing.write(position, block, length);
+                        guest.copy(block + 4, buffer, count);
+                        return backing.write(position, block, count);
                     });
                 if (!ok)
                 {
                     return backing.kind === 'memory' ? E_OUTOFMEMORY : STG_E_ACCESSDENIED;
                 }
-                state.position += count >>> 0;
-                answerOut(countOut, count >>> 0);
+                state.position += count;
+                answerOut(countOut, count);
                 return S_OK;
             } },
         { sig: 'HRESULT Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, '
               + 'ULARGE_INTEGER *plibNewPosition)',
         name: 'Seek', invoke: async(object, [low, high, origin, positionOut])=>{
             const state = stateOf(object);
-            if ((origin >>> 0) > 2)
+            if (origin > 2)
             {
                 return E_INVALIDARG;
             }
@@ -646,12 +646,12 @@ export function createStreams(host){
      * @param {number} attributes @param {boolean} create @param {number} out
      */
     const openFile = async(width, path, mode, attributes, create, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
         answerPtr(out, 0);
-        if ((path >>> 0) === 0)
+        if (path === 0)
         {
             return (0x80070000 | ERROR_PATH_NOT_FOUND) | 0;
         }
@@ -668,7 +668,7 @@ export function createStreams(host){
             return error === 0 ? STG_E_ACCESSDENIED : ((error & 0xffff) | 0x80070000) | 0;
         }
         // Read to its terminator: the caller's buffer may end at the top of its stack.
-        const name = (width === 'W' ? guest.wstr(path >>> 0, 0x8000)
+        const name = (width === 'W' ? guest.wstr(path, 0x8000)
             : guest.cstr(path, 0x8000)) ?? '';
         const stream = publishStream(fileBacking(handle, name), mode);
         if (!stream)
@@ -689,12 +689,12 @@ export function createStreams(host){
     const shCreateStreamOnFile = width=>({
         /** @param {number[]} args */
         handler: ([path, mode, out])=>{
-            if (((mode >>> 0) & (STGM_CONVERT | STGM_DELETEONRELEASE | STGM_TRANSACTED)) !== 0)
+            if ((mode & (STGM_CONVERT | STGM_DELETEONRELEASE | STGM_TRANSACTED)) !== 0)
             {
                 answerPtr(out, 0);
                 return E_INVALIDARG;
             }
-            return openFile(width, path, mode >>> 0, 0, false, out);
+            return openFile(width, path, mode, 0, false, out);
         },
     });
 
@@ -714,12 +714,12 @@ export function createStreams(host){
                 + 'DWORD dwAttributes, BOOL fCreate, IStream *pstmTemplate, IStream **ppstm)',
             /** @param {number[]} args */
             handler: ([path, mode, attributes, create, , out])=>{
-                if (((mode >>> 0) & STGM_TRANSACTED) !== 0 && (mode & STGM_ACCESS) === STGM_READ)
+                if ((mode & STGM_TRANSACTED) !== 0 && (mode & STGM_ACCESS) === STGM_READ)
                 {
                     answerPtr(out, 0);
                     return E_INVALIDARG;
                 }
-                return openFile('W', path, mode >>> 0, attributes >>> 0, create !== 0, out);
+                return openFile('W', path, mode, attributes, create !== 0, out);
             },
         },
 
@@ -733,8 +733,7 @@ export function createStreams(host){
                 let stream = 0;
                 try
                 {
-                    const from = wholeAddress(initial);
-                    if (from && !backing.write(0, from, size >>> 0))
+                    if (initial && !backing.write(0, initial, size))
                     {
                         return 0;
                     }

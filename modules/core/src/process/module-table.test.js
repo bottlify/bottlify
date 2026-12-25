@@ -101,8 +101,15 @@ test('a module marked loaded brings in what it imports, each told once, and list
     assert.deepEqual(told, ['user32.dll', 'kernel32.dll', 'ntdll.dll', 'gdi32.dll']);
     table.markLoaded(table.named('kernel32'));
     assert.equal(told.length, 4, 'a loaded module is not told again');
-    assert.deepEqual(table.loaded().map(module=>module.name),
-        ['ntdll.dll', 'kernel32.dll', 'gdi32.dll', 'user32.dll']);
+    const names = ()=>table.loaded().map(module=>module.name);
+    assert.deepEqual(names(), told, 'in the order of loading, not of coming');
+    table.setMain(record('app.exe', 0x00400000), 'app.exe');
+    const kernel = /** @type {any} */ (table.named('kernel32'));
+    kernel.loaded = false;
+    assert.deepEqual(names(), ['app.exe', 'user32.dll', 'ntdll.dll', 'gdi32.dll'],
+        'the program first');
+    table.markLoaded(kernel);
+    assert.equal(names().at(-1), 'kernel32.dll', 'loaded again, at the tail');
     assert.equal(table.named('ole32')?.loaded, false);
 });
 

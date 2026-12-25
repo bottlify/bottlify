@@ -19,7 +19,7 @@ import {
     REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
 } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { inView } from '../advapi32/wow64-registry.js';
+import { pathInView } from '../advapi32/wow64-registry.js';
 import { pourFile } from '../common/pour-file.js';
 import { saveFile } from '../common/save-file.js';
 import { streamFile } from '../kernel32/vfs.js';
@@ -341,7 +341,7 @@ const registryRootId = (engine, root)=>(root === -1
 export function registryPath(engine, root, path, wide){
     const id = registryRootId(engine, root);
     return engine.session.machine?.amd64 !== true || id === undefined ? path
-        : inView(id, path.split('\\').filter(Boolean), wide ? 64 : 32).join('\\');
+        : pathInView(id, path, wide ? 64 : 32);
 }
 
 /**

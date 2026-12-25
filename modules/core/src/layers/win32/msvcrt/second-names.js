@@ -25,7 +25,7 @@
  */
 
 import { ORIGINAL_EXPORT } from './invalid-parameter.js';
-import { argBytesOf, partsOf } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 /** @param {string} text */
 const names = text=>text.trim().split(/\s+/);
@@ -331,17 +331,8 @@ function withLocale(entry, name){
     if (entry.sig !== undefined)
     {
         const { result, params } = partsOf(entry.sig);
-        // A variadic's locale is not the last of its arguments: the entry says its own.
-        if (params.trim().endsWith('...'))
-        {
-            delete spec.sig;
-            spec.argBytes ??= argBytesOf(entry) + 4;
-        }
-        else
-        {
-            spec.sig = `${result} ${name}(${/^(?:void)?$/i.test(params.trim()) ? '' : `${params}, `}`
-                + '_locale_t locale)';
-        }
+        spec.sig = `${result} ${name}(${/^(?:void)?$/i.test(params.trim()) ? '' : `${params}, `}`
+            + '_locale_t locale)';
     }
     return spec;
 }

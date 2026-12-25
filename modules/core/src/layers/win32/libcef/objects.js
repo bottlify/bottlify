@@ -15,7 +15,7 @@
  */
 
 import { struct } from '../../../system/layout.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 
 /** cef_base_ref_counted_t: size_t size and four calls. */
 export const CEF_BASE = struct([['size', 'ptr'], ['add_ref', 'ptr'], ['release', 'ptr'],
@@ -23,14 +23,8 @@ export const CEF_BASE = struct([['size', 'ptr'], ['add_ref', 'ptr'], ['release',
 
 /**
  * @typedef {Object} CefMethod
- * @property {string} name
- * @property {number} [argBytes]  Counting the structure itself.
- * @property {string} [sig]  The signature that declares the call (`shapeOf`); without `this`.
+ * @property {string} sig  Its C prototype, the structure itself the first parameter.
  * @property {(state: any, args: number[], self: number) => any} handler
- * @property {number[]} [quadwords]
- * @property {Record<number, 'f32' | 'f64'>} [floats]
- * @property {Record<number, number>} [structs]
- *           How a 64-bit caller passes wide arguments (the bridge's own words).
  *           Its arguments after the structure; what it answers.
  */
 
@@ -56,16 +50,19 @@ export function createCefObjects(host){
     /** The four reference calls every type shares. */
     let base = /** @type {number[] | null} */ (null);
     const baseCalls = ()=>{
+        /** @param {string} name @param {(self: number) => number} does */
+        const call = (name, does)=>host.register(`cef_base.${name}`,
+            { sig: `int ${name}(cef_base_t *self)`, handler: ([self])=>does(self) });
         base ??= [
-            host.register('cef_base.add_ref', { argBytes: 4, handler: ([self])=>{
+            call('add_ref', self=>{
                 const entry = live.get(self);
                 if (entry)
                 {
                     entry.refs++;
                 }
                 return 0;
-            } }),
-            host.register('cef_base.release', { argBytes: 4, handler: ([self])=>{
+            }),
+            call('release', self=>{
                 const entry = live.get(self);
                 if (!entry || --entry.refs > 0)
                 {
@@ -74,11 +71,9 @@ export function createCefObjects(host){
                 live.delete(self);
                 host.free?.(self);
                 return 1;
-            } }),
-            host.register('cef_base.has_one_ref', { argBytes: 4,
-                handler: ([self])=>(live.get(self)?.refs === 1 ? 1 : 0) }),
-            host.register('cef_base.has_at_least_one_ref', { argBytes: 4,
-                handler: ([self])=>((live.get(self)?.refs ?? 0) >= 1 ? 1 : 0) }),
+            }),
+            call('has_one_ref', self=>(live.get(self)?.refs === 1 ? 1 : 0)),
+            call('has_at_least_one_ref', self=>((live.get(self)?.refs ?? 0) >= 1 ? 1 : 0)),
         ];
         return base;
     };
@@ -96,17 +91,14 @@ export function createCefObjects(host){
         }
         if (!placed.has(type))
         {
-            placed.set(type, methods.map(method=>host.register(`${type}.${method.name}`, {
-                argBytes: argBytesOf(method),
-                ...method.floats ? { floats: method.floats } : {},
-                ...method.quadwords ? { quadwords: method.quadwords } : {},
-
-                ...method.structs ? { structs: method.structs } : {},
-                handler: args=>{
-                    const self = args[0];
-                    return method.handler(live.get(self)?.state, args.slice(1), self);
-                },
-            })));
+            placed.set(type, methods.map(method=>host.register(
+                `${type}.${partsOf(method.sig).name}`, {
+                    sig: method.sig,
+                    handler: args=>{
+                        const self = args[0];
+                        return method.handler(live.get(self)?.state, args.slice(1), self);
+                    },
+                })));
         }
         return /** @type {number[]} */ (placed.get(type));
     };

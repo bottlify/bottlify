@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { processBytes } from '../../../system/byte-range.js';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
 import { createWinsockFunctions } from './functions.js';
 import { createSocketRegistry } from './sockets.js';
@@ -380,6 +381,51 @@ test('select answers at once when something is ready', ()=>{
     fx.setDword(FDSET + 4, accepted);
     assert.equal(fx.call('select', [0, FDSET, 0, 0, 0]), 1);
     assert.equal(fx.dword(FDSET), 1, 'and rewrites the set with what is ready');
+    assert.equal(fx.dword(FDSET + 4), accepted);
+});
+
+test('a select that polls makes next to nothing: a program asks at every frame', async()=>{
+    const fx = fixture();
+    const { accepted } = connected(fx);
+    fx.setDword(TIMEVAL, 0);
+    fx.setDword(TIMEVAL + 4, 0);
+    const args = [0, FDSET, 0, 0, TIMEVAL];
+    const asked = ()=>{
+        fx.setDword(FDSET, 1);
+        fx.setDword(FDSET + 4, accepted);
+    };
+    // What the call reads and writes, by the test's own memory: four dwords, and the count.
+    const memory = await bytesPerCall(()=>{
+        asked();
+        fx.dword(FDSET);
+        fx.dword(FDSET + 4);
+        fx.dword(FDSET);
+        fx.dword(TIMEVAL);
+        fx.dword(TIMEVAL + 4);
+        fx.setDword(FDSET, 0);
+    });
+    const made = await bytesPerCall(()=>{
+        asked();
+        fx.call('select', args);
+    }) - memory;
+    assert.ok(made < 64, `${made} bytes a poll, ${memory} the memory's`);
+});
+
+test('two selects that wait at once each answer of their own sockets', async()=>{
+    const fx = fixture();
+    const { client, accepted } = connected(fx);
+    fx.setDword(FDSET, 1);
+    fx.setDword(FDSET + 4, accepted);
+    const first = fx.call('select', [0, FDSET, 0, 0, 0]);
+    fx.setDword(OUT, 1);
+    fx.setDword(OUT + 4, client);
+    fx.setDword(TIMEVAL, 0);
+    fx.setDword(TIMEVAL + 4, 10_000);
+    assert.equal(await fx.call('select', [0, OUT, 0, 0, TIMEVAL]), 0);
+    assert.equal(fx.dword(OUT), 0);
+    fx.put(BUFFER, 'x');
+    fx.call('send', [client, BUFFER, 1, 0]);
+    assert.equal(await first, 1);
     assert.equal(fx.dword(FDSET + 4), accepted);
 });
 
@@ -1448,7 +1494,7 @@ test('WSASocketA takes FROM_PROTOCOL_INFO from the description it is handed', ()
     fx.setDword(INFO + 76, AF_INET);
     fx.setDword(INFO + 88, SOCK_DGRAM);
     fx.setDword(INFO + 92, 17);
-    const made = fx.call('WSASocketA', [0xffffffff, 0xffffffff, 0xffffffff, INFO, 0, 1]);
+    const made = fx.call('WSASocketA', [-1, -1, -1, INFO, 0, 1]);
     assert.notEqual(made, INVALID_SOCKET);
     assert.equal(fx.registry.get(made).type, SOCK_DGRAM);
     const plain = fx.call('WSASocketA', [AF_INET, SOCK_STREAM, 6, 0, 0, 1]);
