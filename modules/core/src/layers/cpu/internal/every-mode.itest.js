@@ -386,7 +386,8 @@ for (const [where, layout] of Object.entries(LAYOUTS))
                         assert.equal(figures.framesMapped, mode.cork.flatSpace === false
                             || told('moved'), `seed ${seed}, ${name}, by ${by}: the run left`);
                         assert.equal(figures.readSwitchesBy.faulted.switched,
-                            Number(told('faulted')), `seed ${seed}, ${name}, by ${by}: reads tested`);
+                            Number(told('faulted')),
+                            `seed ${seed}, ${name}, by ${by}: reads tested`);
                         share += figures.translatedShare;
                         runs++;
                         for (const k of [0, 1])
