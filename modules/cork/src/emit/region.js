@@ -46,6 +46,8 @@
  */
 
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
+import { flagsApart, flagsChanged, flagsDefined, flagsRead, flagsUndefined, flagsWritten }
+    from '../decode/flag-word.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import {
@@ -5296,7 +5298,7 @@ export class RegionEmitter extends Reused {
     eagerWrite(mask){
         // Outside precise, an undefined flag is the emitter's to leave as it will.
         const left = ARITH & ~mask
-            & (this.context.precise === true ? ARITH : ~this.current.flagsUndefined);
+            & (this.context.precise === true ? ARITH : ~flagsUndefined(this.current));
         if ((mask & ARITH) === ARITH || (left & this.flagsAfter) === 0)
         {
             // All six are written, or the ones not are not read: nothing of
@@ -8082,8 +8084,7 @@ export class RegionEmitter extends Reused {
  * @param {import('../decode/decoder.js').Instruction} instruction
  */
 export function keepsFlags(instruction){
-    return ((instruction.flagsRead | instruction.flagsWritten | instruction.flagsUndefined)
-        & ARITH_FLAGS) === 0;
+    return flagsApart(instruction, ARITH_FLAGS);
 }
 
 // All flags tracked here are below bit 15.
@@ -8161,7 +8162,7 @@ export function planFlags(blocks, edges, startOf, precise){
         for (let k = instructions.length - 1; k >= 0; k--)
         {
             const ins = instructions[k];
-            const writes = (ins.flagsWritten | ins.flagsUndefined) & flags;
+            const writes = flagsChanged(ins) & flags;
             after[startOf[i] + k] = flags | (writes && shiftCount(ins) !== 0 ? LIVE : 0);
             flags = liveBefore(ins, flags, precise);
         }
@@ -8797,7 +8798,7 @@ function liveBefore(instruction, after, precise){
  * @param {import('../decode/decoder.js').Instruction} instruction
  */
 const flagsReadBy = instruction=>(instruction.faults === 'divide'
-    ? instruction.flagsRead | ARITH_FLAGS : instruction.flagsRead);
+    ? flagsRead(instruction) | ARITH_FLAGS : flagsRead(instruction));
 
 /**
  * The flags an instruction leaves no earlier record's value in. A shift or
@@ -8819,8 +8820,7 @@ function killedBy(instruction, precise, count){
     {
         return 0;
     }
-    return precise ? instruction.flagsWritten & ~instruction.flagsUndefined
-        : instruction.flagsWritten | instruction.flagsUndefined;
+    return precise ? flagsDefined(instruction) : flagsChanged(instruction);
 }
 
 /** What a loop that only reads may be made of (`readsOnlyLoop`): forms that lower inline. */
@@ -8864,7 +8864,7 @@ function recordAtEnd(block){
     for (let k = block.instructions.length - 1; k >= 0; k--)
     {
         const instruction = block.instructions[k];
-        if ((instruction.flagsWritten | instruction.flagsUndefined) !== 0)
+        if (flagsChanged(instruction) !== 0)
         {
             const kind = RECORDED.get(instruction.op);
             return kind === undefined ? null : { kind, width: widthCode(instruction.size) };
@@ -8885,7 +8885,7 @@ function relaxedFlagReads(block, into){
     for (let n = 0; n < block.instructions.length; n++)
     {
         const instruction = block.instructions[n];
-        if ((instruction.flagsRead & undefinedNow) !== 0)
+        if ((flagsRead(instruction) & undefinedNow) !== 0)
         {
             into.set(instruction.opcode, (into.get(instruction.opcode) ?? 0) + 1);
         }
@@ -8894,7 +8894,8 @@ function relaxedFlagReads(block, into){
         {
             continue;
         }
-        undefinedNow = (undefinedNow & ~instruction.flagsWritten) | instruction.flagsUndefined;
+        undefinedNow = (undefinedNow & ~flagsWritten(instruction))
+            | flagsUndefined(instruction);
     }
 }
 

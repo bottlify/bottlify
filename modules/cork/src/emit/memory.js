@@ -22,6 +22,7 @@ import { CRT_EFFECTS } from '../helpers.js';
 import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
+import { flagsWritten } from '../decode/flag-word.js';
 import { isX87Opcode } from '../decode/decoder.js';
 import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }
     from '../runtime/layout.js';
@@ -3379,7 +3380,7 @@ export function planLoop(instructions, long = false, codeBase = 0, descriptors){
         let strings = false;
         for (let i = 0; i < instructions.length; i++)
         {
-            forward &&= !(instructions[i].flagsWritten & DF);
+            forward &&= !(flagsWritten(instructions[i]) & DF);
         }
         // Group by entry register pair immediately. Once the stride is
         // known we can discard whole streams and resolve the two-access slots.

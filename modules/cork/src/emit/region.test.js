@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
+import { flagsChanged, flagsDefined, flagsRead } from '../decode/flag-word.js';
 import { random } from '../testing/sequences.js';
 import { instructionsOf } from '../../../../tools/lib/wasm-code.mjs';
 import { formRegion, inlineReturns } from '../region.js';
@@ -726,20 +727,20 @@ test('the flag liveness over a region is the walk of every instruction to a fixe
                 for (let k = instructions.length - 1; k >= 0; k--)
                 {
                     const ins = instructions[k];
-                    const { flagsWritten, flagsUndefined, flagsRead, op, prefixes } = ins;
+                    const { op, prefixes } = ins;
                     after[i][k] = flags;
                     const count = op === 'shl' ? ins.operands.at(-1) : undefined;
                     if (count?.kind === 'imm' && (Number(count.value) & 31) === 0)
                     {
                         continue;
                     }
-                    const writes = flagsWritten | flagsUndefined;
+                    const writes = flagsChanged(ins);
                     live[i][k] = Number((writes & flags) !== 0);
                     if (count?.kind !== 'reg' && !(op === 'cmps' && prefixes.rep))
                     {
-                        flags &= ~(precise ? flagsWritten & ~flagsUndefined : writes);
+                        flags &= ~(precise ? flagsDefined(ins) : writes);
                     }
-                    flags |= flagsRead | (ins.faults === 'divide' ? 0x8d5 : 0);
+                    flags |= flagsRead(ins) | (ins.faults === 'divide' ? 0x8d5 : 0);
                 }
                 if (flags !== liveIn[i])
                 {

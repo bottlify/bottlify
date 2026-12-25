@@ -21,6 +21,7 @@ import { memory64 as memory64Of } from '../wasm/features.js';
 import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
 import { blockState64, interpret64 } from '../interp64.js';
 import { MODE_64, decode } from '../decode/decoder.js';
+import { flagsDefined, flagsRead, flagsUndefined } from '../decode/flag-word.js';
 import { createRuntimeRunner64 } from './runtime-runner64.js';
 import {
     WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, createWasmInterpreter,
@@ -1001,7 +1002,7 @@ export function flagsLeftUndefined(state, read){
         {
             break;
         }
-        if ((instruction.flagsRead & undefinedFlags) !== 0)
+        if ((flagsRead(instruction) & undefinedFlags) !== 0)
         {
             return null;
         }
@@ -1024,8 +1025,8 @@ export function flagsLeftUndefined(state, read){
         }
         if (writes)
         {
-            const defined = instruction.flagsWritten & ~instruction.flagsUndefined;
-            undefinedFlags = (undefinedFlags & ~defined | instruction.flagsUndefined) & COMPARED;
+            const defined = flagsDefined(instruction);
+            undefinedFlags = (undefinedFlags & ~defined | flagsUndefined(instruction)) & COMPARED;
         }
     }
     return undefinedFlags;
