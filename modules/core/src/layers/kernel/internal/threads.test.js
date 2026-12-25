@@ -2868,6 +2868,39 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     assert.deepEqual(waits, [4], 'and took no wait of its own');
 });
 
+test('a ready thread bound to an executor that is busy is waited for at the bell, not in rounds'
+    + ' of asking', ()=>{
+    const { cpu, waits } = twoExecutors();
+    const [remote] = /** @type {any[]} */ (cpu.executors());
+    const bell = cpu.executorBell();
+    const wait = bell.wait;
+    let rung = 0;
+    bell.rung = ()=>rung;
+    // The other one ends its slice while this one waits at the bell for the third time.
+    bell.wait = (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+        rung += waits.length === 2 ? 1 : 0;
+        return wait(seen, ms);
+    };
+    let looks = 0;
+    remote.step = ()=>{
+        assert.ok(++looks < 50, 'it asks and asks');
+        return rung === 0 ? null : { instructions: 100, fault: null };
+    };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+    assert.equal(sched.runOnce().ran, main);
+    assert.equal(sched.processorOf(worker), 1);
+    sched.block(main, 'the worker');
+    const bound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'bound' });
+    bound.affinityMask = 2;
+    for (let turns = 0; sched.runOnce().elsewhere && rung === 0; turns++)
+    {
+        assert.ok(turns < 10);
+    }
+    assert.equal(waits.length, 3, 'one wait a look');
+});
+
 test('a thread ended while it runs on another executor runs there until its slice ends, and the'
     + ' executor is told to end it', ()=>{
     // TerminateThread of a thread on another processor: until that one's
