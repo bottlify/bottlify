@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { NORM_IGNORECASE, NORM_IGNORENONSPACE, NORM_IGNORESYMBOLS, SORT_DIGITSASNUMBERS,
-    SORT_STRINGSORT, compareText, sortKey } from './collation.js';
+    SORT_STRINGSORT, compareAscii, compareText, sortKey } from './collation.js';
 
 /** @param {Uint8Array} a @param {Uint8Array} b */
 const compareKeys = (a, b)=>{
@@ -85,4 +85,46 @@ test('word sorting keeps both direction marks and ignores a zero-width space', (
 
 test('numeric sorting counts all three Latin-1 superscripts as digits', ()=>{
     assert.equal(compareText('¹²³', '123', SORT_DIGITSASNUMBERS), 0);
+});
+
+test('ASCII texts compared in place order as their weights do, at either width', ()=>{
+    let seed = 7;
+    const draw = (/** @type {number} */ below)=>{
+        seed = Math.imul(seed, 1103515245) + 12345 >>> 0;
+        return (seed >>> 8) % below;
+    };
+    const bytes = new DataView(new ArrayBuffer(256));
+    const guest = { u8: (/** @type {number} */ at)=>bytes.getUint8(at),
+        u16: (/** @type {number} */ at)=>bytes.getUint16(at, true) };
+    // Few characters, so that many pairs are equal but for a later level.
+    const letters = 'aAbB-\'1 .+_\0\x01';
+    const seen = new Set();
+    for (let round = 0; round < 40000; round++)
+    {
+        const flags = [0, NORM_IGNORECASE, SORT_STRINGSORT, NORM_IGNORESYMBOLS,
+            NORM_IGNORECASE | SORT_STRINGSORT, NORM_IGNORENONSPACE][draw(6)];
+        const unit = /** @type {1 | 2} */ (1 + draw(2));
+        const texts = [0, 0].map(()=>Array.from({ length: draw(6) }, ()=>(draw(4) === 0
+            ? String.fromCharCode(draw(128)) : letters[draw(letters.length)])).join(''));
+        texts.forEach((text, which)=>[...text].forEach((character, at)=>(unit === 1
+            ? bytes.setUint8(which * 128 + at, character.charCodeAt(0))
+            : bytes.setUint16(which * 128 + at * 2, character.charCodeAt(0), true))));
+        const order = compareAscii(guest, 0, texts[0].length, 128, texts[1].length, unit, flags);
+        assert.equal(order, compareText(texts[0], texts[1], flags),
+            `${JSON.stringify(texts)} ${flags}`);
+        seen.add(order);
+    }
+    assert.equal(seen.size, 3);
+});
+
+test('a text to its terminator is compared in place, another than ASCII is not', ()=>{
+    const bytes = new Uint8Array(64);
+    const guest = { u8: (/** @type {number} */ at)=>bytes[at], u16: ()=>0 };
+    bytes.set([0x61, 0x62, 0, 0x7a], 0);
+    bytes.set([0x61, 0x62, 0, 0x79], 32);
+    assert.equal(compareAscii(guest, 0, -1, 32, -1, 1, 0), 0);
+    assert.equal(compareAscii(guest, 0, 4, 32, 4, 1, 0), 1);
+    bytes[33] = 0xe9;
+    assert.equal(compareAscii(guest, 0, -1, 32, -1, 1, 0), null);
+    assert.equal(compareAscii(guest, 0, 1, 0, 1, 1, SORT_DIGITSASNUMBERS), null);
 });

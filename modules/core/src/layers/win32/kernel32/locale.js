@@ -17,7 +17,7 @@ import { bestFit, codePages } from './codepages.js';
 import { ALTERNATE_SORTS, LOCALES, lcidOfName, localeByLcid, localeByName } from './locales.js';
 import { renderDate, renderTime } from './datetime-format.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
-import { compareText, isSymbol, sortKey } from './collation.js';
+import { compareAscii, compareText, isSymbol, sortKey } from './collation.js';
 import { isStringType, stringTypes } from './string-types.js';
 import { LCMAP_LINGUISTIC_CASING, LCMAP_SORTKEY, LCMAP_TITLECASE, mapText, validMapFlags }
     from './lcmap.js';
@@ -1023,15 +1023,34 @@ export function createLocaleFunctions(host){
     };
 
     /**
+     * `compareAscii` in the program's memory, null too where some of a text cannot be read: the
+     * reading of it whole says how far it goes.
+     *
+     * @param {number} first @param {number} firstLength @param {number} second
+     * @param {number} secondLength @param {1 | 2} unit @param {number} flags
+     */
+    const asciiOrder = (first, firstLength, second, secondLength, unit, flags)=>{
+        try
+        {
+            return compareAscii(guest, first, firstLength, second, secondLength, unit, flags);
+        }
+        catch
+        {
+            return null;
+        }
+    };
+
+    /**
      * CompareString's body: the flags checked against those the form takes,
      * both strings read, and compared.
      *
      * @param {number} flags @param {number} allowed
      * @param {number} first @param {number} firstLength
      * @param {number} second @param {number} secondLength
-     * @param {(address: number, count: number) => string} read
+     * @param {1 | 2} unit @param {number} [page]  of a narrow text
      */
-    const compareSpans = (flags, allowed, first, firstLength, second, secondLength, read)=>{
+    const compareSpans = (flags, allowed, first, firstLength, second, secondLength, unit,
+        page = 0)=>{
         if (first === 0 || second === 0)
         {
             return refuse(ERROR_INVALID_PARAMETER);
@@ -1040,7 +1059,13 @@ export function createLocaleFunctions(host){
         {
             return refuse(ERROR_INVALID_FLAGS);
         }
-        return compareStrings(read(first, firstLength), read(second, secondLength), flags);
+        const ordered = asciiOrder(first, anyNegative(firstLength), second,
+            anyNegative(secondLength), unit, flags);
+        return ordered !== null ? ordered + 2 : unit === 1
+            ? compareStrings(readAnsiIn(first, firstLength, page),
+                readAnsiIn(second, secondLength, page), flags)
+            : compareStrings(readWideCounted(first, firstLength),
+                readWideCounted(second, secondLength), flags);
     };
 
     /**
@@ -2477,8 +2502,8 @@ export function createLocaleFunctions(host){
                 const page = ((flags >>> 0) & LOCALE_USE_CP_ACP) !== 0 ? ANSI_CODE_PAGE
                     : record.ansi || ANSI_CODE_PAGE;
                 return compareSpans(flags >>> 0, COMPARE_FLAGS & ~SORT_DIGITSASNUMBERS,
-                    wholeAddress(first), firstLength | 0, wholeAddress(second), secondLength | 0,
-                    (address, length)=>readAnsiIn(address, length, page));
+                    wholeAddress(first), firstLength | 0, wholeAddress(second), secondLength | 0, 1,
+                    page);
             },
         },
 
@@ -2488,7 +2513,7 @@ export function createLocaleFunctions(host){
             handler: ([locale, flags, first, firstLength, second, secondLength])=>(
                 localeOf(locale >>> 0) === null ? refuse(ERROR_INVALID_PARAMETER)
                     : compareSpans(flags >>> 0, COMPARE_FLAGS, wholeAddress(first), firstLength | 0,
-                        wholeAddress(second), secondLength | 0, readWideCounted)),
+                        wholeAddress(second), secondLength | 0, 2)),
         },
 
         CompareStringEx: {
@@ -2498,7 +2523,7 @@ export function createLocaleFunctions(host){
             handler: ([name, flags, first, firstLength, second, secondLength])=>(
                 localeOfName(wholeAddress(name)) === null ? refuse(ERROR_INVALID_PARAMETER)
                     : compareSpans(flags >>> 0, COMPARE_FLAGS, wholeAddress(first), firstLength | 0,
-                        wholeAddress(second), secondLength | 0, readWideCounted)),
+                        wholeAddress(second), secondLength | 0, 2)),
         },
 
         /**

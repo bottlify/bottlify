@@ -34,6 +34,7 @@ import { blockLayouts } from './teb.js';
 import { setSystemTime, systemTimeToMs } from './filetime.js';
 import { formatMessageText, messageArguments } from './format-message.js';
 import { systemMessage } from './system-messages.js';
+import { compareAscii } from './collation.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
 import { probed } from '../ntdll/probe.js';
@@ -521,10 +522,11 @@ export function createSystemFunctions(host){
             {
                 return Math.sign((first >>> 0 === 0 ? 0 : 1) - (second >>> 0 === 0 ? 0 : 1));
             }
-            const read = (/** @type {number} */ address)=>program.text(address, wide,
-                MAX_STRING * (wide ? 2 : 1));
-            return compareStrings(read(wholeAddress(first)), read(wholeAddress(second)),
-                flags) - 2;
+            const width = wide ? 2 : 1;
+            return compareAscii(program, wholeAddress(first), -1, wholeAddress(second), -1, width,
+                flags) ?? compareStrings(
+                program.text(wholeAddress(first), wide, MAX_STRING * width),
+                program.text(wholeAddress(second), wide, MAX_STRING * width), flags) - 2;
         }),
     });
 
