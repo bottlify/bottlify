@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StoredBlocks } from './stored-blocks.js';
+import { blocksOf } from './stored-blocks.fixture.js';
 import { keyOf } from './entries.js';
 
 /** A seeded generator, so a failure names its case. @param {number} seed */
@@ -31,7 +32,7 @@ test('stored blocks answer as the map they were made from, through a record and 
     {
         const next = random(seed);
         const map = someBlocks(next, 2000);
-        const blocks = StoredBlocks.fromBytes(StoredBlocks.fromMap(map).bytes().slice());
+        const blocks = StoredBlocks.fromBytes(blocksOf(map).bytes().slice());
         assert.equal(blocks.size, map.size);
         for (const [block, owner] of map)
         {
@@ -82,8 +83,8 @@ test('a record with pieces appended to it reads as the map with the later owners
         {
             added.set(block, keyOf(0x12345, 1));
         }
-        const first = StoredBlocks.fromMap(map).bytes();
-        const piece = StoredBlocks.fromMap(added).bytes();
+        const first = blocksOf(map).bytes();
+        const piece = blocksOf(added).bytes();
         const record = new Uint8Array(first.length + piece.length);
         record.set(first);
         record.set(piece, first.length);
@@ -111,7 +112,7 @@ test('blocks sorted from a map are laid out once, not copied again to their leng
     let blocks;
     try
     {
-        blocks = StoredBlocks.fromMap(map);
+        blocks = blocksOf(map);
     }
     finally
     {
@@ -126,7 +127,7 @@ test('blocks sorted from a map are laid out once, not copied again to their leng
 });
 
 test('an aligned owned record is the block table, a loan or unaligned record is not', ()=>{
-    const record = StoredBlocks.fromMap(new Map([[keyOf(1, 0), keyOf(2, 0)]])).bytes();
+    const record = blocksOf(new Map([[keyOf(1, 0), keyOf(2, 0)]])).bytes();
     assert.equal(StoredBlocks.fromBytes(record, true).words.buffer, record.buffer);
     assert.notEqual(StoredBlocks.fromBytes(record).words.buffer, record.buffer);
     const offset = new Uint8Array(record.length + 1);

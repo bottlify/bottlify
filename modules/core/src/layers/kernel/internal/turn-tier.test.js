@@ -38,3 +38,32 @@ test('a turn makes no numbers of its times before the last compiler has it', asy
     }, 0) / TURNS;
     assert.ok(made < 110, `${made} bytes a turn`);
 });
+
+test('a turn reads the machine\'s clock as its slice begins and as it ends, and no more', t=>{
+    // Each read is an object where V8 has not the caller in its last compiler, and in a game it
+    // was one there too: a turn asked nine times.
+    const saved = { saved: true };
+    const cpu = { ...oneExecutorCpu, captureContext: ()=>saved, restoreContext(){},
+        newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
+        runSlice: (/** @type {number} */ asked)=>asked };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    // One that waits in short periods has its gaps noted too.
+    main.shortWait = true;
+    sched.runOnce();
+    const { now } = performance;
+    let reads = 0;
+    performance.now = ()=>{
+        reads++;
+        return now.call(performance);
+    };
+    t.after(()=>{
+        performance.now = now;
+    });
+    const TURNS = 100;
+    for (let turn = 0; turn < TURNS; turn++)
+    {
+        sched.runOnce();
+    }
+    assert.ok(reads > 0 && reads <= TURNS * 2.1, `${reads / TURNS} reads a turn`);
+});

@@ -59,6 +59,7 @@ test('what a geometry shader made is drawn by a vertex stage that reads its plac
         translateShader(parsed(solidPixelShader([1, 0, 0, 1]))));
     assert.deepEqual(linked.unsupported, []);
     assert.match(linked.vertex, /@builtin\(vertex_index\) gsVertex: u32/);
+    assert.match(linked.vertex, /@builtin\(position\) @invariant position/);
     assert.match(linked.vertex, /o0 = gsVertices\[gsVertex \* 1u \+ 0u\];/);
 });
 

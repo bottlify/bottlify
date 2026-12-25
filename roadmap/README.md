@@ -13,9 +13,11 @@
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
+- **[`draw-parts.md`](draw-parts.md):** a draw makes again only its own part, by one mechanism for OpenGL and Direct3D, and what Direct3D needs of it (a plan).
 - **[`one-transport.md`](one-transport.md):** the guest's ring read by the graphics worker, and the engine's own copy of a context let go (a plan).
 - **[`direct3d.md`](direct3d.md):** Direct3D 11 and 12.
 - **[`opengl.md`](opengl.md):** OpenGL 2.0 to 4.6.
+- **[`large-rooms.md`](large-rooms.md):** the places in OpenGL that ask for a mebibyte or more in one piece.
 - **[`dotnet-layer.md`](dotnet-layer.md):** the .NET Framework as one shared layer per browser (a plan).
 - **[`gamehub.md`](gamehub.md):** GameHub, the extension that keeps the stores' accounts (a plan).
 - **[`decisions.md`](decisions.md):** behaviour chosen rather than derived from a specification.

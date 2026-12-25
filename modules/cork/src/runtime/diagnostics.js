@@ -566,31 +566,47 @@ export function createDiagnostics(state){
             interpretedFrom.set(at, { count: instructions, first: now, last: now });
         }
     };
+    /**
+     * What is kept of the first forced step at an address: the registers before it, the flags of
+     * the page each points at, which tell with the instruction what window a region found closed
+     * (a `held` leave), and the region the entry is a block of with the modes it was made in.
+     *
+     * @param {number} at @param {number} top @param {string} why
+     * @param {(() => number[]) | undefined} registers @param {number | undefined} vector
+     */
+    const firstForced = (at, top, why, registers, vector)=>{
+        const owner = rt.recordOf.get(entries.entryOf(at, top & 7));
+        const met = (registers?.() ?? []).map(value=>`${(value >>> 0).toString(16)}`
+            + `/${(pages.get(value >>> 12) ?? 0).toString(16)}`).join(' ');
+        return { count: 1, top,
+            why: vector === undefined ? why : `region ran nothing (${why} ${vector})`,
+            registers: met + (owner === undefined ? '' : ` in 0x${owner.entry.toString(16)}`
+                + `@${owner.entryTop}${owner.loose ? ' loose' : ''}`
+                + `${owner.wrapped ? ' wrapped' : ''}${owner.flat ? ' flat' : ''}`
+                + `${owner.checked ? ' checked' : ''}`
+                + ` ${rt.facts.blocks(owner.facts)} blocks`) };
+    };
     /** One turn the host forced an interpreted instruction through, for
      * the progress guarantee's diagnostics: where, at what x87 top, and why,
-     * kept for the busiest addresses (`forcedAt`), with the registers the first one
-     * met there before the step, and the flags of the page each points at: with the
-     * instruction they say which window a region found closed (a `held` leave).
+     * kept for the busiest addresses (`forcedAt`). It comes hundreds of times a second in a
+     * game's play, so its text is written for an address's first alone: `why` is a region's kind
+     * of exit where it has a `vector`, else the reason itself.
      * @param {number} [at] @param {number} [top] @param {string} [why]
-     * @param {() => number[]} [registers] */
-    const forcedStep = (at, top, why, registers)=>{
+     * @param {() => number[]} [registers] @param {number} [vector] */
+    const forcedStep = (at, top = -1, why = '', registers, vector)=>{
         forcedSteps++;
-        if (at !== undefined && (forcedAt.size < FORCED_KEPT || forcedAt.has(at)))
+        if (at === undefined)
         {
-            const values = forcedAt.has(at) ? [] : registers?.() ?? [];
-            // The region the entry is a block of, and the modes it was made in.
-            const owner = forcedAt.has(at) ? undefined
-                : rt.recordOf.get(entries.entryOf(at, (top ?? 0) & 7));
-            const one = forcedAt.get(at) ?? { count: 0, top: top ?? -1, why: why ?? '',
-                registers: values.map(value=>`${(value >>> 0).toString(16)}`
-                    + `/${(pages.get(value >>> 12) ?? 0).toString(16)}`).join(' ')
-                    + (owner === undefined ? '' : ` in 0x${owner.entry.toString(16)}`
-                        + `@${owner.entryTop}${owner.loose ? ' loose' : ''}`
-                        + `${owner.wrapped ? ' wrapped' : ''}${owner.flat ? ' flat' : ''}`
-                        + `${owner.checked ? ' checked' : ''}`
-                        + ` ${rt.facts.blocks(owner.facts)} blocks`) };
-            one.count++;
-            forcedAt.set(at, one);
+            return;
+        }
+        const met = forcedAt.get(at);
+        if (met !== undefined)
+        {
+            met.count++;
+        }
+        else if (forcedAt.size < FORCED_KEPT)
+        {
+            forcedAt.set(at, firstForced(at, top, why, registers, vector));
         }
     };
     // The numbers a slice's counters want, and nothing that costs more

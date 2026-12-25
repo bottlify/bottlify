@@ -39,6 +39,7 @@ import { visitRecordRanges, visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes, sourceAt } from '../internal/guest-span.js';
 import {
     compressedBytes as s3tcCompressedBytes, createS3tcDecoder, decodeS3tc as decodeS3tcOf,
+    encodeS3tc as encodeS3tcOf,
 } from '../../media/internal/s3tc.js';
 
 /**
@@ -668,6 +669,19 @@ export function decodeS3tc(bytes, format, width, height, into){
         }
     }
     return texels;
+}
+
+/**
+ * An S3TC image of RGBA texels: the blocks the GPU makes of them (`webgpu/internal/
+ * block-encoder.js`).
+ *
+ * @param {Uint8Array} texels @param {number} format  an S3TC one
+ * @param {number} width @param {number} height
+ */
+export function encodeS3tc(texels, format, width, height){
+    const blocks = new Uint8Array(compressedBytes(format, width, height));
+    encodeS3tcOf(texels, S3TC_KIND[format], width, height, blocks);
+    return blocks;
 }
 
 /**

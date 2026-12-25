@@ -118,13 +118,14 @@ function framebufferStatus(fbo){
         {
             return GL.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
         }
-        const sized = attachment.kind === 'texture'
-            ? attachment.texture.levels.get(attachedLevelKey(attachment))?.sized
-            : null;
-        if (sized && (sized.compressed || sized.packing === 'rgb9e5'
+        const level = attachment.kind === 'texture'
+            ? attachment.texture.levels.get(attachedLevelKey(attachment)) : null;
+        const sized = level?.sized;
+        if (level?.compressedFormat !== undefined
+            || sized && (sized.compressed || sized.packing === 'rgb9e5'
             || (attachment.kind === 'texture' && attachment.texture.target === GL.TEXTURE_3D)))
         {
-            // What this renderer cannot draw into: a shared exponent (WebGPU
+            // What this renderer cannot draw into: blocks, a shared exponent (WebGPU
             // renders none), a slice of a 3D texture.
             return GL.FRAMEBUFFER_UNSUPPORTED;
         }

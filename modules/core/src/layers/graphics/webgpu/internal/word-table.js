@@ -36,13 +36,14 @@ const sameWords = (stored, words, count)=>{
  *
  * @template V
  * @param {(words: Int32Array, count: number) => V} make  the value of words not met before
- * @returns {(words: Int32Array, count: number) => V}
+ * @returns {((words: Int32Array, count: number) => V) & { held: () => number }}  `held`: how many
  */
 export function createWordTable(make){
     /** @type {Map<number, { words: Int32Array, value: V }[]>} */
     const buckets = new Map();
     let size = 0;
-    return (words, count)=>{
+    /** @param {Int32Array} words @param {number} count */
+    const find = (words, count)=>{
         const hash = fnv1aKey(words, count);
         const bucket = buckets.get(hash);
         if (bucket !== undefined)
@@ -73,4 +74,5 @@ export function createWordTable(make){
         size++;
         return entry.value;
     };
+    return Object.assign(find, { held: ()=>size });
 }

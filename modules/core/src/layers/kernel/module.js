@@ -372,6 +372,7 @@ export function createKernelModule(){
                 // The guest's clock, which is what a timed wait is timed against
                 // and what the scheduler moves when every thread is waiting on one.
                 now: ()=>state.clock.virtualTime(),
+                guestTimes: state.clock.reading(),
                 ...hostClock.virtual ? { wall: hostClock.now } : {},
                 runsAgain: thread=>state.sync?.runsAgain(thread),
                 // Moved *to* the deadline rather than *by* an interval, because

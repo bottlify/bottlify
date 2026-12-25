@@ -87,6 +87,9 @@ export const ENDLESS = {
         graphics: true },
     d3d11: { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0 }),
         graphics: true },
+    // Its draws through a geometry shader: compute passes before each.
+    'd3d11-geometry': { program: ()=>d3d11FramesProgram({ frames, draws, queries: 0, saves: 0,
+        geometry: true }), graphics: true },
     // The same with their memory where a game's lies, each address a number V8 boxes.
     'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
         graphics: true },
@@ -96,6 +99,9 @@ export const ENDLESS = {
     // A game's level: draws by many shaders, each with textures and samplers of its own.
     'd3d9-scene': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
         materials: 4 }), graphics: true, settle: 9000 },
+    // The same where a big game's memory lies: past 1 GiB each address is a number V8 boxes.
+    'd3d9-scene-high': { program: ()=>d3d9SceneProgram({ draws: 96, kinds: 96, textures: 96,
+        materials: 4, high: true }), graphics: true, settle: 9000 },
     'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
         high: true }), graphics: true },
 };

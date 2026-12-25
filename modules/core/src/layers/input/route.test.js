@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { CORNER, createInputRoute } from './route.js';
 
 /**
@@ -118,4 +119,9 @@ test('a click\'s press comes on a frame after its move, for a menu that hit-test
         hovered = { ...cursor.at };
     }
     assert.deepEqual(taken, [{ x: 400, y: 215 }]);
+});
+
+test('a frame with nothing queued makes nothing', async()=>{
+    const route = createInputRoute(()=>{});
+    assert.ok(await bytesPerCall(()=>{ route.tick(); }) < 4);
 });

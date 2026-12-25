@@ -185,8 +185,9 @@ test('a stored block is fetched into its room in the run\'s cache, no array of t
             assert.ok(views.every(view=>view.length === BLOCK));
             for (const part of read)
             {
-                assert.ok(views.some(view=>view.buffer === part.buffer
-                    && view.byteOffset === part.byteOffset),
+                // By place: the run's memory grown meanwhile, its buffer is another object.
+                assert.ok(part.buffer instanceof SharedArrayBuffer
+                    && views.some(view=>view.byteOffset === part.byteOffset),
                 'what a read finds is where the source wrote it');
             }
         }
@@ -197,7 +198,7 @@ test('a stored block is fetched into its room in the run\'s cache, no array of t
     });
 
 test('a block that lands damaged is asked for again, checked where it landed; one that never '
-    + 'lands whole leaves nothing reserved', async()=>{
+    + 'lands whole leaves nothing reserved, and those that came whole beside it stay', async()=>{
     const { file, container } = await containerOf('SDZS');
     const fetch = fromBytes(container);
     let damage = 1;
@@ -229,12 +230,57 @@ test('a block that lands damaged is asked for again, checked where it landed; on
     {
         await assert.rejects(readOf(broken.bundle, 0, file.length), /did not arrive in 2 attempts/);
         const held = broken.run.under('blocks/');
-        assert.deepEqual([held.bodies, held.bytes], [0, 0],
-            'no room or packed bytes left reserved');
+        assert.deepEqual([held.bodies, held.bytes], [3, 3 * BLOCK],
+            'no room or packed bytes left reserved for it');
     }
     finally
     {
         broken.close();
+    }
+});
+
+test('blocks are checked on the unpacker\'s thread once it is there: the engine\'s is not held by '
+    + 'them, damage found or not', async()=>{
+    // Two halves, the second past what a read of the first asks ahead.
+    const size = READ_AHEAD_BYTES / 4;
+    const { file, container } = await containerOf('SDZSSSSSSSSSSDZS', size);
+    const fetch = fromBytes(container);
+    let damage = 0;
+    /** Told of each place as it is filled, as a fetch that streams tells.
+     * @type {import('../bundle-fetch.js').BundleFetch} */
+    const streamed = async(offset, places, /** @type {any} */ watch)=>{
+        const into = [...places];
+        await fetch(offset, places);
+        for (const [place, view] of into.entries())
+        {
+            if (view instanceof Uint8Array && inBlocks(offset, container))
+            {
+                view[view.length - 1] ^= damage-- > 0 ? 0xff : 0;
+                watch?.filled?.(place);
+            }
+        }
+    };
+    const run = await mounted(streamed, { budget: 64 << 20 });
+    try
+    {
+        const far = size * 12;
+        assert.ok(Buffer.from(file.buffer, 0, size).equals(await readOf(run.bundle, 0, size)));
+        while (run.bundle.unpacked().blocks === 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        const before = run.bundle.unpacked().blocks;
+        damage = 1;
+        assert.ok(Buffer.from(file.buffer, far).equals(
+            await readOf(run.bundle, far, file.length - far)));
+        assert.equal(run.retries.length, 1);
+        assert.match(run.retries[0].reason, /arrived damaged/);
+        assert.ok(run.bundle.unpacked().blocks - before >= 5,
+            'the four, stored ones too, and the damaged one again');
+    }
+    finally
+    {
+        run.close();
     }
 });
 

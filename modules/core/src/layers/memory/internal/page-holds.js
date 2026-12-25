@@ -22,6 +22,8 @@
  * indices, their bounds first and then the list - may find the two apart.
  */
 
+import { KeptList } from '../../../system/kept-list.js';
+
 /**
  * What reads pages where they lie (a graphics root's lender): asked of every page a
  * write or a trapped store reaches.
@@ -123,8 +125,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         closed[tail++] = hold;
     };
     /** The records of ranges opened, for the next: a program lends hundreds a frame.
-     * @type {Hold[]} */
-    const spare = [];
+     * @type {KeptList<Hold>} */
+    const spare = new KeptList();
     /** @param {number} address @param {number} length @param {PageReader} reader
      * @param {boolean} walked @returns {Hold} */
     const recordOf = (address, length, reader, walked)=>{

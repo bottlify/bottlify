@@ -12,6 +12,7 @@ import { createSharedCode, sharedCodeBytes }
     from '../../cork/src/runtime/shared-code.js';
 import { openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
 import { createApp } from './app.js';
+import { parkedCallers } from './process/run-waits.js';
 import { processController } from './process/controller.js';
 import { pointersOf, shapeOf } from './system/signature.js';
 
@@ -90,7 +91,7 @@ test('engine allocation of an executor\'s own stores into code, none of which it
     });
 
 /** A run loop over layers that answer nothing, for so many turns a run. @param {any} parts */
-function idleController({ runOnce, suspended = ()=>0 }){
+function idleController({ runOnce, suspended = ()=>0, idlers = parkedCallers() }){
     const zero = ()=>0;
     const none = ()=>null;
     const loop = { left: 0, retired: 0 };
@@ -105,7 +106,8 @@ function idleController({ runOnce, suspended = ()=>0 }){
                     loop.retired += data.instructions;
                 }
             } },
-        bridge: { waitingOnHost: zero, suspended, failure: none }, idlers: { value: [] },
+        bridge: { waitingOnHost: zero, suspended, failure: none }, idlers,
+        clock: { virtualTime: zero }, nextTimerDue: none, nextDeadlineMs: none,
         clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
         pacing: { yield: none, now: zero }, showVideoFrame: nothing,
     });
@@ -123,6 +125,28 @@ test('a scheduler turn with no host call suspended allocates nothing', async t=>
     assert.ok(loop.retired > 0);
     t.diagnostic(String(heap / turns));
     assert.ok(heap / turns < 8, `${heap / turns} bytes a turn`);
+});
+
+test('callers parked on an empty queue share what a turn makes to let them look', async t=>{
+    const idlers = parkedCallers();
+    const { drive } = idleController({ idlers, runOnce: ()=>({ ran: true, instructions: 1 }) });
+    let looks = 0;
+    const caller = async()=>{
+        while (looks >= 0)
+        {
+            await idlers.park();
+            looks++;
+        }
+    };
+    const callers = [caller(), caller(), caller()];
+    await drive(4);
+    assert.equal(looks, 15, 'each looked once a turn, the one that ends the run too');
+    const { heap } = await allocationPerAwait(()=>drive(256), { calls: 32 });
+    t.diagnostic(String(heap / 256));
+    assert.ok(heap / 256 < 1500, `${heap / 256} bytes a turn of three`);
+    looks = -Infinity;
+    idlers.look();
+    await Promise.all(callers);
 });
 
 test('a suspended host call goes on between two turns', async()=>{

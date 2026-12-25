@@ -5,23 +5,33 @@
  */
 
 /**
- * The thread a bundle's compressed blocks are unpacked on (`unpacker.js`): each from where its
- * packed bytes lie in the run's memory straight into its room there. It is told once where the
- * words blocks are handed over by lie, and holds nothing of the run between two blocks.
+ * The thread a bundle's blocks are checked and unpacked on (`unpacker.js`): each from where its
+ * packed bytes lie in the run's memory straight into its room there, which a stored one lies in
+ * already. It is told once where the words blocks are handed over by lie, and holds nothing of
+ * the run between two blocks.
  */
 
 import '../system/last-words.js';
 import { bufferReaching } from '@bottlify/cellar';
+import { crc32 } from '../system/hash.js';
 import { inflateRaw } from '../system/recode.js';
 import { decompressZstd } from '../zstd.js';
 import { Codec } from '../layers/filesystem/internal/bundle/codec.js';
-import { SLOTS, openDesk } from './unpacker-desk.js';
+import { DAMAGED, NOT_MADE, SLOTS, openDesk } from './unpacker-desk.js';
 
 /** @param {any} memory @param {import('./unpacker-desk.js').Job} job */
-async function unpack(memory, { codec, from, packed, to, length }){
+async function unpack(memory, { codec, from, packed, to, length, crc }){
     const end = Math.max(from + packed, to + length);
     const buffer = memory instanceof WebAssembly.Memory ? bufferReaching(memory, end) : memory;
     const bytes = new Uint8Array(buffer, from, packed);
+    if (crc !== null && crc32(bytes) !== crc)
+    {
+        return DAMAGED;
+    }
+    if (codec === Codec.STORED)
+    {
+        return packed;
+    }
     const room = new Uint8Array(buffer, to, length);
     const made = codec === Codec.ZSTD ? decompressZstd(bytes, length, room)
         : await inflateRaw(bytes, room);
@@ -43,7 +53,7 @@ async function work({ memory, at }){
             {
                 idle = false;
                 // One that cannot be unpacked here is the engine's to try, and to say why.
-                desk.done(slot, await unpack(memory, job).catch(()=>-1));
+                desk.done(slot, await unpack(memory, job).catch(()=>NOT_MADE));
             }
         }
         if (idle)

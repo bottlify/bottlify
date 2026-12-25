@@ -249,7 +249,7 @@ export const linkable = value=>prepare(value, undefined, 0);
 
 /**
  * The engine's end: `event` tells the page, never waiting for it; `handlers` answer the
- * page's `engine.request`, `input`, `visibility` and `leaving`. An event the link refuses is lost,
+ * page's `engine.request`, `input` and `visibility`. An event the link refuses is lost,
  * counted (`figures`) and said once (`said`); one refused because the link closed is not:
  * its run is over. A long value goes in a place of `run`, this thread's part of the run's
  * memory (`linkSide`).

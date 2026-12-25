@@ -331,6 +331,17 @@ test('a forced step keeps the first registers met there, each with its page\'s f
         [`0x${CODE.toString(16)} x2 top 0 held [5004/1 10/0]`]);
 });
 
+test('a forced step at an address met before makes nothing, and tells why it first came',
+    async()=>{
+        const m = machine();
+        const registers = ()=>[1];
+        const step = ()=>m.runtime.forcedStep(CODE, 0, 'untranslated', registers, 7);
+        step();
+        assert.ok(await bytesPerCall(step) < 4);
+        const [said] = m.runtime.diagnostics().forcedAt ?? [];
+        assert.match(said, /top 0 region ran nothing \(untranslated 7\) \[1\/0\]$/);
+    });
+
 test('a callee formed into its caller, entered by another, gets a region of its own', async()=>{
     // caller: mov ebx, ecx; mov edx, [ebx+4]; push eax; call callee; dec dword [ebx+0x100]; hlt
     // callee: mov eax, [esp+4]; ret 4. The caller's window through ebx, a store's, is

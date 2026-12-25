@@ -75,6 +75,8 @@ export const SAID_STRINGS = 1024;
  * side says back.
  *
  * @typedef {import('./ring.js').RootRings} RootRings
+ * @typedef {{ fences: number, ms: number, mostMs: number, bytes: number, kind: string }} FencedFor
+ *     the calls that waited for one reason; `bytes` and `kind`, the longest wait's
  */
 
 /** How many calls go between two readings of the clock for a batch the turn has kept too long. */
@@ -447,6 +449,31 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** `openFlushes`: batches sent while a call's record was open, which cuts it - none. */
     const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, unlent: 0,
         openFlushes: 0 };
+    /**
+     * The fences by why a range was not lent, their time, and the longest of each with the
+     * bytes it waited for and what they were.
+     *
+     * @type {Record<string, FencedFor>}
+     */
+    const fencedFor = {};
+    /** What the next fence waits for. */
+    const fencing = { why: '', kind: '', bytes: 0 };
+    /** @param {number} ms  how long it waited */
+    const fencedOver = ms=>{
+        sent.fenceMs += ms;
+        const one = fencedFor[fencing.why || 'asked by a call'] ??= { fences: 0, ms: 0, mostMs: 0,
+            bytes: 0, kind: '' };
+        one.fences++;
+        one.ms += ms;
+        if (ms >= one.mostMs)
+        {
+            one.mostMs = ms;
+            one.bytes = fencing.bytes;
+            one.kind = fencing.kind;
+        }
+        fencing.why = fencing.kind = '';
+        fencing.bytes = 0;
+    };
     /** What the receiver said back, by type. */
     /** @type {Record<string, number>} */
     const received = {};
@@ -527,6 +554,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }
     };
 
+    /** @type {(() => void) | null} */
+    let unkept = null;
     /** @param {any} message  what the receiver said */
     const receive = message=>{
         // Closed here, the root has ended and its process with it: what the
@@ -613,6 +642,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 break;
             case 'divergence':
                 on.divergence?.(message.api, message.detail, message.severity);
+                break;
+            case 'unkept':
+                unkept?.();
                 break;
             case 'lost':
                 on.lost?.();
@@ -832,13 +864,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             back.drain();
             if (fenced >= number || failure || ended)
             {
-                sent.fenceMs += now() - started;
+                fencedOver(now() - started);
                 return;
             }
             const left = deadline - now();
             if (left <= 0 || heardBy(seen, left) === 'closed')
             {
-                sent.fenceMs += now() - started;
+                fencedOver(now() - started);
                 on.divergence?.('graphics', 'a call waited for the graphics worker to read'
                     + ' what it could not lend, and it did not: the program goes on over'
                     + ' bytes it may not have read', 'loss');
@@ -977,9 +1009,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * end may wait already.
          *
          * @param {number} address @param {number} length
+         * @param {string} [kind] @param {string} [why]  not lent, in a report's words
          */
-        unlent(address, length){
+        unlent(address, length, kind = '', why = ''){
             sent.unlent += length;
+            fencing.why ||= why;
+            fencing.kind ||= kind;
+            fencing.bytes += length;
             const kept = keepFrames(address, length);
             if (kept === null)
             {
@@ -1211,6 +1247,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** Whether it was closed here, or both rings by the other side. */
         closed: ()=>ended || (out.closed() && back.closed()),
+        /** @param {() => void} whom  told that the played side lacks a client range it was named */
+        onUnkept(whom){
+            unkept = whom;
+        },
 
         /** How many presents the played side still owes. */
         behind: ()=>presents - presented,
@@ -1220,6 +1260,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * this thread, and the ring's records, parts and waits for room (`openRingOut`).
          */
         sent: ()=>({ ...sent, ...out.figures() }),
+        /** The fences by why (`FencedFor`). */
+        fencedFor: ()=>fencedFor,
 
         /** What the played side said back so far, by type. */
         received: ()=>({ ...received }),

@@ -21,7 +21,7 @@ import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
-import { KEPT_BYTES, localKeep } from './kept-ranges.js';
+import { KEPT_BYTES, KEPT_FRAMES, localKeep } from './kept-ranges.js';
 import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
@@ -640,6 +640,66 @@ for (const [name, shorter] of /** @type {[string, number][]} */ ([['their size',
         });
 }
 
+test('a client range drawn in every frame is never too old, whatever the device has presented',
+    async()=>{
+        const gpu = createFakeDevice();
+        const backend = createBackend({ scratches: testScratch, device: gpu.device,
+            queue: gpu.queue, presentTo: ()=>{} });
+        const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+            createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+        const memory = { guest: portOver(new Uint8Array(0x20000)) };
+        const keep = localKeep(memory.guest, ()=>1);
+        /** @type {any} */
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory,
+            gpu: renderer, divergence: ()=>{}, keep });
+        context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+        // Swaps the device shows nothing of: a pixel buffer's, or a window's that is gone.
+        for (let swap = 0; swap < 3 * KEPT_FRAMES; swap++)
+        {
+            context.glDrawElements(GL.TRIANGLES, 1024, GL.UNSIGNED_INT, 0x10000);
+            keep.frame();
+        }
+        assert.equal(keep.figures().aged, 0);
+    });
+
+test('the device buffers of client ranges no draw reads any more are given back', async()=>{
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{} });
+    const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }), divergence: ()=>{} });
+    const memory = { guest: portOver(new Uint8Array(0x20000)) };
+    memory.guest.contiguous = ()=>null;
+    const keep = localKeep(memory.guest, null);
+    /** @type {any} */
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory, gpu: renderer,
+        divergence: ()=>{}, keep });
+    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, 12, 0x100);
+    for (let n = 0; n < 8; n++)
+    {
+        context.glDrawElements(GL.TRIANGLES, 1024 + n * 512, GL.UNSIGNED_INT, 0x10000);
+    }
+    const held = ()=>gpu.calls.filter(call=>call.op === 'createBuffer'
+        && /^gl-kept-client-range/.test(call.descriptor.label ?? '')
+        && !call.createBuffer.destroyed).length;
+    const swap = async(/** @type {number} */ times)=>{
+        for (let k = 0; k < times; k++)
+        {
+            renderer.present(context);
+            keep.frame();
+            await renderer.settled();
+        }
+    };
+    await swap(1);
+    assert.ok(held() >= 8);
+    await swap(3 * KEPT_FRAMES);
+    assert.equal(held(), 0);
+});
+
 test('arrays in client memory are copied by the range the indices reach', async()=>{
     const r = rig();
     const { context } = r;
@@ -837,9 +897,8 @@ test('draws alternating between two states build the pipeline key of each state 
         context.glVertex2f(8, 8);
         context.glEnd();
     };
-    // A game's frame alternates a few states, draw by draw: the key, a
-    // string of a hundred-odd characters, is built for the first draw of
-    // each and named again after.
+    // A game's frame alternates a few states, draw by draw: a pipeline is made for the first
+    // draw of each and found again after.
     for (let i = 0; i < 6; i++)
     {
         if (i % 2 === 0)
@@ -854,8 +913,8 @@ test('draws alternating between two states build the pipeline key of each state 
     }
     await r.swap();
     const diag = r.renderer.diagnostics();
-    assert.equal(diag.keysBuilt, 2, 'one key a state');
-    assert.equal(diag.keysReused, 4, 'the other draws name one already built');
+    assert.deepEqual(diag.pipelinePart, { kept: 0, found: 6, made: 2, held: 2 },
+        'one made a state, the other draws find theirs');
 });
 
 test('a texture environment colour set again unchanged keeps the block; a new one reaches it',
@@ -2899,13 +2958,13 @@ test('a repeated draw state generates its source once and reuses it', async()=>{
     const diagnostics = r.renderer.diagnostics();
     // These two draws read the same three indices under the same state --
     // provably the same picture as one draw of six reading them twice over
-    // -- so the draw-joining pass below folds them into one; `prepared` and
-    // `preparedReused` still count generation per draw *attempt*, which is
-    // what this test is about.
+    // -- so the draw-joining pass below folds them into one; the pipeline is
+    // still counted per draw *attempt*, which is what this test is about.
     assert.equal(diagnostics.draws, 1, 'joined into one draw');
     assert.equal(diagnostics.merged, 1);
     assert.equal(diagnostics.prepared, 1, 'the source was generated for the first');
-    assert.equal(diagnostics.preparedReused, 1, 'and the second reused it');
+    assert.deepEqual(diagnostics.pipelinePart, { kept: 1, found: 1, made: 1, held: 1 },
+        'and the second kept it');
 });
 
 test('a changed draw state generates its source again', ()=>{

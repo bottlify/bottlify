@@ -32,7 +32,7 @@ import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
-import { StoredBlocks } from './stored-blocks.js';
+import { StoredBlocks, WORDS, putBlock } from './stored-blocks.js';
 
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** Null: none to be had. @typedef {import('./summary.js').RegionSummary | null} MaybeSummary */
@@ -642,6 +642,8 @@ export function createStore(state){
     })();
     /** The regions whose blocks are in the store's map already, sent by this runtime. */
     const sentBlocks = new WeakSet();
+    /** What a call that had nothing to send answers. */
+    const SENT = Promise.resolve();
     /**
      * Appends to the store's map the blocks of the regions published since the last call,
      * those it does not name with the same region already (a region the store gave this
@@ -650,8 +652,20 @@ export function createStore(state){
      * @param {any} store
      */
     const sendBlocks = store=>{
-        /** @type {Map<number, number>} */
-        const ours = new Map();
+        let most = 0;
+        for (const record of regions)
+        {
+            most += sentBlocks.has(record) ? 0 : record.slots.length;
+        }
+        return most === 0 ? SENT : appendBlocks(store, most);
+    };
+    /**
+     * Apart, so that a look that finds nothing new makes nothing.
+     * @param {any} store @param {number} most  how many blocks those not sent have
+     */
+    const appendBlocks = (store, most)=>{
+        const words = new Uint32Array(most * WORDS);
+        let ours = 0;
         /** @type {object[]} */
         const sent = [];
         for (const record of regions)
@@ -662,12 +676,13 @@ export function createStore(state){
             }
             sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
-            for (const slot of record.slots)
+            for (let i = 0; i < record.slots.length; i++)
             {
+                const slot = record.slots[i];
                 const block = keyOf(entries.eipOf(slot), entries.topOf(slot));
                 if (storedBlocks?.get(block) !== owner)
                 {
-                    ours.set(block, owner);
+                    putBlock(words, ours++, block, owner);
                 }
             }
         }
@@ -678,12 +693,13 @@ export function createStore(state){
                 sentBlocks.add(record);
             }
         };
-        if (ours.size === 0)
+        if (ours === 0)
         {
             marked();
-            return Promise.resolve();
+            return SENT;
         }
-        return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
+        const blocks = new StoredBlocks(words.subarray(0, ours * WORDS)).sortedCopy();
+        return store.append(blocksKey(), blocks.bytes()).then(marked, ()=>{});
     };
     /**
      * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock

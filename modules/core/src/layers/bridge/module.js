@@ -13,7 +13,7 @@ import { driven, isDriven } from './internal/drive.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
 import { roomDenied } from '../../system/byte-range.js';
-import { Line } from '../../system/line.js';
+import { KeptList } from '../../system/kept-list.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -354,8 +354,8 @@ export function createBridgeModule(){
                 }
                 return meeting;
             };
-            /** Those no call waits by. @type {Line<ReturnType<typeof createMeeting>>} */
-            const meetings = new Line();
+            /** Those no call waits by. @type {KeptList<ReturnType<typeof createMeeting>>} */
+            const meetings = new KeptList();
 
             /**
              * The answer of a suspended host call once it comes: the thread goes

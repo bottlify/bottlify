@@ -20,6 +20,7 @@ import { createForwardReaders } from './forward-readers.js';
 import { createLineMeasure } from './line-measure.js';
 import { isVirtual } from './process-layout.js';
 import { createUnpacker } from './unpacker.js';
+import { DAMAGED } from './unpacker-desk.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
@@ -35,7 +36,7 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *     ranges: () => { requests: number, bytes: number }, ahead: () => number,
  *     stop: () => Promise<void> | void, refetched: () => { blocks: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
- *     held: () => Record<string, number | string>, registry: Promise<any>,
+ *     registry: Promise<any>,
  *     layerRegistries?: Promise<any[]> } & BlockBringer} MountedBundle
  *     `layerRegistries`: the hives the layers carry, the first layer's first.
  */
@@ -146,8 +147,9 @@ const STEP_BYTES = 256 << 10;
  *
  * @param {any} deps
  * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
- *            verify?: () => string | null, asked?: { filled?: (place: number) => void,
- *            left?: AbortSignal }) => Promise<import('./line-measure.js').RequestTimes>}
+ *            verify?: () => string | null | Promise<string | null>,
+ *            asked?: { filled?: (place: number) => void, left?: AbortSignal }) =>
+ *            Promise<import('./line-measure.js').RequestTimes>}
  *     how the attempt that brought them went; `filled` may put a count in the place of a view
  *     it was told of (`FetchWatch`), which no later attempt then writes; aborted by `left`,
  *     nobody wants them any more: it fails, and is not made again
@@ -204,7 +206,7 @@ export function retryingFetch({ fetch, events, retry }){
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
                 // could only turn it into an error.
-                const wrong = verify?.();
+                const wrong = await verify?.();
                 if (wrong)
                 {
                     held = null;
@@ -705,7 +707,6 @@ export async function mountBundle({ options, events, translationStore, home, fra
         decoded: ()=>/** @type {any} */ (added(one=>one.decoded())),
         unpacked: ()=>/** @type {any} */ (added(one=>one.unpacked())),
         ranges: ()=>/** @type {any} */ (added(one=>one.ranges())),
-        held: ()=>added(one=>one.held()),
         async stop(){
             await Promise.all(mounted.map(one=>one.stop()));
         },
@@ -735,7 +736,6 @@ const NO_BOTTLE = Object.freeze({
     ranges: ()=>({ requests: 0, bytes: 0 }),
     decoded: ()=>({ blocks: 0, bytes: 0, ms: 0 }),
     unpacked: ()=>({ blocks: 0, bytes: 0, opened: 0, lost: 0 }),
-    held: ()=>({}),
     registry: Promise.resolve(null),
 });
 
@@ -1181,7 +1181,7 @@ async function mountOneBundle(deps){
      *
      * A block is checked, decoded and committed as its own bytes are in, the rest
      * of the request still on its way, so a read waits for its block alone. One bad
-     * block has the range asked for again whole, those committed passed over.
+     * block has the range asked for again once it is in, those committed passed over.
      *
      * A block's room is one request's: a read that wants a block on its way
      * in another waits for that request's commit of it (`inFlight`).
@@ -1199,10 +1199,13 @@ async function mountOneBundle(deps){
                 throw new Error(`Block ${block.index} of this bundle is stored in `
                     + `${block.packed} bytes, not ${length}`);
             }
-            return { block, codec, length, crc, wanted: waitedOn.has(block.index),
+            // A file on this device is the only copy of the bottle: read again, a block is the
+            // same bytes, so its blocks are taken as they are.
+            return { block, codec, length, crc: spec.local === true ? null : crc,
+                wanted: waitedOn.has(block.index),
                 /** @type {Uint8Array | null} */ room: null, held: false, done: false,
                 /** @type {Uint8Array | null} */ into: null,
-                /** @type {Promise<void> | null} */ landing: null, pinned: false };
+                /** @type {Promise<string | null> | null} */ landing: null, pinned: false };
         });
         const request = { over: arrival(), stuck: false };
         requests.add(request);
@@ -1286,39 +1289,28 @@ async function mountOneBundle(deps){
             refetched.bytes += twice.bytes;
             ranges.requests++;
             ranges.bytes += last.offset + last.packed - start;
-            // A file on this device is the only copy of the bottle: read again, a
-            // block is the same bytes, and nothing could bring a good one, so its
-            // blocks are taken as they are. Checked, a game whose files outgrew the
-            // block cache had the engine's thread computing the same blocks'
-            // checksums over and over while its reads waited.
-            const damage = (/** @type {any} */ { block, crc, into })=>{
-                const found = spec.local === true || crc === null ? crc : crc32(into);
-                return found === crc ? null : `block ${block.index} arrived damaged `
-                    + `(checksum ${found}, expected ${crc})`;
-            };
-            const waitsYet = (/** @type {any} */ one)=>one.into !== null && one.landing === null;
-            await fetchInto(start, places, ()=>{
-                for (const one of landings)
+            await fetchInto(start, places, async()=>{
+                landings.filter(one=>one.into !== null && one.landing === null).forEach(landed);
+                /** @type {string | null} */
+                let wrong = null;
+                for (const [place, one] of placed)
                 {
-                    const wrong = waitsYet(one) ? damage(one) : null;
-                    if (wrong !== null)
+                    // One that would not unpack is no fault of the fetch: said below.
+                    const damage = await one.landing.catch(()=>null);
+                    if (damage !== null)
                     {
-                        return wrong;
+                        wrong ??= damage;
+                        one.landing = null;
+                        places[place] = one.into;
                     }
                 }
-                return null;
+                return wrong;
             }, { left, filled: place=>{
+                // Its room is the program's to read from here on, but for damage found in it.
                 const one = placed.get(place);
-                const wrong = damage(one);
-                if (wrong !== null)
-                {
-                    throw new Error(wrong);
-                }
-                // Its room is the program's to read from here on.
                 places[place] = one.block.packed;
-                land(one);
+                landed(one);
             } });
-            landings.filter(waitsYet).forEach(land);
             await Promise.all(landings.map(one=>one.landing));
         }
         finally
@@ -1375,29 +1367,47 @@ async function mountOneBundle(deps){
         }
     };
 
-    /** A block whole and checked: kept, once it is decoded. @param {any} one */
-    const land = one=>{
-        const { block, codec, into, length, room } = one;
-        if (codec === Codec.STORED)
+    /**
+     * A block's bytes are in: kept, once they are checked and decoded, on the unpacker's
+     * thread where it takes them. What is wrong with the bytes, or null.
+     *
+     * @param {any} one @returns {Promise<string | null>}
+     */
+    const land = async one=>{
+        const { block, codec, into, length, room, crc } = one;
+        const stored = codec === Codec.STORED;
+        if (stored && crc === null)
         {
             keep(one);
-            one.landing = Promise.resolve();
-            return;
+            return null;
         }
-        const unpacking = unpacker?.unpack({ codec, from: into, into: room,
-            wanted: waitedOn.has(block.index) }) ?? Promise.resolve(null);
-        one.landing = unpacking.then(made=>(made === length ? room
-            : decode(codec, into, length, room))).then(bytes=>{
+        let made = await unpacker?.unpack({ codec, crc, from: into, into: room,
+            wanted: waitedOn.has(block.index) }) ?? null;
+        if (made === null && crc !== null)
+        {
+            made = crc32(into) === crc ? null : DAMAGED;
+        }
+        if (made === DAMAGED)
+        {
+            return `block ${block.index} arrived damaged (its checksum is not ${crc})`;
+        }
+        if (!stored && made !== length)
+        {
+            const bytes = await decode(codec, into, length, room);
             if (bytes.length !== length)
             {
                 // The bundle or the decoder is wrong, not the read.
                 throw new Error(`Block ${block.index} of this bundle decoded to `
                     + `${bytes.length} bytes, not ${length}`);
             }
-            unpacked(one);
-            keep(one);
-        });
-        // Its failure is the request's, which waits for it last.
+        }
+        unpacked(one);
+        keep(one);
+        return null;
+    };
+    /** `land` begun. Its failure is the request's, which waits for it last. @param {any} one */
+    const landed = one=>{
+        one.landing = land(one);
         one.landing.catch(()=>{});
     };
 
@@ -1810,13 +1820,6 @@ async function mountOneBundle(deps){
         refetched: ()=>({ ...refetched }),
         decoded: ()=>({ ...decoded }),
         unpacked: ()=>unpacker?.counts() ?? { blocks: 0, bytes: 0, opened: 0, lost: 0 },
-        /**
-         * What the bundle holds that no account counts: its keeper's index (its
-         * blocks are the run's account's, kind `blocks`, `memory-zones.js`).
-         */
-        held: ()=>({
-            blockIndex: cache.diagnostics().cellar?.indexBytes ?? NOT_MEASURED,
-        }),
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
         stop(){

@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { Codec } from '../layers/filesystem/internal/bundle/codec.js';
 import { createUnpacker } from './unpacker.js';
-import { DESK_BYTES, openDesk } from './unpacker-desk.js';
+import { crc32 } from '../system/hash.js';
+import { DAMAGED, DESK_BYTES, NOT_MADE, openDesk } from './unpacker-desk.js';
 
 const BLOCK = 1 << 16;
 const PAGES = 64;
@@ -37,7 +38,8 @@ function blocks(count){
         const bytes = k % 2 ? zlib.zstdCompressSync(plain) : zlib.deflateRawSync(plain);
         const from = take(bytes.length);
         from.set(bytes);
-        return { plain, packed: { codec, from, into: take(BLOCK), wanted: false } };
+        return { plain, packed: { codec, from, into: take(BLOCK), wanted: false,
+            crc: /** @type {number | null} */ (crc32(bytes)) } };
     }) };
 }
 
@@ -73,7 +75,16 @@ test('one a read waits for goes before those asked ahead, and damaged bytes are 
             wanted: index === 7 }).then(()=>order.push(index))));
         assert.ok(order.indexOf(7) <= 2, `${order}`);
         all[2].packed.from.fill(0xff);
-        assert.equal(await unpacker.unpack(all[2].packed), null);
+        all[2].packed.into.fill(7);
+        assert.equal(await unpacker.unpack(all[2].packed), DAMAGED);
+        assert.ok(all[2].packed.into.every(byte=>byte === 7), 'its room is not written');
+        assert.equal(await unpacker.unpack({ ...all[2].packed, crc: null }), null,
+            'not checked, it does not unpack');
+        const stored = { codec: Codec.STORED, from: all[3].packed.into, into: all[3].packed.into,
+            crc: crc32(all[3].plain), wanted: false };
+        assert.equal(await unpacker.unpack(stored), BLOCK, 'a stored one is checked where it is');
+        stored.into[9] ^= 1;
+        assert.equal(await unpacker.unpack(stored), DAMAGED);
         assert.equal(unpacker.counts().lost, 0);
         await unpacker.close();
         assert.equal(desk.out, 0, 'its words given back');
@@ -149,15 +160,17 @@ test('a place past 4 GiB, and a length, cross the desk as they are', ()=>{
     const memory = new SharedArrayBuffer(DESK_BYTES);
     const [engine, worker] = [openDesk(memory, 0), openDesk(memory, 0)];
     const job = { codec: 2, from: 2 ** 32 * 3 + 2 ** 31 + 5, packed: 77, to: 2 ** 40 - 1,
-        length: 9 };
+        length: 9, crc: 0xfedcba98 };
     engine.give(1, job);
     assert.equal(worker.given(0), null);
     assert.deepEqual(worker.given(1), job);
     assert.equal(engine.taken(1), null);
-    worker.done(1, -1);
+    worker.done(1, NOT_MADE);
     assert.equal(worker.given(1), null);
-    assert.equal(engine.taken(1), -1);
+    assert.equal(engine.taken(1), NOT_MADE);
     assert.equal(engine.taken(1), null, 'taken once');
+    engine.give(1, { ...job, crc: null });
+    assert.equal(worker.given(1)?.crc, null);
 });
 
 test('a close settles once the worker has nothing in hand, what it was not given refused',
