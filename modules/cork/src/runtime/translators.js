@@ -55,8 +55,8 @@ const AGAIN_MOST = 4;
  */
 export function createTranslators(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { clock, emitLayout, formOptions, found, leaveOut, profiling, resumable, settings,
-        sharedMemory, table, transfersCounted
+    const { clock, emitLayout, formOptions, found, leaveOut, profiling, ramOf, resumable,
+        settings, sharedMemory, table, transfersCounted
     } = /** @type {import('./state.js').Base} */ (state);
     const { candidates, met, counts, noteHeld, noteWay, refused } = rt;
 
@@ -667,7 +667,8 @@ export function createTranslators(state){
             stored: translator.stored ?? null, ...translator.rust === null ? {}
                 : { rust: { at: translator.rust, bytes: RUST_BYTES,
                     counts: settings.emitRust === 'counted',
-                    layers: settings.emitRust === 'layers' } } }, []);
+                    layers: settings.emitRust === 'layers',
+                    guest: runOfWorkspace?.memory === ramOf } } }, []);
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that

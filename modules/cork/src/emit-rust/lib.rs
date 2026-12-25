@@ -147,8 +147,8 @@ pub extern "C" fn emit_formed(at: *mut u8, words: usize, bytes: usize, copies: u
 /// the first of them at `at` for the guest, or read where the `length` words there say (`Live`).
 /// Answers `Why`; at `formed_at`: that,
 /// whether it is to be formed again and the stops it has (`Left`), its summary entered at the x87
-/// top `top`, how many stops a first forming gave it of code never run and of code held, and what
-/// is kept of it.
+/// top `top`, how many stops a first forming gave it of code never run and of code held, what
+/// `marks_of` says of it, and what is kept of it.
 #[no_mangle]
 pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32, top: u32,
     asked: *mut u32, words: usize) -> u32
@@ -174,6 +174,7 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
             out[7] = summary.address();
             out[8] = summary.len() as u32;
             out[9..11].copy_from_slice(&given);
+            out[11] = marks_of(&region);
             region::keep(&region, out);
             unsafe { KEPT = Some((region, arena.mark())) };
             (Why::Emitted, 0)
@@ -183,6 +184,15 @@ pub extern "C" fn form_region(from: *mut u8, length: usize, at: u32, entry: u32,
     out[0] = why as u32;
     out[1] = detail;
     out[0]
+}
+
+/// What a region is that JavaScript asks before it takes it: one some block of which ends at bytes
+/// that are no instruction; and one with no code where it is entered.
+fn marks_of(region: &Region) -> u32 {
+    let blocks = region.blocks.items();
+    let refused = blocks.iter().any(|block| block.exit.kind == shape::Kind::Refused);
+    let code = blocks.iter().any(|block| block.start == region.entry as u64 && block.count > 0);
+    refused as u32 | (!code as u32) << 1
 }
 
 /// Where the words of a region formed here are.

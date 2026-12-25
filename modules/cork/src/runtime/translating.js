@@ -178,7 +178,7 @@ function connection(emitting, send, loan = null){
      *     first?: import('./state.js').FirstAsk['request'], storeVersion?: number,
      *     frames?: boolean, placed?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
-     *     rust?: { at: number, bytes: number, counts: boolean, layers: boolean },
+     *     rust?: import('./emitters.js').RustPlace,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
     return data=>{
@@ -260,12 +260,13 @@ function connection(emitting, send, loan = null){
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
             emitting.first(rust?.emitter ?? null);
             const asked = readRequest(words, data.record, setup.form);
+            const forms = rust?.forms ? rust : null;
             maps = data.cache === undefined ? maps : createReader({ shared: data.cache,
                 keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                     raiseLater(){}, drop(){} } });
             const formed = data.first === undefined ? null
                 : formBatch({ ...data.first, jobs: readJobs(data.first.jobs, data.first.count),
-                    form: setup.form, maps },
+                    form: setup.form, maps, former: forms?.former },
                 index=>began(asked.jobs.length + index));
             const request = formed === null ? asked : withFormed(asked, formed);
             if (formed !== null)
@@ -275,7 +276,7 @@ function connection(emitting, send, loan = null){
             }
             // One with jobs of its own reads them anew.
             const batch = relinkBatchBy(emitting.emitRegion, request, layout, features, options,
-                stored, asked.jobs.length === 0 ? formed?.over : undefined);
+                stored, asked.jobs.length === 0 ? formed?.over : undefined, forms);
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);

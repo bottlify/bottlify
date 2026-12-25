@@ -163,12 +163,20 @@ function sameNumbers(one, other){
 const idleWriters = [];
 
 /**
+ * How a relink has its jobs' regions: `form` forms one, `emit` has the Rust form and emit it, null
+ * where it does not, `take` takes its function from a store or says why not.
+ * @typedef {{ form: (index: number) => import('../region.js').Region,
+ *     emit?: (index: number, context: import('../emit/region.js').ModuleContext,
+ *         options: NonNullable<Parameters<EmitRegion>[2]>)
+ *         => import('../emit/region.js').Translation | 'changed' | null,
+ *     take?: (index: number, options: string, m: ModuleBuilder)
+ *         => import('./stored-functions.js').TakenFunction | string }} Replay
+ */
+/**
  * A relink forms one miss at a time so only one region needs to fit.
  * @param {EmitRegion} emitRegion
  * @param {number} count @param {(index: number) => EmitJob | RelinkJob | null} jobAt
- * @param {{ form: (index: number) => import('../region.js').Region,
- *     take?: (index: number, options: string, m: ModuleBuilder)
- *         => import('./stored-functions.js').TakenFunction | string }} [replay]
+ * @param {Replay} [replay]
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {Parameters<typeof emitBatchBy>[3]} features
  * @param {NonNullable<Parameters<typeof emitBatchBy>[4]>} options
@@ -249,8 +257,13 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
             }
             else
             {
-                const region = 'region' in job ? job.region : replay?.form(index);
-                if (!region || region.hash !== hash)
+                const told = { entryTop, checked: checked === true, copies: copies === true,
+                    precision, floats: floats === true, frameFallback: frameFallback || 0,
+                    ownWindows: ownWindows === true };
+                const apart = replay?.emit?.(index, context, told) ?? null;
+                const region = apart !== null ? null
+                    : 'region' in job ? job.region : replay?.form(index);
+                if (apart === 'changed' || apart === null && region?.hash !== hash)
                 {
                     changed(index);
                     return;
@@ -258,10 +271,8 @@ function emitJobs(emitRegion, count, jobAt, layout, features, options, replay = 
                 say(index, `emitted: ${found}`);
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
-                const translation = emitRegion(context, region,
-                    { entryTop, checked: checked === true, copies: copies === true, precision,
-                        floats: floats === true, frameFallback: frameFallback || 0,
-                        ownWindows: ownWindows === true });
+                const translation = apart ?? emitRegion(context,
+                    /** @type {import('../region.js').Region} */ (region), told);
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
                 rows.emitted(index, translation);
@@ -384,10 +395,12 @@ const idleDecoders = [];
  * @param {ReturnType<typeof import('./stored-functions.js').storedFunctions>} [stored]
  *     the functions of the regions `from` names, taken rather than emitted
  * @param {FormedOver} [over]  what the jobs were formed over just now on this thread
+ * @param {ReturnType<typeof import('../emit-rust-regions.js').rustEmitter> | null} [rust]
+ *     forms and emits what it can of the jobs before `emitRegion` is asked
  * @returns {BuiltBatch}
  */
 export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, from }, layout,
-    features, options = {}, stored = undefined, over = undefined)
+    features, options = {}, stored = undefined, over = undefined, rust = null)
 {
     // The pages formed over: copies of them by page, or their numbers, read
     // where they lie in the guest's memory (`RelinkPages`).
@@ -465,12 +478,25 @@ export function relinkBatchBy(emitRegion, { jobs, pages, ram, form, formable, fr
         forming.baseOf = baseOf;
         return formRegion(stable ?? read, job.entry, forming);
     };
+    const byRust = rust === null || ram === undefined || !rust.former.reaches(ram, form) ? undefined
+        : (/** @type {number} */ index, /** @type {any} */ context, /** @type {any} */ told)=>{
+            const { former: { asSaid, region }, emitFormed } = rust;
+            const job = jobs[index];
+            if (job.bases !== undefined
+                || !asSaid(ram, form, job, job.formable ?? formable ?? ram.pages))
+            {
+                return null;
+            }
+            // Written since: the JavaScript may have the bytes as they were then (`over`).
+            return region.hash === job.hash ? emitFormed(context, told)
+                : over === undefined ? 'changed' : null;
+        };
     try
     {
         return emitJobs(emitRegion, jobs.length, index=>{
             live?.again();
             return jobs[index];
-        }, layout, features, options, { form: formAt,
+        }, layout, features, options, { form: formAt, emit: byRust,
             ...from ? { take: (index, under, m)=>(stored === undefined ? 'no store to read'
                 : stored.take(from[index], jobs[index], under, m)) } : {} });
     }

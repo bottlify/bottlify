@@ -1,0 +1,212 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The trial forming in Rust (`emit-rust/form.rs`) for a translator's batches: a region formed over
+ * the program's memory where it runs, for the first time or as a job says it was, and kept there
+ * to be emitted. One it does not form is the JavaScript's (`region.js`), which forms the same.
+ */
+
+import { Answer, WHY } from './emit-rust.js';
+import { COLD_REACH, FORM_DEPTH, LEAF_BYTES } from './region.js';
+import { mmuAt, pageFlagsAt } from './runtime/layout.js';
+
+/** The bits of `Asked`'s first word (`form.rs`). */
+const FIRST = 1, SWITCH_ONCE = 2, LIVE = 4;
+/** Of the count of pages told: they are all that code is formed on (`Live::of`). */
+const ONLY = 0x80000000;
+/** The stacks told as bits. */
+const AS_BITS = 0xffffffff;
+const REGION_BLOCKS = 128, REGION_BYTES = 8192;
+/** What a region formed is besides its words (`form_region` of `lib.rs`). */
+const MOVED = 4, STOPS = 5, SUMMARY = 7, UNRUN = 9, HELD = 10, MARKS = 11;
+const REFUSED = 1, EMPTY = 2;
+
+/** Whether the Rust forms as these options say. @param {any} form  `formOptionsOf` */
+const formsAs = ({ maxBlocks = REGION_BLOCKS, leafCalls = true, leafBytes = LEAF_BYTES,
+    formDepth = FORM_DEPTH, coldReach = COLD_REACH, mode, helpers = true, ...rest })=>
+    maxBlocks <= REGION_BLOCKS && leafCalls && leafBytes === LEAF_BYTES && formDepth === FORM_DEPTH
+        && coldReach === COLD_REACH && mode === undefined && typeof helpers === 'boolean'
+        && Object.keys(rest).length === 0;
+
+/** A list of pages in the emitter's room, as a `PageSet` is read. */
+class PagesThere {
+    /** @param {Uint32Array} view */
+    constructor(view){
+        this.view = view;
+        this.from = 0;
+        this.size = 0;
+    }
+
+    /** @param {number} at  where they lie, in bytes @param {number} size */
+    lie(at, size){
+        this.from = at >>> 2;
+        this.size = size;
+    }
+
+    /** @param {number} i */
+    at(i){
+        return this.view[this.from + i];
+    }
+}
+
+/** @param {number} word */
+const hex = word=>word.toString(16).padStart(8, '0');
+
+/**
+ * @param {ReturnType<typeof import('./emit-rust.js').createRustEmitter>} rust
+ * @param {{ regions: number, bytes: number, ms: number }} counted  what it formed
+ * @param {(why: string) => void} note  told why a region was not formed here
+ */
+export function createRustFormer({ exports, formed, bytes, again }, counted, note){
+    const view = new Uint32Array(bytes.buffer);
+    /** What every job of the batch is told after its own words: where its code is read, then the
+     * tables of what others hold. @type {number[]} */
+    const around = [];
+    let codeWords = 0;
+    let how = 0, marksAt = 0, marksMask = 0, blocks = REGION_BLOCKS;
+    /** @type {number[]} */
+    const asked = [];
+    const reads = new PagesThere(view), formable = new PagesThere(view);
+    /** The region formed last, good until the next is. */
+    const region = { hash: '', bytes: 0, x87: false, empty: false, unrun: 0, held: 0,
+        /** @type {number[] | undefined} */
+        stops: undefined, reads, formable,
+        /** @type {[number, number][] | undefined} */
+        bases: undefined };
+
+    /** Whether the code is as a process of 32 bits has it.
+     * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
+    const reaches = (ram, form)=>ram.codeBase === 0
+        && (ram.entryBytes ?? 4) === 4 && formsAs(form);
+
+    /** @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form */
+    const begin = (ram, form)=>{
+        blocks = form.maxBlocks ?? REGION_BLOCKS;
+        around.length = 0;
+        around.push(ram.ramBase, mmuAt(ram), pageFlagsAt(ram), ram.buffer.byteLength / 65536);
+    };
+
+    /** Has it form the region at `entry`, its own words in `asked`; answers whether it did.
+     * @param {number} entry @param {number} entryTop */
+    const run = (entry, entryTop)=>{
+        const began = performance.now();
+        const own = asked.length;
+        const at = exports.input(own + around.length, 0);
+        const from = at >>> 2;
+        for (let i = 0; i < own; i++)
+        {
+            view[from + i] = asked[i];
+        }
+        for (let i = 0; i < around.length; i++)
+        {
+            view[from + own + i] = around[i];
+        }
+        if (around.length > codeWords)
+        {
+            view[from + 1] = at + 4 * (own + codeWords);
+        }
+        try
+        {
+            if (exports.form_region(at + 4 * own, codeWords, 0, entry, entryTop, at, own) !== 0)
+            {
+                note(`forming: ${WHY[formed[0]]}`);
+                return false;
+            }
+        }
+        catch (e){
+            if (!(e instanceof WebAssembly.RuntimeError))
+            {
+                throw e;
+            }
+            again();
+            note(`forming: ${e.message}`);
+            return false;
+        }
+        // The text of a refused opcode is the decoder's to tell, where a region is told of.
+        if ((formed[MARKS] & EMPTY) === 0 && (formed[MARKS] & REFUSED) !== 0)
+        {
+            note('forming: a refused opcode');
+            return false;
+        }
+        const count = formed[STOPS + 1];
+        region.hash = hex(formed[Answer.HASH]) + hex(formed[Answer.HASH + 1]);
+        region.bytes = formed[Answer.BYTES];
+        region.empty = (formed[MARKS] & EMPTY) !== 0;
+        region.unrun = formed[UNRUN];
+        region.held = formed[HELD];
+        region.stops = count === 0 ? undefined : new Array(count);
+        for (let i = 0; i < count; i++)
+        {
+            /** @type {number[]} */ (region.stops)[i] = view[(formed[STOPS] >>> 2) + i];
+        }
+        counted.regions++;
+        counted.bytes += region.bytes;
+        counted.ms += performance.now() - began;
+        reads.lie(formed[Answer.READS], formed[Answer.READS_LENGTH]);
+        formable.lie(formed[Answer.GRANTED], formed[Answer.GRANTED_LENGTH]);
+        return true;
+    };
+
+    return {
+        region,
+        /** Its summary, in words of its own. */
+        summary: ()=>view.slice(formed[SUMMARY] >>> 2, (formed[SUMMARY] >>> 2)
+            + formed[SUMMARY + 1]),
+        /** Readied for a batch's first forming; whether it forms them at all.
+         * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form
+         * @param {import('./runtime/first-batch.js').Around} from */
+        beginFirst(ram, form, { held, seen, stacks, stubs, switchOnce }){
+            if (!reaches(ram, form))
+            {
+                return false;
+            }
+            begin(ram, form);
+            around.push(stubs.length, ...stubs);
+            stacks === null ? around.push(0) : 'at' in stacks ? around.push(AS_BITS, stacks.at)
+                : around.push(stacks.runs.length, ...stacks.runs);
+            codeWords = around.length;
+            how = FIRST | LIVE | (switchOnce ? SWITCH_ONCE : 0);
+            marksAt = seen?.at ?? 0;
+            marksMask = seen?.mask ?? 0;
+            if (held !== null)
+            {
+                const { keyMask, keys, rows, facts } = held;
+                around.push(keyMask, keys.length, rows.length, facts.length, ...keys, ...rows,
+                    ...facts);
+            }
+            return true;
+        },
+        /** Forms a region for the first time. @param {number} entry @param {number} entryTop
+         * @param {number | undefined} seam */
+        first(entry, entryTop, seam){
+            asked.length = 0;
+            asked.push(how, 0, blocks, REGION_BYTES, marksAt, marksMask);
+            seam === undefined ? asked.push(0) : asked.push(1, seam);
+            asked.push(0);
+            return run(entry, entryTop);
+        },
+        /** Whether it forms again the jobs of a batch whose code lies there.
+         * @type {typeof reaches} */
+        reaches,
+        /** Forms a region again as its job says, on those pages alone.
+         * @param {import('./runtime/emit-jobs.js').RelinkPages} ram @param {any} form
+         * @param {import('./runtime/emit-jobs.js').RelinkJob} job @param {number[]} pages */
+        asSaid(ram, form, { entry, entryTop, stops, targets }, pages){
+            begin(ram, form);
+            around.push((pages.length | ONLY) >>> 0, ...pages, 0);
+            codeWords = around.length;
+            asked.length = 0;
+            asked.push(LIVE, 0, blocks, REGION_BYTES, 0, 0, stops?.length ?? 0, ...stops ?? [], 0);
+            targets?.forEach(([site, to])=>asked.push(site, to.length, ...to));
+            return run(entry, entryTop);
+        },
+        /** Whether what the region was formed with has it formed once more. */
+        moved: ()=>formed[MOVED] !== 0,
+    };
+}
+
+/** @typedef {ReturnType<typeof createRustFormer>} RustFormer */

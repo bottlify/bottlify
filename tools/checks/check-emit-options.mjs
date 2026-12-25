@@ -7,7 +7,7 @@
 /**
  * Fails when a setting the cork runtime hands its emitter (`emitOptions` in
  * runtime/translators.js) does not reach the emitted code: every one must be read by
- * `emitBatch` (emit-built.js), and every one `emitBatch` gives `prepareModule`
+ * `emitBatch` (emit-jobs.js), and every one `emitBatch` gives `prepareModule`
  * must be in the key its emitted functions are cached under (`contextKey`).
  *
  * `checkReads` was set by the runtime and dropped in `emitBatch`, so a read of
@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const RUNTIME = fileURLToPath(
     new URL('../../modules/cork/src/runtime/translators.js', import.meta.url));
-const BUILT = fileURLToPath(new URL('../../modules/cork/src/runtime/emit-built.js', import.meta.url));
+const BUILT = fileURLToPath(new URL('../../modules/cork/src/runtime/emit-jobs.js', import.meta.url));
 
 /**
  * The text between an opening that ends in `(` or `{` and its matching close.

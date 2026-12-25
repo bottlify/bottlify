@@ -68,8 +68,11 @@ const X87 = 1, STACK = 2, OUTSIDE = 4;
 export const usesX87 = region=>{
     const summary = region.summary ?? region.made;
     return summary === undefined ? region.blocks.some(block=>anyMarked(block, MARK_X87))
-        : (summary[FLAGS] & X87) !== 0;
+        : hasX87(summary);
 };
+
+/** @param {RegionSummary} summary */
+export const hasX87 = summary=>(summary[FLAGS] & X87) !== 0;
 
 /** How many starts a region has. @param {SummedRegion} region @returns {number} */
 export const startsOf = region=>(region.summary === undefined ? region.entries.length

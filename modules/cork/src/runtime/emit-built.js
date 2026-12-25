@@ -10,11 +10,16 @@ import { emitRegion } from '../emit/region.js';
 import { emitBatchBy, relinkBatchBy } from './emit-jobs.js';
 
 /**
- * @template {any[]} Rest @template Batch
- * @param {(emitRegion: import('./emit-jobs.js').EmitRegion, ...rest: Rest) => Batch} by
- * @returns {(...rest: Rest) => Batch}
+ * What `By` answers told this emitter first.
+ * @template {(emitRegion: import('./emit-jobs.js').EmitRegion, ...rest: any[]) => any} By
+ * @typedef {By extends (emitRegion: any, ...rest: infer Rest) => infer Batch
+ *     ? (...rest: Rest) => Batch : never} Told
  */
-const here = by=>(...rest)=>by(emitRegion, ...rest);
 
-export const emitBatch = here(emitBatchBy);
-export const relinkBatch = here(relinkBatchBy);
+/** @type {Told<typeof emitBatchBy>} */
+export const emitBatch = (jobs, layout, features, options)=>
+    emitBatchBy(emitRegion, jobs, layout, features, options);
+
+/** @type {Told<typeof relinkBatchBy>} */
+export const relinkBatch = (request, layout, features, options, stored, over, rust)=>
+    relinkBatchBy(emitRegion, request, layout, features, options, stored, over, rust);
