@@ -95,22 +95,44 @@ export function addFirstCalls(into, { functions, bytes, largest }){
     into.largest = Math.max(into.largest, largest);
 }
 
-/** What an import of `kind` is given: nothing calls or reads it, a range apart.
- * @param {string} name @param {WebAssembly.ImportExportKind} kind
- * @param {WebAssembly.Memory} memory @param {boolean} wide  the range is an i64 */
+/** Which way a module's range goes: an i64 where the run's addresses are. */
+const WIDE = 1, NARROW = 0;
+/** What an import that is no memory is given, by the width of the range: nothing calls or reads
+ * it, so one of each does for every module. @type {[Record<string, any> | null, any, any][]} */
+const STAND_INS = [[null, null, null], [null, null, null]];
+const nothing = ()=>0;
+
+/** @param {string} name @param {WebAssembly.ImportExportKind} kind
+ * @param {WebAssembly.Memory} memory @param {0 | 1} wide */
 function standIn(name, kind, memory, wide){
+    const held = STAND_INS[wide];
     switch (kind)
     {
         case 'memory':
             return memory;
         case 'table':
-            return new WebAssembly.Table({ element: 'anyfunc', initial: 0 });
+            return held[1] ??= new WebAssembly.Table({ element: 'anyfunc', initial: 0 });
         case 'global':
-            return new WebAssembly.Global({ value: wide ? 'i64' : 'i32', mutable: false },
-                /** @type {any} */ (wide ? BigInt(NOWHERE) : NOWHERE));
+            return held[2] ??= new WebAssembly.Global({ value: wide ? 'i64' : 'i32',
+                mutable: false }, /** @type {any} */ (wide ? BigInt(NOWHERE) : NOWHERE));
         default:
-            return /** @type {Record<string, any>} */ (mathImports())[name] ?? (()=>0);
+            return (held[0] ??= /** @type {Record<string, any>} */ (mathImports()))[name]
+                ?? nothing;
     }
+}
+
+/** What a function of so many parameters is called with: the label and the budget, then the
+ * registers a transfer carries, the range last where there is one. By their count, for each
+ * width of the code and of the range. @type {any[][]} */
+const PARAMS = [];
+
+/** @param {number} count @param {boolean} long  64-bit code @param {0 | 1} wide
+ * @param {boolean} ranged */
+function paramsOf(count, long, wide, ranged){
+    const at = 8 * count + (long ? 4 : 0) + 2 * wide + Number(ranged);
+    return PARAMS[at] ??= Array.from({ length: count }, (_, i)=>(i === 1 ? 0 : i === 0 ? NOWHERE
+        : i === count - 1 && ranged ? wide ? BigInt(NOWHERE) : NOWHERE
+            : long ? BigInt(NOWHERE) : NOWHERE));
 }
 
 /**
@@ -124,40 +146,37 @@ function standIn(name, kind, memory, wide){
  */
 export function compileFunctions(module, memory, layout, names){
     const { bits, range } = widthOf(layout);
-    const wide = layout.address === 'i64';
+    const wide = layout.address === 'i64' ? WIDE : NARROW;
     /** @type {Record<string, Record<string, any>>} */
     const imports = {};
-    for (const { module: from, name, kind } of WebAssembly.Module.imports(module))
+    const wanted = WebAssembly.Module.imports(module);
+    for (let i = 0; i < wanted.length; i++)
     {
+        const { module: from, name, kind } = wanted[i];
         (imports[from] ??= {})[name] = standIn(name, kind, memory, wide);
     }
     const { exports } = new WebAssembly.Instance(module, imports);
-    const carried = bits === 64 ? BigInt(NOWHERE) : NOWHERE;
     const told = Error.stackTraceLimit;
     Error.stackTraceLimit = 0;
     let compiled = 0;
     try
     {
-        // A region's copies with it, where they are exported.
-        for (const name of new Set(names.flatMap(one=>[one, copiesOf(one)])))
+        for (let i = 0; i < names.length; i++)
         {
-            const fn = /** @type {any} */ (exports[name]);
-            if (fn === undefined)
+            // A region the emitter refused has none, one with no copies to export not those.
+            for (const name of [names[i], copiesOf(names[i])])
             {
-                // A region the emitter refused, or one with no copies to export.
-                continue;
+                const fn = /** @type {any} */ (exports[name]);
+                if (fn === undefined)
+                {
+                    continue;
+                }
+                if (!traps(fn, paramsOf(fn.length, bits === 64, wide, range !== undefined)))
+                {
+                    throw new Error(`cork: ${name} ran with its range nowhere`);
+                }
+                compiled++;
             }
-            // The label and the budget, then the registers a transfer carries, the range last.
-            const params = [NOWHERE, 0, ...new Array(fn.length - 2).fill(carried)];
-            if (range !== undefined)
-            {
-                params[fn.length - 1] = wide ? BigInt(NOWHERE) : NOWHERE;
-            }
-            if (!traps(fn, params))
-            {
-                throw new Error(`cork: ${name} ran with its range nowhere`);
-            }
-            compiled++;
         }
     }
     finally
