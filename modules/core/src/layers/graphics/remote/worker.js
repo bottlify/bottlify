@@ -1063,7 +1063,7 @@ export function serveGraphics(scope, deps){
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
-                frameQueued,
+                frames: latency.frames,
             });
         }
         else if (api === 'opengl')

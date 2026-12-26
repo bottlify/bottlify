@@ -18,6 +18,9 @@ const NONE = [];
 export class SmallMap {
     /** Each key, then its value. @type {any[]} */
     #list = NONE;
+    /** The list of the last one deleted, for the next: a resource is mapped and unmapped over
+     * and over. @type {any[] | null} */
+    #spare = null;
 
     get size(){
         return this.#list.length / 2;
@@ -51,6 +54,14 @@ export class SmallMap {
         const at = this.#at(key);
         if (at < 0)
         {
+            if (this.#list === NONE && this.#spare !== null)
+            {
+                this.#spare[0] = key;
+                this.#spare[1] = value;
+                this.#list = this.#spare;
+                this.#spare = null;
+                return this;
+            }
             this.#list = this.#list.concat([key, value]);
         }
         else
@@ -65,8 +76,14 @@ export class SmallMap {
         const at = this.#at(key);
         if (at >= 0)
         {
-            this.#list = this.#list.length === 2 ? NONE
-                : this.#list.filter((_, index)=>index !== at && index !== at + 1);
+            if (this.#list.length === 2)
+            {
+                this.#spare = this.#list;
+                this.#spare[0] = this.#spare[1] = undefined;
+                this.#list = NONE;
+                return true;
+            }
+            this.#list = this.#list.filter((_, index)=>index !== at && index !== at + 1);
         }
         return at >= 0;
     }

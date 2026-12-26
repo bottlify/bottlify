@@ -174,9 +174,8 @@ const PREDICATE_QUERIES = new Set([
  *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
- * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
- *     Told of every frame a swap chain's present queues; what it answers is
- *     what the present waits on before it answers the program.
+ * @property {import('../webgpu/internal/latency.js').FrameBound} [frames]  counts what a swap
+ *     chain's present queues, and holds one past the bound
  * @property {() => void} [occlusionCounted]  told whenever an occlusion count is known
  * @property {import('./render.js').GuestStorage} [guest]  Guest memory for the bytes of
  *     the resources a program maps, which a map then hands out as they are.
@@ -828,6 +827,7 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        frames: options.frames,
         side: options.side,
     });
     const statistics = createDrawStatistics();
@@ -2324,7 +2324,7 @@ function createDevice(options = {}){
             {
                 return;
             }
-            renderer.clearRenderTargetView(view, Array.from(color));
+            renderer.clearRenderTargetView(view, color);
         },
 
         /**
@@ -2696,15 +2696,9 @@ function createDevice(options = {}){
             return renderer.present(backBuffer);
         },
 
-        /**
-         * What a present waits on, once its frame is queued, before it answers
-         * the program; null when it may answer at once.
-         *
-         * @param {Promise<void>} submitted  settled when the frame is on the queue
-         * @returns {Promise<void> | null}
-         */
-        frameQueued(submitted){
-            return options.backend ? options.frameQueued?.(submitted) ?? null : null;
+        /** What a present waits on, its frame queued, before it answers; null for nothing. */
+        presentHeld(){
+            return options.backend ? options.frames?.held() ?? null : null;
         },
 
         /**

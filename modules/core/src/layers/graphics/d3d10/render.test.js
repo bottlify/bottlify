@@ -100,7 +100,7 @@ function guestMemory(){
  * @param {{ width?: number, height?: number, compressedTextures?: boolean,
  *           depthClipControl?: boolean, sampleCount?: number, format?: number,
  *           fake?: Parameters<typeof createFakeDevice>[0],
- *           frameQueued?: import('../webgpu/internal/latency.js').FrameQueued,
+ *           frames?: import('../webgpu/internal/latency.js').FrameBound,
  *           guest?: import('./render.js').GuestStorage,
  *           liveDump?: import('./render.js').RenderServices['liveDump'] }} [options]
  */
@@ -133,7 +133,7 @@ function harness(options = {}){
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
             compressedTextures: options.compressedTextures,
             depthClipControl: options.depthClipControl,
-            frameQueued: options.frameQueued,
+            frames: options.frames,
             guest: options.guest,
             liveDump: options.liveDump,
         }), S_OK);
@@ -3346,7 +3346,10 @@ test('a swap chain\'s present past the bound waits for the oldest frame to finis
     let latency = null;
     const h = harness({
         fake: { workDone: true },
-        frameQueued: submitted=>latency?.queued(submitted) ?? null,
+        frames: { recorded: ()=>latency?.frames.recorded() ?? 0,
+            submitted: ticket=>latency?.frames.submitted(ticket),
+            dropped: ticket=>latency?.frames.dropped(ticket),
+            held: ()=>latency?.frames.held() ?? null },
     });
     latency = createFrameLatency({ queue: h.gpu.queue, limit: 1, now: ()=>0 });
     assert.equal(h.swapChain.Present(0, 0), S_OK);
