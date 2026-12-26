@@ -1,0 +1,59 @@
+engine 16489 graphics 16498
+engine ours by 10 s, MB: 0:138.4 10:40.2 20:14.9 30:18.5 40:17.5 50:18.6 60:16.4 70:13.7 80:25.0 90:25.4 100:7.9 110:6.7 120:6.3 130:6.3 140:7.1 150:5.8 160:5.8 170:7.0 180:3.6 190:7.2 200:3.0 210:2.6
+   the stand's: 0:74.4 10:210.7 20:183.5 30:11.1 40:27.0 50:78.9 60:71.5 70:77.2 80:107.4 90:28.6 100:0.0 110:0.0 120:0.1 130:0.3 140:0.2 150:0.1 160:0.1 170:0.1 180:0.1 190:0.2 200:0.1 210:0.0
+graphics ours by 10 s, MB: 0:12.0 10:15.8 20:9.3 30:4.7 40:0.1 50:0.0 60:0.1 70:1.0 80:17.2 90:11.3 100:4.6 110:1.0 120:2.2 130:3.3 140:5.9 150:6.2 160:4.3 170:3.7 180:2.5 190:2.7 200:1.1 210:0.3
+   the stand's: 10:0.0 20:0.0 80:117.9 90:22.2 100:0.2 110:0.0 120:0.1 130:0.1 140:0.2 150:0.3 160:0.4 170:0.3 180:0.1 190:0.1 200:0.0
+== graphics 100-205 s: 37.1 MB, 0.354 MB/s
+  3.55 {'typed array': 3.55} | renew core/layers/cache/scratch.js:234 < roomOf core/layers/cache/scratch.js:540
+  2.15 {'butterfly': 1.85, 'object': 0.18, 'array': 0.09} | shadowed core/layers/graphics/webgpu/internal/buffers.js:452 < createDynamicBuffer core/layers/graphics/webgpu/backend.js:2209 < createDynamicBuffer core/layers/graphics/webgpu/internal/scope.js:287
+  1.31 {'object': 0.3, 'scope': 0.26, 'promise': 0.23} | readPixels core/layers/graphics/remote/worker.js:693 < send core/layers/graphics/remote/worker.js:652 < present core/layers/graphics/remote/worker.js:567
+  1.31 {'function': 0.54, 'scope': 0.46, 'butterfly': 0.17} | prune core/layers/graphics/opengl/buffer-reads.js:53 < newBufferRecord core/layers/graphics/opengl/gpu.js:3393 < slotBound core/layers/graphics/opengl/gpu.js:7105
+  1.05 {'butterfly': 0.81, 'object': 0.24} | createDynamicBuffer core/layers/graphics/webgpu/backend.js:2209 < createDynamicBuffer core/layers/graphics/webgpu/internal/scope.js:287 < createDynamicBuffer core/layers/graphics/webgpu/internal/scope.js:287
+  0.98 {'butterfly': 0.97, 'compiled code': 0.01} | createDynamicBuffer core/layers/graphics/webgpu/internal/scope.js:287 < createDynamicBuffer core/layers/graphics/webgpu/internal/scope.js:287 < newBufferRecord core/layers/graphics/opengl/gpu.js:3393
+  0.92 {'object': 0.43, 'scope': 0.19, 'function': 0.17} | newBufferRecord core/layers/graphics/opengl/gpu.js:3393 < slotBound core/layers/graphics/opengl/gpu.js:7105 < drawArraysNumbered core/layers/graphics/opengl/gpu.js:7283
+  0.85 {'object': 0.66, 'butterfly': 0.13, 'array': 0.06} | createBufferObject core/layers/graphics/opengl/objects.js:970 < installArrayCalls core/layers/graphics/opengl/context-arrays.js:407 < first core/layers/graphics/d3d8/commands.js:77
+  0.80 {'scope': 0.37, 'object': 0.29, 'function': 0.09} | hold core/layers/cache/module.js:466 < scratch core/layers/cache/scratch.js:722 < bytes core/layers/cache/scratch.js:732
+  0.78 {'butterfly': 0.38, 'object': 0.29, 'array': 0.09} | slotBound core/layers/graphics/opengl/gpu.js:7105 < drawArraysNumbered core/layers/graphics/opengl/gpu.js:7283 < drawFromArrays core/layers/graphics/opengl/context-arrays.js:811
+  0.66 {'function': 0.35, 'scope': 0.19, 'promise': 0.07} | (no name) < readPixels core/layers/graphics/remote/worker.js:693 < send core/layers/graphics/remote/worker.js:652
+  0.65 {'array': 0.53, 'butterfly': 0.08, 'compiled code': 0.03} | record core/layers/graphics/opengl/gpu.js:5473 < drawArraysNumbered core/layers/graphics/opengl/gpu.js:7283 < drawFromArrays core/layers/graphics/opengl/context-arrays.js:811
+  0.60 {'butterfly': 0.21, 'object': 0.17, 'array': 0.16} | record core/layers/graphics/opengl/gpu.js:5473 < drawArraysNumbered core/layers/graphics/opengl/gpu.js:7283 < drawArrays core/layers/graphics/opengl/gpu.js:7184
+  0.58 {'object': 0.51, 'compiled code': 0.05, 'function': 0.02} | submit core/layers/graphics/opengl/gpu.js:8341 < presentFrame core/layers/graphics/opengl/gpu.js:8101 < createGpuRenderer core/layers/graphics/opengl/gpu.js:783
+  0.57 {'scope': 0.26, 'object': 0.19, 'function': 0.12} | cacheWrites core/layers/cache/writes.js:58 < hold core/layers/cache/module.js:466 < scratch core/layers/cache/scratch.js:722
+  0.56 {'butterfly': 0.56} | createDynamicBuffer core/layers/graphics/webgpu/internal/scope.js:287 < newBufferRecord core/layers/graphics/opengl/gpu.js:3393 < slotBound core/layers/graphics/opengl/gpu.js:7105
+  0.54 {'butterfly': 0.53, 'compiled code': 0.01} | told core/layers/graphics/remote/worker-watch.js:198 < noteRead core/layers/graphics/webgpu/internal/buffers.js:495 < shadowed core/layers/graphics/webgpu/internal/buffers.js:452
+  0.54 {'scope': 0.24, 'object': 0.15, 'function': 0.1} | hold core/layers/cache/module.js:466 < (no name) core/layers/graphics/remote/worker.js:706
+  0.52 {'butterfly': 0.42, 'object': 0.08, 'compiled code': 0.02} | installArrayCalls core/layers/graphics/opengl/context-arrays.js:407 < first core/layers/graphics/d3d8/commands.js:77 < copy core/layers/graphics/internal/span-words.js:91
+  0.51 {'scope': 0.3, 'object': 0.14, 'function': 0.07} | cacheWrites core/layers/cache/writes.js:58 < hold core/layers/cache/module.js:466 < (no name) core/layers/graphics/remote/worker.js:706
+  0.49 {'promise': 0.49, 'compiled code': 0.01} | goOn core/layers/graphics/remote/ring.js:974
+  0.47 {'object': 0.38, 'string': 0.09} | noteRead core/layers/graphics/webgpu/internal/buffers.js:495 < shadowed core/layers/graphics/webgpu/internal/buffers.js:452 < createDynamicBuffer core/layers/graphics/webgpu/backend.js:2209
+  0.46 {'object': 0.4, 'butterfly': 0.03, 'array': 0.03} | newDraw core/layers/graphics/opengl/gpu.js:3516 < record core/layers/graphics/opengl/gpu.js:5473 < drawArraysNumbered core/layers/graphics/opengl/gpu.js:7283
+  0.42 {'compiled code': 0.2, 'string': 0.13, 'array': 0.03} | entryIn core/layers/graphics/webgpu/internal/word-table.js:40 < pipelineOf core/layers/graphics/opengl/gpu.js:5079 < record core/layers/graphics/opengl/gpu.js:5473
+  0.40 {'typed array': 0.4} | lookAsync ../cel-f466fa2/src/bell.js:1027 < waitForAsync ../cel-f466fa2/src/bell.js:839 < goOn core/layers/graphics/remote/ring.js:974
+  0.38 {'butterfly': 0.25, 'typed array': 0.13, 'compiled code': 0.0} | slotOf ../cel-f466fa2/src/reader.js:1059 < keep ../cel-f466fa2/src/reader.js:1046 < reserve core/layers/cache/writes.js:75
+== engine 100-205 s: 65.4 MB, 0.623 MB/s
+  3.31 {'promise': 1.32, 'other': 0.67, 'typed array': 0.51} | (not compiled yet: no entry known)
+  2.43 {'compiled code': 1.21, 'object': 0.74, 'array': 0.19} | sinks core/layers/bridge/internal/dispatch.js:1463 < placed core/layers/bridge/internal/dispatch.js:2125 < raiseTrap core/layers/cpu/internal/cork-host.js:3356
+  1.85 {'typed array': 1.84, 'compiled code': 0.01} | nextTurn ../cel-f466fa2/src/bell.js:1392 < turn ../cel-f466fa2/src/bell.js:1361 < run
+  1.41 {'other': 1.07, 'compiled code': 0.15, 'butterfly': 0.08} | instantiate cork/runtime/modules.js:706 < publishBatch cork/runtime/publish.js:617 < publishAnswer cork/runtime/translators.js:546
+  1.12 {'array': 1.12, 'compiled code': 0.0} | createBufferRows core/layers/audio/dsound/buffer-rows.js:62 < countAsked core/layers/audio/dsound/buffer-rows.js:124 < feedBuffer core/layers/audio/module.js:431
+  1.08 {'compiled code': 1.07, 'other': 0.01} | interpret cork/interp.js:247 < interpretJs core/layers/cpu/internal/cork-host.js:4379 < runSliceInside core/layers/cpu/internal/cork-host.js:4661
+  0.83 {'butterfly': 0.28, 'object': 0.19, 'array': 0.15} | applyBuilt cork/runtime/publish.js:181 < place cork/runtime/publish.js:1017 < publishOn cork/runtime/publish.js:1175
+  0.76 {'compiled code': 0.64, 'butterfly': 0.07, 'array': 0.03} | translateStep cork/runtime/forming.js:249 < createRuntimeBy cork/runtime/runtime.js:104 < formPending core/layers/cpu/internal/cork-host.js:3690
+  0.72 {'compiled code': 0.71, 'other': 0.0, 'string': 0.0} | make core/layers/graphics/remote/replay.js:2143 < taken core/layers/graphics/opengl/exports.js:3070 < sinks core/layers/bridge/internal/dispatch.js:1463
+  0.69 {'compiled code': 0.68, 'other': 0.01} | runOurs core/layers/win32/user32/windows.js:1509 < createSystemFunctions core/layers/win32/user32/system.js:1051 < sinks core/layers/bridge/internal/dispatch.js:1463
+  0.67 {'compiled code': 0.61, 'other': 0.05, 'iterator': 0.02} | place cork/runtime/publish.js:1017 < publishOn cork/runtime/publish.js:1175 < createRuntimeBy cork/runtime/runtime.js:104
+  0.66 {'object': 0.52, 'butterfly': 0.11, 'array': 0.04} | createBufferObject core/layers/graphics/opengl/objects.js:970 < installArrayCalls core/layers/graphics/opengl/context-arrays.js:407 < make core/layers/graphics/d3d8/commands.js:885
+  0.59 {'compiled code': 0.17, 'scope': 0.12, 'object': 0.12} | call core/layers/bridge/internal/callback.js:678 < dispatch core/layers/win32/module.js:6228 < runTheirs core/layers/win32/user32/windows.js:1513
+  0.58 {'string': 0.58} | layOut core/layers/win32/user32/edit-lines.js:99 < layOut core/layers/win32/user32/edit-lines.js:99 < editLines core/layers/win32/user32/controls.js:1928
+  0.55 {'scope': 0.55} | copiesBack core/layers/graphics/remote/replay.js:1834 < i0 core/layers/graphics/remote/replay.js:2102 < make core/layers/graphics/remote/replay.js:2143
+  0.55 {'compiled code': 0.5, 'other': 0.03, 'array': 0.01} | createRuntimeBy cork/runtime/runtime.js:104 < runSliceInside core/layers/cpu/internal/cork-host.js:4661 < runSlice core/layers/cpu/internal/cork-host.js:4637
+  0.53 {'butterfly': 0.21, 'compiled code': 0.19, 'array': 0.12} | i0 core/layers/graphics/remote/replay.js:2102 < make core/layers/graphics/remote/replay.js:2143 < ringRun core/layers/graphics/opengl/commands.js:883
+  0.50 {'compiled code': 0.5} | (no name) ../cel-f466fa2/src/remote.js:464 < handle core/process/run-cache.js:923 < answerAllIn ../cel-f466fa2/src/channel.js:1058
+  0.49 {'compiled code': 0.36, 'butterfly': 0.05, 'object': 0.04} | reformStep cork/runtime/relink.js:1473 < translateStep cork/runtime/forming.js:249 < createRuntimeBy cork/runtime/runtime.js:104
+  0.48 {'butterfly': 0.3, 'object': 0.06, 'iterator': 0.05} | unpublish cork/runtime/regions.js:137 < letGo cork/runtime/modules.js:588 < evict cork/runtime/modules.js:635
+  0.47 {'butterfly': 0.38, 'object': 0.07, 'compiled code': 0.01} | installArrayCalls core/layers/graphics/opengl/context-arrays.js:407 < make core/layers/graphics/d3d8/commands.js:885 < make core/layers/graphics/d3d8/commands.js:860
+  0.46 {'typed array': 0.38, 'object': 0.09} | formTogether cork/runtime/store.js:332 < formOn cork/runtime/forming.js:551 < createRuntimeBy cork/runtime/runtime.js:104
+  0.46 {'scope': 0.22, 'iterator': 0.14, 'function': 0.1} | glGenBuffersARB core/layers/graphics/opengl/exports.js:2475 < taken core/layers/graphics/opengl/exports.js:3070 < sinks core/layers/bridge/internal/dispatch.js:1463
+  0.45 {'scope': 0.16, 'function': 0.12, 'compiled code': 0.09} | getMessage core/layers/win32/user32/windows.js:8954 < sinks core/layers/bridge/internal/dispatch.js:1463 < placed core/layers/bridge/internal/dispatch.js:2125
+  0.43 {'compiled code': 0.43, 'other': 0.0} | make core/layers/graphics/remote/replay.js:2143 < glDrawElements core/layers/graphics/opengl/exports.js:2464 < taken core/layers/graphics/opengl/exports.js:3070
+  0.43 {'butterfly': 0.43} | (no name) core/layers/graphics/webgpu/features.js:99 < getCurrentTexture < createRunScreen core/layers/graphics/webgpu/internal/run-screen.js:122
