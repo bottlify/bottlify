@@ -14,6 +14,7 @@ import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
+import { RUST_GIVEN, loadRustEmitter, takeRustEmitter } from '../emit-rust-file.js';
 import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
@@ -199,8 +200,10 @@ function connection(emitting, send, loan = null){
                 bell: openDoorbell(given.bell),
             } : null;
             // Loaded: the runtime sends batches from here on.
-            const loaded = ()=>{
-                send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
+            /** @param {string} [noRust]  why the emitter asked for did not come */
+            const loaded = noRust=>{
+                send({ ready: true, ...setup ? { indexed: true, progress } : {},
+                    ...noRust === undefined ? {} : { noRust } }, []);
                 ring();
             };
             const asked = data.rust;
@@ -210,13 +213,14 @@ function connection(emitting, send, loan = null){
                 return;
             }
             const { memory } = workspace;
-            emitting.load().then(({ rustEmitter })=>{
+            emitting.load().then(async({ rustEmitter })=>{
+                const module = await loadRustEmitter();
                 lay = place=>{
-                    rust = rustEmitter(memory, place.at, { ...asked, room: place.bytes,
-                        module: rust?.rust.module });
+                    rust = rustEmitter(memory, place.at, module, { ...asked,
+                        room: place.bytes });
                 };
                 lay(asked);
-            }).catch(e=>console.error('cork: no emitter in Rust:', e)).then(loaded);
+            }).then(()=>loaded(), e=>loaded(String(e).slice(0, 200)));
             return;
         }
         if (data.scan !== undefined)
@@ -397,6 +401,11 @@ function scopeHandler(emitting, send){
         if (data?.type === 'translator-port')
         {
             return receivePort(emitting, data.port, data.place);
+        }
+        if (data?.type === RUST_GIVEN)
+        {
+            takeRustEmitter(data.module);
+            return;
         }
         own(data);
     };

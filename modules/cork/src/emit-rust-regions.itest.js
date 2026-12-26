@@ -15,6 +15,7 @@ import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { corpus } from '../../../tools/lib/emit-corpus.mjs';
 import { batchesOf, compareRoom } from '../../../tools/lib/two-emitters.mjs';
+import { loadRustEmitter } from './emit-rust-file.js';
 import { rustEmitter } from './emit-rust-told.js';
 import { copyLoopOf } from './emit/copy-loop.js';
 import { planInTables } from './emit/memory.js';
@@ -31,6 +32,8 @@ import { MMX_OPS, PLAIN_FORMS, TABLE_FORMS, VECTOR_OPS, integerProgram }
 import { calls, copying, longProgram, pairs } from './testing/plan-limits.fixture.js';
 import { CLASSES, PORT, portProgram, program } from './testing/vector-exits.fixture.js';
 import { placeTestWorkspace } from './testing/workspace.fixture.js';
+
+const MODULE = await loadRustEmitter();
 
 /** Regions a batch, as one of a loading program has. */
 const BATCH = 4;
@@ -77,7 +80,7 @@ SETS.forEach((set, which)=>{
         {
             emitFirstBy(null);
             const wanted = batches(copies);
-            const { emitter, told } = rustEmitter(memory, 1024);
+            const { emitter, told } = rustEmitter(memory, 1024, MODULE);
             emitFirstBy(emitter);
             const got = batches(copies);
             emitFirstBy(null);
@@ -119,7 +122,7 @@ SETS.forEach((set, which)=>{
                 cases.set(formRegion(address=>one.code[address - one.at] ?? 0xf4, one.entry), one);
             }
             const { layout, features, options, job } = batchOptions(set);
-            const { emitter, told, rust, emitKept } = rustEmitter(memory, 1024,
+            const { emitter, told, rust, emitKept } = rustEmitter(memory, 1024, MODULE,
                 { room: THREAD_ROOM });
             let copies = false;
             /** By region, whether each of the two took it. @type {boolean[][]} */
@@ -197,7 +200,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
     for (const batch of batches)
     {
         const { differences, refused } = compareRoom(emitBatch, (bytes, run)=>{
-            const { emitter, told } = rustEmitter(memory, 1024, { room: bytes });
+            const { emitter, told } = rustEmitter(memory, 1024, MODULE, { room: bytes });
             emitFirstBy(emitter);
             try
             {
@@ -226,7 +229,7 @@ test('where the Rust runs out of room the region is the JavaScript\'s, and the n
 function sameByRust(asked, wanted, { room, mayLeave = false,
     name = seed=>`seed ${seed + 1}` } = {})
 {
-    const { emitter, told } = rustEmitter(memory, 1024, { room });
+    const { emitter, told } = rustEmitter(memory, 1024, MODULE, { room });
     emitFirstBy(emitter);
     try
     {
@@ -264,7 +267,7 @@ function takenAlike(programs, atomics, form = code=>
                 options).module));
             emitFirstBy(null);
             const wanted = emit();
-            const { emitter, told } = rustEmitter(memory, 1024);
+            const { emitter, told } = rustEmitter(memory, 1024, MODULE);
             emitFirstBy(emitter);
             const got = emit();
             emitFirstBy(null);

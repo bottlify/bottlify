@@ -227,6 +227,30 @@ test('a worker is given the whole memory, though this thread sees it as before a
         }
     });
 
+test('a worker whose emitter in Rust did not load says so, and still takes batches', async()=>{
+    /** @type {string[]} */
+    const lost = [];
+    const m = machine({ worker: true, translators: 0, onLoss: (/** @type {string} */ detail)=>lost.push(detail) });
+    const fake = fakeTranslator();
+    try
+    {
+        m.runtime.attachTranslator?.({ ...fake.adapter, post(message, transfer){
+            message.ready === true ? fake.say({ ready: true, noRust: 'no file' })
+                : fake.adapter.post(message, transfer);
+        } });
+        assert.deepEqual(lost, ['the emitter in Rust did not load: no file']);
+        assert.equal(m.runtime.diagnostics().refused['emitter in Rust: no file'], 1);
+        m.write(0x2000, piece(1, 100, 3).code);
+        m.runtime.noteHot(0x2000, 0, 2);
+        await m.runtime.translatePending();
+        assert.equal(fake.batches.length, 1);
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
 test('a worker gone silent on a region loses its batch and goes; the region is not asked for again',
     async()=>{
         const m = machine({ worker: true, translators: 0, inFlightMs: 150 });
