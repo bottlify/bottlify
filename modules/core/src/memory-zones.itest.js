@@ -30,7 +30,9 @@ test('a run given two gigabytes of RAM holds what its program took, the report s
             code: ({ iat })=>[...loop, 0x6a, 0x00, 0xff, 0x15, ...u32(iat('ExitProcess'))],
         });
         const app = await createApp({ executable,
-            memorySize: 2 * 1024 * 1024 * 1024 });
+            memorySize: 2 * 1024 * 1024 * 1024,
+            // The one that keeps its translations in the run's cache.
+            cork: { config: { emitRust: false } } });
         t.after(()=>app.dispose());
         assert.equal(await app.run(), 0);
 
