@@ -24,8 +24,9 @@ import { createHeldReader } from './held-reader.js';
 import { pageFlagsAt } from './layout.js';
 import { inRuns } from './page-runs.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
-import { SUMMARY_PARTS, eachCall, hasX87 } from './summary-words.js';
-import { BLOCKS, WIDTHS } from './region-words.js';
+import { eachCall, hasX87 } from './summary-words.js';
+import { BLOCKS } from './region-words.js';
+import { BatchStarts, startAt } from './batch-starts.js';
 
 /** A page code is never formed on. */
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
@@ -93,7 +94,7 @@ export const eachKey = ({ summary, entryTop, x87 }, each)=>
 function eachStart(summary, top, each){
     for (let i = 0; i < summary[BLOCKS]; i++)
     {
-        each(keyOf(summary[SUMMARY_PARTS + WIDTHS[BLOCKS] * i], top));
+        each(keyOf(startAt(summary, i), top));
     }
 }
 
@@ -127,15 +128,10 @@ export function formBatchBy(forming, request, progress = undefined){
 
 /**
  * What the regions of a batch will have entries at, what it was asked for, the pages it read and
- * those of stubs, the starts of the one being formed and those it takes over (`absorb`): a thread
- * forms one batch at a time, and each takes the last one's room.
+ * those of stubs: a thread forms one batch at a time, and each takes the last one's room.
  */
-const COVERED = new KeySet(), ASKED = new KeySet(), PAGES = new KeySet(),
-    STUBS = new KeySet(), STARTS = new KeySet(), TAKEN = new KeySet();
-/** @param {number} key */
-const START = key=>{
-    STARTS.add(key);
-};
+const COVERED = new BatchStarts(), ASKED = new KeySet(), PAGES = new KeySet(),
+    STUBS = new KeySet();
 /** The entries of the last batch's formed on a stub's page or a stack's. @type {Set<number>} */
 const ALONE = new Set();
 /** @type {[string, number][]} */
@@ -143,15 +139,13 @@ const NO_REFUSED = [];
 
 /** What is told of a region made and the job it is emitted by, in one: a batch's are the next
  * one's too, as a translator writes the first out and emits by the second before it.
- * `others`: its starts one made before it has, null where it may give way to none.
  * @typedef {Extract<First, { hash: string }> & import('./emit-jobs.js').RelinkJob
- *     & { formable: number[], others: number[] | null }} Made */
+ *     & { formable: number[] }} Made */
 /** @returns {Made} */
 const newRecord = ()=>({ entry: 0, entryTop: 0, hash: '', x87: false, summary: NO_SUMMARY,
     refused: NO_REFUSED, copies: false, checked: false, formable: [], frameFallback: undefined,
     ownWindows: undefined, precision: undefined, floats: undefined, stops: undefined,
-    bases: undefined, missed: undefined, targets: undefined,
-    others: null });
+    bases: undefined, missed: undefined, targets: undefined });
 const NO_SUMMARY = new Uint32Array(0);
 /** Which of a batch's a region left out is. */
 const LEFT_OUT = -1;
@@ -221,11 +215,8 @@ export class Batch {
     /** Asked before the JavaScript, null where it does not form as this batch asks.
      * @type {NonNullable<Helped['former']> | null} */
     former = null;
-    /** Of the region being formed, the starts one made before has: they stay that one's.
-     * @type {number[]} */
-    others = [];
-    /** Of those made, the places of the regions another has whole. @type {number[]} */
-    absorbed = [];
+    /** How many of those made another has whole. */
+    absorbed = 0;
     /** @type {import('./first-forming.js').FirstForming | null} */
     forming = null;
 
@@ -256,7 +247,7 @@ export class Batch {
         this.stops.unrun = this.stops.held = 0;
         COVERED.clear();
         ASKED.clear();
-        this.absorbed.length = 0;
+        this.absorbed = 0;
         PAGES.clear();
         STUBS.clear();
         for (let i = 0; i < around.stubs.length; i++)
@@ -382,8 +373,6 @@ export class Batch {
         {
             one.formable[i] = formable.at(i);
         }
-        // One formed again takes the place of itself alone.
-        one.others = job.again === undefined ? [...this.others] : null;
         this.firsts.push(one);
         this.from.push(index);
         this.made.push(one);
@@ -394,40 +383,12 @@ export class Batch {
     covers(entryTop, summary){
         eachCall(summary, entryTop, this.addCallee);
         const top = hasX87(summary) ? entryTop : ANY_TOP;
-        STARTS.clear();
-        eachStart(summary, top, START);
-        TAKEN.clear();
-        this.absorb(top);
-        this.others.length = 0;
-        eachStart(summary, top, this.cover);
-    }
-
-    /**
-     * Marks the regions made before whose every start of their own the one being formed has
-     * (`STARTS`): published, they would give way to it (`heldWhole`, publish.js), and their
-     * functions, as large as its own, stay in the module. A function is asked for by a loop's
-     * head in it before its start where that is the hotter. @param {number} top
-     */
-    absorb(top){
-        const { made, absorbed } = this;
-        for (let at = 0; at < made.length; at++)
+        this.absorbed += COVERED.add(summary, top, this.made.length);
+        const { claims, ticket } = this;
+        const starts = claims === null ? 0 : summary[BLOCKS];
+        for (let i = 0; i < starts; i++)
         {
-            const one = made.items[at];
-            const { others } = one;
-            if (others === null || !STARTS.has(keyOf(one.entry, top)))
-            {
-                continue;
-            }
-            let own = 0;
-            eachKey(one, key=>{
-                own += Number(!STARTS.has(key) && !others.includes(key));
-            });
-            if (own === 0 && !absorbed.includes(at))
-            {
-                absorbed.push(at);
-                // Its own are the new one's from here: whoever has that one whole has them too.
-                eachKey(one, key=>others.includes(key) || TAKEN.add(key));
-            }
+            claims?.claim(keyOf(startAt(summary, i), top), ticket);
         }
     }
 
@@ -458,12 +419,6 @@ export class Batch {
         made.cut(left);
         from.cut(left);
     }
-
-    /** @param {number} key */
-    cover = key=>{
-        COVERED.add(key) || TAKEN.has(key) || this.others.push(key);
-        this.claims?.claim(key, this.ticket);
-    };
 
     /** The region at the place being formed, by the Rust: false where it leaves it.
      * @param {number} index */
@@ -568,11 +523,11 @@ export class Batch {
             }
             forming.first(index);
         }
-        for (let i = 0; i < this.absorbed.length; i++)
+        for (let i = 0; this.absorbed > 0 && i < this.made.length; i++)
         {
-            this.leaveOut(this.absorbed[i]);
+            COVERED.whole[i] === 1 && this.leaveOut(i);
         }
-        this.absorbed.length > 0 && this.closeUp();
+        this.absorbed > 0 && this.closeUp();
         const before = this.request?.around.claimed?.before ?? [];
         if (claims !== null && before.length > 0)
         {
@@ -601,7 +556,11 @@ export class Batch {
             {
                 continue;
             }
-            eachKey(first, key=>claims.release(key, ticket));
+            const { summary } = first, top = first.x87 ? entryTop : ANY_TOP;
+            for (let k = 0; k < summary[BLOCKS]; k++)
+            {
+                claims.release(keyOf(startAt(summary, k), top), ticket);
+            }
             this.leaveOut(i);
         }
         this.closeUp();
