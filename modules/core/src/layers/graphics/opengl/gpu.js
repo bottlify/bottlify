@@ -650,6 +650,8 @@ class CommandList {
     }
 }
 
+/** What a program that is no GLSL one samples by samplers. @type {readonly any[]} */
+const NO_SAMPLERS = Object.freeze([]);
 /** The context of a recording kept for the next. */
 const NO_CONTEXT = Object.freeze({});
 
@@ -3851,8 +3853,7 @@ export function createGpuRenderer(services){
                 ? targetsOf(scene, target, colourMask) : undefined,
             glsl: glsl ? { id: glsl.id, program: glsl.linked,
                 subroutines: scene.subroutines ?? null } : null,
-            samplerSwizzles: glsl ? samplerSwizzlesOf(scene, glsl)
-                : fragment ? unitSwizzlesOf(scene, fragment.ir) : '',
+            samplerSwizzles: texturesSampled(scene).swizzles,
             twoSide: glsl || vertex ? scene.twoSide : false,
             units: scene.units.slice(0, UNITS).map(unitStateOf),
             colourSum: scene.colourSum,
@@ -3919,60 +3920,105 @@ export function createGpuRenderer(services){
     /** The layout of the draw being laid out, the last one while its arrays lie the same. */
     const layoutOf = createLayoutPlanner(stats.layouts);
 
-    /** The sampler `samplerSwizzlesOf` asks about. */
-    const SWIZZLED = { sampler: 0, cube: false };
+    /**
+     * The textures the last draw's program samples and their swizzles, found again only where the
+     * program, a unit it reads, what a unit has bound or a texture is another.
+     */
+    const sampledBy = { scene: /** @type {any} */ (null), program: /** @type {any} */ (null),
+        bound: 0, edits: 0, stands: false,
+        /** Complete, null for one the draw cannot sample: a GLSL sampler's by its number, an
+         * assembly program's by its unit. @type {(import('./objects.js').TextureObject | null)[]} */
+        textures: [],
+        /** The unit each GLSL sampler reads. @type {number[]} */
+        units: [],
+        swizzles: '', number: 0 };
+    const sampledCounts = { kept: 0, found: 0 };
+
+    /** @param {ArrayLike<number>} ints @param {readonly any[]} asked  a program's samplers */
+    const readsSameUnits = (ints, asked)=>{
+        const { units } = sampledBy;
+        let same = true;
+        for (let k = 0; same && k < asked.length; k++)
+        {
+            same = ints[asked[k].leaf.offset + asked[k].element] === units[k];
+        }
+        return same;
+    };
 
     /**
-     * The swizzles (3.3) of the textures a GLSL program's samplers read, for
-     * the draw's key: `index:code` apart by commas, empty when every one
+     * `sampledBy` for a draw's program, a GLSL one or an assembly fragment program: its textures'
+     * swizzles (3.3) for the draw's key, `index:code` apart by commas, empty when every one
      * reads its components as they are.
      *
-     * @param {import('./pipeline.js').Scene} scene @param {any} executable
-     * @returns {string}
+     * @param {import('./pipeline.js').Scene} scene @returns {typeof sampledBy}
      */
-    const samplerSwizzlesOf = (scene, executable)=>{
-        let list = '';
-        const count = executable.linked.samplers?.length ?? 0;
-        for (let index = 0; index < count; index++)
+    const texturesSampled = scene=>{
+        const { fragment, glsl } = scene.programs;
+        const program = glsl ?? fragment?.ir ?? null;
+        const asked = glsl?.linked.samplers ?? NO_SAMPLERS;
+        if (sampledBy.stands && program === sampledBy.program
+            && scene === sampledBy.scene && scene.texturesBound === sampledBy.bound
+            && textureEdits === sampledBy.edits
+            && (!glsl || readsSameUnits(glsl.ints, asked)))
         {
-            SWIZZLED.sampler = index;
-            const code = knownOf(textureForSampler(scene, executable, SWIZZLED)).swizzle;
-            if (code)
+            sampledCounts.kept++;
+            return sampledBy;
+        }
+        sampledCounts.found++;
+        sampledBy.scene = scene;
+        sampledBy.program = program;
+        sampledBy.bound = scene.texturesBound ?? 0;
+        sampledBy.textures.fill(null);
+        sampledBy.stands = services.keepDraws !== false;
+        let list = '';
+        /** @param {number} index @param {import('./objects.js').TextureObject | null} texture */
+        const take = (index, texture)=>{
+            while (sampledBy.textures.length <= index)
             {
-                list += `${list ? ',' : ''}${index}:${code}`;
+                sampledBy.textures.push(null);
+            }
+            sampledBy.textures[index] = texture;
+            const code = texture ? knownOf(texture).swizzle : '';
+            list += code ? `${list ? ',' : ''}${index}:${code}` : '';
+        };
+        if (glsl)
+        {
+            for (let k = 0; k < asked.length; k++)
+            {
+                sampledBy.units[k] = glsl.ints[asked[k].leaf.offset + asked[k].element];
+                take(k, boundToSampler(scene, glsl, k));
+                // A buffer's texels are read out of it at each draw (`bufferTextureAt`).
+                sampledBy.stands &&= boundTargetOf(asked[k]) !== 'buffer';
             }
         }
-        return list;
+        else if (fragment)
+        {
+            const samples = samplesOf(fragment.ir);
+            for (let k = 0; k < samples.length; k++)
+            {
+                take(samples[k].unit, boundToUnit(scene, samples[k]));
+            }
+        }
+        // Last: a texture asked for the first time may count as an edit.
+        sampledBy.edits = textureEdits;
+        sampledBy.swizzles = list;
+        sampledBy.number = textNumber(list);
+        return sampledBy;
     };
 
     /** What each ARB fragment program samples. @type {WeakMap<object, readonly any[]>} */
     const programSamples = new WeakMap();
-    /**
-     * The same of the textures an ARB fragment program samples, by their units.
-     *
-     * @param {import('./pipeline.js').Scene} scene
-     * @param {import('./arb-program.js').ParsedProgram} ir
-     */
-    const unitSwizzlesOf = (scene, ir)=>{
+    /** @param {import('./arb-program.js').ParsedProgram} ir */
+    const samplesOf = ir=>{
         let samples = programSamples.get(ir);
         if (samples === undefined)
         {
             const known = needsOf(ir);
             samples = 'needs' in known ? known.needs.textures.map(({ unit, target })=>({ unit,
-                binding: samplerBinding(unit), cube: target === 'CUBE',
-                rectangle: target === 'RECT' })) : [];
+                cube: target === 'CUBE', rectangle: target === 'RECT' })) : [];
             programSamples.set(ir, samples);
         }
-        let list = '';
-        for (let k = 0; k < samples.length; k++)
-        {
-            const code = knownOf(textureForBinding(scene, samples[k], true)).swizzle;
-            if (code)
-            {
-                list += `${list ? ',' : ''}${samples[k].unit}:${code}`;
-            }
-        }
-        return list;
+        return samples;
     };
 
     /** Whether the device clips by the distances a vertex stage writes. */
@@ -5042,8 +5088,7 @@ export function createGpuRenderer(services){
         ofDraw.put(fragment ? fragment.version : 0);
         ofDraw.put(glsl ? glsl.id : 0);
         ofDraw.put(textNumber(scene.subroutines?.key ?? ''));
-        ofDraw.put(textNumber(glsl ? samplerSwizzlesOf(scene, glsl)
-            : fragment ? unitSwizzlesOf(scene, fragment.ir) : ''));
+        ofDraw.put(glsl || fragment ? texturesSampled(scene).number : 0);
         ofDraw.put(textNumber(topology === 'triangle-list' ? scene.polygonStipple?.key ?? '' : ''));
         ofDraw.put((scene.colourSum ? 1 : 0) | (scene.perBuffer ? 2 : 0)
             | (scene.lighting ? 4 : 0));
@@ -5349,9 +5394,12 @@ export function createGpuRenderer(services){
      * @param {boolean} writesDepth @param {BindPlan['textures'][number]} entry
      */
     const sampledTexture = (scene, executable, plan, target, writesDepth, entry)=>{
+        // Found as the draw's pipeline was (`pipelineOf`).
         let texture = entry.sampler !== undefined && executable
-            ? textureForSampler(scene, executable, entry)
-            : textureForBinding(scene, entry, plan.fragmentBlock);
+            ? sampledBy.textures[entry.sampler] ?? incompleteOf(entry)
+            : (plan.fragmentBlock ? sampledBy.textures[entry.unit]
+                : scene.units[samplerIndex(entry.binding)]?.texture)
+                ?? incompleteTexture(entry.cube);
         // Sampled while it is drawn into: GL leaves it undefined, and
         // WebGPU refuses the pass. The depth of a draw that writes no depth
         // is only read, which WebGPU allows as a read-only aspect of the
@@ -5822,30 +5870,18 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The texture one binding samples: under a fragment program, what the
-     * unit has bound for the target the instruction named, complete or not,
-     * because a program's sample of a unit with nothing there reads the
-     * incomplete texture's value; on the fixed path, the unit the scene
-     * enabled at that position.
+     * The complete texture a unit has bound for the target a fragment program's instruction names,
+     * enabled or not. An incomplete one samples (0, 0, 0, 1) in a fragment program, as in a GLSL
+     * one (ARB_fragment_program issue 23).
      *
      * @param {import('./pipeline.js').Scene} scene
-     * @param {{ binding: number, cube: boolean, rectangle?: boolean, unit: number }} entry
-     * @param {boolean} programFragment
-     * @returns {import('./objects.js').TextureObject}
+     * @param {{ unit: number, cube: boolean, rectangle: boolean }} sample
+     * @returns {import('./objects.js').TextureObject | null}
      */
-    const textureForBinding = (scene, entry, programFragment)=>{
-        if (programFragment)
-        {
-            const bound = scene.boundTextures[entry.unit];
-            const texture = entry.cube ? bound?.cube : entry.rectangle ? bound?.rectangle
-                : bound?.twoD;
-            // An incomplete texture samples (0, 0, 0, 1) in a fragment
-            // program, as in a GLSL one (ARB_fragment_program issue 23).
-            return texture && isTextureComplete(texture) ? texture
-                : incompleteTexture(entry.cube);
-        }
-        const position = samplerIndex(entry.binding);
-        return scene.units[position]?.texture ?? incompleteTexture(entry.cube);
+    const boundToUnit = (scene, sample)=>{
+        const held = scene.boundTextures[sample.unit];
+        const texture = sample.cube ? held?.cube : sample.rectangle ? held?.rectangle : held?.twoD;
+        return texture && isTextureComplete(texture) ? texture : null;
     };
 
     /**
@@ -5886,23 +5922,19 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The texture a GLSL program's sampler reads: what its uniform's unit
-     * has bound for the sampler's target, the incomplete texture's value
-     * when nothing complete is.
+     * The complete texture a GLSL program's sampler reads: what its uniform's unit has bound for
+     * the sampler's target.
      *
-     * @param {import('./pipeline.js').Scene} scene
-     * @param {any} executable
-     * @param {{ cube: boolean, sampler?: number, layout?: { viewDimension: string,
-     *     sampleType: string, multisampled: boolean } }} entry
-     * @returns {import('./objects.js').TextureObject}
+     * @param {import('./pipeline.js').Scene} scene @param {any} executable @param {number} index
+     * @returns {import('./objects.js').TextureObject | null}
      */
-    const textureForSampler = (scene, executable, entry)=>{
-        const sampler = executable.linked.samplers[/** @type {number} */ (entry.sampler)];
+    const boundToSampler = (scene, executable, index)=>{
+        const sampler = executable.linked.samplers[index];
         const unit = executable.ints[sampler.leaf.offset + sampler.element];
-        const bound = /** @type {Record<string, any> | undefined} */ (scene.boundTextures[unit]);
+        const held = /** @type {Record<string, any> | undefined} */ (scene.boundTextures[unit]);
         const target = boundTargetOf(sampler);
-        const texture = target ? bound?.[target] : null;
-        return texture && isTextureComplete(texture) ? texture : incompleteOf(entry);
+        const texture = target ? held?.[target] : null;
+        return texture && isTextureComplete(texture) ? texture : null;
     };
 
     /**
@@ -8983,13 +9015,13 @@ export function createGpuRenderer(services){
         glslUniforms: (plan, executable, scene, mvp)=>glslUniforms(scene.arena, plan,
             executable, scene, mvp).floats(),
         uniform: backend.uniformAddress,
-        textureForSampler: (scene, executable, entry)=>textureForSampler(scene, executable,
-            entry),
+        textureForSampler: (scene, executable, entry)=>boundToSampler(scene, executable,
+            entry.sampler) ?? incompleteOf(entry),
         textureFor: (texture, recording)=>textureFor(texture, recording),
         samplerFor: (texture, filtered, compared)=>samplerFor(texture, filtered, compared),
         uniformBlocksFor: (scene, executable, blocks, recording)=>uniformBlocksFor(scene,
             executable, blocks, recording),
-        samplerSwizzlesOf: (scene, executable)=>samplerSwizzlesOf(scene, executable),
+        samplerSwizzlesOf: scene=>texturesSampled(scene).swizzles,
         bufferFor: buffer=>bufferFor(buffer),
         dispatchAll: (recording, work)=>dispatchAll(recording, /** @type {any} */ (work)),
         diverge: (detail, severity)=>(severity === 'loss' ? lose(detail) : diverge(detail)),
@@ -9592,6 +9624,7 @@ export function createGpuRenderer(services){
         diagnostics: ()=>({
             ...stats,
             pipelinePart: { ...stats.pipelinePart, held: drawPipelines.held() },
+            texturesPart: { ...sampledCounts },
             pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }
