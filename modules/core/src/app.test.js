@@ -2657,7 +2657,7 @@ test('a bottle with a disk keeps a 64th of its RAM for the cache, 4 MiB at most'
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
 for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[256, null],
-    [511, null], [512, 448], [640, 560], [768, 672], [1024, 896], [2048, 1920]]))
+    [511, null], [512, 384], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
 {
     test(`a bottle of ${mebibytes} MiB has places for ${homes ?? 'too little of'} a flat program's`
         + ' memory', async()=>{

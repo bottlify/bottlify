@@ -121,7 +121,10 @@ for the access keeps testing one window for several (`closedReached`).
   The others stay so: half of what a game holds is not entered again. A new region with a
   function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
   published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
-  and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). Of a module
+  the engine refuses, the regions at fault are found by halves, said as a loss and left to the
+  interpreter until their page is written, and the others published
+  ([`refused-module.js`](../../modules/cork/src/runtime/refused-module.js)). A stored
   batch is read, inflated and cut to the regions wanted by a worker (`makeStored`), which reads
   the store itself, and compiled as any other; the engine's thread cuts it only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every

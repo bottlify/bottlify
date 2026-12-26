@@ -462,6 +462,15 @@ export function createTranslators(state){
      * @param {Pending} pending @param {{ needed: number, own: number } | undefined} made */
     const giveRoom = (pending, made)=>batchRooms.answered(pending.room,
         (pending.relink ?? pending.metas ?? [0]).length, made);
+    /** An answer's bytes compiled, and what is asked ahead of them, those left out passed over.
+     * @param {Pending} pending @param {Uint8Array} bytes */
+    const moduleOf = (pending, bytes)=>
+        turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)))
+            .then(module=>compiledAhead(module, pending.ahead ?? []));
+    /** What is left of an answer whose module was refused, in one of its own.
+     * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} rest */
+    const publishRest = async(pending, rest)=>publishAnswer(pending,
+        anyOk(rest.batch.rows) ? await moduleOf(pending, rest.batch.module) : null, rest);
     /**
      * An answer's module compiled by the engine, then published.
      * @param {Pending} pending @param {Parameters<typeof publishAnswer>[2]} answer
@@ -472,16 +481,22 @@ export function createTranslators(state){
         compiling.add(pending);
         const compiledAt = clock();
         // Its bytes copied by the time the call returns, from the run's memory where they lie.
-        turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (batch.module)))
-            .then(module=>compiledAhead(module, pending.ahead ?? []))
+        moduleOf(pending, batch.module)
             .then(module=>{
                 counts.compileMs += clock() - compiledAt;
                 publishAnswer(pending, module, answer);
             }, (/** @type {unknown} */ e)=>{
                 refused.batch = (refused.batch ?? 0) + 1;
                 refused[`batch: ${String(e).slice(0, 120)}`] = 1;
-                metas.forEach(askAgain);
-                uncoverKeys(covers);
+                const part = workerClosed ? null
+                    : rt.withoutRefused(batch, e, pending.relink ?? metas);
+                if (part === null)
+                {
+                    metas.forEach(askAgain);
+                    uncoverKeys(covers);
+                    return;
+                }
+                return publishRest(pending, { ...answer, batch: part });
             })
             .catch(e=>{
                 // Said as a forming that failed is, its code left interpreted: what is covered
