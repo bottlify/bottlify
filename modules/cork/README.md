@@ -18,7 +18,7 @@ npm install @bottlify/cork
 ```js
 import { createMachine } from '@bottlify/cork';
 
-const machine = createMachine({ ramSize: 16 << 20 });
+const machine = await createMachine({ ramSize: 16 << 20 });
 // mov ecx, 1000; L: mov eax, ecx; int 0x80; add edi, eax; dec ecx; jnz L; hlt
 machine.load(0x1000, [0xb9, 0xe8, 3, 0, 0, 0x89, 0xc8, 0xcd, 0x80, 0x01, 0xc7, 0x49, 0x75, 0xf7,
     0xf4]);

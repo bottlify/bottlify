@@ -4,7 +4,7 @@
     "tools/bench/gl-ring-draws.mjs": 8,
     "tools/bench/gpu-upload.mjs": 7,
     "tools/bench/stand.mjs": 2,
-    "tools/bench/stand.test.js": 2,
+    "tools/bench/stand.test.js": 1,
     "tools/bundles/import-audit.mjs": 1,
     "tools/bundles/make-btl.mjs": 7,
     "tools/checks/check-cork-settings.mjs": 2,

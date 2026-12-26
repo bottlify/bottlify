@@ -311,11 +311,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
     /**
      * Whether a host has written the frame table to more than flat addressing finds
      * (`flatAddressing`): regions read each frame's entry from then on, and until then are
-     * made flat, with no table read. One-way: a run's table, once mapped, stays so.
+     * made flat, with no table read. One-way: a run's table, once mapped, stays so. A layout
+     * with no run (`inRun`) is read by its table from the start.
      */
-    let mapped = false;
-    /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
-    let closedUnderFlat = false;
+    let mapped = layout.runBase === undefined;
     /**
      * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
      * its reads until the host says none has (`runWhole`), then compares with the run's ends.
@@ -353,23 +352,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
             codeShared?.raise(SharedSwitch.PAST_RUN);
         }
     };
-    const flatPageClosed = ()=>{
-        if (mapped || closedUnderFlat)
-        {
-            return;
-        }
-        closedUnderFlat = true;
-        codeShared?.raise(SharedSwitch.CLOSED_UNDER_FLAT);
-        if (!readsChecked && settings.checkReads !== false)
-        {
-            dropWrapped();
-        }
-    };
     /**
      * A host wrote frames [from, to) (`Runtime.framesWritten`), as it tells page flags. Past
      * what flat addressing finds, the flat regions go as code written over does and regions
-     * read the table from then on; another executor follows at its next slice. A closed page
-     * has flat code test its reads (`closedUnderFlat`), as a framed read faults there at once.
+     * read the table from then on; another executor follows at its next slice.
      *
      * @param {number} [from] @param {number} [to]  frames
      */
@@ -382,14 +368,10 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         {
             runPassed();
         }
-        const { flat, closed, at } = flatAddressing(memory, layout, from, to, settled);
+        const { flat, at } = flatAddressing(memory, layout, from, to, settled);
         if (!flat)
         {
             framesMapped(at);
-        }
-        else if (closed)
-        {
-            flatPageClosed();
         }
     };
     /** Everything mapped in the run has its memory, and will: the regions that test their
@@ -798,13 +780,12 @@ export function createVariants(state, onStackChecks, onFramesMapped, settled){
         precisionInto,
         get readsChecked(){
             return readsChecked
-                || (closedUnderFlat || holed) && !mapped && settings.checkReads !== false;
+                || holed && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
         get mappedAt(){ return mappedAt; },
         framesWritten,
         framesMapped,
-        flatPageClosed,
         runPassed,
         get pastRun(){ return pastRun; },
         runWhole,

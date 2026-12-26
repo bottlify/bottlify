@@ -39,6 +39,7 @@
     "!src/**/*.itest.js",
     "!src/**/*.gz",
     "bin",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "dependencies": {

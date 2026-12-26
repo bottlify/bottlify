@@ -1478,7 +1478,7 @@ export class RegionEmitter extends Reused {
          * at once as the function is entered (`reaches`): 0 where it looks at each. */
         this.fixedReach = 0;
         this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
-            : this.layout.runBase !== undefined && readsWrapped(context)
+            : readsWrapped(context)
                 // Each case of a switch reads its own word of the table (`fixedOpen`).
                 && (this.use.fixedReads >= FIXED_READS
                     || this.use.switches && this.width.bits === 32));
@@ -1879,7 +1879,6 @@ export class RegionEmitter extends Reused {
         planning.masked = readsWrapped(context);
         planning.heads = headsOf(this.structure.loops, this.x87Plan?.cut, this.kept.heads);
         planning.long = this.width.bits === 64;
-        planning.readsTested = context.flat !== true || this.layout.runBase !== undefined;
         planning.codeBase = this.layout.codeBase ?? 0;
         return planInTables(region.blocks, planning);
     }

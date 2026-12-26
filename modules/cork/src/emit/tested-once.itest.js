@@ -199,7 +199,7 @@ function program(seed){
  * @param {ReturnType<typeof program>} one @param {Record<string, unknown>} config
  */
 async function runMachine({ code, bad, entry, start }, config){
-    const m = createMachine({ ramSize: 1 << 20, trapPort: PORT,
+    const m = await createMachine({ ramSize: 1 << 20, trapPort: PORT,
         config: { hotThreshold: 2, ...config } });
     try
     {

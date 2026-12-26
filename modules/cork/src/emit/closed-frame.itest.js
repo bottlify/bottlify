@@ -92,7 +92,7 @@ function program(form, source, target){
  * @param {number[]} code @param {Record<string, unknown>} config
  */
 async function run(code, config){
-    const m = createMachine({ config: { hotThreshold: 2, ...config } });
+    const m = await createMachine({ config: { hotThreshold: 2, ...config } });
     try
     {
         m.load(CODE, code);
@@ -354,7 +354,7 @@ async function closedMidWalk(config){
     code.push(0x81, 0xf9, ...le(1000), 0x75, 0x07);         // cmp ecx, 1000; jne +7
     code.push(0x52, 0xba, ...le(port), 0xef, 0x5a);         // push edx; mov edx, port; out; pop edx
     code.push(0x49, 0x0f, 0x85, ...le(top - (code.length + 7)), 0xf4); // dec ecx; jnz top; hlt
-    const m = createMachine({ trapPort: port, config: { hotThreshold: 2, ...config } });
+    const m = await createMachine({ trapPort: port, config: { hotThreshold: 2, ...config } });
     try
     {
         m.load(CODE, code);

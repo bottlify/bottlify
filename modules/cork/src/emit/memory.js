@@ -50,41 +50,14 @@ import { atTables, deltaType, fixedAt, offsetPast,
 
 
 /**
- * Whether an instruction that only reads is left untested, its address wrapped
- * into RAM (`wrapIntoRam`): not under `precise`, nor `checkReads`, where a page
+ * Whether an instruction that only reads has no page tested, the run's ends or its frame's entry
+ * answering for it: not under `precise`, nor `checkReads`, where a page
  * the program cannot read faults.
  *
  * @param {{ precise?: boolean, checkReads?: boolean }} context
  */
 export function readsWrapped(context){
     return context.precise !== true && context.checkReads !== true;
-}
-
-/**
- * Wraps the address in the i32 local `addr` into RAM for a read left
- * untested, as `wrappedAddress` says: with RAM a power of two, one `and`; with
- * any other size, an address inside RAM is left as it is and one past RAM
- * taken into its top, without a branch. Both read RAM where the access would
- * have raised #GP. A RAM of 1.5 or 3 GB tested every read before (the
- * access's page flags loaded and tested, an exit for the fault): a load was 46
- * bytes of wasm. The long-mode emitter wraps its reads the same way.
- *
- * @param {import('./region.js').RegionEmitter['b']} b
- * @param {{ ramSize: number }} layout
- * @param {number} [addr]  the local, the 32-bit emitter's `Local.addr` unless given
- */
-function wrapIntoRam(b, layout, addr = Local.addr){
-    const { ramSize } = layout;
-    if ((ramSize & ramSize - 1) === 0)
-    {
-        b.localGet(addr).i32const(ramSize - 1).op(I32.and).localSet(addr);
-        return;
-    }
-    const below = 2 ** Math.floor(Math.log2(ramSize));
-    b.localGet(addr);
-    b.localGet(addr).i32const(below - 1).op(I32.and).i32const(ramSize - below | 0).op(I32.add);
-    b.localGet(addr).i32const(ramSize | 0).op(I32.ltU);
-    b.select().localSet(addr);
 }
 
 /**
@@ -143,13 +116,9 @@ export function ramAt(offset){
 }
 
 /**
- * Whether the current instruction's access goes untested, its address wrapped
- * into RAM. Outside `precise` an instruction that only reads is not tested: the
- * one page flag a read can find is INACCESSIBLE, which only the pages past RAM
- * carry, so its address is wrapped into RAM instead (`wrapIntoRam`), in place of
- * a shift, a load and a branch. A read past the end of guest memory then reads
- * RAM where it raised #GP -- in long mode one past the 4 GiB window too, as a
- * 32-bit address wraps at 4 GiB.
+ * Whether the current instruction's access has no page tested (`readsWrapped`): the one page
+ * flag a read can find is INACCESSIBLE, and flat code compares its address with the run's ends
+ * instead, framed code finds the null frame, in place of a shift, a load and a branch.
  *
  * @param {E} e @param {boolean} store
  */
@@ -229,11 +198,11 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     armKnown(e, stack, fixed, size);
     if (wrapsRead(e, store))
     {
-        if (window && !(e.frames === null && e.layout.runBase !== undefined))
+        if (window && e.frames !== null)
         {
             windowTest(e, size);
         }
-        if (e.layout.runBase !== undefined && e.frames === null)
+        if (e.frames === null)
         {
             // Nothing of the run is away, and past it lies memory of others': the null
             // pointer's range and all outside the run leave, by one compare. A loose
@@ -247,14 +216,9 @@ export function checkAccess(e, size, options = NO_OPTIONS){
                 e.close();
             }
         }
-        else if (e.frames === null)
+        else if (e.frames.armed < 0)
         {
-            // Under the frame table an address past the RAM maps to the null frame
-            // (`closeFramesPastRam`): nothing to wrap.
-            wrapIntoRam(b, e.layout);
-        }
-        if (e.frames !== null && e.frames.armed < 0)
-        {
+            // An address past the RAM maps to the null frame (`closeFramesPastRam`).
             takeFrameEntry(e, size, true, whole);
         }
         return;
@@ -889,9 +853,9 @@ export function describeAccesses(blocks, long, known){
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
- *     long?: boolean, readsTested?: boolean, codeBase?: number,
+ *     long?: boolean, codeBase?: number,
  *     edges?: BlockEdges, sources?: ReturnType<typeof describeAccesses> }} [options]
- *     Heads start new windows. Masked reads are grouped where one costs a test (`readsTested`).
+ *     Heads start new windows.
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
@@ -1377,7 +1341,6 @@ function newPlanner(){
     let members;
     let masked = false;
     let long = false;
-    let readsTested = false;
     let codeBase = 0;
     /** @type {4 | 8} */
     let word = 4;
@@ -1610,7 +1573,7 @@ function newPlanner(){
                 // the function's, checked where it is loaded (`armFixed`).
                 const fixed = b < 0 && j < 0 && (!long || off >= 0 && off < 2 ** 32)
                     && (off & 0xffff) <= 0x10000 - size;
-                if (!id && (masked && store || !fresh && (!masked || readsTested && !fixed)))
+                if (!id && (masked && store || !fresh && (!masked || !fixed)))
                 {
                     const form = get(g, ADDRESS);
                     const row = offsets.items[g >>> 5];
@@ -1871,7 +1834,7 @@ function newPlanner(){
         descriptors = accesses;
         members = answer;
         const { entry = blocks[0]?.start ?? 0, heads, returns, reach = true } = options;
-        ({ masked = false, long = false, readsTested = false, codeBase = 0 } = options);
+        ({ masked = false, long = false, codeBase = 0 } = options);
         word = long ? 8 : 4;
         regs = long ? 16 : 8;
         const count = blocks.length;
@@ -2605,7 +2568,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 // (`frameSlot`, `pageIndex`), and past the space rather than past 4 GiB.
                 b.localTee(e.space.whole);
             }
-            if (e.frames === null && readsAlone && e.layout.runBase !== undefined)
+            if (e.frames === null && readsAlone)
             {
                 // One compare of the whole address, its high half with it.
                 b.localSet(windowLocal(e));
@@ -2717,7 +2680,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
         b.localGet(Local.addr).widenGuest()
-            .i32const(width - 1 | (e.context.flat || e.context.given.runBase === undefined ? 0
+            .i32const(width - 1 | (e.frames === null || e.context.given.runBase === undefined ? 0
                 : BY_TABLE));
         if (stores > 0 && !plan.span(stores, 2))
         {
@@ -3166,24 +3129,17 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                 && width <= e.layout.ramSize)
             {
                 // A stream that only reads, where reads go untested: its reach in one
-                // run of frames with no page closed is all the unchecked copy needs. With
-                // no frame table, inside RAM, a read there being the one its address
-                // wrapped into RAM makes -- one compare, where the pages' flags were
-                // three loads.
+                // run of frames with no page closed is all the unchecked copy needs; flat, one
+                // compare with the run's ends, where the pages' flags were three loads.
                 if (e.frames !== null)
                 {
                     streamFrame(e, stream, width, 'leave');
                     b.op(I32.or);
                 }
-                if (e.frames === null && e.layout.runBase !== undefined)
+                else
                 {
                     pastRun(e, width);
                     b.op(I32.or);
-                }
-                else if (e.frames === null)
-                {
-                    b.localGet(Local.addr).i32const(e.layout.ramSize - width + 1 | 0)
-                        .op(I32.geU).op(I32.or);
                 }
                 continue;
             }
@@ -3664,8 +3620,7 @@ export const fixedEnd = e=>(e.frames !== null ? 2 ** 32 : e.layout.ramSize);
  *
  * @param {E} e @param {number} end
  */
-export const fixedOpen = (e, end)=>(e.frames === null && e.layout.runBase !== undefined
-    ? e.reaches(end) : end <= fixedEnd(e));
+export const fixedOpen = (e, end)=>(e.frames === null ? e.reaches(end) : end <= fixedEnd(e));
 
 /** Pushes no place, for a helper handed none: 0, a memory64's i64. @param {E} e */
 export function noPlace(e){
@@ -4031,7 +3986,7 @@ function windowTest(e, size){
  *
  * @param {E} e @param {number} vector
  */
-const missVector = (e, vector)=>(e.context.flat === true && e.layout.runBase !== undefined
+const missVector = (e, vector)=>(e.context.flat === true
     ? vector | regionMark(guestOf(e.region.entry)) << 8 : vector);
 
 /** Leaves with #GP at the current instruction. @param {E} e */

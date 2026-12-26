@@ -27,7 +27,7 @@ test('every region module of a runtime is given the same imports', async t=>{
             return Reflect.construct(target, args);
         },
     }));
-    const m = createMachine({ ramSize: 4 << 20, config: { worker: false } });
+    const m = await createMachine({ ramSize: 4 << 20, config: { worker: false } });
     try
     {
         for (let n = 0; n < MODULES; n++)

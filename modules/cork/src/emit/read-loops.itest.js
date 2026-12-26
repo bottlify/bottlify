@@ -171,7 +171,7 @@ function generate(seed){
  * @param {Record<string, unknown>} config
  */
 async function runProgram({ code, bytes }, config){
-    const m = createMachine({ ramSize: END, config: { hotThreshold: 2, ...config } });
+    const m = await createMachine({ ramSize: END, config: { hotThreshold: 2, ...config } });
     try
     {
         m.load(CODE, code);

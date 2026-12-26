@@ -564,7 +564,7 @@ impl Own<'_> {
         self.b.get(budget).get(code).i32(8).op(op::SHR_U).op(op::SUB).set(left);
         self.b.get(code).i32(0xff).op(op::AND).i32(TIER_ENTRY).op(op::EQ).get(left).i32(0)
             .op(op::GT_S).op(op::AND);
-        if self.cfg.run && self.cfg.loose {
+        if self.cfg.flat && self.cfg.loose {
             // The tier may have moved esp off the thread's stack, where a region's plain stores
             // are not to go.
             self.load_state(LOAD, self.esp_at());

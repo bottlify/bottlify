@@ -39,7 +39,7 @@ const G_CODE = [0x83, 0xc3, 0x64, 0xc3];
 
 /** @param {Record<string, unknown>} config */
 async function run(config){
-    const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
+    const m = await createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
     try
     {
         m.load(MAIN, MAIN_CODE);

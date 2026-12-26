@@ -822,5 +822,4 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  *
  * @param {ModuleContext} context @param {boolean} framed  the frame table is read
  */
-export const looseInRun = (context, framed)=>!framed && context.looseStacks === true
-    && context.layout.runBase !== undefined;
+export const looseInRun = (context, framed)=>!framed && context.looseStacks === true;

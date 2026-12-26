@@ -844,11 +844,7 @@ everywhere, for FMOD's mixer thread, which reads NULL+0x54 before its creator se
 and 3DMark2001 SE's getters on a null object. *2026-11-05, reads faulting 2026-11-20.* Under the
 frame table ([`mmu.md`](mmu.md)) a read past the RAM no longer wraps into it: its frame is the
 null frame with CHECK up, and the read faults; the read folding the wrap allowed went with it.
-*2026-12-03.* While the table is the identity (no space, or no host has mapped a frame
-elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
-before the table; a frame with a closed page - the null range's among them - then has every
-read tested from the start, so a read through NULL still faults where the interpreter faults.
-*2026-12-13.* Flat over one run (`flatSpace`), each read is compared with the null range and
+*2026-12-03.* Flat over one run (`flatSpace`), each read is compared with the null range and
 the run's end, so those fault warm or cold, and a page the program closes itself (PAGE_NOACCESS,
 PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
 committed or given back: the first read of the run to reach some, if already translated, finds

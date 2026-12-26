@@ -13,7 +13,7 @@
  * benchmark's images of the checkout. Each row is posted as it is done.
  */
 
-import { recordFor, runStand } from './stand.js';
+import { recordFor, runMemoryOf, runStand } from './stand.js';
 
 const IMAGES = { 32: '../../modules/cork/bench/micro/images/',
     64: '../../modules/cork/bench/micro/images64/' };
@@ -69,7 +69,7 @@ self.onmessage = async(/** @type {MessageEvent} */ event)=>{
             const module = await import(here(arm.url).href);
             arms.push({ createCorkHost: module.createCorkHost,
                 createRunAccount: module.createRunAccount, engine: module.engine,
-                label: arm.name,
+                label: arm.name, run: await runMemoryOf(),
                 cork: arm.callTargets === false ? { ...cork, callTargets: false } : cork });
         }
         const record = await recordOf();

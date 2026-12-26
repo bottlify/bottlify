@@ -17,7 +17,7 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, deltaOf, frameAt, frameBits,
+import { FRAME_CHECK, FRAME_OUT, deltaOf, frameAt, frameBits,
     frameDelta as entryDelta, isUnmapped, markSeams } from '@bottlify/cellar';
 import { STATE_PLACES } from './state-places.js';
 
@@ -670,7 +670,7 @@ const SHUT_TO_FLAT = 1 | 128;
  * lands at the same distance from RAM's end whatever the size: the system's
  * shared page at 0x7FFE0000 in a RAM short of it at RAM's end less 128 KiB,
  * where the host keeps it (`readThrough`). The interpreters read a page given
- * to them that way through this; the emitter's `wrapIntoRam` is the same.
+ * to them that way through this.
  *
  * @param {number} address @param {number} ramSize
  */
@@ -808,11 +808,9 @@ export function inRun(layout, { at, bytes }){
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
-export const flatLayout = layout=>(layout.runBase === undefined ? layout
-    : { ...layout, ramBase: layout.runBase, ramSize: /** @type {number} */ (layout.runSize) });
-
-/** Every frame found where flat code looks, none with a closed page. */
-const FLAT = Object.freeze({ flat: true, closed: false });
+export const flatLayout = layout=>({ ...layout,
+    ramBase: /** @type {number} */ (layout.runBase),
+    ramSize: /** @type {number} */ (layout.runSize) });
 
 /** Whether every page of frame `frame` is closed to flat code.
  * @param {Uint8Array} flags @param {number} frame */
@@ -842,64 +840,35 @@ const foundInRun = (table, flags, frame, runFrames, runBase)=>
 const foundSettled = (settled, ...of)=>settled(()=>foundInRun(...of));
 
 /**
- * Whether flat addressing finds frames [from, to): each of the RAM at its own address, each past
- * it null or where a read wraps, in a run each in it or shut; and whether one has a closed page.
+ * Whether flat addressing finds frames [from, to) of a run's space: each in the run at its own
+ * place, or shut. A layout with no run is read by its frame table alone.
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
  *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
  *     runSize?: number }} layout
  * @param {(look: () => boolean) => boolean} [settled]  a look as no frame moves
- * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
+ * @returns {{ flat: boolean, at?: number }}  at: the first frame not found
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity, settled = look=>look()){
-    if (layout.space !== undefined && layout.runBase === undefined || layout.address === 'i64')
+    const { runBase } = layout;
+    if (runBase === undefined)
     {
-        return { flat: false, closed: false };
+        return { flat: false };
     }
     const table = frameTableOf(memory, layout);
-    const nullFrame = nullFrameOf(layout);
-    const last = Math.min(to, table.length);
-    let closed = false;
-    if (layout.runBase !== undefined)
-    {
-        const { runBase } = layout;
-        const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
-        const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
-        // Past 4 GiB flat code leaves by the address, whatever lies there.
-        const flagged = Math.min(last, LOW_SPACE / 0x10000);
-        for (let frame = Math.max(0, from); frame < flagged; frame++)
-        {
-            if (!foundInRun(table, flags, frame, runFrames, runBase)
-                && !foundSettled(settled, table, flags, frame, runFrames, runBase))
-            {
-                return { flat: false, closed, at: frame };
-            }
-        }
-        return FLAT;
-    }
-    const ramFrames = Math.ceil(layout.ramSize / 0x10000);
+    const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
+    // Past 4 GiB flat code leaves by the address, whatever lies there.
+    const last = Math.min(to, table.length, LOW_SPACE / 0x10000);
     for (let frame = Math.max(0, from); frame < last; frame++)
     {
-        const bits = frameBits(table, frame) & 0xffff;
-        const delta = entryDelta(table, frame);
-        const address = frame * 0x10000;
-        if (frame < ramFrames)
+        if (!foundInRun(table, flags, frame, runFrames, runBase)
+            && !foundSettled(settled, table, flags, frame, runFrames, runBase))
         {
-            const checked = (bits & FRAME_CHECK) !== 0;
-            if (delta !== 0 || (bits & ~(FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM)) !== 0
-                || checked !== ((bits & FRAME_CLOSED) !== 0))
-            {
-                return { flat: false, closed, at: frame };
-            }
-            closed ||= checked;
-        }
-        else if (!((bits & FRAME_CHECK) !== 0 && ((address + delta) >>> 0) === nullFrame)
-            && delta !== ((wrappedAddress(address, layout.ramSize) - address) >>> 0))
-        {
-            return { flat: false, closed, at: frame };
+            return { flat: false, at: frame };
         }
     }
-    return { flat: true, closed };
+    return { flat: true };
 }
 
 /**
@@ -1245,15 +1214,28 @@ export const PLACES = Object.freeze({ Tables, STATE_PLACES, Mechanism, CALL_HASH
     ENTERED_NOW, HASH_BLOCK, HASH_FACTOR, HASH_NEAR, HASH_WITHIN, NULL_RANGE, STACK_SLACK,
     WIDEST });
 
+/** Every number of a table of places by its name, hashed on. @param {object} places
+ * @param {number} [hash] @returns {number} */
+export function placesHash(places, hash = FNV_OFFSET){
+    for (const [name, value] of Object.entries(places))
+    {
+        hash = typeof value === 'object' ? placesHash(value, fnv1aString(`${name}:`, hash))
+            : fnv1aString(`${name}=${value};`, hash);
+    }
+    return hash;
+}
+
+const PLACES_HASH = placesHash(PLACES);
+
 /**
  * The identity of a layout, for cache keys: every field's value hashed, and every place its code
  * reaches by an offset of its own, so that a table moved is another layout.
  *
  * @param {Record<string, number | string>} fields
- * @param {object} [places]  a test's
+ * @param {number} [places]  a test's
  */
-export function layoutId(fields, places = PLACES){
-    let hash = fnv1aString(JSON.stringify(places), FNV_OFFSET);
+export function layoutId(fields, places = PLACES_HASH){
+    let hash = places;
     for (const key of Object.keys(fields).sort())
     {
         hash = fnv1aString(`${key}=${fields[key]};`, hash);

@@ -671,10 +671,6 @@ export function createCodeWrites(state){
         {
             rt.framesMapped();
         }
-        else if ((raised & SharedSwitch.CLOSED_UNDER_FLAT) !== 0)
-        {
-            rt.flatPageClosed();
-        }
         looking = true;
         try
         {
