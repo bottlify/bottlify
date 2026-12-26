@@ -131,7 +131,8 @@ test('a look at a stored region copies none of its code', async()=>{
 function writesOver(base){
     const none = new Set();
     return createCodeWrites({ ...base, byPage: new Map(), counts: { invalidations: 0,
-        queueDrops: 0 }, candidates: { forget: ()=>0 }, watched: ()=>true, unpublish(){},
+        queueDrops: 0 }, candidates: { forget: ()=>0 }, hotWaits: { leftOn(){} },
+    watched: ()=>true, unpublish(){},
     bringsIn: none, readsFaulted: none, stackCodeSeen: none, stackPages: none,
     untestedFrom: new Map() });
 }
