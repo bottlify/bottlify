@@ -401,7 +401,7 @@ export const SETTINGS = {
             + ' `\'layers\'`: what the regions left need counted too, which makes garbage;'
             + ' `\'alone\'`: neither the workers nor the threads that run the program load an'
             + ' emitter in JavaScript (`index-rust.js`), which is what `@bottlify/core` asks for in'
-            + ' a page\'s run of a 32-bit machine (decision A366); what waits for a'
+            + ' a page\'s run (decision A366); what waits for a'
             + ' translator is interpreted meanwhile, and what the Rust has no code for is a loss'
             + ' and the interpreter\'s, as is all of it where no translator can be opened.' },
     // A call out of a region a wasm call, and the region going on after the

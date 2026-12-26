@@ -9,9 +9,8 @@ import assert from 'node:assert/strict';
 import { emitByRustHere, withEmitter } from './cork-emitter.js';
 import { corkArtifacts } from './system-host.js';
 
-/** @param {object} [config] @param {'x86' | 'amd64'} [machine] */
-const emitterOf = (config, machine = 'x86')=>/** @type {any} */ (
-    withEmitter(config && { config }, machine)).config.emitRust;
+/** @param {object} [config] */
+const emitterOf = config=>/** @type {any} */ (withEmitter(config && { config })).config.emitRust;
 
 /** @param {() => void} body  as a page has it */
 const onPage = body=>{
@@ -32,10 +31,11 @@ emitByRustHere(false);
 
 test('a page\'s run that says nothing of its emitter has the one in Rust', ()=>onPage(()=>{
     assert.equal(emitterOf(), 'alone');
-    assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { hotThreshold: 2 } }, 'x86'),
-        { moduleUrl: 'here', config: { hotThreshold: 2, emitRust: 'alone' } });
-    assert.match(corkArtifacts(withEmitter(undefined, 'x86')).moduleUrl, /index-rust\.js$/);
-    assert.equal(emitterOf({}, 'amd64'), false, 'not at 64 bits yet');
+    const here = withEmitter({ config: { worker: 'here' } });
+    assert.deepEqual(here.config, { worker: 'here', emitRust: 'alone' });
+    assert.deepEqual(withEmitter({ moduleUrl: 'here', config: { hotThreshold: 2 } }),
+        { moduleUrl: 'here', config: { hotThreshold: 2, emitRust: 'alone', worker: true } });
+    assert.match(corkArtifacts(withEmitter(undefined)).moduleUrl, /index-rust\.js$/);
 }));
 
 test('one named stands; with no worker, or an ask the Rust does not answer, it is JavaScript\'s',
@@ -45,9 +45,9 @@ test('one named stands; with no worker, or an ask the Rust does not answer, it i
         onPage(()=>{
             for (const emitRust of [false, true, 'counted', 'alone'])
             {
-                assert.equal(emitterOf({ emitRust, worker: false }, 'amd64'), emitRust);
+                assert.equal(emitterOf({ emitRust, worker: false }), emitRust);
             }
-            assert.equal(/** @type {any} */ (withEmitter({}, 'x86', true)).config.emitRust, false, 'a stretch');
+            assert.equal(/** @type {any} */ (withEmitter({}, true)).config.emitRust, false, 'a stretch');
             assert.equal(emitterOf({ worker: false }), false);
             assert.equal(emitterOf({ feed: 'slice' }), false);
             assert.equal(emitterOf({ feed: 'slice', worker: true }), 'alone');
@@ -68,11 +68,7 @@ test('in a pass by the Rust a run in Node has it on its own thread, unless it as
     emitByRustHere();
     try
     {
-        for (const machine of /** @type {const} */ (['x86', 'amd64']))
-        {
-            assert.deepEqual(withEmitter(undefined, machine),
-                { config: { emitRust: 'alone', worker: 'here' } });
-        }
+        assert.deepEqual(withEmitter(undefined), { config: { emitRust: 'alone', worker: 'here' } });
         assert.equal(emitterOf({ worker: false }), false);
         assert.equal(emitterOf({ emitRust: false }), false);
         assert.equal(emitterOf({ translateFirst: true }), false);

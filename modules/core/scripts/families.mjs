@@ -132,9 +132,10 @@ export function withoutUnread(text){
  *     options: import('esbuild').BuildOptions }} family  `name` begins each file's but the
  *     workers' own; `layers`, the entries of the workers by the last layer each loads, the one
  *     that loads least first
+ * @param {Map<string, number>} [written]  added to: the bytes of each module in the files
  * @returns {Promise<Map<string, string>>}
  */
-export async function buildFamily({ name, layers, options }){
+export async function buildFamily({ name, layers, options }, written = new Map()){
     const cwd = process.cwd();
     const absolute = (/** @type {string} */ path)=>resolve(cwd, path.replace(`${SHIM}:`, ''));
     const entries = Object.values(layers).flat();
@@ -248,6 +249,12 @@ export async function buildFamily({ name, layers, options }){
         chunkNames: `${name}-[name]-[hash]`,
         plugins: [turned(to=>(layerOf.has(to) ? null : 'itself')), ...options.plugins ?? []] });
     const { outputs } = second.metafile;
+    /** @param {import('esbuild').Metafile} told */
+    const count = told=>Object.values(told.outputs).flatMap(one=>Object.entries(one.inputs))
+        // A shim is another file's names, not its code.
+        .filter(([path])=>!path.startsWith(`${SHIM}:`)).forEach(([path, { bytesInOutput }])=>
+            written.set(absolute(path), (written.get(absolute(path)) ?? 0) + bytesInOutput));
+    count(second.metafile);
     const files = second.outputFiles.map(({ path, text })=>({ from: basename(path),
         text: withoutUnread(text) }));
     /** @param {string} to */
@@ -270,14 +277,16 @@ export async function buildFamily({ name, layers, options }){
             return layerOf.get(path) === k
                 ? `export { ${what} as ${one} } from ${JSON.stringify(path)};\n` : [];
         });
-        const { outputFiles: [output] } = await build({ ...quiet, stdin: { resolveDir: cwd,
-            contents: held[k].map(path=>
-                `import ${JSON.stringify(path)};\n`).concat(own).join('') },
-        plugins: [turned((to, lazy)=>{
-            const at = layerOf.get(to) ?? Infinity;
-            return at < k ? null
-                : at > k && lazy ? `./${basename(outputOf(to))}` : 'itself';
-        }), ...options.plugins ?? []] });
+        const { outputFiles: [output], metafile } = await build({ ...quiet, metafile: true,
+            stdin: { resolveDir: cwd,
+                contents: held[k].map(path=>
+                    `import ${JSON.stringify(path)};\n`).concat(own).join('') },
+            plugins: [turned((to, lazy)=>{
+                const at = layerOf.get(to) ?? Infinity;
+                return at < k ? null
+                    : at > k && lazy ? `./${basename(outputOf(to))}` : 'itself';
+            }), ...options.plugins ?? []] });
+        count(metafile);
         const text = withoutUnread(output.text);
         files.push({ from: basename(places[k]), text });
         [...text.matchAll(NAME)].forEach(([one])=>wanted.add(one));
