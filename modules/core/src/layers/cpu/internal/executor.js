@@ -79,6 +79,7 @@ const DIRECT = reply=>reply();
  * @property {boolean} halted
  * @property {boolean} [stopped]  an answer to one of its calls halted or stopped it
  * @property {any | null} fault  a fault no handler took, as the executor's host recorded it
+ * @property {boolean} [still]  its thread only waits for another's write (`Said.STILL`)
  * @property {string} [lost]  why its worker went in the slice, which has what was held then
  */
 
@@ -755,6 +756,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             taken.retired += instructions;
             slice.instructions = instructions;
             slice.halted = (flags & Said.HALTED) !== 0;
+            slice.still = (flags & Said.STILL) !== 0;
             slice.fault = fault;
             return slice;
         },

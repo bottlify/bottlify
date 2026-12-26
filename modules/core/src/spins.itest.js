@@ -66,6 +66,20 @@ for (const name of ['spins', 'spins64'])
             assert.equal(aside, 0);
         });
 
+    // Both on the second executor alone, as a game's main thread that lives there and a helper.
+    for (const [how, said, turnsMost] of /** @type {[string, string, number][]} */ ([
+        ['m', 'lets the writer below it run', 2000],
+        ['k', 'hands its word over at each turn, and is handed it back', 6000]]))
+    {
+        test(`a thread that waits on the second executor ${said}, ${bits} bits`,
+            { timeout: 60_000 }, async()=>{
+                const { code, turns, boosts, aside } = await run(name, how, 2);
+                assert.equal(code, 0);
+                assert.equal(boosts, 0, 'one was raised as one passed over');
+                assert.ok(aside > 0 && turns < turnsMost, `${turns} turns, ${aside} given`);
+            });
+    }
+
     test(`with two executors both run, ${bits} bits`, { timeout: 60_000 }, async()=>{
         const { code, boosts } = await run(name, 'p', 2);
         assert.deepEqual([code, boosts], [0, 0]);

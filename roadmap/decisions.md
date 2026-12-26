@@ -3671,5 +3671,6 @@ turn (A314). It is a proof and no share of time: one that computes is never take
 priority, and is looked at once in 16 turns. A `cmpxchg` that found another value, an `xchg` or a
 `lock bts` that wrote back what was there changed nothing; a plain store counts as a write though it
 be of the same value. Left as they were: a loop that calls, as a call writes the stack, or reads the
-time in KUSER_SHARED_DATA; a thread inside a routine of ours that runs unbroken; one that spins on
-another executor than the process's own. *2026-12-26.*
+time in KUSER_SHARED_DATA; a thread inside a routine of ours that runs unbroken. On another
+executor than the process's own the look is that executor's, made only while a thread waits for
+one, and told at its slice's end; who runs next is the scheduler's there as here. *2026-12-26.*

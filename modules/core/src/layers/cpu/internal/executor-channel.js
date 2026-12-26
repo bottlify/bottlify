@@ -63,8 +63,9 @@ export function signalStopped(words){
 }
 
 /** The bits of a reply's flags or a slice's end: the executor halted, its turn is to end, the
- * process's handler took the fault, a fault no handler took ended the slice. */
-export const Said = Object.freeze({ HALTED: 1, STOPPED: 2, CLAIMED: 4, FAULTED: 8 });
+ * process's handler took the fault, a fault no handler took ended the slice, its thread only
+ * waits for another's write (`still-loop.js`). */
+export const Said = Object.freeze({ HALTED: 1, STOPPED: 2, CLAIMED: 4, FAULTED: 8, STILL: 16 });
 
 /** Each way's ring of an executor's link: a fault's record, many times over. */
 export const LINK_BYTES = 64 * 1024;
