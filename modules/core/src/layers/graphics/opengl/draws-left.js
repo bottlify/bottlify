@@ -104,7 +104,14 @@ export function createDrawsLeft(){
             const from = DRAWS.indexOf(name) * REASONS.length;
             const count = entry.elements?.count ?? 2;
             return (args, block)=>{
-                const at = from + reasonOf(entry, args, block);
+                let reason = reasonOf(entry, args, block);
+                if (reason === UNKNOWN && block !== null
+                    && block.words[block.at + (SHADOW.COMMAND_HEAD >> 2)] === 0)
+                {
+                    // Played since the routine left it: only a full ring starts over.
+                    reason = FULL;
+                }
+                const at = from + reason;
                 calls[at]++;
                 elements[at] += Math.max(0, args[count] | 0);
             };
