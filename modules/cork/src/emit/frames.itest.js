@@ -27,7 +27,8 @@ import { emitRegion } from './region.js';
 import { Exit, FrameFallback, enterRegion, finishModule, mathImports, prepareModule }
     from './module.js';
 import { createTestMachine } from '../testing/machine.js';
-import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS, stackWindow } from './memory.js';
+import { stackWindow } from './memory.js';
+import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS } from './exit-vectors.js';
 import { RegisterValues } from './register-values.js';
 import { closeTables, f64Table, openTables } from './workspace.js';
 import { buildHelpersModule } from './helpers.js';

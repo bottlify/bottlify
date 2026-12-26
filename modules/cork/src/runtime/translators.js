@@ -724,6 +724,7 @@ export function createTranslators(state){
             }
             refused[`worker: ${reason}`] = 1;
             dropTranslator(translator);
+            sayNone(reason);
         });
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
             workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
@@ -746,9 +747,23 @@ export function createTranslators(state){
             if (adapter !== null)
             {
                 attachTranslator(adapter, true);
+                return;
             }
-        }, ()=>{});
+            sayNone('no worker could be opened');
+        }, e=>sayNone(String(e)));
     };
+    /** A thread that emits nothing has nobody to translate for it: said, not waited out.
+     * @param {string} why */
+    const sayNone = why=>{
+        if (rt.emitter === null && translators.length === 0 && settings.translate)
+        {
+            settings.onLoss?.(`the program is left to the interpreter: no translator, ${why}`);
+        }
+    };
+    if (workerUrl === null)
+    {
+        sayNone('and none is to be opened');
+    }
     /**
      * A translator asked to go: it takes no batch from now on, and goes as
      * soon as the one it holds is back.

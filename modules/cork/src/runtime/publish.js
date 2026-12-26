@@ -20,7 +20,6 @@ import { turning } from '@bottlify/cellar/advanced';
 import { Cut } from './cut-module.js';
 import { formationOf, releaseBlocks, withRecords } from '../region.js';
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
-import { emitBatch } from './emit-built.js';
 import { ROOM } from './emitters.js';
 import { relinkJob } from './relink-forming.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -636,8 +635,14 @@ export function createPublish(state, onPublished){
             const message = rowMessage(rows, i);
             const changed = message === 'changed';
             const unwritten = changed && !writtenSince(metas[i]);
-            const job = unwritten ? emitJob(metas[i]) : null;
-            if (job !== null)
+            const job = unwritten && rt.emitter !== null ? emitJob(metas[i]) : null;
+            if (unwritten && rt.emitter === null)
+            {
+                // Asked for as one a translator forms itself: what it forms is then what runs.
+                counts.formedApart++;
+                askAgain(metas[i]);
+            }
+            else if (job !== null)
             {
                 // The worker formed it otherwise though nobody wrote its bytes: the
                 // region formed here is the one that runs, emitted here. Barren, it
@@ -685,8 +690,9 @@ export function createPublish(state, onPublished){
                 counts.emitFailures++;
             }
         }
-        const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apartJobs,
-            emitLayout, found, emitOptions()), null, store);
+        const here = apart.length === 0 ? 0 : publishBatch(apart,
+            /** @type {NonNullable<typeof rt.emitter>} */ (rt.emitter).emitBatch(apartJobs,
+                emitLayout, found, emitOptions()), null, store);
         if (!anyOk(rows))
         {
             uncoverKeys(covers);
@@ -1307,6 +1313,12 @@ export function createPublish(state, onPublished){
             }, transfer);
             return published;
         }
+        if (rt.emitter === null)
+        {
+            // The one they were formed for has gone: asked for again, as the firsts above.
+            unbuilt.filter(one=>one.replaces === undefined).forEach(askAgain);
+            return published;
+        }
         if (unbuilt.length > 0)
         {
             // The batch in one module, as the worker would have made it; a
@@ -1314,7 +1326,7 @@ export function createPublish(state, onPublished){
             // program runs on without it.
             const jobs = unbuilt.map(emitJob);
             const emittedAt = performance.now();
-            const batch = emitBatch(jobs, emitLayout, found, emitOptions());
+            const batch = rt.emitter.emitBatch(jobs, emitLayout, found, emitOptions());
             emittedHereMs += performance.now() - emittedAt;
             counts.emitMs += batch.emitMs;
             counts.encodeMs += batch.encodeMs;

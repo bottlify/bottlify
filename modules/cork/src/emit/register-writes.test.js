@@ -17,7 +17,7 @@ import { decode } from '../decode/decoder.js';
 import { CORPUS } from '../testing/x64-corpus.js';
 import { loadX86Corpus } from '../testing/x86-corpus.js';
 import { placeTestWorkspace } from '../testing/workspace.fixture.js';
-import { registersChanged } from './memory.js';
+import { registersChanged } from './register-values.js';
 
 /** What leaves the straight line, whose instructions after it may not have run. */
 const FLOW = /^(j|call|ret|loop|int|hlt|iret|into|sys)/;

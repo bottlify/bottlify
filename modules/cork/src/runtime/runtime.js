@@ -28,8 +28,10 @@
 
 import { CallStack } from '../emit/calls.js';
 import { Exit, FrameFallback, MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/module.js';
-import { RANGE, SHAPE } from '../emit/x87.js';
-import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
+import { RANGE, SHAPE } from '../emit/exit-vectors.js';
+import {
+    FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS,
+} from '../emit/exit-vectors.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { leaveWorkspace, placeWorkspaceIn } from '../emit/workspace.js';
 import { runReach } from './layout.js';
@@ -88,11 +90,24 @@ const FIRST_STEPS = 64;
 const FIRST_MODULES = 4;
 
 /**
+ * What emits batches on this thread (`emit-built.js`), null where nothing does: they are the
+ * translators' alone then, and what is asked for with none free waits for one.
+ * @typedef {typeof import('./emit-built.js') | null} OwnEmitter
+ */
+
+/**
+ * @param {OwnEmitter} emitter
  * @param {Parameters<typeof baseState>[0]} env
  * @returns {Runtime & { pages: import('./pages.js').PageTable }}
  */
-export function createCorkRuntime(env){
+export function createRuntimeBy(emitter, env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
+    join(rt, { emitter });
+    if (emitter === null && rt.settings.translateFirst)
+    {
+        throw new Error('cork: translateFirst emits on the thread that runs the code, which has'
+            + ' no emitter here');
+    }
     const { layout, settings, codeShared, pages, table, resumable, entries, view,
         counterWord, profiling, rangeParam } = rt;
     if (settings.watchWrites?.length)

@@ -25,9 +25,9 @@ import { PAGE, Tables, WRAP_SLACK, apicWord, ownLayout, pagesFor, tablesSize }
     from './runtime/layout.js';
 import { createWriteTrace, writeTraceBytes } from './runtime/write-trace.js';
 import { PageFlag } from './runtime/pages.js';
-import { createCorkRuntime } from './runtime/runtime.js';
+import { createCorkRuntime } from './runtime/cork-runtime.js';
 import { eflagsOf, setEflags } from './emit/flags.js';
-import { TRAP_END_TURN } from './emit/integer.js';
+import { TRAP_END_TURN } from './emit/exit-vectors.js';
 import { placeFrames, readPlaced, writePlaced } from './testing/frames.js';
 
 /** The registers by name, in the state block's order. */
