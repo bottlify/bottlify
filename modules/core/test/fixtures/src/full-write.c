@@ -20,7 +20,6 @@ __declspec(dllimport) unsigned __stdcall SetFilePointer(void *, int, int *, unsi
 __declspec(dllimport) void *__stdcall CreateThread(void *, __SIZE_TYPE__,
     unsigned (__stdcall *)(void *), void *, unsigned, unsigned *);
 __declspec(dllimport) unsigned __stdcall WaitForSingleObject(void *, unsigned);
-__declspec(dllimport) void __stdcall Sleep(unsigned);
 
 #define MIB (1u << 20)
 #define FILE_BYTES (24 * MIB)
@@ -48,8 +47,6 @@ static unsigned __stdcall neighbour(void *unused)
         for (unsigned one = 0; one < count && !over; one++)
         {
             for (unsigned at = 0; at < MIB; at += 65536) { blocks[one][at + 4]++; }
-            /* Or two threads on one processor do nothing but page. */
-            if (one % 8 == 0) { Sleep(1); }
         }
     }
     return 0;
