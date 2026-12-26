@@ -1,0 +1,92 @@
+--- a/src/bell.js	2026-12-25 21:47:24.677583369 +0000
++++ b/src/bell.js	2026-12-26 04:16:22.121145408 +0000
+@@ -547,6 +547,24 @@
+  * @param {{ bell?: DoorbellMemory, sliceMs?: number }} [options]
+  * @returns {() => void}
+  */
++/** Where this thread says the word it sleeps on, for those that ask it to notify there: a word of
++ * each channel it serves, on the same memory. @type {{ words: Int32Array, index: number }[]} */
++let told = [];
++/** @param {Int32Array} words @param {number} index */
++export const tellSleep = (words, index)=>{
++    const one = { words, index };
++    told = [...told, one];
++    return ()=>{ told = told.filter(other=>other !== one); Atomics.store(words, index, 0); };
++};
++/** @param {Int32Array} words @param {number} bell @param {boolean} asleep */
++const saySleep = (words, bell, asleep)=>{
++    for (let i = 0; i < told.length; i++)
++    {
++        const one = told[i];
++        Atomics.store(one.words, one.index, asleep && one.words.buffer === words.buffer
++            ? words.byteOffset / 4 + bell + 1 : 0);
++    }
++};
+ export function serveWhileWaiting(serve, { bell, sliceMs = 1 } = {}){
+     if (typeof serve !== 'function')
+     {
+@@ -697,6 +715,22 @@
+  * @returns {WaitEnd}
+  */
+ function sleepFor(words, index, seen, sleeps, deadline, closed, bell, serve){
++    if (told.length === 0 || serving.running)
++    {
++        return sleepOn(words, index, seen, sleeps, deadline, closed, bell, serve);
++    }
++    saySleep(words, bell, true);
++    try
++    {
++        return sleepOn(words, index, seen, sleeps, deadline, closed, bell, serve);
++    }
++    finally
++    {
++        saySleep(words, bell, false);
++    }
++}
++/** @type {typeof sleepFor} */
++function sleepOn(words, index, seen, sleeps, deadline, closed, bell, serve){
+     let slept = false;
+     // Counted nowhere it does not look first: its wait compares the word itself.
+     for (;;)
+--- a/src/channel.js	2026-12-25 21:47:24.677583369 +0000
++++ b/src/channel.js	2026-12-26 04:16:22.121425371 +0000
+@@ -37,7 +37,7 @@
+ 
+ /* eslint-disable no-unmodified-loop-condition -- the counters move through serve and sendQueued, which the rule cannot see */
+ import { awake, checkBound, createSpin, createTimers, deadlineOf, lookAsync,
+-    publish as publishWord, serveHere, servedHere, serverLook, timerAt, waitFor as waitWord,
++    tellSleep, publish as publishWord, serveHere, servedHere, serverLook, timerAt, waitFor as waitWord,
+     waitForAsync as waitWordAsync } from './bell.js';
+ import { WrongLayout, bytesOf, drawNumber, numberOf, placeIn } from './bytes.js';
+ import { openEnd } from './identity.js';
+@@ -48,7 +48,9 @@
+ const UNSENT_SLOTS = 16;
+ 
+ /** The header, in 32-bit words. */
+-const HEADER_WORDS = 20;
++const HEADER_WORDS = 21;
++/** The place + 1 of the word the serving side's thread sleeps on for another, or 0. */
++const ELSEWHERE = 20;
+ /** Requests written, answers read, and the asking side's waits asleep on `ANSWERED`
+  * (a blocking ask and the pump of calls may both be). */
+ const ASKED = 0;
+@@ -346,6 +348,11 @@
+      */
+     const publish = (counter, value, sleeps)=>{
+         publishWord(words, counter, value, sleeps, bellOf(counter));
++        if (counter === ASKED)
++        {
++            const at = Atomics.load(words, ELSEWHERE);
++            at !== 0 && Atomics.notify(new Int32Array(words.buffer), at - 1);
++        }
+     };
+ 
+     /**
+@@ -1034,6 +1041,7 @@
+     const end = endOver(memory, options, SERVER_OWNER);
+     end.take();
+     const { words } = end;
++    tellSleep(words, ELSEWHERE);
+     let taken = Atomics.load(words, TAKEN);
+     // A serving end opened anew after one that wrote an answer and did not say
+     // so: said now, or its asker would wait for it for ever.
