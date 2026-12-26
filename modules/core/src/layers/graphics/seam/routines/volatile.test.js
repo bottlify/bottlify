@@ -136,7 +136,8 @@ test('the rule finds the routines as written on the i386\'s registers', ()=>{
     // The same sources without the layout: EBX, ESI, EDI and `rep movs` as written.
     const unlaid = Object.freeze({ ...X64, lay: (/** @type {number[]} */ bytes)=>bytes });
     const faulty = routinesFor(unlaid).filter(({ code })=>leafFaults(code).length > 0);
-    assert.ok(faulty.length > 90, `routines that name a kept register: ${faulty.length}`);
+    // Those that copy bytes, and the locks.
+    assert.ok(faulty.length > 40, `routines that name a kept register: ${faulty.length}`);
     const copy = faulty.find(routine=>routine.name === 'the copy of a move');
     assert.ok(copy && leafFaults(copy.code).some(fault=>fault.endsWith(': movs')),
         'rep movs is among them');

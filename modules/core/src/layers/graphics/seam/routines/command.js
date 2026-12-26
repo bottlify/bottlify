@@ -14,8 +14,8 @@
 import { D3DFMT_INDEX, D3DFVF_RESERVED0 } from '../../d3d8/constants.js';
 import {
     EAX, EBX, ECX, EDI, EDX, ESI, I386, argAt, blockAt, countAt, countLeft, dirtyPrologue, imm32,
-    highAt, letHeldGo, movePointerOf, pointerAt, prologue, restoreOf, retOf, routine, saveOf,
-    takeHeld, testPointerOf, threadPrologue,
+    highAt, letHeldGo, movePointerOf, pointerAt, prologue, recordCode, restoreOf, retOf, routine,
+    saveOf, takeHeld, testPointerOf, threadPrologue, wholeCode,
 } from './assemble.js';
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
@@ -28,6 +28,8 @@ import { proofCode } from './proof.js';
 import { keepRepeatCode, repeatCode } from './repeat.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
+/** @typedef {import('./assemble.js').Roads} Roads */
+/** @typedef {import('./assemble.js').Mirror} Mirror */
 
 /**
  * A shape's surface arguments and the usage each must have (`surfaceUsage`).
@@ -246,7 +248,7 @@ export const RECT_BYTES = 16;
  *     ('empty'), or whatever the count ('any')
  * @property {readonly number[]} [objects]  the arguments naming an object of the
  *     device's, as an interface pointer
- * @property {readonly Part[]} [mirror]  guest code run first, with the block in ECX, that keeps
+ * @property {Mirror} [mirror]  guest code run first, with the block in ECX, that keeps
  *     what a getter in the guest reads current. It may leave for the host through
  *     `out`, and leaves ECX and the stack as it found them
  * @property {{ arg: number, cases: readonly [number, number][], otherwise: number }} [choose]
@@ -391,23 +393,27 @@ const PAGE_BYTES = 4096;
  * Reads a byte of each page of EDX bytes from EAX, both left as they come.
  *
  * @param {string} tag  its labels' own @param {import('./assemble.js').Width} width
+ * @param {1 | 2} [last]  ECX, which keeps the bytes in EDX, or EDX: the last byte's address
  * @returns {Part[]}
  */
-const touchPages = (tag, width)=>{
+const touchPages = (tag, width, last = EDX)=>{
     const wide = width.bits === 64 ? [0x48] : [];
     return [
         [0x85, 0xd2],                                            // test edx, edx
         { jcc: 0x74, to: `${tag}touched` },                      // jz touched
-        [...wide, 0x8d, 0x54, 0x10, 0xff],                       // lea edx, [eax+edx-1]
+        [...wide, 0x8d, 0x44 | last << 3, 0x10, 0xff],           // lea last, [eax+edx-1]
         { label: `${tag}touch` },
         [0xf6, 0x00, 0x00],                                      // test byte [eax], 0
         [...wide, 0x05, ...imm32(PAGE_BYTES)],                   // add eax, page
-        [...wide, 0x39, 0xd0],                                   // cmp eax, edx
+        [...wide, 0x39, 0xc0 | last << 3],                       // cmp eax, last
         { jcc: 0x72, to: `${tag}touch` },                        // jb touch
-        [0xf6, 0x02, 0x00],                                      // test byte [edx], 0
+        [0xf6, last, 0x00],                                      // test byte [last], 0
         { label: `${tag}touched` },
     ];
 };
+
+/** Jumps of a prologue that reach past the routine's body. @param {readonly Part[]} parts */
+const far = parts=>parts.map(part=>('to' in part ? { ...part, near: true } : part));
 
 /**
  * The program's memory a record copies, read a byte a page before anything is taken for the
@@ -502,7 +508,10 @@ function touchedFirst(shape, sizes, argIndex, width){
  * and leaves for the host when it finds the lock held; a function's runs on
  * the calling thread's own context and takes none.
  *
- *     (prologue; no ring: early)  (the program's bytes touched)  (the device's lock, or early)
+ * A record with nothing to copy is written through EAX and EDX alone (`recordCode`); one that
+ * copies, by what is below. What a call seldom takes is laid after the return.
+ *
+ *     (prologue; no ring: slow)  (the program's bytes touched)  (the device's lock, or slow)
  *     ...  bits  ...  mirror  ...  pointer and count checks (out: the lock let go)
  *     push ebx; push esi; push edi
  *     mov ebx, ecx                ; the block
@@ -797,34 +806,104 @@ export function commandCode(at, trap, shape, width = I386){
         sizes.push([0xba, ...imm32(pointer >= 0 ? bytes          // mov edx, bytes
             : RECT_BYTES * rects.length)]);
     }
+    /**
+     * What a record leaves for the host to see, its block in `base`.
+     *
+     * @param {1 | 3} base  ECX or EBX @param {number} pushed @returns {Part[]}
+     */
+    const flagged = (base, pushed)=>[
+        ...(draws ? [[0xc7, 0x80 | base, ...imm32(SHADOW.DRAWS_PENDING), ...imm32(1)]] : []),
+        ...(stale && shape.token !== undefined ? /** @type {Part[]} */ ([
+            // As the token's block says: what the draws' checks read too, or not.
+            argAt([0x8b], EAX, argIndex(shape.token), [], pushed), // mov eax, [esp+token]
+            [0x0f, 0xa3, 0x80 | base, ...imm32(SHADOW.STATE_BLOCK_DRAWS)], // bt [base+disp], eax
+            [0x19, 0xc0],                                        // sbb eax, eax
+            [0x83, 0xe0, FLAG_DRAW_STALE],                       // and eax, 4
+            [0x83, 0xc8, FLAG_STALE],                            // or eax, 2
+            [0xf0, 0x09, base],                                  // lock or [base], eax
+        ]) : stale ? [[0xf0, 0x83, 0x08 | base,                  // lock or dword [base], 2|4
+            staleDraws ? FLAG_STALE | FLAG_DRAW_STALE : FLAG_STALE]] : []),
+    ];
+    const proved = shape.proof ? proofCode(shape.proof, slot,
+        typeof mirror === 'function' || mirror.length > 0)
+        : { hot: [], cold: [] };
+    // A mirror that knows the call as good takes its proof, for the others.
+    const kept = typeof mirror === 'function' ? mirror(proved)
+        : { hot: [...proved.hot, ...mirror], cold: proved.cold };
+    const repeated = shape.repeats ? repeatCode(shape.repeats, slot, args)
+        : { hot: [], cold: [] };
+    /** The program's indices read a byte a page after all else is found good, their bytes
+     * counted once: no lock is held and nothing written that a fault would leave half done. */
+    const touchedLast = thread && elements !== undefined;
     /** @type {Part[]} */
     const parts = [
-        ...(thread ? threadPrologue('early')
-            : shape.dirty ? dirtyPrologue(shape.dirty, 'early', width)
-                : prologue('early', fresh ? FLAG_SLOW_PATH | FLAG_DRAW_STALE : FLAG_SLOW_PATH,
+        ...far(thread ? threadPrologue()
+            : shape.dirty ? dirtyPrologue(shape.dirty, 'slow', width)
+                : prologue('slow', fresh ? FLAG_SLOW_PATH | FLAG_DRAW_STALE : FLAG_SLOW_PATH,
                     width)),
-        [0x83, 0xb9, ...imm32(SHADOW.COMMANDS), 0x00],           // cmp dword [ecx+disp], 0
-        { jcc: 0x74, to: 'early' },                              // je early
-        { jcc: 0xeb, to: 'body' },                               // jmp body
-        { label: 'early' },
-        { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
-        { label: 'body' },
-        ...(shape.repeats ? repeatCode(shape.repeats) : []),
-        ...touchedFirst(shape, sizes, argIndex, width),
+        ...(thread ? [] : /** @type {Part[]} */ ([
+            [0x83, 0xb9, ...imm32(SHADOW.COMMANDS), 0x00],       // cmp dword [ecx+disp], 0
+            { jcc: 0x74, to: 'slow', near: true }])),            // je slow
+        ...repeated.hot,
+        ...(shape.repeats ? [{ label: 'general' }] : []),
+        ...(touchedLast ? [] : touchedFirst(shape, sizes, argIndex, width)),
         // A device's; a thread's own context (OpenGL) is no other thread's.
-        ...(thread ? [] : takeHeld(ECX, 'early')),
+        ...(thread ? [] : takeHeld(ECX, 'slow')),
         ...[...objectArgs].map(arg=>highAt(argIndex(arg), 'out')),
         ...commandChecks(shape, argIndex),
         // Before the mirror: the words as they were when the call was made.
-        ...(shape.proof ? proofCode(shape.proof, slot, mirror.length > 0) : []),
-        ...mirror,
+        ...kept.hot,
         ...(arrays ? [
             [0x8b, 0x81, ...imm32(GL_BLOCK.ARRAYS)],             // mov eax, [ecx+ARRAYS]
             [0x85, 0x81, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],      // test [ecx+CLIENT_ARRAYS], eax
             { jcc: 0x75, to: 'out', near: true },                // jnz out: one read late
         ] : []),
     ];
+    /** What a call the routine does not take goes on to, and one that changes nothing. */
+    const leaving = [
+        { label: 'out' },
+        ...(thread ? [] : [letHeldGo(ECX),                       // mov dword [ecx+HELD], 0
+            countLeft(ECX, SHADOW.LEFT_CHECKS)]),                // lock inc dword [ecx+LEFT_CHECKS]
+        { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
+        // A mirror that found the call changes nothing (`storeState`): no record.
+        ...(kept.hot.some(part=>'to' in part && part.to === 'same') ? [
+            { label: 'same' },
+            ...(thread ? [] : [letHeldGo(ECX)]),                 // lock and dword [ecx+HELD], 0
+            [0x31, 0xc0],                                        // xor eax, eax
+            retOf(first + popped),                               // ret 4*args (+4 for this)
+        ] : []),
+        ...kept.cold,
+        ...repeated.cold,
+    ];
+    if (pointer < 0 && !elements && !indexed && rects.length === 0 && !shape.repeats)
+    {
+        // Nothing to copy or to keep: no register of the program's is needed.
+        parts.push(...recordCode(slot, header, 'full'));
+        for (let arg = 0; arg < args; arg++)
+        {
+            parts.push(
+                argAt([0x8b], EDX, argIndex(arg)),               // mov edx, [esp+entry+4i]
+                [0x89, 0x50, COMMAND.ARGS + 4 * arg]);           // mov [eax+8+4i], edx
+        }
+        parts.push(...wholeCode(header), ...flagged(ECX, 0));
+        return routine(at, trap, [...parts,
+            ...(thread ? [] : [letHeldGo(ECX)]),                 // lock and dword [ecx+HELD], 0
+            [0x31, 0xc0],                                        // xor eax, eax
+            retOf(first + popped),                               // ret 4*args (+4 for this)
+            { label: 'full' },
+            ...(thread ? [] : [letHeldGo(ECX),                   // lock and dword [ecx+HELD], 0
+                countLeft(ECX, SHADOW.LEFT_FULL)]),              // lock inc dword [ecx+LEFT_FULL]
+            { jcc: 0xeb, to: 'slow', near: true },               // jmp slow
+            ...leaving], {}, width);
+    }
     parts.push(...sizes);
+    if (touchedLast)
+    {
+        parts.push(
+            pointerAt(EAX, argIndex(elements.indices)),          // mov eax, [esp+indices]
+            ...touchPages('', width, ECX),
+            ...threadPrologue().slice(0, 1));                    // mov ecx, fs:[disp]
+    }
     if (nullable === 'empty' && count)
     {
         // No pointer is no elements: a count with it is the host's to refuse.
@@ -844,18 +923,6 @@ export function commandCode(at, trap, shape, width = I386){
             [0x31, 0xd2]);                                       // xor edx, edx
     }
     parts.push(
-        { jcc: 0xeb, to: 'take' },                               // jmp take
-        { label: 'out' },
-        ...(thread ? [] : [letHeldGo(ECX),                       // mov dword [ecx+HELD], 0
-            countLeft(ECX, SHADOW.LEFT_CHECKS)]),                // lock inc dword [ecx+LEFT_CHECKS]
-        { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
-        // A mirror that found the call changes nothing (`storeState`): no record.
-        ...(shape.repeats || mirror.some(part=>'to' in part && part.to === 'same') ? [
-            { label: 'same' },
-            ...(thread ? [] : [letHeldGo(ECX)]),                 // lock and dword [ecx+HELD], 0
-            [0x31, 0xc0],                                        // xor eax, eax
-            retOf(first + popped),                               // ret 4*args (+4 for this)
-        ] : []),
         { label: 'take' },
         saveOf([EBX, ESI, EDI]),                                 // push ebx; push esi; push edi
         [0x89, 0xcb],                                            // mov ebx, ecx
@@ -991,26 +1058,7 @@ export function commandCode(at, trap, shape, width = I386){
     // host that reads it with an atomic load finds the record's words, and the
     // bytes the program wrote before the call, there with it.
     parts.push([0x87, 0x77, COMMAND.BYTES]);                     // xchg [edi+4], esi
-    if (draws)
-    {
-        parts.push([0xc7, 0x83, ...imm32(SHADOW.DRAWS_PENDING), ...imm32(1)]); // mov [ebx+disp], 1
-    }
-    if (stale && shape.token !== undefined)
-    {
-        // As the token's block says: what the draws' checks read too, or not.
-        parts.push(
-            argAt([0x8b], EAX, argIndex(shape.token), [], 3),       // mov eax, [esp+token]
-            [0x0f, 0xa3, 0x83, ...imm32(SHADOW.STATE_BLOCK_DRAWS)], // bt [ebx+disp], eax
-            [0x19, 0xc0],                                        // sbb eax, eax
-            [0x83, 0xe0, FLAG_DRAW_STALE],                       // and eax, 4
-            [0x83, 0xc8, FLAG_STALE],                            // or eax, 2
-            [0xf0, 0x09, 0x03]);                                 // lock or [ebx], eax
-    }
-    else if (stale)
-    {
-        parts.push([0xf0, 0x83, 0x0b,                            // lock or dword [ebx], 2|4
-            staleDraws ? FLAG_STALE | FLAG_DRAW_STALE : FLAG_STALE]);
-    }
+    parts.push(...flagged(EBX, 3));
     parts.push(
         ...(thread ? [] : [letHeldGo(EBX)]),                     // mov dword [ebx+HELD], 0
         restoreOf([EDI, ESI, EBX]),                              // pop edi; pop esi; pop ebx
@@ -1020,7 +1068,8 @@ export function commandCode(at, trap, shape, width = I386){
         ...(thread ? [] : [letHeldGo(EBX),                       // mov dword [ebx+HELD], 0
             countLeft(EBX, SHADOW.LEFT_FULL)]),                  // lock inc dword [ebx+LEFT_FULL]
         restoreOf([EDI, ESI, EBX]),                              // pop edi; pop esi; pop ebx
-        { jcc: 0xeb, to: 'slow', near: true });                  // jmp slow
+        { jcc: 0xeb, to: 'slow', near: true },                   // jmp slow
+        ...leaving);
     return routine(at, trap, parts, {}, width);
 }
 
@@ -1613,32 +1662,72 @@ const capabilityBit = Object.freeze([
 ]);
 
 /**
- * An array's pointer set: the array reads the program's memory when no array
- * buffer is bound, as the context takes its buffer then.
+ * An array's pointer set: the array reads the program's memory when no array buffer is bound, as
+ * the context takes its buffer then. One of the kind, size, type and stride the array has now is
+ * no error, as that was none (`wordsSettled` puts back what a refused call left): the address
+ * alone is written, and a buffer for a buffer. The call's address is its last argument.
  *
- * @param {readonly Part[]} bit  EAX = the array's bit
+ * @param {number | readonly Part[]} array  its bit, or what leaves it in EAX
  * @param {number} kind  of `GL_POINTERS.KIND` @param {number} args  how many the call has
- * @returns {Part[]}
+ * @returns {(proved: Roads) => Roads}
  */
-const pointerMirror = (bit, kind, args)=>[
-    ...bit,
-    [0xc1, 0xe0, Math.log2(GL_POINTERS.WORDS * 4)],              // shl eax, log2 of its bytes
-    [0xc7, 0x84, 0x01, ...imm32(GL_POINTERS.AT), ...imm32(kind)], // mov dword [ecx+eax+AT], kind
-    ...Array.from({ length: args }, (_, arg)=>/** @type {Part[]} */ ([
-        argAt([0x8b], EDX, arg),                                 // mov edx, [esp+arg]
-        [0x89, 0x94, 0x01, ...imm32(GL_POINTERS.AT + 4 * (GL_POINTERS.ARGUMENTS + arg))],
-    ])).flat(),
-    [0x8b, 0x91, ...imm32(GL_BLOCK.ARRAY_BUFFER)],               // mov edx, [ecx+ARRAY_BUFFER]
-    [0x89, 0x94, 0x01, ...imm32(GL_POINTERS.AT + 4 * GL_POINTERS.BUFFER)], // mov [..], edx
-    ...bit,
-    [0x8b, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],              // mov edx, [ecx+CLIENT_ARRAYS]
-    [0x0f, 0xab, 0xc2],                                          // bts edx, eax
-    [0x83, 0xb9, ...imm32(GL_BLOCK.ARRAY_BUFFER), 0x00],         // cmp dword [ecx+disp], 0
-    { jcc: 0x74, to: 'client' },                                 // je client
-    [0x0f, 0xb3, 0xc2],                                          // btr edx, eax
-    { label: 'client' },
-    [0x89, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],              // mov [ecx+CLIENT_ARRAYS], edx
-];
+const pointerMirror = (array, kind, args)=>{
+    const fixed = typeof array === 'number';
+    const bit = fixed ? fixedBit(array) : array;
+    const shift = Math.log2(GL_POINTERS.WORDS * 4);
+    /** `op reg, [the array's word]`. @param {number[]} op @param {number} reg @param {number} word */
+    const at = (op, reg, word)=>(fixed
+        ? [...op, 0x81 | reg << 3, ...imm32(GL_POINTERS.AT + (array << shift) + 4 * word)]
+        : [...op, 0x84 | reg << 3, 0x01, ...imm32(GL_POINTERS.AT + 4 * word)]);
+    const BUFFER = GL_POINTERS.BUFFER;
+    const FIRST = GL_POINTERS.ARGUMENTS;
+    const place = fixed ? [] : [...bit, [0xc1, 0xe0, shift]];    // shl eax, log2 of its bytes
+    return proved=>({ hot: [
+        [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],        // cmp dword [ecx+PRIMITIVE], 0
+        { jcc: 0x75, to: 'out', near: true },                    // jne out
+        ...place,
+        [...at([0x83], 7, 0), kind],                             // cmp dword [array], kind
+        { jcc: 0x75, to: 'otherwise', near: true },              // jne otherwise
+        ...Array.from({ length: args - 1 }, (_, arg)=>/** @type {Part[]} */ ([
+            argAt([0x8b], EDX, arg),                             // mov edx, [esp+arg]
+            at([0x3b], EDX, FIRST + arg),                        // cmp edx, [array+arg]
+            { jcc: 0x75, to: 'otherwise', near: true },          // jne otherwise
+        ])).flat(),
+        argAt([0x8b], EDX, args - 1),                            // mov edx, [esp+address]
+        at([0x89], EDX, FIRST + args - 1),                       // mov [array+address], edx
+        [0x8b, 0x91, ...imm32(GL_BLOCK.ARRAY_BUFFER)],           // mov edx, [ecx+ARRAY_BUFFER]
+        at([0x3b], EDX, BUFFER),                                 // cmp edx, [array+BUFFER]
+        { jcc: 0x74, to: 'pointed', near: true },                // je pointed
+        [0x85, 0xd2],                                            // test edx, edx
+        { jcc: 0x74, to: 'sourced', near: true },                // je sourced
+        [...at([0x83], 7, BUFFER), 0x00],                        // cmp dword [array+BUFFER], 0
+        { jcc: 0x74, to: 'sourced', near: true },                // je sourced
+        at([0x89], EDX, BUFFER),                                 // mov [array+BUFFER], edx
+        { label: 'pointed' },
+    ], cold: [
+        { label: 'otherwise' },
+        ...proved.hot,
+        ...place,
+        [...at([0xc7], 0, 0), ...imm32(kind)],                   // mov dword [array], kind
+        ...Array.from({ length: args }, (_, arg)=>/** @type {Part[]} */ ([
+            argAt([0x8b], EDX, arg),                             // mov edx, [esp+arg]
+            at([0x89], EDX, FIRST + arg),                        // mov [array+arg], edx
+        ])).flat(),
+        { label: 'sourced' },
+        [0x8b, 0x91, ...imm32(GL_BLOCK.ARRAY_BUFFER)],           // mov edx, [ecx+ARRAY_BUFFER]
+        at([0x89], EDX, BUFFER),                                 // mov [array+BUFFER], edx
+        ...bit,
+        [0x8b, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],          // mov edx, [ecx+CLIENT_ARRAYS]
+        [0x0f, 0xab, 0xc2],                                      // bts edx, eax
+        [0x83, 0xb9, ...imm32(GL_BLOCK.ARRAY_BUFFER), 0x00],     // cmp dword [ecx+disp], 0
+        { jcc: 0x74, to: 'client' },                             // je client
+        [0x0f, 0xb3, 0xc2],                                      // btr edx, eax
+        { label: 'client' },
+        [0x89, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],          // mov [ecx+CLIENT_ARRAYS], edx
+        { jcc: 0xeb, to: 'pointed', near: true },                // jmp pointed
+        ...proved.cold,
+    ] });
+};
 
 /**
  * An array enabled or disabled.
@@ -1674,15 +1763,22 @@ export const GL_MIRRORS = Object.freeze({
         [0x89, 0x91, ...imm32(GL_BLOCK.ELEMENT_BUFFER)],         // mov [ecx+ELEMENT_BUFFER], edx
         { label: 'bound' },
     ]),
-    /** The active unit; one past the units is an error, and leaves it. */
-    activeUnit: Object.freeze([
+    /** The active unit: one of those the block holds is no error, and one past them leaves it. */
+    activeUnit: (/** @type {Roads} */ proved)=>({ hot: [
+        [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],        // cmp dword [ecx+PRIMITIVE], 0
+        { jcc: 0x75, to: 'out', near: true },                    // jne out
         argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
         [0x2d, ...imm32(GL.TEXTURE0)],                           // sub eax, TEXTURE0
         [0x83, 0xf8, GL_UNITS],                                  // cmp eax, units
-        { jcc: 0x73, to: 'past' },                               // jae past
+        { jcc: 0x73, to: 'past', near: true },                   // jae past
         [0x89, 0x81, ...imm32(GL_BOUND.ACTIVE_UNIT)],            // mov [ecx+ACTIVE_UNIT], eax
+        { label: 'chosen' },
+    ], cold: [
         { label: 'past' },
-    ]),
+        ...proved.hot,
+        { jcc: 0xeb, to: 'chosen', near: true },                 // jmp chosen
+        ...proved.cold,
+    ] }),
     /** The active unit's texture of a target; a target there is not is the host's to refuse. */
     texture: Object.freeze([
         argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
@@ -1722,11 +1818,11 @@ export const GL_MIRRORS = Object.freeze({
         { jcc: 0x73, to: 'out', near: true },                    // jae out
         [0x89, 0x81, ...imm32(GL_BLOCK.CLIENT_UNIT)],            // mov [ecx+CLIENT_UNIT], eax
     ]),
-    vertexPointer: Object.freeze(pointerMirror(fixedBit(0), GL_POINTERS.KIND.VERTEX, 4)),
-    normalPointer: Object.freeze(pointerMirror(fixedBit(2), GL_POINTERS.KIND.NORMAL, 3)),
-    colorPointer: Object.freeze(pointerMirror(fixedBit(3), GL_POINTERS.KIND.COLOR, 4)),
-    texCoordPointer: Object.freeze(pointerMirror(unitBit, GL_POINTERS.KIND.TEXTURE, 4)),
-    attribPointer: Object.freeze(pointerMirror(genericBit, GL_POINTERS.KIND.GENERIC, 6)),
+    vertexPointer: pointerMirror(0, GL_POINTERS.KIND.VERTEX, 4),
+    normalPointer: pointerMirror(2, GL_POINTERS.KIND.NORMAL, 3),
+    colorPointer: pointerMirror(3, GL_POINTERS.KIND.COLOR, 4),
+    texCoordPointer: pointerMirror(unitBit, GL_POINTERS.KIND.TEXTURE, 4),
+    attribPointer: pointerMirror(genericBit, GL_POINTERS.KIND.GENERIC, 6),
     enableClientState: Object.freeze(enableMirror(capabilityBit, true)),
     disableClientState: Object.freeze(enableMirror(capabilityBit, false)),
     enableAttrib: Object.freeze(enableMirror(genericBit, true)),
