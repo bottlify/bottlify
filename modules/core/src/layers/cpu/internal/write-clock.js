@@ -283,8 +283,8 @@ export function createWriteClock({ take, epochs }, run, lastTick = LAST_TICK){
     };
 
     const clock = { look, blocks, views, pages: /** @type {number[]} */ ([]),
-        /** What `take` answers, by its length (`listOf`). @type {number[][]} */
-        lists: [],
+        /** What `take` answers, by its length (`listOf`). @type {(number[] | null)[]} */
+        lists: new Array(LISTED + 1).fill(null),
         /** How often the ticks began again. */
         round: 0 };
     /** The ticks begin again: every page ever found written counts as written now, to each watch
@@ -364,13 +364,13 @@ const NO_WAIT = Object.freeze({ wait: false, name: 'writes' });
 /** What a look that found nothing written answers. @type {number[]} */
 const NO_PAGES = /** @type {any} */ (Object.freeze([]));
 
-/** The longest answer with a list of its own length kept. */
-const LISTED = 64;
+/** The longest answer with a list of its own length kept: 4 MiB written since the last look. */
+const LISTED = 1024;
 
 /**
  * The first `count` of `pages`, in the one list of that length: a list cut shorter gives its
- * room back, and one made longer again takes new, 290 bytes a look where the lengths vary.
- * @param {number[][]} lists @param {number[]} pages @param {number} count
+ * room back, and one made longer again takes new, up to kilobytes a look where the lengths vary.
+ * @param {(number[] | null)[]} lists @param {number[]} pages @param {number} count
  */
 function listOf(lists, pages, count){
     if (count > LISTED)
@@ -378,11 +378,7 @@ function listOf(lists, pages, count){
         pages.length = count;
         return pages;
     }
-    while (lists.length <= count)
-    {
-        lists.push(new Array(lists.length).fill(0));
-    }
-    const list = lists[count];
+    const list = lists[count] ??= new Array(count).fill(0);
     for (let i = 0; i < count; i++)
     {
         list[i] = pages[i];
@@ -400,7 +396,7 @@ function listOf(lists, pages, count){
 class Watch {
     /**
      * @param {{ look: (first: number, last: number) => number,
-     *     blocks: Map<number, Block | null>, pages: number[], lists: number[][],
+     *     blocks: Map<number, Block | null>, pages: number[], lists: (number[] | null)[],
      *     views: ReturnType<typeof viewsTo>, round: number }} clock
      * @param {number} first @param {number} last  pages
      * @param {number} at  the tick of the look it began with
