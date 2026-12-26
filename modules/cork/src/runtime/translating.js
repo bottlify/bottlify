@@ -147,7 +147,7 @@ function connection(emitting, send, loan = null){
     /** The trial emitter its runtime gave a place (`emitRust`), asked at its batches alone.
      * @type {ReturnType<typeof import('../emit-rust-told.js').rustEmitter> | null} */
     let rust = null;
-    /** Has it lie elsewhere, for a region found no room (`widenRust`).
+    /** Has it lie elsewhere, for a region found no room (`layRust`).
      * @type {((place: { at: number, bytes: number }) => void) | null} */
     let lay = null;
     /** The workspace its runtime gave (`placeWorkerWorkspace`).
