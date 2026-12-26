@@ -3692,10 +3692,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.scissor = { ...rect };
                 return D3D_OK;
             }
-            scissor.left = rect.left;
-            scissor.top = rect.top;
-            scissor.right = rect.right;
-            scissor.bottom = rect.bottom;
+            writeScissor(rect.left, rect.top, rect.right, rect.bottom);
             return D3D_OK;
         },
 
@@ -4490,9 +4487,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // so that one left over from a smaller target cannot stay latched.
             viewport = wholeTarget(target.Width, target.Height);
             // The device's own rectangle, written over as SetScissorRect does.
-            scissor.left = scissor.top = 0;
-            scissor.right = target.Width;
-            scissor.bottom = target.Height;
+            writeScissor(0, 0, target.Width, target.Height);
             marks.targets.raise();
             marks.viewport.raise();
             return D3D_OK;
@@ -5680,6 +5675,19 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
         recordConstants(recording[recorded], which, start, values, n);
         return D3D_OK;
+    };
+
+    /** @param {number} left @param {number} top @param {number} right @param {number} bottom */
+    const writeScissor = (left, top, right, bottom)=>{
+        if (scissor.left !== left || scissor.top !== top || scissor.right !== right
+            || scissor.bottom !== bottom)
+        {
+            marks.scissor.raise();
+        }
+        scissor.left = left;
+        scissor.top = top;
+        scissor.right = right;
+        scissor.bottom = bottom;
     };
 
     /** @param {import('./stateblock.js').StateBlockRecord} record */

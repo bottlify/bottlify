@@ -4186,7 +4186,9 @@ export function createRenderer(options){
          * made for, and of these: where only a texture had been written, and where the pieces
          * were the last draw's after all, a state set and set back.
          */
-        whole: { kept: 0, made: 0, contents: 0, back: 0 },
+        whole: { kept: 0, made: 0, contents: 0, back: 0,
+            /** Of all draws recorded, those whose targets, pass and textures stood (`settle`). */
+            settled: 0 },
         /**
          * Preparations let go of: no frame drew with them for a while, or there
          * were too many. Near `prepared.built`, a program draws with new states all
@@ -7306,7 +7308,6 @@ export function createRenderer(options){
     const countTarget = model=>{
         const surface = model.renderTarget;
         const into = frameStats.targetOf(surface) ?? newTarget(surface);
-        into.draws++;
         const { x, y, width, height } = model.viewport.rect;
         into.through(x, y, width, height);
         return into;
@@ -8102,6 +8103,8 @@ export function createRenderer(options){
      */
     const programWhole = { made: /** @type {number | undefined} */ (undefined), stride: 0,
         topology: '', srgb: true, contents: 0,
+        /** How many times `throughShaders` was filled: what is made of it stands while it does. */
+        times: 0,
         vertex: /** @type {any} */ (null), pixel: /** @type {any} */ (null) };
 
     /**
@@ -8233,6 +8236,7 @@ export function createRenderer(options){
         const prepared = throughShaders;
         // What it held is no draw's to come.
         programWhole.made = undefined;
+        programWhole.times++;
         prepared.state = pieces.state;
         prepared.uniforms = vertex[0];
         prepared.stageBindings = bindings;
@@ -9745,7 +9749,8 @@ export function createRenderer(options){
      */
     const record = (model, prepared, geometry, scissored = true, bias = 0, span = undefined)=>{
         const cut = maxDrawsNow();
-        if ((cut >= 0 && kept >= cut) || drawsNowhere(model))
+        const stands = settledStands(model, prepared);
+        if ((cut >= 0 && kept >= cut) || (!stands && drawsNowhere(model)))
         {
             return;
         }
@@ -9768,74 +9773,19 @@ export function createRenderer(options){
         }
         kept++;
         frameStats.draws++;
-        const into = countTarget(model);
-        if (model.renderTarget !== model.backBuffer)
+        if (stands)
         {
-            frameStats.offscreenDraws++;
-            into.offscreen = true;
-        }
-        // By index: a loop over the list's iterator made an iterator and a
-        // result a stage at every draw, which this function is too large for
-        // the compiler to take away.
-        const stageBindings = prepared.stageBindings;
-        const depthRecord = model.depthStencil ? textures.get(model.depthStencil) : undefined;
-        let readsDepth = false;
-        for (let index = 0; index < stageBindings.length; index++)
-        {
-            const binding = stageBindings[index];
-            if (binding.placeholder)
-            {
-                frameStats.placeholder++;
-            }
-            else
-            {
-                // A texture is counted once a frame, by its own mark: a set of
-                // the views sampled was an add a stage at every draw.
-                const sampled = binding.record;
-                if (sampled.countedIn !== counters.frames)
-                {
-                    sampled.countedIn = counters.frames;
-                    frameStats.textures++;
-                }
-                // A preparation served again samples without asking for an
-                // upload, and a later write has to know this frame reads it.
-                sampled.usedIn = counters.frames;
-                readsDepth ||= sampled === depthRecord && depthReadTexture(
-                    /** @type {any} */ (binding).texture)
-                    && !writesDepth(prepared.state);
-            }
-        }
-        const frame = ensureViewport(model, readsDepth);
-        if (scissored)
-        {
-            ensureScissor(model, frame);
-        }
-        if (staleMips.size > 0)
-        {
-            regenerateSampled(frame, prepared);
-        }
-        // A shader draw's preparation is its own, and the pipeline is its
-        // pieces': asked for once per recording, as a fixed-function one is.
-        const holder = prepared.program?.held ?? prepared;
-        const pool = frame.arena.draws;
-        let build;
-        if (holder.recordedIn !== frame.arena.serial)
-        {
-            // By its key at each recording: a pipeline kept here would outlive the cache's
-            // letting go of it, and one asked for is one the cache goes on keeping.
-            const pipeline = prepared.program
-                ? programs.get(prepared.state, prepared.program.source,
-                    holder.pipelineKey ??= programKey(prepared.state, prepared.program.source))
-                : backend.pipelineFor(prepared.state,
-                    holder.pipelineKey ??= pipelineKey(prepared.state));
-            build = buildFor(frame, pipeline);
-            holder.firstDraw = frame.drawsTaken;
-            holder.recordedIn = frame.arena.serial;
+            counters.whole.settled++;
         }
         else
         {
-            build = pool[holder.firstDraw].build;
+            settle(model, prepared, scissored);
         }
+        const { frame, into, build } = settled;
+        into.draws++;
+        frameStats.offscreenDraws += settled.offscreen;
+        frameStats.placeholder += settled.placeholders;
+        const pool = frame.arena.draws;
         // The draw commands of a frame are kept with its arena and written
         // over by the next frame that takes the arena, which is after this
         // one has replayed: a draw that made an object of its own made the
@@ -9854,8 +9804,7 @@ export function createRenderer(options){
         command.pipeline = build.index;
         command.state = prepared.state;
         command.uniforms = prepared.uniforms;
-        const bindings = unsampledTargets(model, prepared.stageBindings, prepared.state);
-        command.stageBindings = bindings;
+        command.stageBindings = settled.bindings;
         command.program = null;
         if (prepared.program)
         {
@@ -9864,10 +9813,8 @@ export function createRenderer(options){
             program.source = from.source;
             copyList(program.vertexBlocks, from.vertexBlocks);
             copyList(program.pixelBlocks, from.pixelBlocks);
-            // The frame's own, the list prepared being the next draw's too.
-            program.samplerBindings = command.stageBindings
-                = keptBindings(frame.arena.bindings.take(bindings.length), bindings);
-            program.set = drawSampled.setOf(bindings, bindingSetOf);
+            program.samplerBindings = settled.bindings;
+            program.set = settled.set;
             program.held = from.held;
         }
         // Copied into the command's own bindings: the geometry's are the
@@ -9897,8 +9844,111 @@ export function createRenderer(options){
         command.instances = instances !== 1 ? instances : undefined;
         command.check = undefined;
         frame.commands.push(command);
+        settled.command = command;
         verify?.attach(frame);
     };
+
+    /**
+     * What a draw's targets, viewport, scissor, textures and pipeline come to, and its frame made
+     * ready for them: all that a next draw may skip while they stand, and nothing else is skipped.
+     *
+     * @param {RenderModel} model @param {PreparedDraw} prepared @param {boolean} scissored
+     */
+    const settle = (model, prepared, scissored)=>{
+        const into = settled.into = countTarget(model);
+        settled.offscreen = model.renderTarget === model.backBuffer ? 0 : 1;
+        into.offscreen ||= settled.offscreen === 1;
+        // By index: a loop over the list's iterator made an iterator and a
+        // result a stage at every draw, which this function is too large for
+        // the compiler to take away.
+        const stageBindings = prepared.stageBindings;
+        const depthRecord = model.depthStencil ? textures.get(model.depthStencil) : undefined;
+        let readsDepth = false;
+        settled.placeholders = 0;
+        for (let index = 0; index < stageBindings.length; index++)
+        {
+            const binding = stageBindings[index];
+            if (binding.placeholder)
+            {
+                settled.placeholders++;
+            }
+            else
+            {
+                // A texture is counted once a frame, by its own mark: a set of
+                // the views sampled was an add a stage at every draw.
+                const sampled = binding.record;
+                if (sampled.countedIn !== counters.frames)
+                {
+                    sampled.countedIn = counters.frames;
+                    frameStats.textures++;
+                }
+                // A preparation served again samples without asking for an
+                // upload, and a later write has to know this frame reads it.
+                sampled.usedIn = counters.frames;
+                readsDepth ||= sampled === depthRecord && depthReadTexture(
+                    /** @type {any} */ (binding).texture)
+                    && !writesDepth(prepared.state);
+            }
+        }
+        const frame = settled.frame = ensureViewport(model, readsDepth);
+        if (scissored)
+        {
+            ensureScissor(model, frame);
+        }
+        if (staleMips.size > 0)
+        {
+            regenerateSampled(frame, prepared);
+        }
+        // A shader draw's preparation is its own, and the pipeline is its
+        // pieces': asked for once per recording, as a fixed-function one is.
+        const holder = prepared.program?.held ?? prepared;
+        if (holder.recordedIn !== frame.arena.serial)
+        {
+            // By its key at each recording: a pipeline kept here would outlive the cache's
+            // letting go of it, and one asked for is one the cache goes on keeping.
+            const pipeline = prepared.program
+                ? programs.get(prepared.state, prepared.program.source,
+                    holder.pipelineKey ??= programKey(prepared.state, prepared.program.source))
+                : backend.pipelineFor(prepared.state,
+                    holder.pipelineKey ??= pipelineKey(prepared.state));
+            settled.build = buildFor(frame, pipeline);
+            holder.firstDraw = frame.drawsTaken;
+            holder.recordedIn = frame.arena.serial;
+        }
+        else
+        {
+            settled.build = frame.arena.draws[holder.firstDraw].build;
+        }
+        const bindings = settled.bindings
+            = unsampledTargets(model, prepared.stageBindings, prepared.state);
+        if (prepared.program)
+        {
+            // The frame's own, the list prepared being the next draw's too.
+            settled.bindings = keptBindings(frame.arena.bindings.take(bindings.length), bindings);
+            settled.set = drawSampled.setOf(bindings, bindingSetOf);
+        }
+        // A target sampled is copied before each draw into it, and stands for none.
+        settled.marks = prepared.program && bindings === prepared.stageBindings
+            ? marksOf(model)?.settled : undefined;
+        settled.times = programWhole.times;
+    };
+
+    /**
+     * What `settle` came to, the marks it was of, and the draw recorded with it last: where that
+     * is not the last of its frame's commands, a pass, a copy or an upload has come since.
+     */
+    const settled = { into: /** @type {any} */ (null), offscreen: 0, placeholders: 0,
+        frame: /** @type {any} */ (null), build: /** @type {any} */ (null),
+        bindings: /** @type {any[]} */ (NO_TEXTURES), set: /** @type {any} */ (null),
+        marks: /** @type {number | undefined} */ (undefined), times: 0,
+        command: /** @type {any} */ (null) };
+
+    /** Of a draw through shaders: a clear's quad has another preparation, and its own viewport.
+     * @param {RenderModel} model @param {PreparedDraw} prepared */
+    const settledStands = (model, prepared)=>settled.marks !== undefined
+        && prepared === throughShaders && settled.marks === marksOf(model)?.settled
+        && settled.times === programWhole.times
+        && recording?.commands.last === settled.command;
 
     /**
      * A draw's bindings with any texture it is drawing into put out of reach.

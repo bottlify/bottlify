@@ -10,7 +10,7 @@ import { Mark } from '../internal/mark.js';
  * What of a Direct3D 8 or 9 device's state changed, by the kinds a draw is prepared from: a
  * setter raises its kind where the value differs, and the renderer keeps what it made of some
  * kinds with their numbers. A mark only grows, so a sum of some is one number that stands for
- * all of them. What shapes no preparation raises none: the scissor, the indices, a buffer bound
+ * all of them. What shapes no preparation raises none: the indices, a buffer bound
  * at its stream's stride, the world transform, which a draw reads afresh.
  */
 export class DrawMarks {
@@ -25,6 +25,7 @@ export class DrawMarks {
     /** The colour targets and the depth's. */
     targets = new Mark();
     viewport = new Mark();
+    scissor = new Mark();
     /** The lights, the material, the clip planes, and the transforms but the world's. */
     fixed = new Mark();
 
@@ -36,6 +37,7 @@ export class DrawMarks {
         this.streams.raise();
         this.targets.raise();
         this.viewport.raise();
+        this.scissor.raise();
         this.fixed.raise();
     }
 
@@ -61,7 +63,12 @@ export class DrawMarks {
             + this.viewport.version + this.fixed.version | 0;
     }
 
-    /** All of them: what a draw of the fixed function is made of. */
+    /** All of them: what a frame is made ready by for a draw. */
+    get settled(){
+        return this.all + this.scissor.version | 0;
+    }
+
+    /** All but the scissor: what a draw of the fixed function is made of. */
     get all(){
         return this.stated + this.textures.version + this.shaders.version | 0;
     }

@@ -21,8 +21,8 @@ import { D3DFMT_INDEX, D3DRS, D3DSBT, D3DPT, D3DTS, D3DTSS } from '../d3d8/const
 import { srgbHonoured } from '../d3d8/render.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
-import { D3DFMT, D3DPOOL, D3DUSAGE, D3D_OK } from './constants.js';
-import { createDirect3D9 } from './device.js';
+import { D3DFMT, D3DPOOL, D3DRS as D3DRS9, D3DUSAGE, D3D_OK } from './constants.js';
+import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from './device.js';
 import {
     PARAMETERS, RAM_BASE, dst, linesOf, machine, op, random, sameLines, src,
 } from './kept-draws.fixture.js';
@@ -183,6 +183,13 @@ const player = ({ services, ram }, next)=>{
         return made.surface;
     });
     let extras = extrasOf();
+    ok(device.CreateQuery(D3DQUERYTYPE.OCCLUSION, made));
+    const { query } = made;
+    let counting = false;
+    const count = ()=>{
+        counting = !counting;
+        return query.Issue(counting ? D3DISSUE.BEGIN : D3DISSUE.END);
+    };
     const samplers = [0, 0, 1, VERTEX_SAMPLER];
     const states = [[D3DSAMP.MIPMAPLODBIAS, [0, 0.5, -1].map(floatBits)],
         [D3DSAMP.ADDRESSU, [1, 3, 4, 5]], [D3DSAMP.BORDERCOLOR, [0, 0xff00ff00]],
@@ -193,6 +200,8 @@ const player = ({ services, ram }, next)=>{
         ok(next(3) ? device.DrawPrimitive(topology, 0, 1)
             : device.DrawIndexedPrimitive(topology, 0, 0, 3, next(2) * 3, 1));
     };
+    // More than one: a target sampled is copied before each draw into it.
+    const draws = ()=>Array.from({ length: 1 + next(3) }, draw);
     /** @type {Record<string, () => void>} */
     const steps = {
         draw,
@@ -222,8 +231,7 @@ const player = ({ services, ram }, next)=>{
                 ()=>(next(2) ? device.SetVertexDeclaration(declarations[next(2)])
                     : device.SetFVF([FVF.XYZ, FVF.XYZ | FVF.DIFFUSE,
                         FVF.XYZRHW][next(3)])),
-                ()=>device.SetScissorRect({ left: 0, top: 0, right: 1 + next(8), bottom: 8 }),
-            ][next(3)]());
+            ][next(2)]());
         },
         place(){
             ok([()=>device.SetStreamSource(0, buffer, next(3) * 16, 16),
@@ -242,9 +250,23 @@ const player = ({ services, ram }, next)=>{
             ok(slots[TARGET].GetSurfaceLevel(0, made));
             const { surface } = made;
             ok(device.SetRenderTarget(0, surface));
-            draw();
+            draws();
             ok(device.SetRenderTarget(0, back));
             surface.release();
+        },
+        scissor(){
+            ok([()=>device.SetRenderState(D3DRS9.SCISSORTESTENABLE, next(4) ? 1 : 0),
+                ()=>device.SetScissorRect({ left: next(2), top: next(2), right: 3 + next(2),
+                    bottom: 3 + next(6) }),
+                // The target there is: no other, but the rectangles are all of it again.
+                ()=>device.SetRenderTarget(0, back)][next(3)]());
+        },
+        /** What a frame records between two draws, with nothing set. */
+        between(){
+            ok([()=>device.Clear(0, null, 1, next(1 << 24), 1, 0),
+                ()=>device.Clear(1, [{ x1: 0, y1: 0, x2: 1 + next(3), y2: 2 }], 1, 0xff00ff, 1, 0),
+                ()=>device.StretchRect(back, null, extras[0], null, 0),
+                count][next(4)]());
         },
         /** A second target, of another format or none, which no shader here writes. */
         extra(){
@@ -292,6 +314,10 @@ const player = ({ services, ram }, next)=>{
         capture: ()=>ok(block.Capture()),
         apply: ()=>ok(block.Apply()),
         reset(){
+            if (counting)
+            {
+                ok(count());
+            }
             for (const stage of [0, 1, VERTEX_SAMPLER])
             {
                 ok(device.SetTexture(stage, null));
@@ -456,10 +482,10 @@ const player8 = ({ services, ram }, next)=>{
 };
 /** How often each step is taken, beside the others. @type {[string, number][]} */
 const OFTEN = [['draw', 60], ['bind', 14], ['state', 8], ['projected', 2], ['shader', 6],
-    ['unmake', 2], ['beside', 4], ['place', 14], ['constant', 8], ['render', 5], ['stride', 2],
-    ['instanced', 2], ['viewport', 3], ['fixed', 16], ['world', 3], ['target', 2], ['depth', 2],
-    ['extra', 2], ['write', 5], ['lod', 4], ['evict', 2], ['remake', 3], ['into', 2],
-    ['capture', 2], ['apply', 2], ['reset', 1], ['srgb', 1]];
+    ['unmake', 2], ['beside', 4], ['scissor', 6], ['between', 3], ['place', 14], ['constant', 8],
+    ['render', 5], ['stride', 2], ['instanced', 2], ['viewport', 3], ['fixed', 16], ['world', 3],
+    ['target', 2], ['depth', 2], ['extra', 2], ['write', 5], ['lod', 4], ['evict', 2],
+    ['remake', 3], ['into', 2], ['capture', 2], ['apply', 2], ['reset', 1], ['srgb', 1]];
 const OFTEN_IN_ALL = OFTEN.reduce((sum, [, often])=>sum + often, 0);
 
 /**
@@ -520,7 +546,7 @@ for (const [api, make] of Object.entries({ 'Direct3D 9': player, 'Direct3D 8': p
         t.diagnostic(JSON.stringify(taken));
         // Or it compared a renderer that keeps nothing, or one nothing changes under.
         assert.ok(taken.kept > taken.draws * 0.15 && taken.made > taken.draws * 0.2
-            && taken.contents > SEEDS && taken.samplings > SEEDS && taken.lists > SEEDS / 2,
-        JSON.stringify(taken));
+            && taken.settled > taken.draws * 0.1 && taken.contents > SEEDS
+            && taken.samplings > SEEDS && taken.lists > SEEDS / 2, JSON.stringify(taken));
     });
 }
