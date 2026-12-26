@@ -130,15 +130,14 @@ export function random(seed){
  * @returns {Promise<{ runs: string[], ranges: number, workerMs: number, formedInPart: number,
  *     publishedInPart: number, cacheHits: number, compiledApart: number,
  *     lookedUpInPart: number, relinked: number, answeredFirst: number,
- *     sharedModules: number, firstsApart: number, waited: number }>} each start's exit
+ *     sharedModules: number, firstsApart: number }>} each start's exit
  *     kind, retired count and registers, or 'untranslated'; the ranges
  *     lent its batches; the milliseconds translators
  *     emitted for it; the calls that formed or published part of a batch (`holdMs`); the
  *     store's hits, their modules compiled off the thread and the calls that left a batch's
  *     answers half read; the regions relinks moved; and the calls forming or looking up cut
  *     short for another executor's ask (`awaited`); the hits whose modules a runtime sharing
- *     the store had compiled already (`shared-modules.js`); the regions translators formed first,
- *     and those that waited for their functions to be compiled (`publishCompiled`)
+ *     the store had compiled already (`shared-modules.js`); the regions translators formed first
  */
 export async function observe(seed, config, attach = undefined, options = {}){
     const next = random(seed);
@@ -195,8 +194,7 @@ export async function observe(seed, config, attach = undefined, options = {}){
             publishedInPart: d.publishedInPart, cacheHits: d.cacheHits,
             compiledApart: d.compiledApart, lookedUpInPart: d.lookedUpInPart,
             relinked: d.relinked, answeredFirst: d.answeredFirst,
-            sharedModules: d.sharedModules, firstsApart: d.firstsApart,
-            waited: d.waitedCompiled };
+            sharedModules: d.sharedModules, firstsApart: d.firstsApart };
     }
     finally
     {
