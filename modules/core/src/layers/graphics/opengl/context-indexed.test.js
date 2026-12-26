@@ -130,3 +130,29 @@ test('blend factors and equations per draw buffer (4.0): the first is the uninde
     gl.glBlendEquationSeparatei(1, GL.ONE, GL.FUNC_ADD);
     assert.equal(gl.glGetError(), GL.INVALID_ENUM);
 });
+
+test('buffers found alike are asked again after each call that sets one apart, and are alike'
+    + ' again after the call for all', ()=>{
+    const gl = fixture();
+    const { side } = gl;
+    /** @type {[string, () => void, () => void][]} */
+    const ways = [
+        ['blending', ()=>gl.glEnablei(GL.BLEND, 1), ()=>gl.glDisable(GL.BLEND)],
+        ['a mask', ()=>gl.glColorMaski(2, 0, 1, 1, 1), ()=>gl.glColorMask(1, 1, 1, 1)],
+        ['factors', ()=>gl.glBlendFuncSeparatei(1, GL.ONE, GL.ONE, GL.ONE, GL.ONE),
+            ()=>gl.glBlendFunc(GL.ONE, GL.ZERO)],
+        ['the first\'s factors', ()=>gl.glBlendFuncSeparatei(0, GL.ZERO, GL.ONE, GL.ONE, GL.ONE),
+            ()=>gl.glBlendFunc(GL.ONE, GL.ZERO)],
+        ['an equation', ()=>gl.glBlendEquationSeparatei(1, GL.MIN, GL.MAX),
+            ()=>gl.glBlendEquation(GL.FUNC_ADD)],
+    ];
+    for (const [what, apart, together] of ways)
+    {
+        assert.equal(side.perBuffer(), null, what);
+        apart();
+        assert.notEqual(side.perBuffer(), null, what);
+        together();
+        assert.equal(side.perBuffer(), null, `${what}, all set`);
+    }
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
