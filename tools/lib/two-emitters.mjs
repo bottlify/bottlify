@@ -69,6 +69,11 @@ export function layoutsOf(bits){
         { name: 'space in a run placed, three executors', options: { ...flat, atomic: true },
             layout: placedLayout(sharedLayout(inRun(ownLayout({ ...space, stateAt: RAM,
                 processors: 3 }), RUN))) },
+        { name: 'memory64 placed', options: {}, layout: placedLayout(ownLayout({ ...space,
+            stateAt: RAM, address: 'i64', entryBytes: 8 })) },
+        { name: 'memory64 placed, three executors', options: { atomic: true },
+            layout: placedLayout(sharedLayout(ownLayout({ ...space, stateAt: RAM, processors: 3,
+                address: 'i64', entryBytes: 8 }))) },
     ];
 }
 
@@ -87,7 +92,7 @@ export const OPTION_SETS = [
     { checkTransfers: true },
     { precise: true, wide: true },
     { narrow: true, checkReads: true },
-    { atomic: true, watchWrites: true, firstCallBytes: 0 },
+    { atomic: true, watchWrites: true },
     { leaveOut: ['sse', 'x87', 'mmx'] },
 ];
 
@@ -320,7 +325,7 @@ function answersDiffer(one, other){
     }
     const modules = modulesDiffer(a.module, b.module);
     modules !== null && found.push(modules);
-    for (const [what, x, y] of [['the functions\' bytes', a.bodies, b.bodies],
+    for (const [what, x, y] of [['the first calls', a.firstCalls, b.firstCalls],
         ['what it was emitted under', a.options, b.options],
         ['the jobs as they began', one.begun, other.begun]])
     {

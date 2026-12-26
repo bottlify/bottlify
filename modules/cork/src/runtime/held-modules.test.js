@@ -246,9 +246,9 @@ test('a gathered module with many functions no region has is built again without
         const bytes = [];
         for (const deadShare of [0, 0.25])
         {
-            const m = machine({ store: memoryTranslationStore(), worker: true,
-                batchRegions: 8, maxBatchRegions: 8, relinkAfter: 1,
-                relinkUnrun: true, relinkQuiet: 0,
+            const m = machine({ store: memoryTranslationStore(), worker: true, relinkUnrun: true,
+                // Gathered once all are there, into one module.
+                batchRegions: 8, maxBatchRegions: 8, relinkAfter: FUNCTIONS, relinkQuiet: 0,
                 relinkPauseMs: 0, deadShare });
             try
             {

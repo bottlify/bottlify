@@ -325,6 +325,11 @@ export function createBatchRooms(run, refused, clock = ()=>0){
             counts.none += ranges.length === 0 ? 1 : 0;
             return ranges.length === 0 ? null : ranges;
         },
+        /** Ranges lent for no batch come back: they say nothing of what the next needs.
+         * @param {Uint8Array[] | null} ranges */
+        back(ranges){
+            ranges?.forEach(giveBack);
+        },
         /** One range more for a batch under way, of `bytes` at least, or null.
          * @param {number} bytes */
         more: bytes=>place(bytes, true),
