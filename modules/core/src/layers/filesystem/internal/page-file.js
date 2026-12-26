@@ -260,6 +260,19 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         }
     };
 
+    /** What a write is refused with for want of `length` bytes, which `makeRoom` may still make.
+     * @param {number} length */
+    const noRoomFor = length=>{
+        if (urgent)
+        {
+            sayFull();
+        }
+        counts.diskFull++;
+        wanted = length;
+        return fsError(ErrorCode.DISK_FULL,
+            `the run's cache has no room to hold ${length} bytes the program writes`);
+    };
+
     /**
      * `length` bytes of zeroes held in the cache: room made by putting the
      * pieces being written, which a body may take to the disk and a hold may
@@ -293,12 +306,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             {
                 return got;
             }
-            sayFull();
         }
-        counts.diskFull++;
-        wanted = length;
-        throw fsError(ErrorCode.DISK_FULL,
-            `the run's cache has no room to hold ${length} bytes the program writes`);
+        throw noRoomFor(length);
     };
 
     /**
@@ -409,6 +418,23 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
+     * `broughtBack`, for room the pieces being written make as they are put where there is no
+     * other: a body can go to the disk, held memory cannot.
+     *
+     * @param {Piece} piece @param {(body: Uint8Array) => boolean} part
+     */
+    const bringBack = (piece, part)=>{
+        while (!broughtBack(piece, part))
+        {
+            if (space.look(piece.key) !== 'cold' || !putOldest())
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    /**
      * `read` of a piece that lies in the store. Apart, as the write that is urgent: a function
      * with a closure in it is given a scope at every call by JavaScriptCore.
      *
@@ -420,41 +446,58 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             put(body.subarray(within, within + length), 0);
             return true;
         };
-        // A cold body is brought back for room the pieces being written make
-        // as they are put: a body can go to the disk, held memory cannot.
-        while (!broughtBack(piece, part))
+        if (!bringBack(piece, part))
         {
-            if (space.look(piece.key) !== 'cold' || !putOldest())
+            // Its memory all held or only copies a full disk will not take.
+            counts.unreadPieces++;
+            const error = new Error(`page file: the run's cache has no room to bring back a`
+                + ` piece of ${piece.length} bytes the program wrote`);
+            if (!unread)
             {
-                // Its memory all held or only copies a full disk will not take.
-                counts.unreadPieces++;
-                const error = new Error(`page file: the run's cache has no room to bring back a`
-                    + ` piece of ${piece.length} bytes the program wrote`);
-                if (!unread)
-                {
-                    unread = error;
-                    onFailure?.(error, 'loss');
-                }
-                throw error;
+                unread = error;
+                onFailure?.(error, 'loss');
             }
+            throw error;
         }
         counts.readBytes += length;
     };
 
+    const isBack = ()=>true;
+    /** A stored piece's bytes handed `to`, brought back for it: whether they were.
+     * @param {Piece} piece @param {ReturnType<typeof putTo>} to */
+    const copyStored = (piece, to)=>bringBack(piece, body=>{
+        to(body.subarray(0, piece.length), 0);
+        return true;
+    });
+
     /**
-     * Fill the final hold before publishing it to the working set. Bringing a
-     * cold source back may itself evict a working piece to make room.
+     * Fill the final hold before publishing it to the working set. Bringing a cold source back
+     * may itself evict a working piece to make room; with none for it the write is a full
+     * disk's, as with none for the hold: its caller lets go of its bytes and makes both.
      * @param {Piece} piece @param {number} length
      */
     const copyHeld = (piece, length)=>{
-        if (piece.kept && !piece.bytes && space.look(piece.key) === 'cold')
+        const stored = piece.kept && !piece.bytes;
+        if (stored && space.look(piece.key) === 'cold')
         {
-            read(piece, 0, 0, ()=>{});
+            aside.pop()?.release();
+            if (!bringBack(piece, isBack))
+            {
+                throw noRoomFor(length);
+            }
         }
         const held = holdBytes(length);
         try
         {
-            read(piece, 0, piece.length, putTo(held.bytes));
+            const to = putTo(held.bytes);
+            if (!stored)
+            {
+                read(piece, 0, piece.length, to);
+            }
+            else if (!copyStored(piece, to))
+            {
+                throw noRoomFor(length);
+            }
             return held;
         }
         catch (e){
