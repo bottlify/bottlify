@@ -1,0 +1,104 @@
+diff --git a/modules/cork/src/runtime/diagnostics.js b/modules/cork/src/runtime/diagnostics.js
+index 12416ff2e..6b94fb424 100644
+--- a/modules/cork/src/runtime/diagnostics.js
++++ b/modules/cork/src/runtime/diagnostics.js
+@@ -1004,7 +1004,7 @@ export function createDiagnostics(state){
+             // What the store holds and what its opening kept, where it says.
+             store: settings.store?.stats?.() ?? null,
+             // How long hot code waited for its translation, by the milliseconds.
+-            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
++            ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf), ownedRows: globalThis.__alive ?? [] } : {},
+             // How the table lays the guest out: runs of frames with one delta (`frameRuns`).
+             frameRuns: frameRuns(memory, layout, kindOf),
+             ...transferChecks ? { transferChecks: transferChecks.report() } : {},
+diff --git a/modules/cork/src/runtime/translator.worker.js b/modules/cork/src/runtime/translator.worker.js
+index a7602737d..4d5a91701 100644
+--- a/modules/cork/src/runtime/translator.worker.js
++++ b/modules/cork/src/runtime/translator.worker.js
+@@ -46,7 +46,9 @@ const SERVING = 1, FORGET = 0, RETURNED = -1;
+ export function compileHere(bytes){
+     try
+     {
+-        return { compiled: new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)) };
++        const compiled = new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
++        owns(compiled, bytes.length, nowBatch > 0 ? `b${nowBatch}` : `s${own.made}`, nowBatch > 0 ? 0 : 3);
++        return { compiled };
+     }
+     catch (e){
+         return { compiled: null, compileError: String(e).slice(0, 160) };
+@@ -214,6 +216,7 @@ function connection(send, loan = null){
+         }
+         if (data.module !== undefined)
+         {
++            owns(data.module, data.moduleBytes ?? 0, data.moduleKey, data.ahead?.length === 1 ? 2 : 1);
+             // A stored module, compiled on the engine's side of the store's read.
+             send({ compile: data.compile, ...workspace === null ? {}
+                 : aheadHere(data.module, workspace.memory, layout, features,
+@@ -223,6 +226,7 @@ function connection(send, loan = null){
+         }
+         // The whole of what the batch held this worker for, forming a relink and
+         // compiling included: how busy the worker is, which its parts do not say.
++        nowBatch = id;
+         const started = performance.now();
+         if (loan)
+         {
+@@ -285,7 +289,8 @@ function connection(send, loan = null){
+             // The part of `busyMs` the batch does not time itself (its emitting and encoding are
+             // `emitMs` and `encodeMs`).
+             const packMs = started + busyMs - packAt;
+-            send({ id, record, ...waits, busyMs, packMs, ...formed === null ? {}
++            nowBatch = 0;
++            send({ sentAlive: owned(), id, record, ...waits, busyMs, packMs, ...formed === null ? {}
+                 : { formed: { rows: writeFirsts(formed.firsts), stops: formed.stops } },
+             made: { needed: room.needed, own: room.own } }, transferOf(batch));
+             if (loan)
+@@ -378,3 +383,9 @@ else
+         /** @type {any} */ (parentPort).postMessage(message, transfer));
+     parentPort?.on('message', handle);
+ }
++
++const own = { list: [], made: 0, keys: new Set() };
++/** kind 0 made here, 1 a list to compile ahead, 2 one large function's, 3 a stored one's. */
++function owns(module, bytes, key, kind){ own.list.push({ ref: new WeakRef(module), bytes, key, kind }); own.made++; own.keys.add(key); }
++let nowBatch = 0;
++function owned(){ const by = [0, 0, 0, 0], seen = new Map(); own.list = own.list.filter(one=>{ if (one.ref.deref() === undefined) return false; if (!seen.has(one.key)) { seen.set(one.key, one.bytes); } else if (one.bytes > seen.get(one.key)) seen.set(one.key, one.bytes); by[one.kind]++; return true; }); return [seen.size, [...seen.values()].reduce((a, b)=>a + b, 0), own.keys.size, own.list.length, own.made, ...by]; }
+diff --git a/modules/cork/src/runtime/translators.js b/modules/cork/src/runtime/translators.js
+index 4f194570f..5d09a62f3 100644
+--- a/modules/cork/src/runtime/translators.js
++++ b/modules/cork/src/runtime/translators.js
+@@ -371,6 +371,7 @@ export function createTranslators(state){
+             return;
+         }
+         translator.pending = null;
++        (globalThis.__alive ??= []).push([Math.round(performance.now()), pending.relink ? 1 : 0, (pending.relink ?? pending.metas ?? []).length, ...data.sentAlive ?? [], rt.heldModules.size, rt.regions.size]);
+         const giveRoom = ()=>batchRooms.answered(pending.room,
+             (pending.relink ?? pending.metas ?? [0]).length, data.made);
+         // The regions cover their blocks until they are published.
+@@ -423,8 +424,9 @@ export function createTranslators(state){
+         compiling.add(pending);
+         const compiledAt = clock();
+         // Its bytes copied by the time the call returns, from the run's memory where they lie.
++        const size = batch.module.length;
+         turning(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (batch.module)))
+-            .then(module=>compiledAhead(module, pending.ahead ?? []))
++            .then(module=>{ known.set(module, { moduleKey: `b${data.id}`, moduleBytes: size }); return compiledAhead(module, pending.ahead ?? []); })
+             .then(module=>{
+                 counts.compileMs += clock() - compiledAt;
+                 publishAnswer(pending, module, answer);
+@@ -546,7 +548,7 @@ export function createTranslators(state){
+             clearTimeout(silent);
+             resolve(module);
+         });
+-        translator.adapter.post({ compile: id, module, ahead }, []);
++        translator.adapter.post({ compile: id, module, ...keyOfModule(module), ahead }, []);
+     });
+     /** A translator that reads `store` itself, or none. @param {any} store */
+     const readerOf = store=>{
+@@ -759,3 +761,7 @@ export function createTranslators(state){
+         closeTranslators,
+     };
+ }
++
++const known = new WeakMap();
++let others = 0;
++const keyOfModule = module=>{ let one = known.get(module); if (one === undefined) known.set(module, one = { moduleKey: `o${++others}`, moduleBytes: 0 }); return one; };

@@ -11,3 +11,8 @@ start. For reading and for the gate of its cure; not to be landed.
 
 A module counted may still be held by the engine too, so the count is the most that is dead. A
 `deref` keeps its module to the end of that job, so the count is taken before the new one is added.
+
+`one-owner.txt`, 2026-12-26: 9021955f3 (`yn1`, `yn2`, and `yph` by the phone's settings) and its
+base 4419bfa72 (`yb1`, `yb2`), by `own-new.patch` and `own-base.patch`. Here every module that
+comes into the worker is watched, made there or sent to it, and one sent several times is counted
+once (`distinct`, against `handles`), with why it came. A stored module's bytes are not known (0).
