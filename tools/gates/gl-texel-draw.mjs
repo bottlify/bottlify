@@ -195,6 +195,10 @@ export function openTexels(gpu, road){
         return { seen: all, error, said: [...said.splice(0), ...failures ?? []] };
     };
     return { run, uploaded: ()=>/** @type {any} */ (renderer.diagnostics()),
-        // Its matrices lie in memory every context here shares.
-        close: ()=>gl.destroy() };
+        // Its matrices lie in memory every context here shares, and its buffers, 5.6 MB a case,
+        // are the device's till the backend ends: the collector may never come for them.
+        close(){
+            gl.destroy();
+            backend.dispose();
+        } };
 }
