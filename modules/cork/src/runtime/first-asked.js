@@ -33,6 +33,8 @@ class FirstCandidate {
     constructor(){
         /** What is known of it until it is formed. */
         this.asked = { entry: 0, entries: [0], pages: NO_PAGES };
+        /** Its region once formed, written over by the next one's. @type {any} */
+        this.stands = null;
         this.clear();
     }
 
@@ -46,6 +48,7 @@ class FirstCandidate {
         this.stamp = 0;
         /** @type {any} */
         this.region = this.asked;
+        this.stands?.clear();
         /** @type {(number | null)[] | undefined} */
         this.registers = undefined;
         this.wide = this.narrow = this.floats = false;
@@ -337,7 +340,8 @@ export function createFirstAsked(state){
             // Written since, or another batch's region answers for the address by now.
             const region = stored || !ok && rowMessage(rows, row) === 'changed'
                 || replaces === undefined && entries.entryOf(entry, entryTop) >= 0 ? null
-                : rt.standing(entry, hash, summary, given, bases, meta?.targets);
+                : rt.standing(entry, hash, summary, given, bases, meta?.targets,
+                    meta?.stands ?? undefined);
             if (region === null)
             {
                 counts.firstsGone++;
@@ -354,6 +358,10 @@ export function createFirstAsked(state){
             compiledFlags(one, x87);
             one.first = one.waited = false;
             one.region = region;
+            if (one instanceof FirstCandidate)
+            {
+                one.stands = region;
+            }
             one.entryTop = entryTop;
             one.cached = null;
             one.stamp = stampOf(region);
