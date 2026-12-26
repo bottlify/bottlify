@@ -146,7 +146,7 @@ test('a batch that lacks room for its tables has more in its middle, and none is
         assert.deepEqual(refused, {});
     });
 
-for (const name of ['textforms', 'textforms64'])
+for (const name of ['vcthreads', 'vcthreads64'])
 {
     for (const worker of /** @type {const} */ ([true, 'here']))
     {
@@ -154,7 +154,8 @@ for (const name of ['textforms', 'textforms64'])
             { timeout: 120_000 }, async()=>{
                 const executable = await readFile(
                     new URL(`../test/fixtures/${name}.exe`, import.meta.url));
-                // A program this short can end before a worker has answered: it is run anew then.
+                // Run anew where it ended before a worker had answered: it runs for a second, where
+                // one of a fifth of it, faster each time, never met an answer again.
                 for (let taken = 0; taken === 0;)
                 {
                     const app = await createApp({ executable: new Uint8Array(executable),
