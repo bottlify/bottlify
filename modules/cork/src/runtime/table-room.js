@@ -30,7 +30,8 @@ const HOTTEST = 255;
 export function createTableRoom(state, onNoTables){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { candidates, counts, enqueue, entries } = rt;
-    let refusedAt = -Infinity;
+    /** 0 while none was: a turn that asks makes no number of the clock's. */
+    let refusedAt = 0;
     let pause = AGAIN_MS;
     let refusedBefore = 0;
     /** The addresses that wait, by their keys. @type {Map<number, number>} */
@@ -56,7 +57,7 @@ export function createTableRoom(state, onNoTables){
         rt.runtimeApi?.translatePending().catch(()=>{});
     };
     /** Whether a refusal is long enough ago to try for tables again. */
-    const mayHaveTables = ()=>performance.now() - refusedAt >= SHUT_MS;
+    const mayHaveTables = ()=>refusedAt === 0 || performance.now() - refusedAt >= SHUT_MS;
     return {
         mayHaveTables,
         /**
