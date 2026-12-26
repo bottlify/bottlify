@@ -294,6 +294,10 @@ class CountedByTheObject {
     reachable(id){
         return this.api.reachable?.(id) === true;
     }
+
+    guestState(){
+        return this.api.guestState?.() ?? 0;
+    }
 }
 
 /**

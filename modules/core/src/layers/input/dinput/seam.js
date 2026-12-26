@@ -34,6 +34,7 @@ import { GUID, struct } from '../../../system/layout.js';
 import {
     createInputDevice, objectsOf, EVENT, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
 } from './devices.js';
+import { createDeviceRows } from './device-rows.js';
 
 export const DI_OK = 0;
 /** DI_BUFFEROVERFLOW is S_FALSE: a success a program has to look at. */
@@ -749,11 +750,17 @@ export function createPublisher({ publishInterface }){
  *     release: (usage: number) => void }} [deps.rawInput]
  *        user32's raw input registrations, which DirectInput 8 takes a held
  *        system mouse or keyboard into. Absent, it registers nothing.
+ * @param {(listener: (hwnd: number) => void) => void} [deps.whenActivationMoves]
+ *        Tells the window the program activated, now and each time it moves; 0 while
+ *        `foreground` answers by which windows there are.
+ * @param {import('./device-rows.js').RowsHost} [deps.rows]
+ *        Where the guest's own answers go (`device-rows.js`); without it every call is
+ *        the host's.
  */
 export function createDirectInput(
     { guest, now, publishInterface, signal, allocate, callGuest, callerThread, windowKind,
         foreground, mouseHeld, cursor, rawInput,
-        divergence, pointerSize = 4 },
+        divergence, pointerSize = 4, whenActivationMoves, rows: rowsHost },
 )
 {
     if (guest.pointerSize !== pointerSize)
@@ -766,6 +773,7 @@ export function createDirectInput(
     const ACTION = DIACTION.at(pointerSize);
     const publisher = createPublisher({ publishInterface });
     const listing = createEnumerations({ callGuest, currentThread: callerThread, allocate });
+    const rows = createDeviceRows({ guest, bits: pointerSize === 8 ? 64 : 32 }, rowsHost);
 
     /** @param {number} address */
     const guidAt = address=>readGuid(guest, address);
@@ -897,6 +905,34 @@ export function createDirectInput(
         return false;
     };
 
+    /** The window the program activated, as last told; undefined before anyone asked. */
+    let activated = /** @type {number | undefined} */ (undefined);
+    /**
+     * Has the device's row say whether a read of its buffer finds nothing. One read only in the
+     * foreground is the guest's to answer while its own window is the activated one: any other
+     * case `stillHeld` looks at.
+     *
+     * @param {any} device
+     */
+    const tellRow = device=>{
+        const level = cooperation.get(device);
+        rows.tell(device, device.acquired && device.bufferSize !== 0 && device.queued === 0
+            && !device.overflowed && (!level || level.background || level.window === 0
+                || level.window === activated));
+    };
+    /** The row of a device whose interface is being published. @param {any} device */
+    const rowOf = device=>{
+        if (activated === undefined)
+        {
+            activated = 0;
+            whenActivationMoves?.(hwnd=>{
+                activated = hwnd;
+                devices.forEach(each=>each.forEach(tellRow));
+            });
+        }
+        return rows.rowOf(device);
+    };
+
     /**
      * A system mouse or keyboard taken through DirectInput 8 is registered
      * for raw input to DirectInput's hidden window while it is held, over
@@ -929,6 +965,7 @@ export function createDirectInput(
      */
     const letGo = device=>{
         device.unacquire();
+        tellRow(device);
         if (device.kind === MOUSE && device.exclusive)
         {
             mouseHeld?.(false);
@@ -1840,32 +1877,47 @@ export function createDirectInput(
         },
     };
 
+    /** The same, the device's row saying after each what holds then. */
+    const toldMethods = Object.fromEntries(Object.entries(deviceMethods).map(([name, method])=>
+        [name, (/** @type {any} */ device, /** @type {number[]} */ args,
+            /** @type {any} */ descriptor)=>
+        {
+            const answer = method(device, args, descriptor);
+            tellRow(device);
+            return answer instanceof Promise ? toldLater(answer, device) : answer;
+        }]));
+    /** Apart, as a call that does not wait makes no closure. @param {Promise<any>} answer @param {any} device */
+    const toldLater = (answer, device)=>answer.then(value=>{
+        tellRow(device);
+        return value;
+    });
+
     // The generation and the width travel with the interface, as they do on
     // the roots: they are what GetCapabilities' device type and the string
     // structures are answered in.
     const deviceInterfaces = ()=>[
         describe(IID_IDirectInputDeviceA, IDIRECTINPUTDEVICE_SLOTS,
-            handlersOf(IDIRECTINPUTDEVICE_SLOTS, deviceMethods),
+            handlersOf(IDIRECTINPUTDEVICE_SLOTS, toldMethods),
             { legacy: true }),
         describe(IID_IDirectInputDeviceW, IDIRECTINPUTDEVICE_SLOTS,
-            handlersOf(IDIRECTINPUTDEVICE_SLOTS, deviceMethods),
+            handlersOf(IDIRECTINPUTDEVICE_SLOTS, toldMethods),
             { legacy: true, wide: true }),
         describe(IID_IDirectInputDevice2A, IDIRECTINPUTDEVICE2_SLOTS,
-            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, deviceMethods),
+            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, toldMethods),
             { legacy: true }),
         describe(IID_IDirectInputDevice2W, IDIRECTINPUTDEVICE2_SLOTS,
-            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, deviceMethods),
+            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, toldMethods),
             { legacy: true, wide: true }),
         describe(IID_IDirectInputDevice7A, IDIRECTINPUTDEVICE7_SLOTS,
-            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, deviceMethods),
+            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, toldMethods),
             { legacy: true }),
         describe(IID_IDirectInputDevice7W, IDIRECTINPUTDEVICE7_SLOTS,
-            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, deviceMethods),
+            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, toldMethods),
             { legacy: true, wide: true }),
-        describe(IID_IDirectInputDevice8A, IDIRECTINPUTDEVICE8_SLOTS, deviceMethods),
-        describe(IID_IDirectInputDevice8W, IDIRECTINPUTDEVICE8_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice8A, IDIRECTINPUTDEVICE8_SLOTS, toldMethods),
+        describe(IID_IDirectInputDevice8W, IDIRECTINPUTDEVICE8_SLOTS, toldMethods,
             { wide: true }),
-    ];
+    ].map(described=>({ ...described, methods: described.methods.map(rows.inGuest) }));
 
     /** @param {string} guid  Whether it names a device this machine has. */
     const isDevice = guid=>KEYBOARD_GUIDS.has(guid) || MOUSE_GUIDS.has(guid);
@@ -1901,6 +1953,16 @@ export function createDirectInput(
             cursor,
         }));
         device.offers = generationOf(device);
+        device.guestState = ()=>rowOf(device);
+        const release = device.release;
+        device.release = ()=>{
+            const left = release();
+            if (left === 0)
+            {
+                rows.drop(device);
+            }
+            return left;
+        };
         instanceGuids.set(device, guid);
         devices.set(guid, [...liveOf(guid), device]);
         return device;
@@ -2409,6 +2471,7 @@ export function createDirectInput(
                 {
                     continue;
                 }
+                tellRow(device);
                 taken = true;
                 if (device.notifyEvent !== 0)
                 {
@@ -2513,6 +2576,8 @@ export function createDirectInput(
             }).join(' '),
             foreground: foreground?.()?.toString(16) ?? 'unknown',
             published: publisher.count(),
+            // Reads of a buffer with nothing in it that the guest answered.
+            emptyInGuest: rows.answered(),
             // How often a program asked what devices there are. A program that
             // enumerates and then creates nothing is the question this answers.
             enumerations,

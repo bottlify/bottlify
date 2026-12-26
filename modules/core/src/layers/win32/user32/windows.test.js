@@ -1655,6 +1655,45 @@ test('a window that takes the activation is told, and the one it replaced is tol
     assert.equal(context.queue.depth(), 0, 'sent before the call returns, none of it posted');
 });
 
+test('who asks to be told of the activation hears of it at once and at each move, a window'
+    + ' destroyed and the desktop included, as the window service answers from then on', ()=>{
+    const thread = { id: 2, name: 'thread-2', state: 'running' };
+    /** @type {((thread: any) => void)[]} */
+    const ended = [];
+    const { fns, memory, service } = setup({ caller: { current: thread },
+        onThreadEnd: listener=>ended.push(listener) });
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const first = createWindow(fns, memory, { style: WS_VISIBLE });
+    const windows = /** @type {any} */ (service);
+    /** @type {number[]} */
+    const told = [];
+    windows.whenActivationMoves((/** @type {number} */ hwnd)=>{
+        told.push(hwnd);
+        assert.ok(hwnd === 0 || windows.active() === hwnd, 'as the service answers from then on');
+    });
+    assert.deepEqual(told.splice(0), [first], 'where it is now');
+    const second = createWindow(fns, memory, { style: WS_VISIBLE });
+    assert.equal(told.splice(0).at(-1), second);
+    fns.SetActiveWindow.handler([first]);
+    assert.equal(told.splice(0).at(-1), first);
+    fns.DestroyWindow.handler([first]);
+    const after = told.splice(0);
+    assert.ok(after.length > 0 && !after.includes(first), `gone, and told ${after}`);
+    fns.SetForegroundWindow.handler([second]);
+    told.length = 0;
+    fns.SetForegroundWindow.handler([fns.GetDesktopWindow.handler()]);
+    assert.ok(told.length > 0 && told.at(-1) !== second);
+    fns.SetForegroundWindow.handler([second]);
+    told.length = 0;
+    // The thread that made it ends, and the window is gone though nobody has looked for it yet.
+    ended.forEach(listener=>listener(thread));
+    assert.deepEqual(told.splice(0), [0]);
+    thread.state = 'terminated';
+    assert.equal(fns.IsWindow.handler([second]), 0);
+    assert.equal(told.at(-1), 0, 'the window of a thread that ended');
+});
+
 test('activation leaving the application for the desktop tells it WM_ACTIVATEAPP(0), and '
     + 'coming back WM_ACTIVATEAPP(1)', ()=>{
     // user32's message tests (SetForegroundWindowSeq): SetForegroundWindow
@@ -8238,6 +8277,9 @@ test('another program\'s window taking the foreground is the run\'s, and both pr
     const mine = createWindow(first.fns, first.memory, { style: WS_VISIBLE, x: 0, y: 0,
         width: 300, height: 300 });
     await first.fns.SetForegroundWindow.handler([mine]);
+    /** @type {number[]} */
+    const activations = [];
+    first.service.whenActivationMoves?.(hwnd=>activations.push(hwnd));
     // A visible top-level window is activated as it is made.
     second.dispatched.length = 0;
     const theirs = createWindow(second.fns, second.memory, { style: WS_VISIBLE, x: 200, y: 200,
@@ -8246,6 +8288,7 @@ test('another program\'s window taking the foreground is the run\'s, and both pr
     await Promise.resolve();
 
     assert.equal(first.fns.GetForegroundWindow.handler(), theirs, 'the run\'s foreground');
+    assert.deepEqual([activations[0], activations.at(-1)], [mine, 0], 'none of its own active');
     assert.equal(second.fns.GetForegroundWindow.handler(), theirs);
     assert.equal(first.fns.GetActiveWindow.handler(), 0, 'no window of the first is active');
     assert.equal(first.service.deactivated(), true);

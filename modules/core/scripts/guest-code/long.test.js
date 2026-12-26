@@ -404,6 +404,9 @@ const HELD_ELSEWHERE = Object.freeze({
     // A buffer's row behind its interface's word.
     'layers/audio/dsound/inguest.js': 'a sound buffer\'s row laid out: '
         + 'audio/dsound/inguest.test.js',
+    // A device's row behind its interface's word.
+    'layers/input/dinput/inguest.js': 'an input device\'s row laid out: '
+        + 'input/dinput/inguest.test.js',
     // A handle's word read through a table its binding places (HANDLE_WORDS).
     'layers/win32/kernel32/sync-guest.js': 'the handle table laid out: '
         + 'kernel32/sync-guest.test.js',

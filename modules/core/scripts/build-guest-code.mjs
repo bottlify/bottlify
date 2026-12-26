@@ -66,6 +66,7 @@ export const LONG = new Map([
     ['layers/win32/kernel32/sync-guest.js', {}],
     ['layers/win32/user32/inguest.js', {}],
     ['layers/audio/dsound/inguest.js', {}],
+    ['layers/input/dinput/inguest.js', {}],
     ['layers/win32/d3dx9/constants-setters.js', {}],
     ['layers/win32/d3dx9/effect-setters.js', {}],
     ['layers/win32/d3dx9/effect-commit.js', {}],

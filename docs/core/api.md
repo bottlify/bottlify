@@ -159,6 +159,7 @@ what every run uses.
 | `graphics.verifyDynamic` | `false` | With a graphics worker: every Direct3D draw from a dynamic buffer compares the bytes its indices reach in the worker's copy of guest memory with the buffer's copy as the draw is recorded, and with the GPU buffer it binds once its frame is submitted (4 MB a frame read back); the report's `verifyDynamic` counts the ranges that differ (`copyStale`, `gpuStale`) and the vertices indices reach past a draw's declared range (`beyond`). |
 | `device.*` | | `dumpDraws`, `dumpEvery`, `maxDraws`, `skipTexture`, `probeTexture`, `keepImages`, `verifyBlock` (what guest code keeps of an OpenGL context held against the context at each call into the host, a difference a loss in the report), `digestTexels` (every OpenGL upload's bytes digested for the diagnostics; a production bundle has none), `fog`, `mips`: per-draw dumps and one-variable-off runs of a device on the engine's thread. |
 | `audio.soundRows` | `true` | `false` leaves every GetCurrentPosition, Lock and Unlock of a DirectSound buffer to the host, with no answers in the guest. |
+| `input.deviceRows` | `true` | `false` leaves every GetDeviceData of a DirectInput device to the host, with no empty read answered in the guest. |
 | `audio.mp3` | `true` | `false`: the program decodes MP3 with the library it ships rather than the engine's provider for Miles. |
 
 While a program runs, `app.debug` switches more of these from that moment on: `checkDraws(on)`

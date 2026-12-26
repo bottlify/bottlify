@@ -171,6 +171,8 @@
  *     late to see any of it. `sequenceBase` is set by `createApp` on a rebuilt
  *     machine, `journal` and `now` on every process of the run; none is
  *     something a caller supplies.
+ * @property {{ deviceRows?: boolean }} [input]
+ *           `deviceRows: false` leaves every read of a DirectInput device to the host.
  * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean, soundRows?: boolean,
  *     memory?: { table: Uint8Array },
  *     beside?: boolean,
