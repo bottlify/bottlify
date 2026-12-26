@@ -93,8 +93,7 @@ export function createOwnForming(state){
         let stoppedAt = null;
         let whole = [0, 0];
         const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const { region: stopped, unrun, held } = rt.stoppedBy(eip, known=>formFirst({
-            known,
+        const { region: stopped, unrun, held } = formFirst({
             form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen: rt.seen,
             running: settings.translateOnce === false ? null
@@ -119,7 +118,7 @@ export function createOwnForming(state){
                     whole = ownSpan(everything);
                 }
             },
-        }, entryTop, seam));
+        }, entryTop, seam);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)

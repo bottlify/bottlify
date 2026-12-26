@@ -58,7 +58,6 @@ import { createTableRoom } from './table-room.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
 import { hasX87 } from './summary-words.js';
-import { createByFunction } from './by-function.js';
 import { createForming } from './forming.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
@@ -197,7 +196,6 @@ export function createRuntimeBy(emitter, env){
         openTranslator();
     }
     join(rt, createFirstAsked(rt));
-    join(rt, createByFunction(rt));
     const { translateNow } = join(rt, createForming(rt));
 
     /**
@@ -725,8 +723,6 @@ export function createRuntimeBy(emitter, env){
         },
         seedRecords,
         attachTranslator,
-        /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
-        imageMapped: rt.imageScans.mapped,
         translatedHere: rt.translatorDemand,
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */

@@ -35,7 +35,6 @@ const formed = {
 await translate({
     relinkForming: ()=>formed,
     firstForming: null,
-    scanJobs: null,
     load: async()=>({
         rustEmitter: (memory, place, module, options)=>rustEmitterBy(null, memory, place,
             module, options),

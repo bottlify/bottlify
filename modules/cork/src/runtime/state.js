@@ -338,8 +338,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} blocksSent  its blocks are in the store's map, sent by this runtime
  * @property {number} madeAt  the instructions translated code had run as it was published
- * @property {boolean} [byMap]  formed by its image's functions (`by-function.js`), and kept in
- *     the store as such (`regionKey`)
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
  *     (`emitRegion`); without, they have no entry (`facts.closed`)
@@ -348,6 +346,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
  * @property {number} [heat]  entries and sampled crossings in the last sweep interval
  * @property {number} [crossed]  crossings into it read since the last reading
+ * @property {boolean} [staysPut]  made again for a relink it was refused: not moved any more
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
  * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
@@ -387,12 +386,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 /**
  * A translation worker: loaded once it has answered its first message (`ready`), with at
  * most one batch out (`pending`); one asked to go (`leaving`) takes no batch and goes when its
- * last one is back and its scan of an image (`scanning`) over.
+ * last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, own: boolean, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
  *     rust: { at: number, bytes: number } | null,
  *     asked: Map<number, (answer: any) => void>, stored?: object, pending: Pending | null,
- *     leaving: boolean, scanning?: boolean, toldCache?: boolean }} Translator
+ *     leaving: boolean }} Translator
  */
 
 /**
@@ -496,7 +495,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./table-room.js').createTableRoom>
  *     & ReturnType<typeof import('./relink.js').createRelink>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
- *     & ReturnType<typeof import('./by-function.js').createByFunction>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

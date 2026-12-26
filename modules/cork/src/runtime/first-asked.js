@@ -27,10 +27,6 @@ const NO_PAGES = new Set();
 /** How many addresses are kept that a translator found nothing at. */
 const NOTHING_CAP = 1 << 12;
 
-/** Whether an address lies in one of these images. @param {{ from: number, end: number }[]} images
- * @param {number} address */
-const inOne = (images, address)=>images.some(({ from, end })=>address >= from && address < end);
-
 /** @param {any} state */
 export function createFirstAsked(state){
     const rt = /** @type {import('./state.js').State} */ (state);
@@ -126,7 +122,6 @@ export function createFirstAsked(state){
         one.loose = rt.loose;
         one.wrapped = !rt.readsChecked;
         one.flat = !rt.mapped;
-        one.byMap = rt.formsByMap(eip);
         one.checked = !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop));
         return one;
     };
@@ -149,9 +144,7 @@ export function createFirstAsked(state){
                 stubs.push(page);
             }
         }
-        // A callee the translator adds is formed by the maps it is told of here, and no later one.
-        const mapped = rt.byRules ? rt.imageScans.told() : [];
-        const fresh = compileAsNow({ mapped }, -1, 0);
+        const fresh = compileAsNow({}, -1, 0);
         beginJobs();
         for (let i = 0; i < metas.length; i++)
         {
@@ -170,8 +163,6 @@ export function createFirstAsked(state){
             ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
-                images: settings.functionStops === true ? rt.imageScans.told() : [],
-                stopBytes: settings.functionStopBytes,
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
@@ -217,15 +208,13 @@ export function createFirstAsked(state){
      *     stops: import('./first-batch.js').Formed['stops'] }} formed
      * @returns {{ metas: any[], batch: import('./emit-jobs.js').BuiltBatch }}
      */
-    const formedApart = (metas, { mapped, ...fresh }, store, batch, { rows: firsts, stops })=>{
+    const formedApart = (metas, fresh, store, batch, { rows: firsts, stops })=>{
         const kept = metas.filter(one=>one.first !== true);
         const known = kept.length;
         const { rows } = batch;
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
-        counts.byFunction.stops += stops.byMap.stops;
-        counts.byFunction.stopped += stops.byMap.stopped;
         const first = new FirstReader(firsts);
         /** @param {number} at */
         const take = at=>{
@@ -293,9 +282,7 @@ export function createFirstAsked(state){
             }
             // What was asked for is what was formed from here on.
             const one = meta ?? { ...fresh };
-            const address = entry + (emitLayout.codeBase ?? 0);
             compiledFlags(one, x87);
-            one.byMap = meta === undefined ? inOne(mapped, address) : meta.byMap === true;
             one.first = one.waited = false;
             one.region = region;
             one.entryTop = entryTop;
