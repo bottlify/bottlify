@@ -97,7 +97,7 @@ function machine(){
         write: (/** @type {number[]} */ ...what)=>void writes.push(what) };
     const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
         statics: layout.regs + WASM_INTERPRETER_STATICS_AT, trapPort: TRAP_PORT,
-        parkBase: 0x100000, precise: true, ports });
+        parkBase: 0x100000, ports });
     assert.ok(tier, 'the tier runs over the 64-bit layout');
     const state = blockState64({ memory, layout, ports });
     return { layout, memory, area, table, tier, state, writes, view: new DataView(memory.buffer),

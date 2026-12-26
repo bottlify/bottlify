@@ -299,11 +299,6 @@ static u8 *exactAt;
 /* The XMM registers, four words each, and MXCSR, in the block. */
 static u32 *xmmRegs;
 static u32 *mxcsrAt;
-/* The engine's `precise`: unless it is set, the x87 bookkeeping games do not
- * read is not kept (see the float section). */
-static u32 precise;
-/* Status-word stores (fnstsw) run while not precise: what a relaxed bit could reach. */
-static u32 relaxedReads;
 /* The block's instruction counter, which a run translated code makes (enter) adds
  * to as the host adds a run's; and what those runs retired, all told, in the area
  * past the ring's index, where the host reads it. */
@@ -366,10 +361,9 @@ void configureLong(up gsBaseAt)
 #endif
 
 __attribute__((export_name("configureFloat")))
-void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt, u32 exact,
+void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt,
     up xmmAt, up mxcsrField)
 {
-    precise = exact;
     xmmRegs = (u32 *)xmmAt;
     mxcsrAt = (u32 *)mxcsrField;
     x87Regs = (u8 *)x87At;
@@ -380,7 +374,6 @@ void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt, u
 }
 
 __attribute__((export_name("retired"))) u32 getRetired(void) { return retired; }
-__attribute__((export_name("relaxedReads"))) u32 getRelaxedReads(void) { return relaxedReads; }
 __attribute__((export_name("exitValue"))) u32 getExitValue(void) { return exitValue; }
 __attribute__((export_name("exitSize"))) u32 getExitSize(void) { return exitSize; }
 __attribute__((export_name("configureEntry")))
@@ -1016,11 +1009,9 @@ enum { L_ADD = 1, L_ADC, L_SUB, L_SBB, L_LOGIC, L_INC, L_DEC };
  * doubles, ST(i) the physical register (top + i) & 7, the stack faults with
  * IE and SF, C1 on a push, precision control's single rounding, a NaN an
  * operation makes the processor's negative one, and the sticky IE, ZE and UE
- * where the model raises them. Unless `precise`, as translated code does
- * then, the sticky IE, ZE and UE are not raised (a stack fault's IE and SF
- * are), a signalling NaN loaded is not seen as one, and C1 is left as it was
- * by a push that did not overflow and by fcomi: their tests were some six per
- * cent of an x87 transform loop's time here. The transcendentals are the
+ * where the model raises them. Translated code leaves some of that out unless
+ * told `precise`; here it is kept always, for code met once reads it as well
+ * (`_clearfp` after a division by zero). The transcendentals are the
  * host's `Math`, imported as translated code imports them, so the three
  * agree; the partial remainder is the model's in integers, as translated
  * code's shared helper computes it (`remainderOf`). A quadword fild's
@@ -1168,7 +1159,7 @@ static inline double answer(double r, double a, double c, u32 *status)
 {
     if (!isNaN(r)) return r;
     u32 operand = isNaN(a) || isNaN(c);
-    if (precise && (!operand || signalling(a) || signalling(c))) *status |= S_IE;
+    if (!operand || signalling(a) || signalling(c)) *status |= S_IE;
     return operand ? nanOf(a, c) : fromBits(INDEFINITE_BITS);
 }
 
@@ -1282,7 +1273,7 @@ static inline u32 guard(u32 top, u32 empty, u32 *status, u32 sources, u32 pushes
         u32 under = (empty & read) != 0;
         t1 |= held;
         if (held && !under) *status |= S_C1;
-        else if (precise) *status &= ~S_C1;
+        else *status &= ~S_C1;
     }
     if (t1) *status |= S_IE | S_SF;
     return t1;
@@ -1296,7 +1287,7 @@ static inline u32 compareBits(u32 status, double a, double c, u32 ordered, u32 t
     if (isNaN(a) || isNaN(c) || t1)
     {
         status |= S_C3 | S_C2 | S_C0;
-        if (precise && (ordered || signalling(a) || signalling(c))) status |= S_IE;
+        if (ordered || signalling(a) || signalling(c)) status |= S_IE;
     }
     else
     {
@@ -1320,7 +1311,7 @@ static inline double arith(u32 kind, double a0, double c0, u32 t1, u32 control, 
     default: r = a / c; break;
     }
     if (t1) return fromBits(INDEFINITE_BITS);
-    if (precise && kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf())
+    if (kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf())
         *status |= S_ZE;
     return answer(byPrecision(r, control), a0, c0, status);
 }
@@ -1329,7 +1320,7 @@ static inline double loadF32(ga at, u32 *status)
 {
     F32 v;
     v.u = guest32(at);
-    if (precise && (v.u & 0x7fffffff) > 0x7f800000 && (v.u & 0x400000) == 0)
+    if ((v.u & 0x7fffffff) > 0x7f800000 && (v.u & 0x400000) == 0)
     {
         *status |= S_IE;
         v.u |= 0x400000;
@@ -1340,7 +1331,7 @@ static inline double loadF32(ga at, u32 *status)
 static inline double loadF64(ga at, u32 *status)
 {
     u32 low = guest32(at), high = guest32Past(at, 4), h = high & 0x7fffffff;
-    if (precise && (h > 0x7ff00000 || (h == 0x7ff00000 && low != 0)) && (h & 0x80000) == 0)
+    if ((h > 0x7ff00000 || (h == 0x7ff00000 && low != 0)) && (h & 0x80000) == 0)
     {
         *status |= S_IE;
         high |= 0x80000;
@@ -1801,12 +1792,12 @@ static u32 x87(const u8 *p)
             double v = OR_INDEFINITE(ST(0), GUARD(1, 0));
             if ((e == 1 || e == 5) && signalling(v))
             {
-                if (precise) status |= S_IE;
+                status |= S_IE;
                 v = fromBits(bitsOf(v) | 0x0008000000000000ull);
             }
             if (e == 1)
             {
-                if (precise && __builtin_fabs(v) < 0x1p-126 && v != 0) status |= S_UE;
+                if (__builtin_fabs(v) < 0x1p-126 && v != 0) status |= S_UE;
                 X_WRITE(ea, 4);
                 F32 f;
                 f.f = (float)v;
@@ -1842,7 +1833,7 @@ static u32 x87(const u8 *p)
                 bits = (u64)exactShadow[top];
             else if (!(r >= -limit && r < limit))
             {
-                if (precise) status |= S_IE;
+                status |= S_IE;
                 bits = size == 8 ? SIGN64 : size == 4 ? 0x80000000u : 0x8000u;
             }
             else bits = (u64)(i64)r;
@@ -1864,7 +1855,6 @@ static u32 x87(const u8 *p)
         case 057:
             X_WRITE(ea, 2);
             setGuest16(ea, (u16)((status & ~0x3800u) | top << 11));
-            relaxedReads += !precise;
             break;
         case 014: case 016: case 054: case 056:
             code = x87Image(e << 3 | g, ea);
@@ -2029,7 +2019,7 @@ static u32 x87(const u8 *p)
         {
             double x = ST(0), y = ST(1);
             t1 = GUARD(3, 0);
-            if (precise && modrm == 0xf1 && x == 0 && __builtin_fabs(y) < __builtin_inf() && y != 0
+            if (modrm == 0xf1 && x == 0 && __builtin_fabs(y) < __builtin_inf() && y != 0
                 && !t1) status |= S_ZE;
             /* Out of the logarithm's domain the host's is a NaN of no operand's: invalid. */
             double log = modrm == 0xf1 ? hostLog2(x) : hostLog1p(x) / fromBits(0x3fe62e42fefa39efull);
@@ -2093,7 +2083,7 @@ static u32 x87(const u8 *p)
             if (v == 0)
             {
                 /* What an empty register still holds is no operand. */
-                if (precise && !t1) status |= S_ZE;
+                if (!t1) status |= S_ZE;
                 exponent = -__builtin_inf();
                 significand = original;
             }
@@ -2277,7 +2267,6 @@ static u32 x87(const u8 *p)
 #else
             regs[0] = (regs[0] & 0xffff0000u) | ((status & ~0x3800u) | top << 11);
 #endif
-            relaxedReads += !precise;
             break;
         }
         if (modrm >= 0xe8 && modrm < 0xf8)
@@ -2336,11 +2325,8 @@ compareFlags:
     u32 unordered = empties || isNaN(a) || isNaN(c), f = unordered ? ZF | PF | CF : 0;
     if (unordered || a == c) f |= ZF;
     if (unordered || a < c) f |= CF;
-    if (precise)
-    {
-        if (unordered && (ordered || signalling(a) || signalling(c))) status |= S_IE;
-        status &= ~S_C1;
-    }
+    if (unordered && (ordered || signalling(a) || signalling(c))) status |= S_IE;
+    status &= ~S_C1;
     xFlags = f;
     code = X_FLAGS;
     if (pops) POP_ST();

@@ -194,14 +194,13 @@ function wasmModule(key, shared, build){
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
  *     area: number, statics: number, hotThreshold: number, trapPort?: number,
- *     parkBase: number, precise?: boolean, atomic?: boolean, lowHash?: number,
+ *     parkBase: number, atomic?: boolean, lowHash?: number,
  *     bring?: (frame: number, code: number) => boolean, rdtsc?: (budget: number) => void,
  *     ports?: Pick<NonNullable<import('./ir.js').EvalState['ports']>, 'read' | 'write'>,
  *     playing?: () => number | undefined }} options
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
- *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
- *     the x87 bookkeeping games do not read kept too;
+ *     park loop's address, whose jumps the ring leaves out;
  *     atomic: the engine's `atomic`, a locked instruction's store made one step with its read;
  *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
  *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
@@ -214,7 +213,7 @@ function wasmModule(key, shared, build){
  * @returns {WasmInterpreter | null}
  */
 export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
-    trapPort, parkBase, precise = false, atomic = false, lowHash = 0, bring = ()=>false,
+    trapPort, parkBase, atomic = false, lowHash = 0, bring = ()=>false,
     rdtsc = ()=>{}, ports, playing = ()=>undefined })
 {
     const long = layout.bits === 64;
@@ -238,7 +237,6 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     /** @type {((budget: number) => number) | null} */
     let run = null;
     let retired = ()=>0;
-    let relaxedReads = ()=>0;
     let exitValue = ()=>0;
     let exitHigh = ()=>0;
     let exitSize = ()=>0;
@@ -308,14 +306,14 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
             ({ exitHigh } = exports);
         }
         exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
-            place(layout.x87Control), place(layout.x87Status), precise ? 1 : 0, place(layout.xmm),
+            place(layout.x87Control), place(layout.x87Status), place(layout.xmm),
             place(layout.mxcsr));
         exports.configureEntry(place(layout.counter), place(layout.regs + CallStack.WORK));
         // Zero is no place: the block's first word is a register, never the marks.
         exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);
         exports.configureShared(place(layout.tsc), place(Math.max(layout.lockWord ?? 0, 0)));
-        ({ retired, relaxedReads, exitValue, exitSize, enter, step, faultKind, faultLow, faultHigh,
+        ({ retired, exitValue, exitSize, enter, step, faultKind, faultLow, faultHigh,
             shadowed } = exports);
         run = /** @type {(budget: number) => number} */ (exports.run);
         return run;
@@ -342,7 +340,6 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         fault: ()=>(faultKind() === 0 ? null : { write: faultKind() === FAULT_WRITES,
             address: (faultLow() >>> 0) + (faultHigh() >>> 0) * 2 ** 32 }),
         retired: ()=>retired(),
-        relaxedReads: ()=>relaxedReads(),
         // A store's address in a space is a quadword, its high half beside the value.
         exitValue: ()=>(exitValue() >>> 0) + exitHigh() * 2 ** 32,
         exitSize: ()=>exitSize(),

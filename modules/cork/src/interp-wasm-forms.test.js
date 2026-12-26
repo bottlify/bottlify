@@ -59,7 +59,7 @@ function machine(bits){
     const written = [];
     const ports = { trapPort: TRAP_PORT, read: (/** @type {number} */ port)=>port * 0x10001,
         write: (/** @type {number[]} */ ...what)=>void written.push(what) };
-    const tier = createWasmInterpreter({ memory, layout, area, precise: true, hotThreshold: 200,
+    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 200,
         statics: (bits === 64 ? layout.regs : 0) + WASM_INTERPRETER_STATICS_AT,
         trapPort: TRAP_PORT, parkBase: 0x100000, ports });
     assert.ok(tier);

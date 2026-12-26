@@ -505,8 +505,6 @@ export function engineContractProblem(engineModule, url){
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back
  *     in the block
  * @property {() => number} retired     instructions the last run retired
- * @property {() => number} relaxedReads  x87 status words stored (`fnstsw`) while not
- *     `precise`: reads that may see what only `precise` keeps
  * @property {() => number} exitValue
  * @property {() => number} exitSize
  * @property {() => { address: number, write: boolean } | null} fault  the access a #GP the last
@@ -778,8 +776,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [framesMapped]  Whether translated code reads the frame table now.
  * @property {number} [precisionSwitches]  Times an x87 entry went to another precision control,
  *     or from one to a test at every rounding operation.
- * @property {number} [interpretedRelaxedReads]  x87 status words the interpreter tier in wasm
- *     stored (`fnstsw`) while not `precise`: reads that may see a bit only `precise` keeps.
  * @property {boolean} [looseStacks]  Whether stores through esp alone go untested: until code
  *     is translated on a thread's stack (`noteStack`).
  * @property {string | null} [stacksTestedFor]  What switched that off, in words: the address of

@@ -3173,16 +3173,17 @@ test('a call into code left untranslated runs on the wasm tier in place, not thr
             `${tier.exits.untranslated} + ${tier.exits.interpreted} calls left`);
     });
 
-test('the status words the wasm tier stores unless precise are counted in the diagnostics', ()=>{
-    for (const precise of [false, true])
-    {
-        const h = host({ cork: { translate: false, precise } });
-        // fld1; fnstsw ax; hlt
-        load(h, 0x11000, [0xd9, 0xe8, 0xdf, 0xe0, 0xf4]);
-        assert.equal(h.runSlice(100), 3);
-        assert.equal(h.corkDiagnostics().interpretedRelaxedReads, precise ? 0 : 1);
-    }
-});
+test('code met once raises the x87\'s sticky flags, whatever the engine relaxes in translated code',
+    ()=>{
+        for (const precise of [false, true])
+        {
+            const h = host({ cork: { translate: false, precise } });
+            // fld1; fldz; fdivp; fnstsw ax; hlt
+            load(h, 0x11000, [0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xf9, 0xdf, 0xe0, 0xf4]);
+            assert.equal(h.runSlice(100), 5);
+            assert.equal(h.readReg32('eax') & 4, 4, `a division by zero, precise ${precise}`);
+        }
+    });
 
 test('the host boots a real runtime over cork\'s own memory', ()=>{
     const h = host();

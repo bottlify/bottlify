@@ -3015,7 +3015,7 @@ export function createCorkHost(config){
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             statics, hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
-            precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
+            atomic: corkConfig?.atomic === true,
             bring: bringBeside, rdtsc: (/** @type {number} */ budget)=>putTsc(budget),
             // Made below: the machine's clock is theirs too.
             ports: { read: (/** @type {number} */ port, /** @type {number} */ size)=>
@@ -5124,7 +5124,6 @@ export function createCorkHost(config){
             stacksNamed: { ...stacksNamed },
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,
-            ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
             // What the JavaScript interpreter retired, a hundred times slower than the tier.
             interpretedByScript: interpreter?.retired ?? 0,
             // And by either interpreter, the tier in wasm's runs from translated code included.
