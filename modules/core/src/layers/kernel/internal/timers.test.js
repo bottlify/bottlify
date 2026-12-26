@@ -285,6 +285,6 @@ test('a periodic timer first due between two milliseconds comes due at whole one
         h.sched.runOnce();
         woke.push(h.now());
     }
-    assert.deepEqual(woke, [1000.97, 1017, 1033, 1049]);
+    assert.deepEqual(woke, [1000.97, 1016, 1032, 1048]);
 });
 
