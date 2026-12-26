@@ -39,8 +39,16 @@ const STRIDE = 16;
  * @property {(slot: number, rgb: number[]) => void} texel  written into the texture as it is
  * @property {(slot: number, rgb: number[]) => void} make  another texture in the slot
  * @property {(stage: number, slot: number) => void} bind
- * @property {(which: number) => void} shader  0 reads a channel of each stage, 1 the first's all
- * @property {(cell: number) => void} draw
+ * @property {(slot: number, colours: number[][]) => void} levelled  a texture of two levels, each
+ *     of one colour
+ * @property {(slot: number, level: number) => void} level  the most detailed one it is read at
+ * @property {(slot: number, rgb: number[]) => void} cube  a cube of one colour, in its own slots
+ * @property {(slot: number) => void} bindCube  at the first stage
+ * @property {(slot: number, rgb: number[] | null) => void} into  the texture drawn into: cleared,
+ *     or by a draw under what is bound. A slot met first here is made to be drawn into
+ * @property {(which: number) => void} shader  0 reads a channel of each stage, 1 the first's all,
+ *     2 the first's cube; 3 the fixed stage's under a vertex program, 4 all fixed
+ * @property {(cell: number) => void} draw  the cell after the last is the whole target
  * @property {() => void} begin
  * @property {() => Promise<number[]>} end  the frame's pixels, rows from the top, RGBA
  */
@@ -53,11 +61,16 @@ const ok = hr=>{
     }
 };
 
-/** Two triangles a cell, the cells in rows from the top. @param {number} cells  in a row */
-const cellVertices = cells=>new Float32Array(Array.from({ length: cells * cells }, (_, cell)=>{
+/**
+ * Two triangles a cell, the cells in rows from the top, and one over them all.
+ *
+ * @param {number} cells  in a row
+ */
+const cellVertices = cells=>new Float32Array(Array.from({ length: cells * cells + 1 }, (_, cell)=>{
     const [column, row] = [cell % cells, Math.floor(cell / cells)];
-    const x = (/** @type {number} */ k)=>(column + k) * 2 / cells - 1;
-    const y = (/** @type {number} */ k)=>1 - (row + k) * 2 / cells;
+    const side = cell === cells * cells ? 2 : 2 / cells;
+    const x = (/** @type {number} */ k)=>(side === 2 ? k : column + k) * side - 1;
+    const y = (/** @type {number} */ k)=>1 - (side === 2 ? k : row + k) * side;
     return [[0, 0], [1, 0], [0, 1], [1, 0], [1, 1], [0, 1]].flatMap(([right, down])=>
         [x(right), y(down), 0.5, 1]);
 }).flat());
@@ -78,6 +91,9 @@ const VERTEX_8 = [0xfffe0101, 0x01, 0xc00f0000, 0x90e40000, 0xffff];
 const VERTEX_9 = [0xfffe0101, 0x1f, 0x80000000, 0x900f0000, 0x01, 0xc00f0000, 0x90e40000, 0xffff];
 /** Direct3D 8's declaration: stream 0, v0 of four floats. */
 const DECLARATION_8 = [0x20000000, 0x40030000, 0xffffffff];
+
+/** D3DFVF_XYZ, whose vertices the identity leaves where the programs put them. */
+const FVF_XYZ = 2;
 
 /** Pixels of a surface the backend presents. @param {any} gpu @param {any} surface */
 const pixelsOf = async(gpu, { texture, width, height, format })=>{
@@ -141,6 +157,8 @@ function direct3d(gpu, size, cells, said, version){
         ok(device.CreatePixelShader(tokens, made));
         return version === 8 ? made.handle : made.shader;
     });
+    /** @type {any} */
+    let declaration = null;
     if (version === 8)
     {
         ok(device.SetStreamSource(0, buffer, STRIDE));
@@ -152,7 +170,8 @@ function direct3d(gpu, size, cells, said, version){
         ok(device.SetStreamSource(0, buffer, 0, STRIDE));
         ok(device.CreateVertexDeclaration([{ Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT4,
             Method: 0, Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 }], made));
-        ok(device.SetVertexDeclaration(made.declaration));
+        ({ declaration } = made);
+        ok(device.SetVertexDeclaration(declaration));
         ok(device.CreateVertexShader(VERTEX_9, made));
         ok(device.SetVertexShader(made.shader));
     }
@@ -161,10 +180,32 @@ function direct3d(gpu, size, cells, said, version){
         ok(version === 8 ? device.SetTextureStageState(stage, D3DTSS.MINFILTER, 1)
             : device.SetSamplerState(stage, D3DSAMP.MINFILTER, 1));
     }
-    // Counter-clockwise and clockwise alike.
+    // Counter-clockwise and clockwise alike, and no light.
     ok(device.SetRenderState(22, 1));
+    ok(device.SetRenderState(137, 0));
+    // D3DTSS_COLOROP and COLORARG1: the texture alone, for the fixed stage.
+    ok(device.SetTextureStageState(0, 1, 2));
+    ok(device.SetTextureStageState(0, 2, 2));
+    const vertex = version === 8 ? made.handle : made.shader;
+    ok(version === 8 ? device.GetRenderTarget(made) : device.GetRenderTarget(0, made));
+    const back = made.surface;
     /** @type {any[]} */
     const slots = [];
+    /** @type {any[]} */
+    const cubes = [];
+    const colour = (/** @type {number[]} */ [red, green, blue])=>
+        (0xff000000 | red << 16 | green << 8 | blue) >>> 0;
+    const fill = (/** @type {number} */ side, /** @type {number[]} */ [red, green, blue])=>{
+        for (let y = 0; y < side; y++)
+        {
+            for (let x = 0; x < side; x++)
+            {
+                ram.set([blue, green, red, 255], lock.pBits - RAM_BASE + y * lock.Pitch + x * 4);
+            }
+        }
+    };
+    const target = (/** @type {any} */ surface)=>ok(version === 8
+        ? device.SetRenderTarget(surface, null) : device.SetRenderTarget(0, surface));
     /** @type {Player['texel']} */
     const texel = (slot, [red, green, blue])=>{
         ok(slots[slot].LockRect(0, lock));
@@ -179,8 +220,58 @@ function direct3d(gpu, size, cells, said, version){
             slots[slot] = made.texture;
             texel(slot, rgb);
         },
+        levelled(slot, colours){
+            ok(device.CreateTexture(2, 2, 2, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made));
+            slots[slot] = made.texture;
+            colours.forEach((rgb, level)=>{
+                ok(slots[slot].LockRect(level, lock));
+                fill(2 >> level, rgb);
+                ok(slots[slot].UnlockRect(level));
+            });
+        },
+        level: (slot, level)=>void slots[slot].SetLOD(level),
+        cube(slot, rgb){
+            made.cube = null;
+            ok(device.CreateCubeTexture(1, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made));
+            cubes[slot] = made.cube ?? made.texture;
+            for (let face = 0; face < 6; face++)
+            {
+                ok(cubes[slot].GetCubeMapSurface(face, 0, made));
+                ok(made.surface.LockRect(lock));
+                fill(1, rgb);
+                ok(made.surface.UnlockRect());
+                made.surface.release();
+            }
+        },
+        bindCube: slot=>ok(device.SetTexture(0, cubes[slot])),
+        into(slot, rgb){
+            if (!slots[slot])
+            {
+                ok(device.CreateTexture(4, 4, 1, 1, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, made));
+                slots[slot] = made.texture;
+            }
+            ok(slots[slot].GetSurfaceLevel(0, made));
+            const { surface } = made;
+            target(surface);
+            ok(rgb ? device.Clear(0, null, 1, colour(rgb), 1, 0)
+                : device.DrawPrimitive(D3DPT.TRIANGLELIST, cells * cells * 6, 2));
+            target(back);
+            surface.release();
+        },
         bind: (stage, slot)=>ok(device.SetTexture(stage, slots[slot])),
-        shader: which=>ok(device.SetPixelShader(pixel[which])),
+        shader(which){
+            // A cube is read by the program that reads a texture: its stage says which it is.
+            ok(device.SetPixelShader(which < 3 ? pixel[Math.min(which, 1)]
+                : version === 8 ? 0 : null));
+            const own = which < 4;
+            if (version === 8)
+            {
+                ok(device.SetVertexShader(own ? vertex : FVF_XYZ));
+                return;
+            }
+            ok(device.SetVertexShader(own ? vertex : null));
+            ok(own ? device.SetVertexDeclaration(declaration) : device.SetFVF(FVF_XYZ));
+        },
         draw: cell=>ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, cell * 6, 2)),
         begin: ()=>ok(device.BeginScene()),
         async end(){
@@ -211,6 +302,10 @@ END
 `, `!!ARBfp1.0
 TEX result.color, fragment.texcoord[0], texture[0], 2D;
 END
+`, `!!ARBfp1.0
+PARAM x = { 1, 0, 0, 0 };
+TEX result.color, x, texture[0], CUBE;
+END
 `];
 const GLSL = [`#version 120
 uniform sampler2D a, b, c;
@@ -219,7 +314,9 @@ void main() {
         texture2D(c, vec2(0.5)).b, 1.0);
 }`, `#version 120
 uniform sampler2D a;
-void main() { gl_FragColor = texture2D(a, vec2(0.5)); }`];
+void main() { gl_FragColor = texture2D(a, vec2(0.5)); }`, `#version 120
+uniform samplerCube a;
+void main() { gl_FragColor = textureCube(a, vec3(1.0, 0.0, 0.0)); }`];
 const VERTICES = 0x1000;
 const TEXT = 0x20000;
 
@@ -271,12 +368,27 @@ function opengl(gpu, size, cells, said, glsl){
         });
         return program;
     });
-    if (!glsl)
-    {
-        gl.glEnable(GL.FRAGMENT_PROGRAM_ARB);
-    }
+    // The fixed stage's: the first unit's texture alone.
+    gl.glEnable(GL.TEXTURE_2D);
+    gl.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE);
+    const [framebuffer] = gl.glGenFramebuffers(1);
     /** @type {number[]} */
     const slots = [];
+    /** @type {number[]} */
+    const cubes = [];
+    const image = (/** @type {number} */ target, /** @type {number} */ level,
+        /** @type {number} */ side, /** @type {number[]} */ rgb)=>
+        gl.glTexImage2D(target, level, GL.RGBA8, side, side, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+            Uint8Array.from({ length: side * side * 4 }, (_, k)=>[...rgb, 255][k & 3]));
+    /** A new texture bound at the unit no program reads. @param {number} target */
+    const made = target=>{
+        const [name] = gl.glGenTextures(1);
+        gl.glActiveTextureARB(GL.TEXTURE0 + 3);
+        gl.glBindTexture(target, name);
+        gl.glTexParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+        return name;
+    };
+    const draw = (/** @type {number} */ cell)=>gl.glDrawArrays(GL.TRIANGLES, cell * 6, 6);
     // Texels go through a unit no program reads, so that no write is a bind of what is drawn.
     /** @param {number} slot @param {number[]} rgb @param {boolean} whole */
     const fill = (slot, rgb, whole)=>{
@@ -305,9 +417,59 @@ function opengl(gpu, size, cells, said, glsl){
             gl.glActiveTextureARB(GL.TEXTURE0 + stage);
             gl.glBindTexture(GL.TEXTURE_2D, slots[slot]);
         },
-        shader: which=>(glsl ? gl.glUseProgram(programs[which])
-            : gl.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, programs[which])),
-        draw: cell=>gl.glDrawArrays(GL.TRIANGLES, cell * 6, 6),
+        levelled(slot, colours){
+            slots[slot] = made(GL.TEXTURE_2D);
+            colours.forEach((rgb, level)=>image(GL.TEXTURE_2D, level, 2 >> level, rgb));
+        },
+        level(slot, level){
+            gl.glActiveTextureARB(GL.TEXTURE0 + 3);
+            gl.glBindTexture(GL.TEXTURE_2D, slots[slot]);
+            gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_BASE_LEVEL, level);
+        },
+        cube(slot, rgb){
+            cubes[slot] = made(GL.TEXTURE_CUBE_MAP);
+            for (let face = 0; face < 6; face++)
+            {
+                image(GL.TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, 1, rgb);
+            }
+        },
+        bindCube(slot){
+            gl.glActiveTextureARB(GL.TEXTURE0);
+            gl.glBindTexture(GL.TEXTURE_CUBE_MAP, cubes[slot]);
+        },
+        into(slot, rgb){
+            if (slots[slot] === undefined)
+            {
+                slots[slot] = made(GL.TEXTURE_2D);
+                image(GL.TEXTURE_2D, 0, 4, [0, 0, 0]);
+            }
+            gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer, false);
+            gl.framebufferTexture(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D,
+                slots[slot], 0);
+            gl.glViewport(0, 0, 4, 4);
+            if (rgb)
+            {
+                gl.glClearColor(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, 1);
+                gl.glClear(GL.COLOR_BUFFER_BIT);
+            }
+            else
+            {
+                draw(cells * cells);
+            }
+            gl.bindFramebuffer(GL.FRAMEBUFFER, 0, false);
+            gl.glViewport(0, 0, size, size);
+        },
+        shader(which){
+            const program = which < 3 ? programs[which] : 0;
+            if (glsl)
+            {
+                gl.glUseProgram(program);
+                return;
+            }
+            gl[program ? 'glEnable' : 'glDisable'](GL.FRAGMENT_PROGRAM_ARB);
+            program && gl.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, program);
+        },
+        draw,
         begin(){},
         async end(){
             const read = await gl.glReadPixels(0, 0, size, size, GL.RGBA, GL.UNSIGNED_BYTE);
