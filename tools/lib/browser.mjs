@@ -172,8 +172,7 @@ const isShell = path=>/headless[-_]shell/i.test(basename(realpathSync(path)))
 /**
  * The browser a tool runs: the one named, else the first installed - never Chromium's headless
  * shell where a whole browser is. Its renderer dies (signal 11) at a wasm access out of
- * bounds, which the whole browser throws as an error and a translation worker makes on purpose
- * (`compiled-ahead.js`): 159.0.8154.112, the first of 200 such.
+ * bounds, which the whole browser throws as an error: 159.0.8154.112, the first of 200 such.
  *
  * @param {{ named?: (string | undefined)[], installed?: string[], own?: () => string }} [where]
  * @returns {string} path to a usable browser executable
