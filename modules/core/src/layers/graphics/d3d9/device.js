@@ -69,13 +69,14 @@ import {
 } from './constants.js';
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
+import { DrawMarks } from '../d3d8/draw-marks.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
 import {
     STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, srgbViewFormats,
 } from '../d3d8/render.js';
 import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, sameMaterial,
-    sameViewport, writeLight, writeMaterial } from '../d3d8/state-values.js';
+    samePlane, sameViewport, writeLight, writeMaterial } from '../d3d8/state-values.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
@@ -1141,30 +1142,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     /** @type {Map<number, { light: Light, enabled: boolean }>} */
     let lights = new Map();
     let lightsVersion = 0;
-    /**
-     * Raised by every change of the state a draw's preparation is built from
-     * -- through `setState`, a state block applied, a reset, a target -- so a
-     * renderer prepares once per change rather than once per draw. The world
-     * transform is left out, as the Direct3D 8 device leaves it out: it moves
-     * between most draws, and whoever reads this owes it a fresh read on every
-     * draw. A binding raises `bindingVersion` too, so the difference versions
-     * everything beside the bindings: a texture, a buffer bound at the stride
-     * its stream already had, and the shaders and the declaration, which a
-     * renderer keys its preparations by apart from the rest -- a program that
-     * switches shaders between draws has changed no render state.
-     * What changes other state too raises `drawStateVersion` alone, or the
-     * difference would say that nothing changed.
-     */
-    let drawStateVersion = 1;
-    let bindingVersion = 0;
-    /** The bindings that were textures. */
-    let textureVersion = 0;
-    /** Raised where a stream past the first may be read at another stride, or any at another
-     * frequency. */
-    let streamsVersion = 0;
+    /** What of the state changed, raised by the setters where a value differs. */
+    const marks = new DrawMarks();
 
-    /** @type {Map<number, Map<number, number>>} stage -> its states, made on first touch */
-    let stageStates = new Map();
+    /** By stage, a sampler's past them, each made on first touch. @type {Map<number, number>[]} */
+    const stageStates = [];
     /** @type {Map<number, Float32Array>} D3DTS -> the matrix; absent means identity */
     let transforms = new Map();
     /** @type {Material} */
@@ -1431,15 +1413,14 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /** @param {number} stage @returns {Map<number, number>} */
-    const stageStatesFor = stage=>{
-        const existing = stageStates.get(stage);
-        if (existing)
+    const stageStatesFor = stage=>stageStates[stage] ?? madeStageStates(stage);
+    /** @param {number} stage */
+    const madeStageStates = stage=>{
+        while (stageStates.length <= stage)
         {
-            return existing;
+            stageStates.push(/** @type {any} */ (undefined));
         }
-        const made = addDirect3D9StageDefaults(createDefaultStageStates(stage));
-        stageStates.set(stage, made);
-        return made;
+        return stageStates[stage] = addDirect3D9StageDefaults(createDefaultStageStates(stage));
     };
 
     /**
@@ -1975,18 +1956,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         get lightsVersion(){
             return lightsVersion;
         },
-        get drawStateVersion(){
-            return drawStateVersion;
-        },
-        get stateVersionBesideTextures(){
-            return drawStateVersion - bindingVersion;
-        },
-        get textureVersion(){
-            return textureVersion;
-        },
-        get streamsVersion(){
-            return streamsVersion;
-        },
+        marks,
         get material(){
             return material;
         },
@@ -2631,23 +2601,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         };
     };
 
-    /**
-     * What a setter does once it has set a state outside a recording. A setter writes its state
-     * inline, into the recording block where one is open: handed the two ways as functions,
-     * this made two closures a call.
-     *
-     * @param {boolean} binding  whether a binding changed, which moves its own version too: a
-     *     texture, a buffer at its stream's stride, a shader or the declaration
-     */
-    const stateChanged = binding=>{
-        drawStateVersion++;
-        if (binding)
-        {
-            bindingVersion++;
-        }
-        return D3D_OK;
-    };
-
     /** @type {(() => void) | undefined} */
     let stopWatchingLoss;
 
@@ -2738,7 +2691,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         });
         lights = new Map();
         lightsVersion++;
-        stageStates = new Map();
+        stageStates.length = 0;
         transforms = new Map();
         writeMaterial(material, defaultMaterial());
         materialVersion++;
@@ -2751,7 +2704,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         pixelConstants.clear();
         streams.clear();
         streamFrequencies.clear();
-        streamsVersion++;
         textures.clear();
         indices = rebound(indices, null);
         baseVertexIndex = 0;
@@ -3281,7 +3233,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     : {}),
             });
             scissor = wholeOf(target);
-            drawStateVersion++;
+            marks.raiseAll();
             // The ramp outlasts the reset; whether it is shown follows the mode.
             showGamma();
             return D3D_OK;
@@ -3308,7 +3260,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             renderStates.set(state, unsignedOf(value));
-            return stateChanged(false);
+            marks.states.raise();
+            return D3D_OK;
         },
 
         /**
@@ -3363,7 +3316,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // that moves keeps the preparation it had.
             if (type !== light.Type)
             {
-                drawStateVersion++;
+                marks.fixed.raise();
             }
             return D3D_OK;
         },
@@ -3407,7 +3360,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             record.enabled = enable === true;
             lights.set(index, record);
             lightsVersion++;
-            return stateChanged(false);
+            marks.fixed.raise();
+            return D3D_OK;
         },
 
         /**
@@ -3450,8 +3404,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 textures.delete(stage);
             }
-            textureVersion++;
-            return stateChanged(true);
+            marks.textures.raise();
+            return D3D_OK;
         },
 
         /**
@@ -3494,7 +3448,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             stageStatesFor(stage).set(type, unsignedOf(value));
-            return stateChanged(false);
+            marks.states.raise();
+            return D3D_OK;
         },
 
         /**
@@ -3536,7 +3491,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             stageStatesFor(sampler).set(SAMPLER_STATE_KEY[type], unsignedOf(value));
-            return stateChanged(false);
+            marks.states.raise();
+            return D3D_OK;
         },
 
         /**
@@ -3586,7 +3542,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             transforms.set(type, new Float32Array(matrix));
             if (type !== D3DTS.WORLD)
             {
-                drawStateVersion++;
+                marks.fixed.raise();
             }
             return D3D_OK;
         },
@@ -3622,7 +3578,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // records, and the block does not hold it (Wine's
             // test_multiply_transform).
             transforms.set(type, product);
-            return stateChanged(false);
+            if (type !== D3DTS.WORLD)
+            {
+                marks.fixed.raise();
+            }
+            return D3D_OK;
         },
 
         /** @param {Material} value */
@@ -3642,7 +3602,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             writeMaterial(material, value);
             materialVersion++;
-            return stateChanged(false);
+            marks.fixed.raise();
+            return D3D_OK;
         },
 
         /** @param {{ material?: Material }} out */
@@ -3670,8 +3631,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 recording.clipPlanes.set(at, new Float32Array(plane));
                 return D3D_OK;
             }
-            clipPlanes.set(at, new Float32Array(plane));
-            return stateChanged(false);
+            const held = clipPlanes.get(at);
+            if (held === undefined || !samePlane(held, plane))
+            {
+                clipPlanes.set(at, new Float32Array(plane));
+                marks.fixed.raise();
+            }
+            return D3D_OK;
         },
 
         /**
@@ -3725,7 +3691,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             scissor.top = rect.top;
             scissor.right = rect.right;
             scissor.bottom = rect.bottom;
-            return stateChanged(false);
+            return D3D_OK;
         },
 
         /** @param {{ rect?: Rect }} out */
@@ -3767,7 +3733,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             nPatchMode = segments;
-            return stateChanged(false);
+            return D3D_OK;
         },
 
         /** @returns {number} */
@@ -3901,7 +3867,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             vertexDeclaration = next;
-            return stateChanged(true);
+            marks.shaders.raise();
+            return D3D_OK;
         },
 
         /**
@@ -3950,7 +3917,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             vertexDeclaration = next;
-            return stateChanged(true);
+            marks.shaders.raise();
+            return D3D_OK;
         },
 
         /** @param {{ declaration?: any }} out */
@@ -3989,7 +3957,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             vertexShader = shader ?? null;
-            return stateChanged(true);
+            marks.shaders.raise();
+            return D3D_OK;
         },
 
         /** @param {{ shader?: any }} out */
@@ -4022,7 +3991,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             pixelShader = shader ?? null;
-            return stateChanged(true);
+            marks.shaders.raise();
+            return D3D_OK;
         },
 
         /** @param {{ shader?: any }} out */
@@ -4360,7 +4330,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             // Which buffer the indices come from shapes no preparation.
             indices = rebound(indices, buffer ?? null);
-            return stateChanged(true);
+            return D3D_OK;
         },
 
         /** @param {{ buffer?: any }} out */
@@ -4406,14 +4376,17 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // stride each draw names.
             const sameStride = index === 0 ? !buffer || bound.stride === stride
                 : (bound.buffer ? bound.stride : 0) === (buffer ? stride : 0);
-            streamsVersion += sameStride || index === 0 ? 0 : 1;
+            if (!sameStride)
+            {
+                marks.streams.raise();
+            }
             bound.buffer = rebound(bound.buffer, buffer ?? null);
             if (buffer)
             {
                 bound.offset = offset;
                 bound.stride = stride;
             }
-            return stateChanged(sameStride);
+            return D3D_OK;
         },
 
         /**
@@ -4458,8 +4431,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             streamFrequencies.set(index, frequency >>> 0);
-            streamsVersion++;
-            return stateChanged(false);
+            marks.streams.raise();
+            return D3D_OK;
         },
 
         /**
@@ -4493,7 +4466,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 renderTargets[index] = rebound(renderTargets[index], null);
                 noteExtraTargets();
-                drawStateVersion++;
+                marks.targets.raise();
                 return D3D_OK;
             }
             const target = describe(surface);
@@ -4505,7 +4478,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             if (index > 0)
             {
                 noteExtraTargets();
-                drawStateVersion++;
+                marks.targets.raise();
                 return D3D_OK;
             }
             // A new target resets the viewport and the scissor to all of it,
@@ -4515,7 +4488,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             scissor.left = scissor.top = 0;
             scissor.right = target.Width;
             scissor.bottom = target.Height;
-            drawStateVersion++;
+            marks.targets.raise();
+            marks.viewport.raise();
             return D3D_OK;
         },
 
@@ -4559,7 +4533,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             viewport = next;
-            return stateChanged(false);
+            marks.viewport.raise();
+            return D3D_OK;
         },
 
         /** @param {{ viewport?: any, depthWords?: [number, number] }} out */
@@ -4632,7 +4607,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             depthStencil = rebound(depthStencil, surface ?? null);
-            drawStateVersion++;
+            marks.targets.raise();
             return D3D_OK;
         },
 
@@ -5721,8 +5696,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             applyRecord(record, view);
-            drawStateVersion++;
-            streamsVersion++;
+            marks.raiseAll();
             return D3D_OK;
         },
     });
