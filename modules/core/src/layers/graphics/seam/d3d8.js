@@ -524,7 +524,7 @@ export function createDirect3D8Seam(
      */
     const retire = resource=>{
         privateData.released(resource);
-        resourceShadows.get(resource)?.sync('a resource let go of');
+        (resourceShadows.get(resource) ?? shadowOf(ownerOf(resource)))?.forget(resource);
     };
     /**
      * @param {(at: number) => Uint8Array} code

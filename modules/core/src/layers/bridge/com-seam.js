@@ -427,6 +427,11 @@ class Adapter {
             ?? this.#seam.refusal?.(this.api, id);
     }
 
+    /** How the library counts it, for the library (`counting`). */
+    get counts(){
+        return this.#counts;
+    }
+
     /** @param {string} [id] */
     addRef(id){
         return this.#counts.addRef(id);
