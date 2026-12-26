@@ -221,3 +221,28 @@ test('seeded page events match a separate handle check and plain conversion', as
     }
     assert.deepEqual(engine.figures(), { eventsLost: 0, lastLost: '' });
 });
+
+test('the bytes of an event are its hearer\'s to keep, whatever is told after it', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const memory = placePageLink(run);
+    const engine = openEngineEnd(memory.a, {});
+    /** @type {any[]} */
+    const heard = [];
+    const page = openPageEnd(memory.b, (_name, payload)=>heard.push(payload));
+    t.after(async()=>{
+        engine.link.close();
+        page.close();
+        await run.close();
+    });
+    const picture = (/** @type {number} */ of)=>({ cursor: { bgra: new Uint8Array(4096).fill(of) } });
+    // One at a time: each takes the room the one before gave back.
+    for (let of = 1; of < 5; of++)
+    {
+        engine.event('cursor', picture(of));
+        while (heard.length < of)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+    }
+    assert.deepEqual(heard, [1, 2, 3, 4].map(picture));
+});

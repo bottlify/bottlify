@@ -24,7 +24,7 @@ import { objectHandlers } from '../system-objects.js';
 import { askSystem, systemHandlers } from '../system-link.js';
 import { sharedRecords } from '../layers/cpu/internal/translation-store.js';
 import { storeHandlers } from '../layers/cpu/internal/store-link.js';
-import { eventFrom } from '../system/events-across.js';
+import { eventFrom, ownBytes } from '../system/events-across.js';
 import { crossingFiles, handedFiles, inheritedOpen } from '../system/inherited-files.js';
 import { placeGraphicsClient } from '../layers/graphics/remote/client-link.js';
 import { processDisplay } from '../layers/graphics/remote/pictures.js';
@@ -330,12 +330,13 @@ export function processesBeside(deps){
             // Everything else that happens to it, for the page subscribed here.
             events: {
                 emit: (/** @type {string} */ name, /** @type {any} */ payload)=>{
+                    const heard = eventFrom(ownBytes(/** @type {any} */ (link), payload));
                     if (name === 'cursor')
                     {
-                        system.cursors.report(request.id, eventFrom(payload));
+                        system.cursors.report(request.id, heard);
                         return;
                     }
-                    events.emit(name, eventFrom(payload));
+                    events.emit(name, heard);
                 },
             },
             // A child it started beside itself in its worker, which the run had

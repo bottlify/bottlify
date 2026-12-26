@@ -105,6 +105,39 @@ export function plainEvent(payload){
 }
 
 /**
+ * The bytes in a payload that were lent for its handler alone (Cellar's stash) made its own:
+ * whoever hears an event may keep it, and what is lent next is written over them. In place, as
+ * the payload was made by the link; a view of the run's memory stays one.
+ *
+ * @param {Pick<import('@bottlify/cellar').Link, 'keep' | 'giveBack'>} link @param {any} value
+ * @returns {any}
+ */
+export function ownBytes(link, value){
+    if (ArrayBuffer.isView(value))
+    {
+        if (!link.keep(value))
+        {
+            return value;
+        }
+        const own = /** @type {any} */ (value).slice();
+        link.giveBack(value);
+        return own;
+    }
+    if (value !== null && typeof value === 'object')
+    {
+        for (const key in value)
+        {
+            const held = value[key];
+            if (held !== null && typeof held === 'object')
+            {
+                value[key] = ownBytes(link, held);
+            }
+        }
+    }
+    return value;
+}
+
+/**
  * A payload `plainEvent` made, as the run's bus hands it to subscribers: its
  * errors errors again.
  *
