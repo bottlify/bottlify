@@ -2518,7 +2518,7 @@
    "kind": "check",
    "browser": false,
    "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list. `--chrome` (`npm run cdp:garbage`, by hand and before main, 10 minutes): the same in a headless browser, whose V8 boxes every number past 2^30, and whether a site is Chrome's alone",
-   "command": "node tools/checks/check-garbage.mjs [scenario...] [--part N/OF] [--chrome] [--write | --anew] [--list]",
+   "command": "node tools/checks/check-garbage.mjs [scenario...] [--part N/OF] [--chrome] [--write | --anew] [--list] [--sleeps] [--before <tree>]",
    "tests": [
     "tools/checks/check-garbage.test.js"
    ],
@@ -2970,6 +2970,15 @@
    "tests": [
     "tools/lib/shipped-form.test.js"
    ]
+  },
+  {
+   "path": "tools/lib/thread-kinds.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What a thread of a node run does, by its name",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/lib/node-heaps.mjs",
@@ -3812,6 +3821,17 @@
    "question": "A parent-process test program",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/fixtures/count-sleeps.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "How often each thread of a node run slept on its event loop, counted from ahead of its first module",
+   "command": "",
+   "tests": [
+    "tools/fixtures/count-sleeps.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/fake-graphics-worker.mjs",

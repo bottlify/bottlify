@@ -14,6 +14,9 @@
  * player has.
  *
  *     node tools/checks/garbage-run.mjs <scenario> objects|numbers [times longer]
+ *     node --import ./tools/fixtures/count-sleeps.mjs tools/checks/garbage-run.mjs <scenario> sleeps
+ *
+ * The last weighs nothing: each thread's sleeps on its event loop, by the same windows.
  */
 
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -23,19 +26,15 @@ import { RATE } from '../fixtures/tone-program.mjs';
 import { listen } from '../lib/audio-thread.mjs';
 import { sceneOf } from '../lib/endless-programs.mjs';
 import { makeKnown, startScene } from '../lib/garbage-scene.mjs';
-import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
+import { sampleHeaps } from '../lib/node-heaps.mjs';
+import { kindOf } from '../lib/thread-kinds.mjs';
 import { INTERVAL } from './check-garbage.mjs';
-import { measureWindows, orders } from './garbage-windows.mjs';
-
-/** A thread by what it does. @param {string} name */
-const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
-    : name.startsWith('fake-graphics-worker') ? 'graphics'
-        : name.startsWith('translator') ? 'translator' : name);
+import { measureWindows, orders, sleepWindows } from './garbage-windows.mjs';
 
 const { name, what, longer } = orders(process.argv.slice(2));
 const { graphics, heard, settle, ...scene } = sceneOf(name,
     new URL('../../modules/cork/src/runtime/translator.worker.js', import.meta.url).href, RATE);
-const heaps = await sampleHeaps({ interval: INTERVAL });
+const heaps = what === 'sleeps' ? null : await sampleHeaps({ interval: INTERVAL });
 // Cellar holds a node thread by a timer of this length while it sleeps, made and cleared at
 // every wait: one that stays keeps node's queue of timer lists as it is.
 setInterval(()=>{}, 1 << 30);
@@ -43,8 +42,10 @@ const mark = await startScene({ ...scene,
     openWorker: graphics ? graphicsThread({ frames: 'none' }).openWorker : undefined,
     listen: heard ? output=>listen(output, { rate: RATE, burst: 8 }) : undefined });
 await sleep(settle);
-const threads = await measureWindows({ mark, known: makeKnown, word: 8, begin: heaps.begin,
-    end: async()=>(await heaps.end()).map(one=>({ kind: kindOf(one.name),
-        profile: one.profile })) }, { what, longer });
+const threads = heaps === null ? await sleepWindows({ mark,
+    counts: (await import('../fixtures/count-sleeps.mjs')).sleepsNow }, { longer })
+    : await measureWindows({ mark, known: makeKnown, word: 8, begin: heaps.begin,
+        end: async()=>(await heaps.end()).map(one=>({ kind: kindOf(one.name),
+            profile: one.profile })) }, { what: /** @type {'objects' | 'numbers'} */ (what), longer });
 console.log(JSON.stringify(threads));
 process.exit(0);
