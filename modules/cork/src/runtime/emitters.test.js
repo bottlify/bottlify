@@ -89,7 +89,7 @@ test('a worker given the emitter in Rust answers the same module, and what each 
         assert.deepEqual([alone.emitters.taken.regions, alone.emitters.left.regions,
             alone.emitters.formed.regions], [3, 0, 3]);
         await assert.rejects(answerOf({ counts: false, layers: false, bytes: 232 << 10 }, 'alone'),
-            /its batch's module has no room/);
+            /a module's end has no room/);
         await assert.rejects(answerOf(null, 'alone'),
             /the run has no room for the emitter in Rust/);
         const sum = noEmitters();

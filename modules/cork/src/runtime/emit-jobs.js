@@ -65,9 +65,8 @@ import { TRANSFER_CHECKS_VARIANT } from './cache.js';
  * `options`: what its functions were emitted under besides their regions, hashed (`optionsOf`);
  * `how`: of a relink, whence each job's function came: `taken`, or `emitted: ` and why;
  * `rustBytes`: the room the emitter in Rust had, which a region failed for want of may have more of
- * (`wantsRoom`); `moduleShort`: the room given for its module was too little for all it was asked.
- * @typedef {BuiltModule & { options: string, how?: string[], rustBytes?: number,
- *     moduleShort?: boolean }} BuiltBatch
+ * (`wantsRoom`).
+ * @typedef {BuiltModule & { options: string, how?: string[], rustBytes?: number }} BuiltBatch
  */
 
 /**

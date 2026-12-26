@@ -1,9 +1,10 @@
 # 64 bits in the Rust emitter
 
 Status: a plan, 2026-12-26. Done: piece 0; of piece A the decoder (`decode.rs`, `told.rs`; judged by
-`emit-rust-decode.itest.js` on random bytes at both widths); of piece D the module around the
-regions, the JavaScript's byte for byte but for a memory64. Regions that only branch and halt are
-emitted, the JavaScript's byte for byte (`emit-rust-long.itest.js`). Numbers marked (guess) were not measured.
+`emit-rust-decode.itest.js` on random bytes at both widths); piece B between registers
+(`emit-rust-long.itest.js`); of piece D the module around the regions but for a memory64, branches and
+halts (`emit-rust-long-branches.itest.js`): each the JavaScript's byte for byte. Numbers marked (guess)
+were not measured.
 
 The product's translator is to be wasm alone at both widths, with the JavaScript kept as the tests'
 reference. The Rust refuses every 64-bit region today, by the name of the piece it lacks

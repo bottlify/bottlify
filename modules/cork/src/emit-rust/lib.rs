@@ -33,6 +33,7 @@ mod helpers;
 mod live;
 mod integer;
 mod locked;
+mod long;
 mod memory;
 mod mmx;
 mod module;
@@ -106,9 +107,9 @@ pub enum Why {
     Room = 5,
     /// More ways out of a function than are noted (`EXITS_MOST`).
     Ways = 6,
-    /// Of long mode, what no piece has brought yet: its integers, its accesses, its x87 and vectors.
+    /// Of long mode, what no piece has brought yet: its far ways out, its accesses, its x87 and vectors.
     /// Each takes its own away as it comes.
-    LongIntegers = 7,
+    LongFunction = 7,
     LongMemory = 8,
     LongVectors = 9,
 }

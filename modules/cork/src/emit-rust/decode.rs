@@ -248,7 +248,8 @@ impl Ins {
             return -2;
         }
         let count = &self.ops[self.n as usize - 1];
-        if count.kind != IMM { -1 } else { (count.value & 31) as i32 }
+        let most = if self.size == 8 { 63 } else { 31 };
+        if count.kind != IMM { -1 } else { (count.value & most) as i32 }
     }
 }
 

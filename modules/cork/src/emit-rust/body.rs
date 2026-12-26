@@ -56,6 +56,15 @@ pub mod op {
     pub const LT_U_64: u8 = 0x54;
     pub const GT_U_64: u8 = 0x56;
     pub const GE_U_64: u8 = 0x5a;
+    pub const LT_S_64: u8 = 0x53;
+    pub const GT_S_64: u8 = 0x55;
+    pub const LE_S_64: u8 = 0x57;
+    pub const LE_U_64: u8 = 0x58;
+    pub const GE_S_64: u8 = 0x59;
+    pub const CLZ_64: u8 = 0x79;
+    pub const CTZ_64: u8 = 0x7a;
+    pub const POPCNT_64: u8 = 0x7b;
+    pub const ADD_64: u8 = 0x7c;
     pub const SUB_64: u8 = 0x7d;
     pub const MUL_64: u8 = 0x7e;
     pub const DIV_S_64: u8 = 0x7f;
@@ -68,6 +77,8 @@ pub mod op {
     pub const SHL_64: u8 = 0x86;
     pub const SHR_S_64: u8 = 0x87;
     pub const SHR_U_64: u8 = 0x88;
+    pub const ROTL_64: u8 = 0x89;
+    pub const ROTR_64: u8 = 0x8a;
     pub const WRAP: u8 = 0xa7;
     pub const EXTEND_S: u8 = 0xac;
     pub const EXTEND_U: u8 = 0xad;

@@ -17,7 +17,8 @@ use crate::edges::{calls_out, lay_out, returns_of, Edges, Index, Layout, Paths, 
     JUMP, RESET, TEST as TESTS};
 use crate::flags::{self, emit_condition, emit_flag, eager_flags_of, Record, CARRY_IN_WORD};
 use crate::memory::{reads_alone, stores_any};
-use crate::integer::{long_lacks, StackRun};
+use crate::integer::StackRun;
+use crate::long::long_lacks;
 use crate::mmx::Mmx;
 use crate::module::Module;
 use crate::plan::{describe_accesses, plan_loop, plan_windows, registers_changed, Asked, LoopPlan,
@@ -2952,7 +2953,7 @@ impl<'a> Emitter<'a> {
 
     fn carry_from(&mut self, record: Record) {
         self.b.get(local::FLAGS).i32(!(CF as i32)).op(op::AND);
-        emit_flag(&mut self.b, record, CF);
+        emit_flag(&mut self.b, record, CF, self.cfg.width.bits == 64);
         self.b.op(op::OR).set(local::FLAGS);
     }
 
@@ -3067,22 +3068,23 @@ impl<'a> Emitter<'a> {
 
     fn push_read(&mut self, what: u32, condition: bool) {
         let read = if condition { emit_condition } else { emit_flag };
+        let long = self.is_long();
         if self.pending.is_none() {
             if let Some(hint) = self.block_hint() {
                 self.b.get(local::KIND).i32(hint.code()).op(op::EQ);
                 self.open_if(name::ANY, I32);
-                read(&mut self.b, hint, what);
+                read(&mut self.b, hint, what, long);
                 self.b.otherwise();
                 self.record_here();
                 self.push_record();
-                read(&mut self.b, Record::EAGER, what);
+                read(&mut self.b, Record::EAGER, what, long);
                 self.close();
                 return;
             }
             self.materialise();
         }
         let record = self.pending.unwrap_or(Record::EAGER);
-        read(&mut self.b, record, what);
+        read(&mut self.b, record, what, long);
     }
 
     pub fn record(&mut self, kind: u8, size: u8) {

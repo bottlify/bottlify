@@ -21,6 +21,9 @@ export const RUST_BYTES = 1 << 20, RUST_MOST = 16 << 20;
 
 /** Why the Rust leaves a region whose tables are past the room it has (`WHY` of `emit-rust.js`). */
 export const ROOM = 'room';
+/** Why a region it emitted is left: the stretch its batch's module lies in is too short for it. The
+ * next batch has one as long (`batch-rooms.js`). */
+export const NO_STRETCH = 'the stretch its batch\'s module lies in is too short';
 
 const none = ()=>({ regions: 0, bytes: 0, ms: 0 });
 /** By emitter its regions, their code's bytes and the time, and the same of the forming in Rust;

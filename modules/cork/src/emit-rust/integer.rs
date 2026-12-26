@@ -7,14 +7,13 @@
 //! integer - each instruction's code (`emit/integer.js`): its operands read, the operation, its
 //! flags recorded, the result written.
 
-use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, STORE, STORE_16, STORE_8};
+use crate::body::{op, EMPTY, LOAD, LOAD_16U, LOAD_8U, LOAD_I64, STORE, STORE_16, STORE_8, STORE_I64};
 use crate::decode::{Ins, Operand, ARITH_FLAGS, CF, IMM, MEM, NONE, OF, REG, REL, SEG};
 use crate::flags::{self, width_code, MASKS, SIGN_BITS};
 use crate::shape::Block;
 use crate::memory::{PLAIN, STORE_ONLY, THROUGH};
 use crate::region::{call_stack, exit, local, name, Emitter, MemPlan, Pushed, Refused};
 use crate::tables::*;
-use crate::x87_stack::is_x87;
 
 /// Pushes or pops in a row: where the first is among the block's, how many, and the local their
 /// addresses are from.
@@ -34,10 +33,42 @@ struct RunAccess {
     moves: i32,
 }
 
+/// The operations of an operand's size: a quadword's, or the doubleword's narrower ones are done by.
+pub struct Ops {
+    pub add: u8,
+    pub sub: u8,
+    pub and: u8,
+    pub or: u8,
+    pub xor: u8,
+    pub shl: u8,
+    pub shr_s: u8,
+    pub shr_u: u8,
+}
+
+const NARROW: Ops = Ops { add: op::ADD, sub: op::SUB, and: op::AND, or: op::OR, xor: op::XOR,
+    shl: op::SHL, shr_s: op::SHR_S, shr_u: op::SHR_U };
+const WHOLE: Ops = Ops { add: op::ADD_64, sub: op::SUB_64, and: op::AND_64, or: op::OR_64,
+    xor: op::XOR_64, shl: op::SHL_64, shr_s: op::SHR_S_64, shr_u: op::SHR_U_64 };
+
+pub fn ops_of(size: u8) -> &'static Ops {
+    if size == 8 { &WHOLE } else { &NARROW }
+}
+
+/// The scratch a value of a size is held in across a write.
+pub fn held(size: u8) -> u32 {
+    if size == 8 { local::T64B } else { local::T1 }
+}
+
+/// A shift's count is taken by so many bits.
+pub fn count_mask(size: u8) -> i32 {
+    if size == 8 { 63 } else { 31 }
+}
+
 pub fn load_of(size: u8) -> crate::body::Access {
     match size {
         1 => LOAD_8U,
         2 => LOAD_16U,
+        8 => LOAD_I64,
         _ => LOAD,
     }
 }
@@ -46,19 +77,9 @@ pub fn store_of(size: u8) -> crate::body::Access {
     match size {
         1 => STORE_8,
         2 => STORE_16,
+        8 => STORE_I64,
         _ => STORE,
     }
-}
-
-/// What long mode's instruction waits for, none where it is emitted. Asked of a whole region before
-/// anything is planned: the plans have no place for a quadword's record or a ninth vector.
-pub fn long_lacks(one: &Ins) -> Option<crate::Why> {
-    if matches!(one.op, NOP | JCC | HLT) || one.op == JMP && one.ops[0].kind == REL {
-        return None;
-    }
-    let vectors = is_x87(one) || one.mmx || one.op == CRT || SIMD.contains(&one.op)
-        || MMX.contains(&one.op);
-    Some(if vectors { crate::Why::LongVectors } else { crate::Why::LongIntegers })
 }
 
 impl Emitter<'_> {
@@ -167,25 +188,43 @@ impl Emitter<'_> {
                 if one.op == MOVSX {
                     self.b.op(if src.size == 1 { op::EXTEND8_S } else { op::EXTEND16_S });
                 }
+                if dst.size == 8 {
+                    self.b.op(if one.op == MOVSX { op::EXTEND_S } else { op::EXTEND_U });
+                }
                 self.finish_write(dst, 0, one.op == MOVZX);
+            }
+            MOVSXD => {
+                // Into a doubleword it is a move.
+                self.prepare(src, THROUGH);
+                self.read_op(src);
+                if dst.size == 8 {
+                    self.b.op(op::EXTEND_S);
+                }
+                self.finish_write(dst, 0, true);
             }
             LEA => {
                 // No segment has a say in it: nothing is read there.
-                self.emit_address(&src.unsegmented());
+                if dst.size == 8 {
+                    self.emit_whole_address(&src.unsegmented());
+                } else {
+                    self.emit_address(&src.unsegmented());
+                }
                 self.finish_write(dst, 0, false);
             }
             INC | DEC => {
-                let value = if live { local::OP1 } else { local::T1 };
                 if live && self.flags_after & CF != 0 {
                     self.carry_into_word();
                 }
                 self.prepare(dst, THROUGH);
                 self.read_op(dst);
-                self.b.set(value);
+                self.keep_value(live, one.size);
                 let offset = self.begin_write(dst);
-                let (opcode, kind) = if one.op == INC { (op::ADD, flags::INC) }
-                    else { (op::SUB, flags::DEC) };
-                self.b.get(value).i32(1).op(opcode);
+                let ops = ops_of(one.size);
+                let (opcode, kind) = if one.op == INC { (ops.add, flags::INC) }
+                    else { (ops.sub, flags::DEC) };
+                self.get_value(live, one.size);
+                self.number(1, one.size);
+                self.b.op(opcode);
                 self.mask(one.size);
                 if live {
                     self.record(kind, one.size);
@@ -195,9 +234,11 @@ impl Emitter<'_> {
             NEG => {
                 self.prepare(dst, THROUGH);
                 self.read_op(dst);
-                self.b.set(local::OP2);
+                self.set_operand(local::OP2, one.size);
                 let offset = self.begin_write(dst);
-                self.b.i32(0).get(local::OP2).op(op::SUB);
+                self.number(0, one.size);
+                self.get_operand(local::OP2, one.size);
+                self.b.op(ops_of(one.size).sub);
                 self.mask(one.size);
                 if live {
                     self.record(flags::NEG, one.size);
@@ -208,7 +249,8 @@ impl Emitter<'_> {
                 self.prepare(dst, THROUGH);
                 let offset = self.begin_write(dst);
                 self.read_op(dst);
-                self.b.i32(-1).op(op::XOR);
+                self.number(-1, one.size);
+                self.b.op(ops_of(one.size).xor);
                 self.mask(one.size);
                 self.finish_write(dst, offset, false);
             }
@@ -324,20 +366,89 @@ impl Emitter<'_> {
 
     pub fn add_stack(&mut self, delta: i32) {
         let esp = self.register(4);
-        self.b.get(esp).i32(delta).op(op::ADD).set(esp);
+        self.b.get(esp);
+        self.number(delta, self.cfg.width.slot as u8);
+        self.b.op(ops_of(self.cfg.width.slot as u8).add).set(esp);
+    }
+
+    /// A constant of an operand's size.
+    pub fn number(&mut self, value: i32, size: u8) {
+        if size == 8 { self.b.i64(value) } else { self.b.i32(value) };
+    }
+
+    /// Sets an operand of the record from the value pushed, of `size` bytes: long mode's is a
+    /// quadword, a narrower value extended.
+    pub fn set_operand(&mut self, to: u32, size: u8) {
+        if self.is_long() && size < 8 {
+            self.b.op(op::EXTEND_U);
+        }
+        self.b.set(to);
+    }
+
+    pub fn get_operand(&mut self, from: u32, size: u8) {
+        self.b.get(from);
+        if self.is_long() && size < 8 {
+            self.b.op(op::WRAP);
+        }
+    }
+
+    /// Keeps the value pushed that an instruction works on: in the record where its flags are read,
+    /// else beside it, as a record before may be read still.
+    pub fn keep_value(&mut self, live: bool, size: u8) {
+        if live {
+            self.set_operand(local::OP1, size);
+        } else {
+            self.b.set(held(size));
+        }
+    }
+
+    pub fn get_value(&mut self, live: bool, size: u8) {
+        if live {
+            self.get_operand(local::OP1, size);
+        } else {
+            self.b.get(held(size));
+        }
+    }
+
+    /// Pushes an operand's address in 64 bits, or in the 32 its prefix leaves of it.
+    pub fn emit_whole_address(&mut self, operand: &Operand) {
+        let mut pushed = false;
+        for (r, scale) in [(operand.base, 1), (operand.index, operand.scale)] {
+            if r < 0 {
+                continue;
+            }
+            let whole = self.register(r);
+            self.b.get(whole);
+            if scale > 1 {
+                self.b.i64(scale.trailing_zeros() as i32).op(op::SHL_64);
+            }
+            if pushed {
+                self.b.op(op::ADD_64);
+            }
+            pushed = true;
+        }
+        let block = if operand.rip() { self.cfg.code_block as i64 } else { 0 };
+        let disp = operand.disp() + (block << 32);
+        if disp != 0 || !pushed {
+            self.b.long(disp);
+            if pushed {
+                self.b.op(op::ADD_64);
+            }
+        }
+        if !operand.long() {
+            self.b.long(0xffff_ffff).op(op::AND_64);
+        }
     }
 
     /// Pushes an operand's address.
     pub fn emit_address(&mut self, operand: &Operand) {
         let mut pushed = false;
         if operand.base >= 0 {
-            let base = self.register(operand.base);
-            self.b.get(base);
+            self.push_register(operand.base);
             pushed = true;
         }
         if operand.index >= 0 {
-            let index = self.register(operand.index);
-            self.b.get(index);
+            self.push_register(operand.index);
             if operand.scale > 1 {
                 self.b.i32(operand.scale.trailing_zeros() as i32).op(op::SHL);
             }
@@ -369,8 +480,12 @@ impl Emitter<'_> {
                     self.b.get(byte);
                     return;
                 }
-                let whole = self.register(r);
-                self.b.get(whole);
+                if operand.size == 8 {
+                    let whole = self.register(r);
+                    self.b.get(whole);
+                    return;
+                }
+                self.push_register(r);
                 if operand.size == 1 {
                     if operand.high {
                         self.b.i32(8).op(op::SHR_U);
@@ -379,6 +494,9 @@ impl Emitter<'_> {
                 } else if operand.size == 2 {
                     self.b.i32(0xffff).op(op::AND);
                 }
+            }
+            IMM if operand.size == 8 => {
+                self.b.long(operand.disp());
             }
             IMM => {
                 self.b.i32(operand.value as i32);
@@ -409,6 +527,9 @@ impl Emitter<'_> {
 
     /// Stores the value pushed to a register: `exact` where it has no bits past the size.
     pub fn write_reg(&mut self, &Operand { reg, size, high, .. }: &Operand, exact: bool) {
+        if self.is_long() {
+            return self.write_long(reg, size, high, exact);
+        }
         if size == 1 && !high && self.owing {
             if !exact {
                 self.b.i32(0xff).op(op::AND);
@@ -441,6 +562,29 @@ impl Emitter<'_> {
             self.b.i32(8).op(op::SHL);
         }
         self.b.op(op::OR).set(whole);
+    }
+
+    /// The same of a register of long mode: a doubleword clears the half above it, what is narrower
+    /// is put in the quadword.
+    fn write_long(&mut self, reg: i8, size: u8, high: bool, exact: bool) {
+        let whole = self.register(reg);
+        if size == 4 {
+            self.b.op(op::EXTEND_U);
+        }
+        if size >= 4 {
+            self.b.set(whole);
+            return;
+        }
+        self.b.set(local::T0).get(whole);
+        let kept = if size == 2 { !0xffff } else if high { !0xff00 } else { !0xff };
+        self.b.i64(kept).op(op::AND_64).get(local::T0);
+        if !exact {
+            self.b.i32(if size == 2 { 0xffff } else { 0xff }).op(op::AND);
+        }
+        if size == 1 && high {
+            self.b.i32(8).op(op::SHL);
+        }
+        self.b.op(op::EXTEND_U).op(op::OR_64).set(whole);
     }
 
     /// Whether the register's upper bits are written over, by a `movzx` or `movsx` of itself,
@@ -564,13 +708,14 @@ impl Emitter<'_> {
     fn arithmetic(&mut self, one: &Ins, live: bool) {
         let (dst, src) = (&one.ops[0], &one.ops[1]);
         let size = one.size;
+        let ops = ops_of(size);
         let from = if dst.kind == MEM { dst } else { src };
         if !live && matches!(one.op, ADD | SUB) {
             self.prepare(from, THROUGH);
             let offset = self.begin_write(dst);
             self.read_op(dst);
             self.read_op(src);
-            self.b.op(if one.op == ADD { op::ADD } else { op::SUB });
+            self.b.op(if one.op == ADD { ops.add } else { ops.sub });
             self.mask(size);
             self.finish_write(dst, offset, false);
             return;
@@ -582,23 +727,29 @@ impl Emitter<'_> {
         }
         self.prepare(from, THROUGH);
         self.read_op(dst);
-        self.b.set(local::OP1);
+        self.set_operand(local::OP1, size);
         self.read_op(src);
-        self.b.set(local::OP2);
+        self.set_operand(local::OP2, size);
         if one.op == CMP && self.owes_result && live {
             self.owe_result(size);
             return;
         }
         if one.op == XADD {
             let offset = self.begin_write(src);
-            self.b.get(local::OP1);
+            self.get_operand(local::OP1, size);
             self.finish_write(src, offset, false);
         }
         let offset = if one.op == CMP { 0 } else { self.begin_write(dst) };
-        let opcode = if matches!(one.op, ADD | ADC | XADD) { op::ADD } else { op::SUB };
-        self.b.get(local::OP1).get(local::OP2).op(opcode);
+        let opcode = if matches!(one.op, ADD | ADC | XADD) { ops.add } else { ops.sub };
+        self.get_operand(local::OP1, size);
+        self.get_operand(local::OP2, size);
+        self.b.op(opcode);
         if with_carry {
-            self.b.get(local::CIN).op(opcode);
+            self.b.get(local::CIN);
+            if size == 8 {
+                self.b.op(op::EXTEND_U);
+            }
+            self.b.op(opcode);
         }
         self.mask(size);
         if live || one.op == CMP {
@@ -622,10 +773,11 @@ impl Emitter<'_> {
         let offset = if one.op == TEST { 0 } else { self.begin_write(dst) };
         self.read_op(dst);
         self.read_op(src);
+        let ops = ops_of(one.size);
         self.b.op(match one.op {
-            AND | TEST => op::AND,
-            OR => op::OR,
-            _ => op::XOR,
+            AND | TEST => ops.and,
+            OR => ops.or,
+            _ => ops.xor,
         });
         if live || one.op == TEST {
             self.record(flags::LOGIC, one.size);
@@ -642,38 +794,47 @@ impl Emitter<'_> {
         let size = one.size;
         let bits = size as i32 * 8;
         let fixed = one.shift_count();
+        // Long mode's doubleword register is written by a shift of nothing too, its upper half gone.
+        let anyway = self.is_long() && size == 4 && dst.kind == REG;
         if fixed == 0 {
+            if anyway {
+                self.write_op(dst, dst, true);
+            }
             return;
         }
+        let ops = ops_of(size);
         let left = matches!(one.op, SHL | SAL);
         let arith = one.op == SAR;
         self.prepare(dst, PLAIN);
         if fixed < 0 && live {
             self.materialise();
         }
-        let value = if live { local::OP1 } else { local::T1 };
         self.read_op(dst);
         if arith && size < 4 {
             self.b.op(if size == 1 { op::EXTEND8_S } else { op::EXTEND16_S });
         }
-        self.b.set(value);
+        self.keep_value(live, size);
         if fixed < 0 {
             self.read_op(count);
-            self.b.i32(31).op(op::AND).set(local::COUNT).get(local::COUNT).i32(0).op(op::NE);
+            self.b.i32(count_mask(size)).op(op::AND).set(local::COUNT).get(local::COUNT).i32(0).op(op::NE);
             self.open_if(name::ANY, EMPTY);
         } else {
             self.b.i32(fixed).set(local::COUNT);
         }
         let offset = self.begin_write(dst);
-        self.b.get(value).get(local::COUNT);
+        self.get_value(live, size);
+        self.b.get(local::COUNT);
+        if size == 8 {
+            self.b.op(op::EXTEND_U);
+        }
         if left {
-            self.b.op(op::SHL);
+            self.b.op(ops.shl);
             if size < 4 {
                 self.b.i32(0).i32(-1).get(local::COUNT).i32(bits).op(op::GE_U).op(op::SELECT)
                     .op(op::AND);
             }
         } else {
-            self.b.op(if arith { op::SHR_S } else { op::SHR_U });
+            self.b.op(if arith { ops.shr_s } else { ops.shr_u });
         }
         self.mask(size);
         if live {
@@ -682,13 +843,22 @@ impl Emitter<'_> {
         self.finish_write(dst, offset, false);
         if live {
             self.b.get(local::FLAGS).i32(!(CF | OF) as i32).op(op::AND).set(local::FLAGS);
-            self.b.get(local::OP1);
-            if left {
-                self.b.i32(bits).get(local::COUNT).op(op::SUB).op(op::SHR_U).i32(1).op(op::AND);
+            self.get_operand(local::OP1, size);
+            if left && size == 8 {
+                self.b.i64(64).get(local::COUNT).op(op::EXTEND_U).op(op::SUB_64);
+            } else if left {
+                self.b.i32(bits).get(local::COUNT).op(op::SUB);
             } else {
-                self.b.get(local::COUNT).i32(1).op(op::SUB)
-                    .op(if arith { op::SHR_S } else { op::SHR_U }).i32(1).op(op::AND);
+                self.b.get(local::COUNT).i32(1).op(op::SUB);
+                if size == 8 {
+                    self.b.op(op::EXTEND_U);
+                }
             }
+            self.b.op(if arith { ops.shr_s } else { ops.shr_u });
+            if size == 8 {
+                self.b.op(op::WRAP);
+            }
+            self.b.i32(1).op(op::AND);
             self.b.set(local::T1).get(local::T1);
             self.or_flag(CF);
             if left {
@@ -701,6 +871,12 @@ impl Emitter<'_> {
             }
         }
         if fixed < 0 {
+            if anyway {
+                self.b.otherwise();
+                let offset = self.begin_write(dst);
+                self.get_value(live, size);
+                self.finish_write(dst, offset, true);
+            }
             self.close();
             if live {
                 // Whether the shift happened is dynamic: the record is unknown here.
@@ -710,8 +886,12 @@ impl Emitter<'_> {
     }
 
     pub fn top_bit(&mut self, value: u32, size: u8) {
-        self.b.get(value).i32(SIGN_BITS[width_code(size) as usize]).op(op::AND).i32(0)
-            .op(op::NE);
+        if size == 8 {
+            self.b.get(value).i64(0).op(op::LT_S_64);
+            return;
+        }
+        self.get_operand(value, size);
+        self.b.i32(SIGN_BITS[width_code(size) as usize]).op(op::AND).i32(0).op(op::NE);
     }
 
     fn read_signed(&mut self, operand: &Operand, size: u8) {
@@ -727,6 +907,9 @@ impl Emitter<'_> {
         let a = if one.n == 3 { &one.ops[1] } else { dst };
         let c = &one.ops[one.n as usize - 1];
         self.prepare(if a.kind == MEM { a } else { c }, PLAIN);
+        if size == 8 {
+            return self.product_low(dst, a, c, live);
+        }
         if !live {
             self.read_op(a);
             self.read_op(c);
