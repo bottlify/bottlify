@@ -242,7 +242,7 @@ function handingJobs(draw, { executors, workers, atOnce }){
     /** Slices ended elsewhere: each rings, and is taken at this executor's next call. */
     let ended = 0;
     const rung = ()=>ended + slices.filter(({ end })=>end <= wall).length;
-    const bell = { rung, goOn(){}, hold(){},
+    const bell = { rung, goOn(){}, hold(){}, filled: ()=>0,
         wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
             wall = Math.min(wall + ms, ...slices.map(slice=>slice.end));
         } };
@@ -2163,6 +2163,8 @@ function twoExecutors(){
     };
     /** @type {number[]} */
     const waits = [];
+    /** How often a program's thread rang to have what it wrote taken. */
+    const filled = { times: 0 };
     /** What the turns last told the other executor of keeping its thread. */
     const told = { goOn: /** @type {boolean | null} */ (null) };
     const bell = {
@@ -2174,6 +2176,7 @@ function twoExecutors(){
             told.goOn = on;
         },
         hold(){},
+        filled: ()=>filled.times,
     };
     return {
         cpu: { ...cpu, executors: ()=>[remote], executorBell: ()=>bell, eip: ()=>0,
@@ -2181,6 +2184,7 @@ function twoExecutors(){
             onExecutor: (index, work)=>work() },
         waits,
         told,
+        filled,
     };
 }
 
@@ -2316,7 +2320,7 @@ function besideLong({ others, home, first = 'long', ms: length = 1000, fillerBes
             slice.until = Infinity;
             return { instructions: STRETCH * PER_MS, fault: null };
         } };
-    const bell = { rung: ()=>0, hold(){
+    const bell = { rung: ()=>0, filled: ()=>0, hold(){
         goOn = false;
     }, goOn(/** @type {boolean} */ on){
         goOn = on;
@@ -2751,6 +2755,38 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     assert.deepEqual({ elsewhere: left.elsewhere, rung: left.rung }, { elsewhere: true, rung: 0 },
         'it says where the bell stood, for its caller to wait for both');
     assert.deepEqual(waits, [4], 'and took no wait of its own');
+});
+
+test('a turn that sleeps on the other executors ends as a thread there rings for what it wrote to'
+    + ' be taken, and waits as long as ever where none has', ()=>{
+    const { cpu, waits, filled } = twoExecutors();
+    const bell = cpu.executorBell();
+    let rung = 0;
+    let rings = false;
+    const wait = bell.wait;
+    Object.assign(bell, { rung: ()=>rung, wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+        wait(seen, ms);
+        // A slice's end rings the same bell, a routine's ring is counted too.
+        rung++;
+        filled.times += rings ? 1 : 0;
+        if (waits.length > 5)
+        {
+            rung = seen;
+        }
+    } });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+    sched.runOnce();
+    main.awaitingHost = true;
+    sched.runOnce();
+    assert.deepEqual(waits.splice(0), [4, 4, 4, 4, 4, 4], 'a bell for anything else: round again');
+    rings = true;
+    const { ran, elsewhere, rung: stood } = sched.runOnce();
+    assert.deepEqual(waits.splice(0), [4], 'the turn over at the first ring');
+    // To its caller a turn the others ran: no idle machine, which would sleep with the ring
+    // unplayed, and no bell for it to wait on first.
+    assert.deepEqual({ ran, elsewhere, stood }, { ran: null, elsewhere: true, stood: undefined });
 });
 
 test('a thread ended while it runs on another executor runs there until its slice ends, and the'

@@ -24,9 +24,9 @@ import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor,
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor, ringsBell,
     signalStopped, sinceUs } from './executor-channel.js';
-import { joined, openWords } from '@bottlify/cellar';
+import { joined, openDoorbell, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { tellOpen } from '../../../system/link-tell.js';
@@ -100,7 +100,7 @@ let storeRelay = null;
  * long after the process gave one (`Word.GIVEN`) it was taken here.
  */
 const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
-    held: 0, idleMs: 0, slices: 0, traps: 0,
+    held: 0, idleMs: 0, slices: 0, traps: 0, rings: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US,
@@ -380,7 +380,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         spent.answerWaits[underUs(Math.round(ms * 1000))]++;
     };
     const waitForAnswer = ()=>link.waitWords();
+    const doorbell = openDoorbell({ buffer: bellWords.view.buffer,
+        index: bell.at / 4 + Bell.RUNG });
     host.onTrap((/** @type {number} */ value)=>{
+        if (ringsBell(bellWords, value))
+        {
+            bellWords.add(Bell.FILLED, 1);
+            doorbell.ring();
+            host.writeReg32('eax', 0);
+            spent.rings++;
+            return;
+        }
         const asked = performance.now();
         words.add(Word.EPOCH, 1);
         // The process's slice ends at its next back edge to answer (`afterSend`),

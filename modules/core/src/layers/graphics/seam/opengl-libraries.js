@@ -13,7 +13,7 @@
 
 import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
-import { GL_COMMANDS } from '../opengl/commands.js';
+import { GL_COMMANDS, routineShape } from '../opengl/commands.js';
 import { commandCode } from './routines/command.js';
 
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
@@ -68,7 +68,7 @@ export function createOpenglLibraries(services){
         // the ring of the calling thread's context (`opengl/commands.js`),
         // falling back on the same handler when it has none or no room. They run
         // unbroken: another thread's entry into the host may read what they write.
-        for (const [name, shape] of Object.entries(GL_COMMANDS.COMMANDS))
+        for (const name of Object.keys(GL_COMMANDS.COMMANDS))
         {
             const entry = openglEntries[name];
             Object.assign(entry, {
@@ -77,9 +77,16 @@ export function createOpenglLibraries(services){
                 code: builder=>{
                     const trap = builder.register({ ...entry, code: undefined,
                         convention: 'stdcall', lastError: false });
-                    const code = commandCode(0, 0,
-                        { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
+                    const shape = routineShape(name);
+                    const code = commandCode(0, 0, shape);
                     builder.jump(code.length - 4, trap);
+                    if (shape.ringsAt > 0)
+                    {
+                        // The record is written: the call returns by a trap that only rings.
+                        builder.jump(code.length - 9, builder.register({ ...entry, code: undefined,
+                            convention: 'stdcall', lastError: false, ringsAlone: true,
+                            handler: ()=>0 }));
+                    }
                     return code;
                 },
             });

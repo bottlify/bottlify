@@ -38,7 +38,7 @@ import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { GL_BLOCK, GL_DOUBT, GL_RECORD_BYTES as MOST, SHADOW } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { isDraw, whyLeft } from './draws-left.js';
-import { GL_COMMANDS } from './commands.js';
+import { GL_COMMANDS, routineShape } from './commands.js';
 import { OTHER_NAMES, PROOFS } from './proofs.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
@@ -61,6 +61,10 @@ const OUT = [0x3c000, 0x3e000];
 const SCRATCH = { direct: 0x100000, ring: 0x600000, end: 0xf00000 };
 const STACK = 0x0f0000;
 const HDC = 0x900d;
+/** Where a draw's routine goes on to once its record is worth waking the engine for, and the
+ * count of those. */
+const [RINGS, RUNG, RINGS_AT] = [0x7100, 0x7200, 7];
+let rang = 0;
 const SIDE = 8;
 /** A double-buffered format with depth and stencil, so a clear of either has a buffer to reach. */
 const FORMAT = 9;
@@ -143,11 +147,24 @@ const machine = ()=>{
         let routine = routines.get(name);
         if (!routine)
         {
-            routine = commandCode(ROUTINE, TRAP, { ...GL_COMMANDS.COMMANDS[name],
-                slot: GL_COMMANDS.commandSlot(name), thread: true });
+            const own = routineShape(name);
+            // Marks closer than the shipped ones: these programs' draws are few.
+            const shape = { ...own, ringsAt: own.ringsAt > 0 ? RINGS_AT : 0 };
+            routine = commandCode(ROUTINE, TRAP, shape);
+            if (shape.ringsAt > 0)
+            {
+                new DataView(routine.buffer).setInt32(routine.length - 9,
+                    RINGS - (ROUTINE + routine.length - 5), true);
+            }
             routines.set(name, routine);
         }
         host.writePhysical(ROUTINE, routine);
+        // inc dword [RUNG]; xor eax, eax; ret 4*args: what a trap that only rings comes to.
+        host.writePhysical(RINGS, new Uint8Array([0xff, 0x05, ...u32(RUNG), 0x31, 0xc0, 0xc2,
+            4 * args.length, 0]));
+        const context = read(TEBS[thread] + TEB_GL_CONTEXT);
+        const head = ()=>(context === 0 ? 0 : read(context + SHADOW.COMMAND_HEAD));
+        const [rung, from] = [read(RUNG), head()];
         /** @type {number[]} */
         const code = [];
         for (const value of [...args].reverse())
@@ -164,6 +181,10 @@ const machine = ()=>{
         host.writeReg32('eip', PROGRAM);
         host.writeReg32('esp', STACK);
         runToHalt(host);
+        const to = head();
+        const rings = routineShape(name).ringsAt > 0 && from >>> RINGS_AT !== to >>> RINGS_AT;
+        assert.equal(read(RUNG) - rung, rings ? 1 : 0, `${name} from ${from} to ${to}`);
+        rang += rings ? 1 : 0;
         for (const [register, value] of KEPT)
         {
             assert.equal(host.readReg32(register) >>> 0, value, `${name} keeps ${register}`);
@@ -2893,3 +2914,8 @@ test('the report says why each draw was left to the host, a ring full too',
                 elements: MOST / 2 + 3 },
             'glDrawElements: an array in the program\'s memory': { calls: 1, elements: 8190 } });
     });
+
+test('the draws of these programs took the ring past its marks, or their rings were never held to'
+    + ' anything', ()=>{
+    assert.ok(rang > 20, `${rang} rings`);
+});

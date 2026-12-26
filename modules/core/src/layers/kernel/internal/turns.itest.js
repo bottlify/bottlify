@@ -120,7 +120,7 @@ function besideComputing(how){
             ends(slice.thread);
             return { instructions: 5000, fault: null };
         } }));
-    const bell = { rung: ()=>0, goOn(){}, hold(){},
+    const bell = { rung: ()=>0, goOn(){}, hold(){}, filled: ()=>0,
         wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
             wall = Math.min(wall + ms, ...slices.map(slice=>slice.end));
         } };

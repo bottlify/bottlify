@@ -3365,6 +3365,7 @@ export function createScheduler(options){
         expire();
         let { ran, instructions } = answerExecutors();
         const bell = cpu.executorBell();
+        const filled = bell.filled();
         for (;;)
         {
             const here = choose(remotes, bell);
@@ -3444,6 +3445,11 @@ export function createScheduler(options){
                 const waited = wallMs[0] - waitFrom;
                 sharedTime.waitMs += waited;
                 sharedTime.waits++;
+                // A command ring to be played: the turn's caller does that, between turns.
+                if (bell.filled() !== filled)
+                {
+                    return turned(null, instructions, false, true);
+                }
                 // Round again where it was the deadline that ended it: whoever it wakes runs
                 // here at once, not after the run loop's own work.
                 if (bell.rung() === seen && waited < clear)

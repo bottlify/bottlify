@@ -24,14 +24,18 @@ import { isMain } from '../lib/common.mjs';
 
 const MODULES = fileURLToPath(new URL('../../modules/', import.meta.url));
 
+/** The words of the executors' bell, which the process and each executor's worker open. */
+async function executorsBell(){
+    const { Bell } = await import(
+        '../../modules/core/src/layers/cpu/internal/executor-channel.js');
+    return Object.fromEntries(Object.entries(Bell).filter(([name])=>name !== 'RUNG'));
+}
+
 /** The words of ours beside a doorbell, by the file that opens it: their indices in its place,
  * the bell's own left out. @type {Record<string, () => Promise<Record<string, number>>>} */
 const NAMED = {
-    'core/src/layers/cpu/internal/executor.js': async()=>{
-        const { Bell } = await import(
-            '../../modules/core/src/layers/cpu/internal/executor-channel.js');
-        return Object.fromEntries(Object.entries(Bell).filter(([name])=>name !== 'RUNG'));
-    },
+    'core/src/layers/cpu/internal/executor.js': executorsBell,
+    'core/src/layers/cpu/internal/executor.worker.js': executorsBell,
 };
 /** Who opens another's doorbell and lays nothing beside it. @type {Record<string, string>} */
 const OTHERS = {
