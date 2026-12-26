@@ -560,13 +560,8 @@ export function createForming(state){
     };
     const noRegion = ()=>null;
     /** For a run that profiles: a region formed here with no record, and how much of it ran.
-     * @param {any} region @param {number} eip */
-    const noteFormedHere = (region, eip)=>{
-        const { seen } = rt;
-        if (seen === null)
-        {
-            return;
-        }
+     * @param {any} region @param {number} eip @param {(address: number) => boolean} seen */
+    const noteFormedHere = (region, eip, seen)=>{
         const callee = calleesBatched.has(eip);
         const hulls = rt.unrunHulls.filter(one=>one.entry !== eip
             && eip >= one.from && eip < one.to);
@@ -749,7 +744,7 @@ export function createForming(state){
                 continue;
             }
             import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && record === null
-                && noteFormedHere(region, eip);
+                && rt.seen !== null && noteFormedHere(region, eip, rt.seen);
             // What the region calls directly lands in the same batch, so
             // the call and the return transfer without a miss -- each
             // callee at the top the call site has, which the tracker
