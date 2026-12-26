@@ -1907,6 +1907,7 @@ export function createGpuRenderer(services){
      */
     const replaceCopy = (texture, next)=>{
         const old = textures.get(texture);
+        // A guard: no road was found where a copy goes with no edit of its texture beside it.
         textureCopies.raise();
         if (next)
         {

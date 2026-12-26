@@ -100,6 +100,7 @@ let loads = 0;
 export function installProgramCalls(context, kernel){
     const { enter, setError, record, setValue, diverge } = kernel;
 
+    const arrayBuffer = record(GL.ARRAY_BUFFER_BINDING);
     /** @type {Map<number, number>} target -> the bound program's name */
     const bindings = new Map([[GL.VERTEX_PROGRAM_ARB, 0], [GL.FRAGMENT_PROGRAM_ARB, 0]]);
     /** @type {Map<number, Float32Array>} target -> the environment parameters */
@@ -694,7 +695,7 @@ export function installProgramCalls(context, kernel){
             // An aliased index is the conventional array: the generic write
             // is another way of writing the same pointer record.
             kernel.side.programs.putAttribPointer(index, size, type, normalised ? 1 : 0, stride,
-                pointer, record(GL.ARRAY_BUFFER_BINDING).values[0]);
+                pointer, arrayBuffer.values[0]);
         },
 
         /**
@@ -727,7 +728,7 @@ export function installProgramCalls(context, kernel){
             array.normalised = 0;
             array.stride = stride;
             array.pointer = pointer;
-            array.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
+            array.buffer = arrayBuffer.values[0];
             array.integer = 1;
             kernel.side.attribBinding?.fromPointer(index);
         },
@@ -765,7 +766,7 @@ export function installProgramCalls(context, kernel){
             array.normalised = 0;
             array.stride = stride;
             array.pointer = pointer;
-            array.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
+            array.buffer = arrayBuffer.values[0];
             array.integer = 0;
             kernel.side.attribBinding?.fromPointer(index);
         },

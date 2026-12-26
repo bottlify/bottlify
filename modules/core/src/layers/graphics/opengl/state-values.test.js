@@ -62,11 +62,13 @@ test('a list handed over is replaced, never written; one written here is written
     assert.equal(record.values, made);
 });
 
-test('a counted record\'s floats are not lent for writing', ()=>{
+test('a counted record\'s floats lent for writing count as changed', ()=>{
     const states = new StateValues();
     const record = recordOf([1, 2]);
     states.numbers(record, 2)[1] = 3;
     assert.deepEqual([...record.values], [1, 3]);
     states.counted(record);
-    assert.throws(()=>states.numbers(record, 2), /not lent/);
+    const before = states.version;
+    states.numbers(record, 2)[1] = 4;
+    assert.notEqual(states.version, before);
 });
