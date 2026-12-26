@@ -348,6 +348,41 @@ test('a store changing length within its room needs no new view', async()=>{
     assert.equal(again.call(held, 3000), again.call(held, 4096));
 });
 
+test('a scratch asked for a few lengths in turn answers the view of each, and none of a room let go',
+    async()=>{
+        const cache = await testCache();
+        const scratches = createScratches(cache.space('scratch').hold);
+        const rows = scratches.scratch('rows');
+        const lengths = [4096, 100, 2000, 64, 4096, 700, 100];
+        const first = lengths.map(length=>rows.bytes(length));
+        first.forEach((view, k)=>assert.equal(view.length, lengths[k]));
+        for (let frame = 0; frame < 20; frame++)
+        {
+            lengths.forEach((length, k)=>assert.equal(rows.bytes(length), first[k]));
+        }
+        // More lengths than are kept: each still the room's own first bytes.
+        rows.bytes(4096).forEach((_, at, all)=>{
+            all[at] = at;
+        });
+        for (let round = 0; round < 3; round++)
+        {
+            for (let length = 1; length <= 40; length++)
+            {
+                const view = rows.bytes(length);
+                assert.equal(view.length, length);
+                assert.equal(view[length - 1], length - 1);
+            }
+        }
+        // Another room: the old one's views are another's bytes now.
+        rows.bytes(1 << 20).fill(7);
+        for (const length of lengths)
+        {
+            assert.ok(rows.bytes(length).every(byte=>byte === 7), `${length} of the room it has`);
+        }
+        rows.release();
+        assert.ok(!first.includes(rows.bytes(100)));
+    });
+
 test('the rooms of holds let go serve the next of their name, the cache not asked: bounded in'
     + ' bytes and time, given back where the cache has no other room and as the holder goes',
 async t=>{

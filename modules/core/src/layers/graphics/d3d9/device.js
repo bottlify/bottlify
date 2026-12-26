@@ -124,6 +124,14 @@ const UNREAD = {};
 const HELD_LEVEL = { surface: /** @type {any} */ (null) };
 /** The larger side of a surface. @param {import('./resources.js').SurfaceDesc} desc */
 const largerSide = desc=>Math.max(desc.Width, desc.Height);
+/** The whole of each surface of a StretchRect, filled again by the next. */
+const [WHOLE_FROM, WHOLE_TO] = [0, 1].map(()=>({ left: 0, top: 0, right: 0, bottom: 0 }));
+/** @param {typeof WHOLE_TO} rect @param {import('./resources.js').SurfaceDesc} desc */
+const wholeInto = (rect, desc)=>{
+    rect.right = desc.Width;
+    rect.bottom = desc.Height;
+    return rect;
+};
 /** Where a StretchRect's copy goes to, filled again by each. */
 const STRETCHED_TO = { x: 0, y: 0 };
 /** @type {any} */
@@ -5237,8 +5245,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return refuseStretch(from, to, 'depth',
                     'a depth surface with a colour one, or two depth formats');
             }
-            const rect = sourceRect ?? wholeOf(from);
-            const target = destinationRect ?? wholeOf(to);
+            const rect = sourceRect ?? wholeInto(WHOLE_FROM, from);
+            const target = destinationRect ?? wholeInto(WHOLE_TO, to);
             if (!rectWithin(rect, from) || !rectWithin(target, to))
             {
                 return refuseStretch(from, to, 'rect', 'a rectangle outside its surface');

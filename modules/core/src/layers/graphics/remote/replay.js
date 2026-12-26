@@ -258,9 +258,15 @@ function lockedLength(name, args, out){
     }
     if (name.startsWith('LockRect') && typeof out.Pitch === 'number' && out.Pitch > 0)
     {
-        const rect = args.find(arg=>arg !== null && typeof arg === 'object'
-            && typeof arg.top === 'number' && typeof arg.bottom === 'number');
-        return rect ? Math.max(0, rect.bottom - rect.top) * out.Pitch : null;
+        for (let index = 0; index < args.length; index++)
+        {
+            const rect = args[index];
+            if (rect !== null && typeof rect === 'object' && typeof rect.top === 'number'
+                && typeof rect.bottom === 'number')
+            {
+                return Math.max(0, rect.bottom - rect.top) * out.Pitch;
+            }
+        }
     }
     return null;
 }

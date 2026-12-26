@@ -229,6 +229,8 @@ const unlink = (rooms, one)=>{
     one.before = one.after = null;
 };
 
+/** How many views of a scratch's room are kept, each of a length of its own. */
+const VIEWS_KEPT = 8;
 /** No bytes: a scratch with no room. */
 const NOTHING = new Uint8Array(0);
 
@@ -245,9 +247,12 @@ class RunScratch {
         this.name = name;
         /** @type {Room | null} */
         this.room = null;
-        /** The last view answered, made again only when the length asked changes.
-         * @type {Uint8Array} */
+        /** The last view answered. @type {Uint8Array} */
         this.view = NOTHING;
+        /** Those of the room answered of late, of other lengths (`viewOf`), and how many were made.
+         * @type {Uint8Array[] | null} */
+        this.views = null;
+        this.viewsMade = 0;
         /** @type {Renewed} */
         this.renewed = null;
         /** The most asked for since it was last judged (`Use`), once a frame was shown it.
@@ -278,9 +283,27 @@ class RunScratch {
         }
         if (this.view.length !== length)
         {
-            this.view = this.room.got.bytes.subarray(0, length);
+            this.view = this.viewOf(this.room.got.bytes, length);
         }
         return this.view;
+    }
+
+    /** The room's first `length` bytes: a frame's uploads take turns between a few lengths, and
+     * one view kept was made again at each. @param {Uint8Array} bytes @param {number} length */
+    viewOf(bytes, length){
+        if (bytes.length === length)
+        {
+            return bytes;
+        }
+        const views = this.views ??= [this.view];
+        for (let k = 0; k < views.length; k++)
+        {
+            if (views[k].length === length)
+            {
+                return views[k];
+            }
+        }
+        return views[++this.viewsMade % VIEWS_KEPT] = bytes.subarray(0, length);
     }
 
     release(){
@@ -290,6 +313,8 @@ class RunScratch {
             unlink(this.rooms, this);
             this.room = null;
             this.view = NOTHING;
+            this.views = null;
+            this.viewsMade = 0;
             this.rooms.leave(room);
         }
     }
@@ -301,6 +326,8 @@ class RunScratch {
         {
             got.bytes = onNow(got.bytes, buffer);
             this.view = onNow(this.view, buffer);
+            this.views = null;
+            this.viewsMade = 0;
             this.renewed?.(buffer);
         }
     }

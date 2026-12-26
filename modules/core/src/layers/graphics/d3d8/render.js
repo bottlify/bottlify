@@ -1090,7 +1090,7 @@ export function gpuFormatOf(format, width, height, compressedTextures, float32 =
 }
 
 /** Whether a surface of a format is of blocks. @param {string} format */
-const keepsBlocksOf = format=>/^(bc|astc)/.test(format);
+const keepsBlocksOf = format=>format.startsWith('bc') || format.startsWith('astc');
 
 /** @param {string} format a WebGPU depth format */
 const hasStencil = format=>format.endsWith('stencil8');
@@ -1542,6 +1542,14 @@ const copyPart = (part, surface, at)=>{
 const NO_BYTES = new Uint8Array(0);
 /** A surface's top left. */
 const CORNER = Object.freeze({ x: 0, y: 0 });
+/** A stretch's pass and what it draws with, filled again for each: the pass keeps none of it. */
+const STRETCH = {
+    pass: { target: /** @type {any} */ (null), clear: false, label: 'stretch' },
+    viewport: { x: 0, y: 0, width: 0, height: 0, minDepth: 0, maxDepth: 1 },
+    /** The part of the source it takes, of one. */
+    corners: new Float32Array(4),
+    entries: [0, 1, 2].map(binding=>({ binding, resource: /** @type {any} */ (null) })),
+};
 /** What a clear of a whole target clears it to, until the pass has it. */
 const CLEARED = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
 
@@ -9756,19 +9764,25 @@ export function createRenderer(options){
      */
     const replayStretch = (frame, pipeline, command)=>{
         const { source, destination, rect, destRect } = command;
-        const pass = frame.beginPass({ target: destination, clear: false, label: 'stretch' });
-        pass.setViewport({ x: destRect.left, y: destRect.top,
-            width: destRect.right - destRect.left, height: destRect.bottom - destRect.top,
-            minDepth: 0, maxDepth: 1 });
+        STRETCH.pass.target = destination;
+        const pass = frame.beginPass(STRETCH.pass);
+        const { viewport, corners, entries } = STRETCH;
+        viewport.x = destRect.left;
+        viewport.y = destRect.top;
+        viewport.width = destRect.right - destRect.left;
+        viewport.height = destRect.bottom - destRect.top;
+        pass.setViewport(viewport);
         pass.setPipeline(pipeline.gpu);
-        const slot = pass.uniforms(Float32Array.of(rect.left / source.width,
-            rect.top / source.height, rect.right / source.width, rect.bottom / source.height));
-        pass.setBindings(0, pipeline.layout, [
-            { binding: 0, resource: source.view },
-            { binding: 1, resource: clampedSampler(command.linear ? 'linear' : 'nearest') },
-            { binding: 2, resource: slot },
-        ]);
+        corners[0] = rect.left / source.width;
+        corners[1] = rect.top / source.height;
+        corners[2] = rect.right / source.width;
+        corners[3] = rect.bottom / source.height;
+        entries[0].resource = source.view;
+        entries[1].resource = clampedSampler(command.linear ? 'linear' : 'nearest');
+        entries[2].resource = pass.uniforms(corners);
+        pass.setBindings(0, pipeline.layout, entries);
         pass.draw(3);
+        STRETCH.pass.target = entries[0].resource = entries[2].resource = null;
     };
 
     /**

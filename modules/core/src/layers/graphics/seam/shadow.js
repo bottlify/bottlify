@@ -628,6 +628,22 @@ export function createCommandReader(deps){
 const UNNAMED = 'another host call';
 
 /**
+ * A buffer the guest locks, by its block. `renamed`: its replay waits for the ring's move.
+ *
+ * @typedef {{ block: number, buffer: ShadowBuffer, hostLocked: boolean, renamed: boolean }} ShadowEntry
+ */
+/** @param {number} block @param {ShadowBuffer} buffer @param {boolean} hostLocked
+ * @returns {ShadowEntry} */
+const shadowEntry = (block, buffer, hostLocked)=>{
+    // Set after none, the field keeps the address as the object it is past 1 GiB.
+    const entry = { block: /** @type {any} */ (null), buffer, hostLocked, renamed: false };
+    entry.block = block;
+    return entry;
+};
+/** Where a level says what a lock replayed answered, which the guest was told already. */
+const UNREAD_LOCK = {};
+
+/**
  * `settledAfter` for an answer still to come. Apart from it, as the function that waits
  * holds its caller's arguments on the heap, and a call answered at once made them too.
  *
@@ -840,7 +856,7 @@ export function createShadow(deps){
      * The buffers with a block, by block address, with whether the host
      * holds a lock on the buffer to mirror one the guest holds.
      *
-     * @type {Map<number, { buffer: ShadowBuffer, hostLocked: boolean }>}
+     * @type {Map<number, ShadowEntry>}
      */
     const blocks = new Map();
     /** @type {WeakMap<object, number>} */
@@ -866,7 +882,7 @@ export function createShadow(deps){
     /**
      * The guest's moves of a buffer onto another storage the device has made
      * (`leftBehind`), the storages the host gave buffers for them, and the
-     * buffers whose replay waited for the ring's move (`renamedPending`).
+     * buffers whose replay waited for the ring's move (`renamed`).
      */
     const moved = { made: 0, storages: 0, deferred: 0 };
     /**
@@ -1010,9 +1026,9 @@ export function createShadow(deps){
         if (buffer !== undefined)
         {
             blockOf.delete(resource);
+            forgetRenamed(buffer);
             blocks.delete(buffer);
             lockedInGuest.delete(buffer);
-            renamedPending.delete(buffer);
             if (!adopted.delete(buffer))
             {
                 giveBlock(buffer, BUFFER.SIZE);
@@ -1471,19 +1487,38 @@ export function createShadow(deps){
      * replayed after the ring's run (`settleMoved`); the draws in the run
      * have sent what they read of either storage (`drawsFrom`).
      *
-     * @type {Set<number>}
+     * Counted, and each marked: a set of them had its keys come and go in every frame.
+     *
+     * @type {ShadowEntry[]}
      */
-    const renamedPending = new Set();
+    const renamed = [];
+    let renamedCount = 0;
+    /** @param {ShadowEntry} entry */
+    const waitRenamed = entry=>{
+        if (!entry.renamed)
+        {
+            entry.renamed = true;
+            renamed[renamedCount++] = entry;
+        }
+    };
+    /** The buffer goes, and is replayed no more: before `blocks` lets go of it. @param {number} block */
+    const forgetRenamed = block=>{
+        const entry = blocks.get(block);
+        if (entry)
+        {
+            entry.renamed = false;
+        }
+    };
     /** @param {number} block @param {{ buffer: ShadowBuffer }} entry */
     const movedAhead = (block, entry)=>guest.u32(block + BUFFER.BASE) !== entry.buffer.base;
-    /** @param {number} block */
-    const settleRenamed = block=>{
-        const entry = blocks.get(block);
-        if (entry && movedAhead(block, entry))
+    /** @param {ShadowEntry} entry */
+    const settleRenamed = entry=>{
+        const { block } = entry;
+        if (!entry.renamed || (blocks.get(block) === entry && movedAhead(block, entry)))
         {
             return;
         }
-        renamedPending.delete(block);
+        entry.renamed = false;
         if (guest.u32(block + BUFFER.LOCKED) !== 0)
         {
             flushHeld(block);
@@ -1494,7 +1529,23 @@ export function createShadow(deps){
         }
     };
     /** After a run of the ring: the replays the moves held back. */
-    const settleMoved = ()=>renamedPending.forEach(settleRenamed);
+    const settleMoved = ()=>{
+        for (let at = 0; at < renamedCount; at++)
+        {
+            settleRenamed(renamed[at]);
+        }
+        let kept = 0;
+        for (let at = 0; at < renamedCount; at++)
+        {
+            const entry = renamed[at];
+            renamed[at] = /** @type {any} */ (null);
+            if (entry.renamed)
+            {
+                renamed[kept++] = entry;
+            }
+        }
+        renamedCount = kept;
+    };
 
     /** Ranges the guest unlocked, as `settle` met them: sent, or why not. */
     const settled = { sent: 0, unknown: 0, released: 0, unattached: 0 };
@@ -1548,7 +1599,7 @@ export function createShadow(deps){
                 noteHostHolds(block, false);
             }
             moved.deferred++;
-            renamedPending.add(block);
+            waitRenamed(entry);
             return;
         }
         const locked = guest.u32(block + BUFFER.LOCKED) !== 0;
@@ -1731,7 +1782,7 @@ export function createShadow(deps){
         if (movedAhead(block, entry))
         {
             moved.deferred++;
-            renamedPending.add(block);
+            waitRenamed(entry);
             return true;
         }
         const from = guest.u32(block + BUFFER.FROM);
@@ -1823,7 +1874,7 @@ export function createShadow(deps){
                         held.end('ring-held', inner);
                     }
                 });
-                if (renamedPending.size > 0)
+                if (renamedCount > 0)
                 {
                     settleMoved();
                 }
@@ -1868,7 +1919,7 @@ export function createShadow(deps){
             try
             {
                 commandReader?.take(settleHeld);
-                if (renamedPending.size > 0)
+                if (renamedCount > 0)
                 {
                     settleMoved();
                 }
@@ -2247,7 +2298,7 @@ export function createShadow(deps){
             guest.set32(block + BUFFER.BASE, buffer.base);
             guest.set32(block + BUFFER.LENGTH, buffer.length);
             guest.set32(block + BUFFER.DEVICE, owner);
-            blocks.set(block, { buffer, hostLocked: false });
+            blocks.set(block, shadowEntry(block, buffer, false));
             // The kind that moves between storages, and that a program holds locked while it
             // draws from it, from its very first lock.
             if (((buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0)
@@ -2284,7 +2335,7 @@ export function createShadow(deps){
                 guest.set32s(block + BUFFER.BASE, [buffer.base, buffer.length]);
                 guest.set32(block + BUFFER.DEVICE, owner);
             });
-            blocks.set(block, { buffer, hostLocked: guest.u32(block + BUFFER.LOCKED) !== 0 });
+            blocks.set(block, shadowEntry(block, buffer, guest.u32(block + BUFFER.LOCKED) !== 0));
             blockOf.set(buffer, block);
             adopted.add(block);
             return true;
@@ -3125,8 +3176,8 @@ export function createLevelLocks({ shadowOf }){
                     ...info, locked: true, family: level.container ?? level,
                     texture: index === null ? undefined : object, index: index ?? undefined,
                     lock: volume
-                        ? (box, flags)=>level.LockBox({}, box, flags)
-                        : (box, flags)=>level.LockRect({}, box && { left: box.left,
+                        ? (box, flags)=>level.LockBox(UNREAD_LOCK, box, flags)
+                        : (box, flags)=>level.LockRect(UNREAD_LOCK, box && { left: box.left,
                             top: box.top, right: box.right, bottom: box.bottom }, flags),
                     unlock: volume ? ()=>level.UnlockBox() : ()=>level.UnlockRect(),
                 });
