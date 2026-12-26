@@ -10,7 +10,11 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { HashedStates } from './statehash.js';
 
 /** @param {HashedStates} states */
-const hashOf = states=>[states.low, states.high];
+const hashOf = states=>{
+    const words = new Int32Array(2);
+    states.hashInto(words, 0);
+    return [...words];
+};
 
 test('the hash names the contents, whatever order they were set in', ()=>{
     const a = new HashedStates();
@@ -93,13 +97,15 @@ test('the hash is the same whenever it was first read: before any write, amid th
 test('the hash read again makes nothing: a draw reads it of nine maps', async()=>{
     const states = new HashedStates();
     states.set(7, 1).set(8, 2);
+    const words = new Int32Array(2);
     let sum = 0;
     const made = await bytesPerCall(()=>{
         for (let time = 0; time < 100; time++)
         {
-            sum ^= states.low ^ states.high;
+            states.hashInto(words, 0);
+            sum ^= words[0];
         }
     }, { calls: 2000 });
     assert.ok(Number.isInteger(sum));
-    assert.ok(made < 100, `${made} bytes by 200 reads`);
+    assert.ok(made < 100, `${made} bytes by 100 reads`);
 });

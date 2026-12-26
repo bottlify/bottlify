@@ -8373,8 +8373,8 @@ export function createRenderer(options){
         }
         const words = programStateWords;
         let at = 0;
-        words[at++] = /** @type {HashedStates} */ (renderStates).low;
-        words[at++] = /** @type {HashedStates} */ (renderStates).high;
+        /** @type {HashedStates} */ (renderStates).hashInto(words, at);
+        at += 2;
         for (let stage = 0; stage < STAGE_COUNT; stage++)
         {
             const states = model.stageStates(stage);
@@ -8382,8 +8382,8 @@ export function createRenderer(options){
             {
                 return stateNumberOf(model, PROGRAM_PROCESSING);
             }
-            words[at++] = /** @type {HashedStates} */ (states).low;
-            words[at++] = /** @type {HashedStates} */ (states).high;
+            /** @type {HashedStates} */ (states).hashInto(words, at);
+            at += 2;
         }
         counters.statesNamed++;
         const formats = formatsOf(model);
@@ -10565,15 +10565,18 @@ export function createRenderer(options){
         {
             const hashedStates = /** @type {HashedStates} */ (renderStates);
             const mark = at;
-            words[at++] = hashedStates.low;
-            words[at++] = hashedStates.high;
+            hashedStates.hashInto(words, at);
+            at += 2;
             let hashed = true;
             for (let stage = 0; stage < STAGE_COUNT && hashed; stage++)
             {
                 const states = model.stageStates(stage);
                 hashed = states instanceof HashedStates;
-                words[at++] = hashed ? /** @type {HashedStates} */ (states).low : 0;
-                words[at++] = hashed ? /** @type {HashedStates} */ (states).high : 0;
+                if (hashed)
+                {
+                    /** @type {HashedStates} */ (states).hashInto(words, at);
+                    at += 2;
+                }
             }
             if (hashed)
             {

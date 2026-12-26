@@ -47,20 +47,19 @@ export class HashedStates extends Map {
     changes = 0;
     #hashed = false;
 
-    get low(){
-        return this.#read()[0];
-    }
-
-    get high(){
-        return this.#read()[1];
-    }
-
-    #read(){
+    /**
+     * Writes the hash's two halves among the words of a state. Not answered: a number of 32 bits
+     * handed back is an object made (`mix`), wherever the browser leaves this a call.
+     *
+     * @param {Int32Array} words @param {number} at  of the first
+     */
+    hashInto(words, at){
         this.#hashed || this.#hashAll();
-        return this.#hash;
+        words[at] = this.#hash[0];
+        words[at + 1] = this.#hash[1];
     }
 
-    /** Apart from `#read`: a function with a closure in it makes the closure's room at each call. */
+    /** Apart from `hashInto`: a function with a closure in it makes the closure's room at each call. */
     #hashAll(){
         this.#hashed = true;
         super.forEach((value, key)=>mix(this.#hash, key, value, 1));
