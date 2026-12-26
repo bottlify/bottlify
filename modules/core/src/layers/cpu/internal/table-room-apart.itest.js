@@ -23,6 +23,9 @@ import { createCorkHost } from './cork-host.js';
 const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.url);
 const IMAGE_BASE = 0x401000, ENTRY_VECTOR = 0x7000, STACK = 0x800000;
 const CALLS = 6;
+/** How long code is waited for: one refused is asked for again ever more seldom, 13 s for a dozen
+ * times, however many looks a machine takes in that. */
+const WAIT_MS = 50_000;
 
 /** @param {string | Uint8Array} name  a program of the benchmark's, or code that ends in `hlt`
  * @param {(what: string, bytes: number, waits: boolean) => boolean} refuses  a place
@@ -65,7 +68,8 @@ async function sumsOf(name, refuses, full = ()=>false){
     host.writePhysical(ENTRY_VECTOR, Uint8Array.of(0, 0x10, 0x40, 0));
     const sums = [];
     const none = ()=>host.cork().diagnostics().regions === 0;
-    for (let call = 0; call < CALLS || call < 1000 && none(); call++)
+    const until = performance.now() + WAIT_MS;
+    for (let call = 0; call < CALLS || none() && performance.now() < until; call++)
     {
         call < CALLS || await new Promise(resolve=>setTimeout(resolve, 10));
         host.runSlice(100_000);

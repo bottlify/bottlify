@@ -36,6 +36,7 @@ const core = [
     { path: 'dist/cork/index-rust.js', size: 4096 },
     { path: 'dist/cork/translator.worker.js', size: 4096 },
     { path: 'dist/cork/translator-rust.worker.js', size: 4096 },
+    { path: 'dist/cork/ahead.worker.js', size: 4096 },
     { path: 'dist/cork/cork-emit-rust-0123ABCD.wasm', size: 900 * 1024 },
     { path: 'dist/cork/cork-emit-rust64-0123ABCD.wasm', size: 900 * 1024 },
     { path: 'package.json', size: 64 },
