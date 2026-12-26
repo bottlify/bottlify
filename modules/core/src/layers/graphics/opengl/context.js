@@ -379,7 +379,8 @@ export function createGlContext(options = {}){
             extensions.splice(at, 1);
         }
     }
-    let state = createDefaultState({ width: 0, height: 0, doubleBuffered: false });
+    // Its records are held by those who ask of them at each draw: none is ever another.
+    const state = createDefaultState({ width: 0, height: 0, doubleBuffered: false });
     for (const { query, ...entry } of versionState(version, extensions.length))
     {
         state.set(query, entry);
